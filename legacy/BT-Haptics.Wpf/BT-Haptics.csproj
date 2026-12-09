@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <AssemblyName>BT-Haptics</AssemblyName>
+    <RootNamespace>KP70Studio</RootNamespace>
+    <ApplicationIcon>..\..\src\BT-Haptics.Web\tray.ico</ApplicationIcon>
+    <Description>北通手柄的音频触觉与虚拟手柄控制台</Description>
+    <RustEngineDirectory>$(MSBuildThisFileDirectory)..\..\engine\</RustEngineDirectory>
+    <RustEngineBinary>$(RustEngineDirectory)target\release\bt-haptics-engine.exe</RustEngineBinary>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="DeviceArt/*.png;Visuals/*.png" />
+    <Resource Include="..\..\src\BT-Haptics.Web\tray.ico" Link="tray.ico" />
+    <EmbeddedResource Include="..\..\src\BT-Haptics.Core\Native\*">
+      <LogicalName>%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(RustEngineBinary)" LogicalName="bt-haptics-engine.exe" />
+    <RustEngineInput Include="$(RustEngineDirectory)Cargo.toml;$(RustEngineDirectory)Cargo.lock;$(RustEngineDirectory)rust-toolchain.toml;$(RustEngineDirectory)src\**\*.rs" />
+  </ItemGroup>
+
+  <Target Name="BuildRustEngine" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'"
+          Inputs="@(RustEngineInput)" Outputs="$(RustEngineBinary)">
+    <Exec WorkingDirectory="$(RustEngineDirectory)" Command="cargo build --release --locked --target-dir target" />
+  </Target>
+</Project>

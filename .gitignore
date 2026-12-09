@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+artifacts/
+/BT-Haptics.exe
+/BT-Haptics.exe~RF*.TMP
+/BT-Haptics.ini
+engine/target/
+.tools/
+.vs/
+*.user

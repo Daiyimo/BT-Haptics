@@ -1,0 +1,95 @@
+use std::mem::transmute;
+
+use windows::Win32::{
+    Foundation::{FreeLibrary, HMODULE},
+    System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+    UI::Input::XboxController::{XINPUT_VIBRATION, XInputSetState},
+};
+use windows::core::{PCSTR, w};
+
+use super::Result;
+
+const BEITONG_VENDOR_ID: u16 = 0x20bc;
+type GetIdentity = unsafe extern "system" fn(u32, u32, u32, *mut Identity) -> u32;
+
+#[repr(C, align(4))]
+struct Identity([u8; 32]);
+
+pub struct Motors {
+    library: HMODULE,
+    identity: GetIdentity,
+    product: u16,
+    active_slot: Option<u32>,
+    last: [u16; 2],
+}
+
+impl Motors {
+    pub fn open(product: u16) -> Result<Self> {
+        let library =
+            unsafe { LoadLibraryExW(w!("xinput1_4.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)? };
+        // XInputGetCapabilitiesEx uses ordinal 108 in the Windows XInput 1.4 DLL.
+        let Some(identity) = (unsafe { GetProcAddress(library, PCSTR(108_usize as *const u8)) })
+        else {
+            let _ = unsafe { FreeLibrary(library) };
+            return Err("XInput controller identity is unavailable".into());
+        };
+        let identity =
+            unsafe { transmute::<unsafe extern "system" fn() -> isize, GetIdentity>(identity) };
+        Ok(Self {
+            library,
+            identity,
+            product,
+            active_slot: None,
+            last: [0; 2],
+        })
+    }
+
+    fn matches(&self, slot: u32) -> bool {
+        let mut identity = Identity([0; 32]);
+        let success = unsafe { (self.identity)(1, slot, 0, &mut identity) } == 0;
+        let vendor = u16::from_le_bytes([identity.0[20], identity.0[21]]);
+        let product = u16::from_le_bytes([identity.0[22], identity.0[23]]);
+        success && vendor == BEITONG_VENDOR_ID && product == self.product
+    }
+
+    pub fn drive(&mut self, levels: Option<[u16; 2]>) -> bool {
+        let mut matching = (0..4).filter(|&slot| self.matches(slot));
+        let slot = matching.next().filter(|_| matching.next().is_none());
+        if self.active_slot != slot || levels.is_none() {
+            self.silence();
+        }
+        if let (Some(slot), Some(levels)) = (slot, levels) {
+            if (self.active_slot != Some(slot) || self.last != levels) && !write(slot, levels) {
+                return false;
+            }
+            self.active_slot = Some(slot);
+            self.last = levels;
+        }
+        slot.is_some()
+    }
+
+    pub fn silence(&mut self) {
+        if let Some(slot) = self.active_slot.take()
+            && self.last != [0; 2]
+            && self.matches(slot)
+        {
+            write(slot, [0; 2]);
+        }
+        self.last = [0; 2];
+    }
+}
+
+impl Drop for Motors {
+    fn drop(&mut self) {
+        self.silence();
+        let _ = unsafe { FreeLibrary(self.library) };
+    }
+}
+
+fn write(slot: u32, levels: [u16; 2]) -> bool {
+    let motors = XINPUT_VIBRATION {
+        wLeftMotorSpeed: levels[0],
+        wRightMotorSpeed: levels[1],
+    };
+    unsafe { XInputSetState(slot, &motors) == 0 }
+}

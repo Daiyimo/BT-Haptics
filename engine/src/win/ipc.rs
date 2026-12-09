@@ -1,0 +1,135 @@
+use std::io;
+
+use windows::Win32::{
+    Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        Memory::{
+            FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW,
+            UnmapViewOfFile,
+        },
+        Threading::{
+            MUTEX_MODIFY_STATE, OpenEventW, OpenMutexW, OpenProcess, PROCESS_SYNCHRONIZE,
+            ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, WaitForMultipleObjects, WaitForSingleObject,
+        },
+    },
+};
+use windows::core::PCWSTR;
+
+use crate::protocol::{SETTINGS_SIZE, Settings};
+
+use super::Result;
+
+pub struct Handle(pub HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // The owner closes each handle exactly once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+struct View(MEMORY_MAPPED_VIEW_ADDRESS);
+
+impl Drop for View {
+    fn drop(&mut self) {
+        let _ = unsafe { UnmapViewOfFile(self.0) };
+    }
+}
+
+struct MutexGuard(HANDLE);
+
+impl Drop for MutexGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { ReleaseMutex(self.0) };
+    }
+}
+
+pub struct Session {
+    view: View,
+    stop: Handle,
+    parent: Handle,
+    lock: Handle,
+    previous: Option<([u8; SETTINGS_SIZE], Settings)>,
+}
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain([0]).collect()
+}
+
+impl Session {
+    pub fn open(name: &str, parent: u32) -> Result<Self> {
+        let map_name = wide(name);
+        let lock_name = wide(&format!("{name}_lock"));
+        let stop_name = wide(&format!("{name}_stop"));
+        // The worker reads the settings only and opens synchronization handles without write access.
+        unsafe {
+            let lock = Handle(OpenMutexW(
+                SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE,
+                false,
+                PCWSTR(lock_name.as_ptr()),
+            )?);
+            let stop = Handle(OpenEventW(
+                SYNCHRONIZATION_SYNCHRONIZE,
+                false,
+                PCWSTR(stop_name.as_ptr()),
+            )?);
+            let parent = Handle(OpenProcess(PROCESS_SYNCHRONIZE, false, parent)?);
+            let mapping = Handle(OpenFileMappingW(
+                FILE_MAP_READ.0,
+                false,
+                PCWSTR(map_name.as_ptr()),
+            )?);
+            let view = MapViewOfFile(mapping.0, FILE_MAP_READ, 0, 0, SETTINGS_SIZE);
+            if view.Value.is_null() {
+                return Err(io::Error::last_os_error().into());
+            }
+            Ok(Self {
+                view: View(view),
+                stop,
+                parent,
+                lock,
+                previous: None,
+            })
+        }
+    }
+
+    // A bounded wait protects the stop path even if the UI holds the settings mutex.
+    pub fn settings(&mut self, timeout_ms: u32) -> Result<Settings> {
+        let wait = unsafe { WaitForSingleObject(self.lock.0, timeout_ms) };
+        match wait {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => {
+                let guard = MutexGuard(self.lock.0);
+                let bytes = unsafe {
+                    self.view
+                        .0
+                        .Value
+                        .cast::<[u8; SETTINGS_SIZE]>()
+                        .read_unaligned()
+                };
+                drop(guard);
+                if let Some((last, settings)) = self.previous
+                    && last == bytes
+                {
+                    return Ok(settings);
+                }
+                let settings = Settings::decode(&bytes);
+                self.previous = Some((bytes, settings));
+                Ok(settings)
+            }
+            WAIT_TIMEOUT => self.previous.map(|(_, settings)| settings).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::TimedOut, "Audio settings mutex timed out").into()
+            }),
+            _ => Err(io::Error::last_os_error().into()),
+        }
+    }
+
+    pub fn wait_for_stop(&self, timeout_ms: u32) -> Result<bool> {
+        let result =
+            unsafe { WaitForMultipleObjects(&[self.stop.0, self.parent.0], false, timeout_ms) };
+        match result {
+            WAIT_TIMEOUT => Ok(false),
+            _ if result.0 <= WAIT_OBJECT_0.0 + 1 => Ok(true),
+            _ => Err(io::Error::last_os_error().into()),
+        }
+    }
+}

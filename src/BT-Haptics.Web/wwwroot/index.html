@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BT-Haptics · 社区版</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true">
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.6-2L20 9M4 15l2.3 2A7 7 0 0 0 18 15"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol>
+    <symbol id="i-controller" viewBox="0 0 24 24"><path d="M7 7h10a4 4 0 0 1 3.9 3.1l1 4.5a3 3 0 0 1-5.1 2.6L14 15h-4l-2.8 2.2a3 3 0 0 1-5.1-2.6l1-4.5A4 4 0 0 1 7 7Z"/><path d="M8 10v4M6 12h4M16 11h.01M18 13h.01"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="i-presets" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="2"/><path d="M7 4h10M8 12h8m-8 4h4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M5 8h5m4 0h5M5 16h9m4 0h1"/><circle cx="12" cy="8" r="2"/><circle cx="16" cy="16" r="2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4h12l3 3v13H4V4Z"/><path d="M8 4v6h8V4M8 20v-6h8v6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></symbol>
+  </svg>
+
+  <header class="topbar">
+    <a class="brand" href="#workspace" data-route="workspace" aria-label="BT-Haptics 社区版首页">
+      <img class="community-mark" src="/favicon.svg" alt="" width="40" height="40">
+      <span class="brand-copy"><strong>BT-Haptics</strong><small>社区版 · Community</small></span>
+    </a>
+    <nav class="topnav" aria-label="页面导航">
+      <a href="#workspace" data-route="workspace" data-nav aria-current="page">触觉调节</a>
+      <a href="#presets" data-route="presets" data-nav>预设管理</a>
+      <a href="#drivers" data-route="drivers" data-nav>驱动与设置</a>
+    </nav>
+    <div class="topbar-status">
+      <button class="topbar-stop" id="topbarStop" type="button" hidden><svg aria-hidden="true"><use href="#i-stop"></use></svg>停止触觉</button>
+      <span class="local-service">本地服务</span>
+      <span class="status-dot" id="serviceDot"></span>
+      <span id="topbarServiceState">正在连接</span>
+    </div>
+  </header>
+
+  <div class="app-layout">
+    <aside class="sidebar" aria-label="设备与导航">
+      <nav class="side-nav" aria-label="页面导航">
+        <a href="#workspace" data-route="workspace" data-nav aria-current="page">
+          <span class="nav-icon"><svg aria-hidden="true"><use href="#i-tune"></use></svg></span><span>触觉调节</span>
+        </a>
+        <a href="#presets" data-route="presets" data-nav>
+          <span class="nav-icon"><svg aria-hidden="true"><use href="#i-presets"></use></svg></span><span>预设管理</span>
+        </a>
+        <a href="#drivers" data-route="drivers" data-nav>
+          <span class="nav-icon"><svg aria-hidden="true"><use href="#i-settings"></use></svg></span><span>驱动与设置</span>
+        </a>
+      </nav>
+
+      <section class="device-section">
+        <div class="sidebar-heading">
+          <div><h2>我的设备</h2><span id="deviceCount">0 台</span></div>
+          <button class="icon-button" id="refreshDevices" type="button" aria-label="刷新设备" title="刷新设备">
+            <svg><use href="#i-refresh"></use></svg>
+          </button>
+        </div>
+        <div class="device-list" id="deviceList">
+          <div class="list-empty">正在扫描兼容手柄…</div>
+        </div>
+      </section>
+
+      <section class="service-card" aria-label="本地服务状态">
+        <div class="service-card-head"><span>本地服务</span><span class="chip" id="versionChip">—</span></div>
+        <div class="service-card-row"><span class="status-dot on" id="serviceCardDot"></span><div><strong id="serviceState">正在连接</strong><span id="serviceAddress">127.0.0.1:18821</span></div></div>
+      </section>
+
+      <footer class="sidebar-footer"><span class="status-dot subtle"></span><span>仅监听本机回环地址</span></footer>
+    </aside>
+
+    <main class="main" id="mainContent">
+      <section id="workspace" data-page aria-label="触觉调节">
+        <section class="device-hero" id="deviceHero" aria-labelledby="deviceTitle">
+          <div class="hero-copy">
+            <span class="eyebrow" id="deviceKicker">当前设备</span>
+            <h1 id="deviceTitle" tabindex="-1">正在检测手柄</h1>
+            <p id="deviceDetails">正在查找可用于触觉输出的设备。</p>
+            <div class="hero-actions" id="demoActions" hidden>
+              <a class="primary-button" href="#tuning" data-route="tuning">
+                试调触觉<svg aria-hidden="true"><use href="#i-arrow"></use></svg>
+              </a>
+              <button class="secondary-button" id="demoRefresh" type="button">
+                <svg aria-hidden="true"><use href="#i-refresh"></use></svg><span id="demoRefreshLabel">重新检测</span>
+              </button>
+            </div>
+            <p id="demoNotice" class="demo-notice" hidden>仅供演示，调整不会保存或应用到实际手柄。</p>
+            <div class="hero-actions" id="sessionActions">
+              <span class="state-chip" id="sessionChip"><span class="status-dot"></span><span>未启动</span></span>
+              <button class="primary-button" id="sessionButton" type="button" disabled>
+                <svg aria-hidden="true"><use href="#i-play"></use></svg><span>启动音频震动</span>
+              </button>
+            </div>
+          </div>
+          <div class="hero-product" id="liveProduct">
+            <div class="product-halo"></div>
+            <svg class="product-placeholder" id="deviceImagePlaceholder" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-controller"></use></svg>
+            <img id="deviceImage" alt="" hidden>
+          </div>
+          <figure class="demo-product" id="demoProduct" hidden>
+            <img id="demoProductImage" width="790" height="684" alt="白色北通鲲鹏 70 6D 升级款手柄" decoding="async">
+            <figcaption>演示机型 · 鲲鹏 70 6D 升级款</figcaption>
+          </figure>
+        </section>
+
+        <section class="live-panel" id="livePanel" aria-labelledby="liveTitle">
+          <div class="live-head">
+            <div><h2 id="liveTitle">实时触觉状态</h2><p id="liveMessage">启动后可查看音频输入与六通道输出。</p></div>
+            <div class="engine-label" id="engineLabel">音频引擎 · 自动选择</div>
+          </div>
+          <div class="live-grid">
+            <div class="wave-wrap">
+              <canvas id="waveform" width="960" height="180" aria-label="最近音频输入电平"></canvas>
+              <div class="wave-axis"><span>−8 秒</span><span>−4 秒</span><span>现在</span></div>
+            </div>
+            <div class="meters" aria-label="当前输出电平">
+              <div class="meter"><span>肩 L</span><div class="meter-track"><i id="meterShoulderLeft"></i></div><output id="valueShoulderLeft">0%</output></div>
+              <div class="meter"><span>肩 R</span><div class="meter-track"><i id="meterShoulderRight"></i></div><output id="valueShoulderRight">0%</output></div>
+              <div class="meter"><span>握 L</span><div class="meter-track"><i id="meterGripLeft"></i></div><output id="valueGripLeft">0%</output></div>
+              <div class="meter"><span>握 R</span><div class="meter-track"><i id="meterGripRight"></i></div><output id="valueGripRight">0%</output></div>
+              <div class="meter"><span>扳 L</span><div class="meter-track"><i id="meterTriggerLeft"></i></div><output id="valueTriggerLeft">0%</output></div>
+              <div class="meter"><span>扳 R</span><div class="meter-track"><i id="meterTriggerRight"></i></div><output id="valueTriggerRight">0%</output></div>
+            </div>
+          </div>
+          <div class="live-footer">
+            <span id="playbackEndpoint">播放设备：启动后识别</span>
+            <label class="inline-field" for="playbackGain">播放增益 <input id="playbackGain" type="range" min="-24" max="24" step="1" value="0" disabled><output id="playbackGainValue">0 dB</output></label>
+          </div>
+        </section>
+
+        <div class="mode-bar" id="tuning" tabindex="-1" role="region" aria-label="触觉参数">
+          <div class="segmented" role="group" aria-label="运行模式">
+            <button type="button" data-mode="audio" aria-pressed="true">音频触觉</button>
+            <button type="button" data-mode="dualsense" aria-pressed="false">DualSense 兼容</button>
+          </div>
+          <div class="save-bar"><span id="saveState" role="status">正在读取配置</span><button class="secondary-button" id="saveProfile" type="button" disabled><svg><use href="#i-save"></use></svg>保存配置</button></div>
+        </div>
+
+        <div id="audioPanels">
+          <section class="panel" id="gripPanel">
+            <header class="panel-head"><div><h3>握把</h3><span>Grip</span></div><label class="switch"><input type="checkbox" id="gripEnabled" aria-label="启用握把输出"><span class="track"></span></label></header>
+            <div class="panel-body"><div class="control-grid">
+              <label class="field"><span>输出来源</span><select id="gripSource"><option value="audio">音频触觉</option><option value="native">游戏原生震动</option></select></label>
+              <label class="range-field"><span>强度 <output id="gripGainValue">50%</output></span><input type="range" id="gripGain" min="0" max="100" step="1" value="50"></label>
+              <label class="range-field"><span>灵敏度 <output id="gripSensitivityValue">100%</output></span><input type="range" id="gripSensitivity" min="10" max="250" step="1" value="100"></label>
+              <label class="range-field"><span>门限 <output id="gripThresholdValue">5%</output></span><input type="range" id="gripThreshold" min="0" max="100" step="1" value="5"></label>
+            </div></div>
+          </section>
+
+          <section class="panel" id="triggerPanel">
+            <header class="panel-head">
+              <div><h3>扳机</h3><span id="triggerTransport"></span></div>
+              <label class="switch"><input type="checkbox" id="triggerEnabled" aria-label="启用扳机输出"><span class="track"></span></label>
+            </header>
+            <div class="panel-body">
+              <div class="trigger-toolbar">
+                <label class="range-field"><span id="triggerKickLabel">共用反冲强度 <output id="triggerKickValue">30</output></span><input type="range" id="triggerKick" min="0" max="60" step="1" value="30"></label>
+                <div class="trigger-presets">
+                  <label class="field"><span>扳机方案</span><select id="triggerPreset"></select></label>
+                  <button class="secondary-button" id="applyTriggerPreset" type="button">套用</button>
+                </div>
+              </div>
+              <div class="trigger-sides" id="triggerSides"></div>
+              <details class="trigger-common">
+                <summary>共用触发与灵敏度</summary>
+                <div class="control-grid">
+                  <label class="range-field" data-force><span>基础阻力 <output id="triggerBaseValue">9</output></span><input type="range" id="triggerBase" min="0" max="36" step="1" value="9"></label>
+                  <label class="range-field" data-force><span>阻力起点 <output id="triggerStartValue">12</output></span><input type="range" id="triggerStart" min="0" max="40" step="1" value="12"></label>
+                  <label class="range-field" data-force><span>反冲频率 <output id="triggerFrequencyValue">20</output></span><input type="range" id="triggerFrequency" min="1" max="63" step="1" value="20"></label>
+                  <label class="range-field"><span>灵敏度 <output id="triggerSensitivityValue">100%</output></span><input type="range" id="triggerSensitivity" min="10" max="250" step="1" value="100"></label>
+                  <label class="range-field"><span>触发门限 <output id="triggerThresholdValue">20%</output></span><input type="range" id="triggerThreshold" min="1" max="100" step="1" value="20"></label>
+                </div>
+                <label class="check-row" id="triggerPressRow"><input type="checkbox" id="triggerPress"><span>按住扳机时才输出音频震动</span></label>
+              </details>
+            </div>
+          </section>
+
+          <template id="triggerSideTemplate">
+            <article class="trigger-side">
+              <div class="trigger-side-heading">
+                <h4></h4>
+                <label class="check-row"><input type="checkbox" data-independent><span>独立调节</span></label>
+              </div>
+              <label class="range-field"><span><span data-strength-label></span><output data-value="strength"></output></span><input type="range" data-field="strength" min="0" max="100" step="1"></label>
+              <div class="trigger-level" data-travel-preview hidden><span>行程设定</span><meter min="0" max="100" aria-label="生效行程设定"></meter><output></output></div>
+              <div class="trigger-level"><span>输出电平</span><div class="meter-track"><i data-output-bar></i></div><output data-output>0%</output></div>
+              <details class="trigger-side-details">
+                <summary>扳机细节</summary>
+                <label class="range-field" data-travel><span>生效行程 <output data-value="travel"></output></span><input type="range" data-field="travel" min="0" max="100" step="1"></label>
+                <label class="range-field" data-force><span>基础阻力 <output data-value="base"></output></span><input type="range" data-field="base" min="0" max="36" step="1"></label>
+                <label class="range-field" data-force><span>阻力起点 <output data-value="start"></output></span><input type="range" data-field="start" min="0" max="40" step="1"></label>
+                <label class="range-field" data-force><span>反冲频率 <output data-value="frequency"></output></span><input type="range" data-field="frequency" min="1" max="63" step="1"></label>
+              </details>
+              <button class="secondary-button" type="button" data-copy></button>
+            </article>
+          </template>
+
+          <section class="panel" id="shoulderPanel">
+            <header class="panel-head"><div><h3>肩键</h3><span>Shoulder</span></div><label class="switch"><input type="checkbox" id="shoulderEnabled" aria-label="启用肩键输出"><span class="track"></span></label></header>
+            <div class="panel-body">
+              <div class="control-grid">
+                <label class="range-field"><span>强度 <output id="shoulderGainValue">65%</output></span><input type="range" id="shoulderGain" min="0" max="100" step="1" value="65"></label>
+                <label class="range-field"><span>灵敏度 <output id="shoulderSensitivityValue">100%</output></span><input type="range" id="shoulderSensitivity" min="10" max="250" step="1" value="100"></label>
+                <label class="range-field"><span>门限 <output id="shoulderThresholdValue">2%</output></span><input type="range" id="shoulderThreshold" min="0" max="100" step="1" value="2"></label>
+              </div>
+              <label class="check-row"><input type="checkbox" id="shoulderPress"><span>按住肩键时启用音频振动</span></label>
+            </div>
+          </section>
+
+          <section class="panel" id="audioPanel">
+            <header class="panel-head"><div><h3>音频处理</h3><span>Audio processing</span></div></header>
+            <div class="panel-body">
+              <div class="control-grid">
+                <label class="range-field"><span>对白抑制 <output id="dialogueStrengthValue">0%</output></span><input type="range" id="dialogueStrength" min="0" max="100" step="1" value="0"></label>
+                <label class="check-row compact"><input type="checkbox" id="bgmSuppression"><span>抑制背景音乐</span></label>
+                <label class="check-row compact"><input type="checkbox" id="dialogueLowLatency"><span>对白检测低延迟模式</span></label>
+              </div>
+              <p class="panel-hint">对白抑制越高，人声对触觉输出的影响越小；需要兼容音频引擎。</p>
+            </div>
+          </section>
+
+          <section class="panel" id="channelPanel">
+            <header class="panel-head"><div><h3>高级通道</h3><span>Channel tuning</span></div><span class="panel-note">覆盖通用参数</span></header>
+            <div class="panel-body">
+              <div class="channel-toolbar">
+                <label class="field"><span>通道</span><select id="channelSelect"><option value="0">左肩键</option><option value="1">右肩键</option><option value="2">左握把</option><option value="3">右握把</option><option value="4">左扳机</option><option value="5">右扳机</option></select></label>
+                <label class="check-row compact"><input type="checkbox" id="channelOverride"><span>使用独立通道参数</span></label>
+              </div>
+              <div class="control-grid">
+                <label class="range-field"><span>通道强度 <output id="channelGainValue">50%</output></span><input type="range" id="channelGain" min="0" max="100" step="1" value="50"></label>
+                <label class="range-field"><span>通道灵敏度 <output id="channelSensitivityValue">100%</output></span><input type="range" id="channelSensitivity" min="10" max="250" step="1" value="100"></label>
+                <label class="range-field"><span>通道门限 <output id="channelThresholdValue">5%</output></span><input type="range" id="channelThreshold" min="0" max="100" step="1" value="5"></label>
+              </div>
+              <div class="band-grid" id="bandGrid">
+                <label class="range-field"><span>40 Hz <output>65%</output></span><input type="range" min="0" max="100" step="1" value="65"></label>
+                <label class="range-field"><span>100 Hz <output>90%</output></span><input type="range" min="0" max="100" step="1" value="90"></label>
+                <label class="range-field"><span>250 Hz <output>55%</output></span><input type="range" min="0" max="100" step="1" value="55"></label>
+                <label class="range-field"><span>630 Hz <output>10%</output></span><input type="range" min="0" max="100" step="1" value="10"></label>
+                <label class="range-field"><span>1.6 kHz <output>0%</output></span><input type="range" min="0" max="100" step="1" value="0"></label>
+                <label class="range-field"><span>4 kHz <output>0%</output></span><input type="range" min="0" max="100" step="1" value="0"></label>
+                <label class="range-field"><span>10 kHz <output>0%</output></span><input type="range" min="0" max="100" step="1" value="0"></label>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel" id="dualsensePanel" hidden>
+          <header class="panel-head"><div><h3>DualSense 兼容</h3><span>Virtual controller</span></div><span class="panel-note" id="dualSenseState">需要 HidHide + USB/IP</span></header>
+          <div class="panel-body">
+            <div class="control-grid" id="dualSenseMotors">
+              <div class="ds-motor" id="dsMotor0">
+                <label class="check-row"><input type="checkbox" id="dsEnabled0" aria-label="启用左肩键"><span>左肩键</span></label>
+                <label class="range-field"><span>强度 <output id="dsGain0Value">65%</output></span><input type="range" aria-label="左肩键强度" id="dsGain0" min="0" max="100" step="1" value="65"></label>
+              </div>
+              <div class="ds-motor" id="dsMotor1">
+                <label class="check-row"><input type="checkbox" id="dsEnabled1" aria-label="启用右肩键"><span>右肩键</span></label>
+                <label class="range-field"><span>强度 <output id="dsGain1Value">65%</output></span><input type="range" aria-label="右肩键强度" id="dsGain1" min="0" max="100" step="1" value="65"></label>
+              </div>
+              <div class="ds-motor" id="dsMotor2">
+                <label class="check-row"><input type="checkbox" id="dsEnabled2" aria-label="启用左握把"><span>左握把</span></label>
+                <label class="range-field"><span>强度 <output id="dsGain2Value">65%</output></span><input type="range" aria-label="左握把强度" id="dsGain2" min="0" max="200" step="1" value="65"></label>
+              </div>
+              <div class="ds-motor" id="dsMotor3">
+                <label class="check-row"><input type="checkbox" id="dsEnabled3" aria-label="启用右握把"><span>右握把</span></label>
+                <label class="range-field"><span>强度 <output id="dsGain3Value">65%</output></span><input type="range" aria-label="右握把强度" id="dsGain3" min="0" max="200" step="1" value="65"></label>
+              </div>
+            </div>
+            <p class="panel-hint">启动兼容会隔离实体手柄并创建虚拟 DualSense。请先退出其他虚拟手柄软件。</p>
+          </div>
+        </section>
+
+      </section>
+
+      <section id="presets" data-page aria-labelledby="presetsTitle" hidden>
+        <header class="page-heading">
+          <h1 id="presetsTitle" tabindex="-1">预设管理</h1>
+          <p id="presetDevice">连接手柄后即可管理该型号的预设。</p>
+        </header>
+        <div class="panel">
+          <header class="panel-head">
+            <h2>设备预设</h2>
+            <div class="panel-actions">
+              <button class="secondary-button" id="addPreset" type="button" disabled>另存为</button>
+              <button class="secondary-button" id="importPresets" type="button" disabled><svg aria-hidden="true"><use href="#i-upload"></use></svg>导入</button>
+              <button class="secondary-button" id="exportPresets" type="button" disabled><svg aria-hidden="true"><use href="#i-download"></use></svg>导出</button>
+            </div>
+          </header>
+          <div class="panel-body">
+            <div class="preset-list" id="presetList"></div>
+            <div class="preset-empty" id="presetOffline" hidden>
+              <a class="secondary-button" href="#tuning" data-route="tuning">前往离线试调<svg aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="drivers" data-page aria-labelledby="driversTitle" hidden>
+        <header class="page-heading">
+          <h1 id="driversTitle" tabindex="-1">驱动与设置</h1>
+          <p>管理 DualSense 兼容驱动和本地服务。</p>
+        </header>
+        <div class="panel">
+          <div class="panel-body"><div class="settings-grid">
+            <div class="setting-block"><div class="setting-title"><span>HidHide</span><span class="chip" id="hidHideChip">检测中</span></div><p>隐藏实体手柄，供虚拟 DualSense 使用。</p><button class="secondary-button" id="hidHideButton" type="button">安装</button></div>
+            <div class="setting-block"><div class="setting-title"><span>USB/IP</span><span class="chip" id="usbChip">检测中</span></div><p id="usbVersion">创建虚拟 USB 手柄。</p><button class="secondary-button" id="usbButton" type="button">安装</button></div>
+            <div class="setting-block"><div class="setting-title"><span>随 Windows 启动</span><label class="switch"><input type="checkbox" id="startAtLogin" aria-label="随 Windows 启动"><span class="track"></span></label></div><p>登录后驻留托盘，不自动打开浏览器。</p></div>
+            <div class="setting-block path-block"><div class="setting-title"><span>本机数据</span></div><p id="profilePath">—</p><p id="logPath">—</p></div>
+          </div></div>
+        </div>
+      </section>
+
+      <footer class="page-footer">BT-Haptics Community · 非官方开源社区项目 · 关闭页面不会停止触觉会话，请从托盘退出。</footer>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <input type="file" id="presetFile" accept=".json,application/json" hidden>
+  <script src="/trigger-tuning.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

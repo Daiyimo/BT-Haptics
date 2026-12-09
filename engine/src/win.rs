@@ -1,0 +1,150 @@
+mod audio;
+mod ipc;
+mod xinput;
+
+use std::{
+    error::Error,
+    time::{Duration, Instant},
+};
+
+use crate::dsp::{GripDsp, percent};
+use audio::{Capture, Com};
+use ipc::Session;
+use xinput::Motors;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const POLL_MS: u32 = 10;
+const REPORT_PERIOD: Duration = Duration::from_millis(75);
+const MAX_AUDIO_GAP: Duration = Duration::from_millis(120);
+const ENDPOINT_CHECK_PERIOD: Duration = Duration::from_secs(1);
+const RECONNECT_LIMIT: Duration = Duration::from_secs(5);
+
+pub fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let [command, name, parent, product, _path, extra @ ..] = args.as_slice() else {
+        return Err("Usage: bt-haptics-engine --studio-calibration MAP PARENT_PID PRODUCT_ID PATH [--dry-run]".into());
+    };
+    let dry_run = match extra {
+        [] => false,
+        [flag] if flag == "--dry-run" => true,
+        _ => return Err("Unknown worker arguments".into()),
+    };
+    if command != "--studio-calibration" {
+        return Err("Unknown worker command".into());
+    }
+    let mut session = Session::open(name, parent.parse()?)?;
+    let product = u16::from_str_radix(product, 16)?;
+    let _com = Com::initialize()?;
+    let mut motors = if dry_run {
+        None
+    } else {
+        Some(Motors::open(product)?)
+    };
+    let mut generation = 0_i32;
+    let mut reconnect_until = None;
+    if session.settings(40)?.needs_compatibility_worker {
+        return Err("RUST_COMPATIBILITY_REQUIRED".into());
+    }
+
+    while !session.wait_for_stop(0)? {
+        let Some(capture) = open_capture(&session, reconnect_until)? else {
+            break;
+        };
+        generation = generation.saturating_add(1);
+        println!(
+            "AUDIO_ENDPOINT {generation}\t{}\t{}",
+            field(&capture.id),
+            field(&capture.name)
+        );
+        println!("READY");
+
+        let mut dsp = GripDsp::new(capture.rate());
+        let mut now = Instant::now();
+        let mut endpoint_check = now + ENDPOINT_CHECK_PERIOD;
+        let stable_at = now + RECONNECT_LIMIT;
+        let mut report_at = now;
+        let mut last_audio = None;
+
+        while !session.wait_for_stop(POLL_MS)? {
+            now = Instant::now();
+            if now >= stable_at {
+                reconnect_until = None;
+            }
+            let settings = session.settings(0)?;
+            if settings.needs_compatibility_worker {
+                return Err("RUST_COMPATIBILITY_REQUIRED".into());
+            }
+            let input_gain = settings.playback_gain(generation);
+            match capture.drain(|frame| dsp.push(frame, input_gain)) {
+                Ok(true) => last_audio = Some(now),
+                Ok(false) => {
+                    if last_audio.is_some_and(|last| now.duration_since(last) >= MAX_AUDIO_GAP) {
+                        dsp = GripDsp::new(capture.rate());
+                        last_audio = None;
+                    }
+                }
+                Err(error) => {
+                    println!("AUDIO_CAPTURE_ERROR {error}");
+                    break;
+                }
+            }
+            if now >= endpoint_check {
+                endpoint_check = now + ENDPOINT_CHECK_PERIOD;
+                if Capture::default_endpoint_id().is_ok_and(|id| id != capture.id) {
+                    break;
+                }
+            }
+            let output = settings.grip_enabled.then(|| dsp.output(settings.grip));
+            let bound = motors.as_mut().is_some_and(|motors| motors.drive(output));
+            if now >= report_at {
+                report_at = now + REPORT_PERIOD;
+                let [left, right] = if bound || dry_run {
+                    output.unwrap_or_default()
+                } else {
+                    [0; 2]
+                };
+                println!(
+                    "STUDIO {} {} 0 0 {} {} 0 0 0 0",
+                    u8::from(bound),
+                    dsp.level(),
+                    percent(f32::from(left) / f32::from(u16::MAX)),
+                    percent(f32::from(right) / f32::from(u16::MAX)),
+                );
+            }
+        }
+
+        if let Some(motors) = &mut motors {
+            motors.silence();
+        }
+        if !session.wait_for_stop(0)? {
+            let until = reconnect_until.get_or_insert_with(|| Instant::now() + RECONNECT_LIMIT);
+            if Instant::now() >= *until {
+                return Err("Windows playback could not be restored".into());
+            }
+            println!("AUDIO_RECONNECT");
+            // Avoid spinning if Windows repeatedly starts an invalidated endpoint.
+            if session.wait_for_stop(250)? {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn open_capture(session: &Session, reconnect_until: Option<Instant>) -> Result<Option<Capture>> {
+    loop {
+        match Capture::start() {
+            Ok(capture) => return Ok(Some(capture)),
+            Err(error) if reconnect_until.is_none_or(|until| Instant::now() >= until) => {
+                return Err(error);
+            }
+            Err(_) if session.wait_for_stop(250)? => return Ok(None),
+            Err(_) => {}
+        }
+    }
+}
+
+fn field(text: &str) -> String {
+    text.replace(['\r', '\n', '\t'], " ")
+}

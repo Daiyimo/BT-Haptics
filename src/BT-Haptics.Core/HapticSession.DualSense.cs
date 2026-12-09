@@ -1,0 +1,155 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
+using System.Text;
+
+namespace KP70Studio.Core;
+
+public sealed partial class HapticSession
+{
+    private Task StartDualSenseCore()
+    {
+        DeviceInfo selected;
+        lock (gate)
+        {
+            selected = device ?? throw new InvalidOperationException("未选择手柄。");
+            dsInstance = new Mutex(false, "Local\\KunpengDS5.Control", out bool createdNew);
+            if (!createdNew)
+            {
+                dsInstance.Dispose();
+                dsInstance = null;
+                throw new InvalidOperationException("请先退出独立的鲲鹏 DualSense 程序。");
+            }
+            StartLog("dualsense", selected.Pid);
+            string mapName = "Local\\AudioRumble-DS-" + Guid.NewGuid().ToString("N");
+            map = MemoryMappedFile.CreateNew(mapName, 32);
+            settings = map.CreateViewAccessor();
+            dsSession = true;
+            settings.Write(20, selected.ForceTriggers ? 1 : 0);
+            settings.Write(DsMotionOffset, selected.ForceTriggers ? 1 : 0);
+            UpdateDualSense(selected.Pid, dualSense);
+            state = "starting";
+            message = "正在隔离实体手柄并创建虚拟 DualSense…";
+            engine = "DualSense 桥接";
+            CurrentDsMapName = mapName;
+        }
+
+        ProcessStartInfo start = new(resources.BridgePath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        start.ArgumentList.Add(CurrentDsMapName);
+        start.ArgumentList.Add(Environment.ProcessId.ToString());
+        start.ArgumentList.Add(selected.Pid);
+        start.ArgumentList.Add(selected.Path);
+        start.ArgumentList.Add("--share-buttons");
+        start.ArgumentList.Add("--motion-settings");
+        Process process = new() { StartInfo = start, EnableRaisingEvents = true };
+        try
+        {
+            lock (gate) worker = process;
+            process.OutputDataReceived += (_, args) =>
+            {
+                if (args.Data is null) return;
+                lock (gate)
+                {
+                    if (!ReferenceEquals(worker, process)) return;
+                    WriteLog(args.Data);
+                    if (args.Data == "USB_RESTORING")
+                    {
+                        state = "restoring";
+                        message = "正在重新连接实体手柄…";
+                    }
+                    if (stopping) return;
+                    if (args.Data == "ISOLATING")
+                    {
+                        state = "starting";
+                        message = "正在隔离实体手柄…";
+                    }
+                    if (args.Data.StartsWith("READY ", StringComparison.Ordinal))
+                    {
+                        running = true;
+                        state = "running";
+                        message = "";
+                    }
+                    if (args.Data.StartsWith("AUDIO_WARNING ", StringComparison.Ordinal))
+                        message = "请检查 Windows 默认播放设备。";
+                }
+            };
+            process.Start();
+            process.BeginOutputReadLine();
+            _ = MonitorDualSenseExit(process);
+            return Task.CompletedTask;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        {
+            lock (gate)
+            {
+                state = "error";
+                message = ex.Message;
+                ReleaseSession();
+            }
+            process.Dispose();
+            throw;
+        }
+    }
+
+    private async Task MonitorDualSenseExit(Process process)
+    {
+        try
+        {
+            string errorText = (await process.StandardError.ReadToEndAsync()).Trim();
+            await process.WaitForExitAsync();
+            bool clean = process.ExitCode == 0;
+            lock (gate)
+            {
+                WriteLog($"EXIT {process.ExitCode} {errorText}");
+                if (!ReferenceEquals(worker, process)) return;
+                running = false;
+                string finalMessage = clean ? "已停止 DualSense 兼容。" : ExplainDualSenseError(errorText);
+                string finalState = clean ? "stopped" : "error";
+                ReleaseSession();
+                state = finalState;
+                message = finalMessage;
+            }
+        }
+        finally
+        {
+            process.Dispose();
+        }
+    }
+
+    private string CurrentDsMapName { get; set; } = "";
+
+    private static string ExplainDualSenseError(string error)
+    {
+        if (error.Contains("HIDHIDE_RESTORE", StringComparison.Ordinal))
+            return "未能解除实体手柄的隐藏。请在 HidHide 中检查隐藏设置。\n" + error;
+        if (error.Contains("USB_RESTORE ", StringComparison.Ordinal))
+            return "已解除隐藏，但实体手柄重新连接失败。请重新插拔。\n" + error;
+        if (error.Contains("USB_RECONNECT 1223", StringComparison.Ordinal))
+            return "已取消连接。启动兼容需要允许 Windows 授权。";
+        return error switch
+        {
+            "USB_RECONNECT 3010" => "Windows 需要重启才能恢复手柄输入。",
+            "USB_RECONNECT 1167" => "USB 重连后未找到手柄。",
+            "USB_RECONNECT 1460" => "Windows 手柄重连超时，兼容已停止。",
+            "HIDHIDE_MISSING" => "缺少原手柄隐藏驱动。请先安装 HidHide。",
+            "The previous DualSense session is still stopping." => "上一轮兼容仍在退出，请稍后重试。",
+            _ when error.Contains("USB_RECONNECT ", StringComparison.Ordinal) => "原手柄重新连接失败。\n" + error,
+            _ when error.StartsWith("A USB/IP virtual DualSense", StringComparison.Ordinal) =>
+                "系统里已有 USB/IP 虚拟 DualSense。请退出旧桥接后重试。",
+            _ when error.StartsWith("No supported Kunpeng", StringComparison.Ordinal) =>
+                "未找到可用的鲲鹏 70 控制接口。",
+            _ when error.Contains("virtual USB bus", StringComparison.Ordinal)
+                || error.Contains("usbip-win2", StringComparison.Ordinal) =>
+                "虚拟 USB 手柄创建失败。请确认 usbip-win2 UDE 驱动已启用。\n" + error,
+            _ => error
+        };
+    }
+}

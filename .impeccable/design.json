@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-09T00:00:00Z",
+  "title": "Design System: BT-Haptics WebUI",
+  "extensions": {
+    "colorMeta": {
+      "red": { "role": "primary", "displayName": "Community Red", "canonical": "#ce3d3e" },
+      "red-dark": { "role": "primary", "displayName": "Community Red Dark", "canonical": "#ae2f3e" },
+      "bg": { "role": "neutral", "displayName": "Canvas", "canonical": "#f5f6f8" },
+      "panel": { "role": "neutral", "displayName": "Surface", "canonical": "#ffffff" },
+      "green": { "role": "semantic", "displayName": "Success", "canonical": "#1f9d68" },
+      "amber": { "role": "semantic", "displayName": "Warning", "canonical": "#b77900" },
+      "danger": { "role": "semantic", "displayName": "Danger", "canonical": "#c53b46" }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Product Display", "purpose": "Current device name." },
+      "body": { "displayName": "Product Body", "purpose": "Primary UI copy and labels." },
+      "mono": { "displayName": "Console Numeric", "purpose": "PID, port, levels and time axis." }
+    },
+    "shadows": [
+      { "name": "soft", "value": "0 8px 24px rgba(27,27,27,.045)", "purpose": "Device hero and product surfaces." },
+      { "name": "card", "value": "0 2px 8px rgba(27,27,27,.035)", "purpose": "Flat parameter panels." }
+    ],
+    "motion": [
+      { "name": "state", "value": "150ms ease-out", "purpose": "Hover, focus, meter and toast state changes." }
+    ],
+    "breakpoints": [
+      { "name": "compact", "value": "1180px" },
+      { "name": "rail", "value": "900px" },
+      { "name": "mobile", "value": "640px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Community red pill action for starting or stopping the active session.",
+      "html": "<button class=\"ds-btn-primary\">启动音频震动</button>",
+      "css": ".ds-btn-primary{min-height:40px;padding:0 18px;border:1px solid var(--red,#ce3d3e);border-radius:999px;background:var(--red,#ce3d3e);color:#fff;font:700 12px/1.4 'Microsoft YaHei','Segoe UI',sans-serif;cursor:pointer;box-shadow:0 6px 14px rgba(206,61,62,.18)}.ds-btn-primary:hover{background:var(--red-dark,#ae2f3e);border-color:var(--red-dark,#ae2f3e)}.ds-btn-primary:focus-visible{outline:2px solid var(--red,#ce3d3e);outline-offset:2px}.ds-btn-primary:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "White pill action for saving, importing, exporting and driver actions.",
+      "html": "<button class=\"ds-btn-secondary\">保存配置</button>",
+      "css": ".ds-btn-secondary{min-height:40px;padding:0 18px;border:1px solid var(--line-strong,#d4d6dc);border-radius:999px;background:var(--panel,#fff);color:var(--body,#55575c);font:700 12px/1.4 'Microsoft YaHei','Segoe UI',sans-serif;cursor:pointer}.ds-btn-secondary:hover{border-color:var(--red,#ce3d3e);background:var(--red-soft,rgba(206,61,62,.1));color:var(--red,#ce3d3e)}.ds-btn-secondary:focus-visible{outline:2px solid var(--red,#ce3d3e);outline-offset:2px}"
+    },
+    {
+      "name": "Console Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "White product panel with a hairline header and light shadow.",
+      "html": "<section class=\"ds-panel\"><header><h3>握把</h3><span>Grip</span></header><div>参数内容</div></section>",
+      "css": ".ds-panel{border:1px solid var(--line,#e7e8ec);border-radius:10px;background:var(--panel,#fff);color:var(--ink,#1b1b1b);box-shadow:0 2px 8px rgba(27,27,27,.035);overflow:hidden}.ds-panel>header{display:flex;align-items:center;gap:12px;min-height:58px;padding:13px 20px;border-bottom:1px solid var(--line,#e7e8ec)}.ds-panel h3{margin:0;font:750 14px/1.4 'Microsoft YaHei','Segoe UI',sans-serif}.ds-panel header span{color:var(--muted,#6f7280);font-size:11px}.ds-panel>div{padding:20px}"
+    },
+    {
+      "name": "Console Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "White select and text input with community red focus.",
+      "html": "<select class=\"ds-input\" aria-label=\"输出来源\"><option>音频触觉</option></select>",
+      "css": ".ds-input{width:100%;min-height:38px;padding:0 11px;border:1px solid var(--line-strong,#d4d6dc);border-radius:6px;background:var(--panel,#fff);color:var(--ink,#1b1b1b);font:14px/1.4 'Microsoft YaHei','Segoe UI',sans-serif}.ds-input:focus-visible{outline:2px solid var(--red,#ce3d3e);outline-offset:1px;border-color:var(--red,#ce3d3e)}"
+    },
+    {
+      "name": "State Chip",
+      "kind": "chip",
+      "refersTo": "state-chip",
+      "description": "Compact service and session state with semantic color.",
+      "html": "<span class=\"ds-chip\"><i></i>运行中</span>",
+      "css": ".ds-chip{display:inline-flex;align-items:center;gap:7px;min-height:30px;padding:0 11px;border:1px solid var(--line,#e7e8ec);border-radius:999px;background:var(--panel,#fff);color:var(--green,#1f9d68);font-size:11px}.ds-chip i{width:8px;height:8px;border-radius:50%;background:currentColor}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Community Product Console",
+    "overview": "参考官网与游戏厅的红白产品语言，但使用独立 BT-Haptics Community 标识；真实手柄大图、粗黑中文标题和红色胶囊操作。",
+    "keyCharacteristics": ["社区红品牌栏", "白色设备侧栏", "真实产品 hero", "轻量圆角面板", "明确状态反馈"],
+    "rules": [
+      { "name": "The Community Red Rule", "body": "红色只用于社区品牌、主操作、当前状态和焦点。", "section": "colors" },
+      { "name": "The Product Surface Rule", "body": "白色表面、浅灰画布和轻阴影构成层级。", "section": "elevation" }
+    ],
+    "dos": ["使用社区红、白/浅灰和真实产品图", "让当前设备、连接状态和主操作首屏可见", "保持功能文字 11px 下限和 AA 对比度"],
+    "donts": ["不使用蓝色 SaaS 后台或装饰性霓虹", "不使用假波形或假指标", "不照搬营销页轮播和长文案"]
+  }
+}
