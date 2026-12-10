@@ -47,6 +47,27 @@ python .\tools\inspect_reference.py ..\BT-Haptics-reference\KunpengHaptics-2.8.6
 
 引擎输出 `READY` 表示启动。 `AUDIO_ENDPOINT` 报告端点代数、标识和名称。 `STUDIO` 后跟 10 个整数，依次是手柄绑定、音频输入电平、左右肩键、左右握把、左右扳机电平、左右扳机状态。另有 `AUDIO_RECONNECT`、`DIALOGUE_UNAVAILABLE` 和 `CONTROL` 错误信息。结束时父进程置位停止事件并等待原生进程退出。
 
+Rust 引擎每秒额外报告 `OUTPUT_RATE <Hz>`，以该窗口成功的 XInput 输出调用数除以实际耗时计算。未变的输出会去重，失败的调用不计数；此统计不表示硬件 USB 回报率。兼容组件没有对应的报告，前端不以 `STUDIO` 状态行的频率代替。测量超过三秒未更新或音频重连后失效。
+
+## 六通道节奏与静音测试（2026-12-11）
+
+新增 Rust `--studio-calibration … --native-rhythm` 路径，复用原来的映射布局，直接控制已验证的 KP70C 系列；连续音量模式继续使用原来的引擎选择。频率曲线仍按六通道读取，快包络与慢基线的差值触发短脉冲，时间参数按实际采样率计算。合成持续音与 200 BPM 鼓点回归用于验证退振和节奏间隔，并不代替机械延迟测量。
+
+静音测试入口为 `--motor-test <path> <PID> <channel>`。以下为既有兼容组件使用的临时输出命令，所有报告填充到 64 字节；在打开指定路径后核对 VID/PID、HID usage `FF:03` 与输出长度，不更改固件或保存配置。
+
+| 输出 | 报告前缀及参数 | 核对位置 |
+| --- | --- | --- |
+| 肩键 | `02 76 01 04/05 <level>` | 兼容组件 RVA `F817`，发送点 `F852` |
+| 握把 | `02 16 <left> <right> 00 00` | 官方 `kp70c.js` 的 `_setVibrate`；兼容组件 RVA `10198` |
+| 力反馈扳机 | `02 56 <side> 02 <start> <force> <force> <frequency>` | 兼容组件 RVA `FDD4`–`FE12` |
+| 停止扳机 | `02 56 <side> 00 …` | 兼容组件 RVA `FE9C`–`FEB0` |
+
+肩键／握把变更至少间隔 10 ms，扳机至少 20 ms；零输出立即下发。停止、捕获重连和正常退出均发送清零。`OUTPUT_RATE` 在此路径统计各报告成功发送数之和，界面称「触觉指令发送率」，不冒充硬件输入回报率或马达刷新率。静音测试使用两个 130 ms 脉冲，中间 100 ms 安静间隔，不调用音频播放 API。
+
+官方 `kp70c.js` 的按键查询为 `02 25`。返回包含映射前十字节与映射后数据；前者是六个轴字节加四字节按钮位，M1–M6 位于原始按钮的位 16–21。查询器使用独立 OVERLAPPED 读写，超时取消并等待 I/O 完成后释放缓冲，不进入工厂模式。当前实机未稳定返回六个物理位，不能宣称独立高亮已通过；逐键操作已确认实际游戏映射为 A、B、X、Y、RS、LS，仅是本次用户配置的观测值，不写成型号默认值。
+
+后续 Windows 实机验证已通过真实 WASAPI 捕获、原生 HID 身份检查、六通道 IPC、状态回报和停止流程，验证时六通道强度均为零、不播放音频；另在接收器上完成六个静音通道命令的短测。触感质量和音乐节拍的机械同步仍需用户持机比较。
+
 ## DualSense 桥接协议
 
 启动参数为 `<映射名> <父进程 PID> <十六进制设备 PID> <接口路径> --share-buttons --motion-settings`。桥接入口使用 `Local\AudioRumble-DS-<GUID>` 的 32 字节映射。应用保留参考版的 `Local\KunpengDS5.Control` 互斥体以协调桥接和驱动操作。
@@ -60,6 +81,8 @@ python .\tools\inspect_reference.py ..\BT-Haptics-reference\KunpengHaptics-2.8.6
 | 28 | 体感配置标记 |
 
 标准输出中 `ISOLATING` 表示物理接口隔离，`READY …` 表示可用，`USB_RESTORING` 表示恢复物理设备，`AUDIO_WARNING …` 表示音频问题。桥接二进制包含额外的测试和虚拟手柄模式字符串，重建的 WPF 前端使用上面的 DualSense 会话入口。
+
+运行期间桥接每秒输出 `INPUT_RATE elapsed_ms=… xinput_reads=… state_changes=… ds_writes=… ds_stick_changes=… max_poll_gap_us=…`。侧栏的虚拟手柄刷新率取 `ds_writes * 1000 / elapsed_ms`，表示发送给虚拟 DualSense 的输入报告频率；不将 XInput 轮询次数或实体触觉输出与它混用。超过三秒无报告则不再显示旧读数。
 
 ## 原生资源和来源
 
@@ -76,7 +99,9 @@ python .\tools\inspect_reference.py ..\BT-Haptics-reference\KunpengHaptics-2.8.6
 
 上游项目提供 USB/IP、HidHide 和 libVIIPER 的代码。libVIIPER 上游文档标明库使用 GPL-3.0。参考包中 ASB 修改版与特定上游提交的对应关系还有待核对。 [USB/IP 0.9.8.1](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1) · [HidHide 1.5.230](https://github.com/nefarius/HidHide/releases/tag/v1.5.230.0) · [VIIPER 库及许可](https://alia5.github.io/VIIPER/stable/getting-started/installation/)
 
-## 验证记录
+## 初期验证记录（2026-12-09 至 2026-12-10）
+
+以下保留初期构建和无手柄环境的验证记录。2026-12-11 已进行本页六通道章节所述的实机联调；最新自动化结果与尚未通过的物理 M 键验收见 [变更日志](../CHANGELOG.md#2026-12-11)。
 
 在 Windows 11 x64 上构建并发布，编译 0 警告、0 错误。发布版正常启动并释放五项引擎文件，逐项哈希与参考资源一致。
 

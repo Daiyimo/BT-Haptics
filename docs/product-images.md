@@ -23,3 +23,7 @@ https://api.betopfun.com/betop.php?act=productDetail&token=<产品ID>&lang=cn
 ```
 
 离线演示使用鲲鹏 70 6D 升级款的 790 × 684 产品照片，图下注明演示机型。已连接设备按扫描到的型号显示产品图。官网缺少独立图片的联名或限定款使用对应系列图，未知型号显示通用线框。
+
+手柄测试页的 `controller-kp70c.png` 为用户提供的本机官方客户端 `E:/betopgame/IAMHNC0d/resources/app/20261202.asar` 内的 `third/ungen4test/static/img/home-page-main-image.34338e74.png`。保留原图透明背景，以独立 SVG 图层补充方向键和输入高亮。图片版权归北通及原权利方所有。
+
+DS 测试页的 `controller-dualsense.png` 使用 [PlayStation 官方产品页](https://www.playstation.com/en-us/accessories/dualsense-wireless-controller/) 中的 Classic White 正面图。[官方图片](https://gmedia.playstation.com/is/image/SIEPDC/dualsense-controller-image-block-01-ps5-26jun20?fmt=png-alpha&wid=1200) 以内嵌文件离线显示，按键高亮是单独的交互图层。图片版权归 Sony Interactive Entertainment 及原权利方所有。
