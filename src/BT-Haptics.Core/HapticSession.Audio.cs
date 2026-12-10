@@ -19,7 +19,10 @@ public sealed partial class HapticSession
                 selected = device ?? throw new InvalidOperationException("未选择手柄。");
                 revision = sessionRevision;
                 StartLog("audio", selected.Pid);
-                useRust = !forceCompatibility && XInputInterop.CanUseRustGrip(selected, profile);
+                bool rhythm = profile.AudioResponse == "rhythm";
+                if (rhythm && (!selected.NativeRhythm || profile.EffectiveBgm() || profile.EffectiveDialogueStrength() > 0))
+                    throw new InvalidOperationException("节奏脉冲目前支持鲲鹏70 6D系列；请关闭对白／背景音乐抑制，或选择连续音量模式。");
+                useRust = !forceCompatibility && (rhythm || XInputInterop.CanUseRustGrip(selected, profile));
                 rustAudioSession = useRust;
                 WriteLog(useRust ? "BACKEND Rust/XInput" : "BACKEND compatibility");
                 string mapName = "KP70Studio_" + Guid.NewGuid().ToString("N");
@@ -31,7 +34,7 @@ public sealed partial class HapticSession
                 if (!WriteSettingsCore()) throw new TimeoutException("触觉引擎设置写入超时。");
                 state = "starting";
                 message = "正在打开 Windows 音频与手柄输出…";
-                engine = useRust ? "Rust · XInput" : "兼容音频引擎";
+                engine = rhythm ? "Rust · 六通道节奏" : useRust ? "Rust · XInput" : "兼容音频引擎";
             }
 
             ProcessStartInfo start = new(useRust ? resources.RustEnginePath : resources.EnginePath)
@@ -48,6 +51,7 @@ public sealed partial class HapticSession
             start.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
             start.ArgumentList.Add(selected.Pid);
             start.ArgumentList.Add(selected.Path);
+            if (profile.AudioResponse == "rhythm") start.ArgumentList.Add("--native-rhythm");
             Process process = new() { StartInfo = start, EnableRaisingEvents = true };
             lock (gate) worker = process;
             process.OutputDataReceived += (_, args) =>
@@ -77,7 +81,7 @@ public sealed partial class HapticSession
                     lock (gate)
                     {
                         if (!ReferenceEquals(worker, process)) return;
-                        retry = process.ExitCode != 0 && rustAudioSession && !stopping;
+                        retry = process.ExitCode != 0 && rustAudioSession && !stopping && profile.AudioResponse != "rhythm";
                         FinishAudio(process);
                     }
                     if (retry)
@@ -104,7 +108,7 @@ public sealed partial class HapticSession
         catch (Exception ex)
         {
             string failure = ex.Message;
-            bool retry = useRust && !forceCompatibility && device is not null;
+            bool retry = useRust && !forceCompatibility && device is not null && profile.AudioResponse != "rhythm";
             lock (gate)
             {
                 WriteLog(failure);
@@ -212,6 +216,16 @@ public sealed partial class HapticSession
     private void ReceiveAudio(Process process, string line)
     {
         if (!ReferenceEquals(worker, process) || stopping) return;
+        if (line.StartsWith("OUTPUT_RATE ", StringComparison.Ordinal))
+        {
+            if (double.TryParse(line["OUTPUT_RATE ".Length..], NumberStyles.Float, CultureInfo.InvariantCulture, out double hz)
+                && double.IsFinite(hz) && hz >= 0)
+            {
+                outputRefreshRateHz = hz;
+                outputRateReceivedAt = Stopwatch.GetTimestamp();
+            }
+            return;
+        }
         if (line is "READY" or "DIALOGUE_UNAVAILABLE" or "AUDIO_RECONNECT"
             || line.StartsWith("AUDIO_ENDPOINT ", StringComparison.Ordinal)
             || line.StartsWith("AUDIO_LEVEL ", StringComparison.Ordinal)
@@ -228,8 +242,8 @@ public sealed partial class HapticSession
                 playbackGeneration = generation;
                 playbackRevision = Guid.NewGuid();
                 playbackId = fields[1];
+                playbackName = string.IsNullOrWhiteSpace(fields[2]) ? "Windows 默认播放设备" : fields[2].Trim();
                 playbackGain = playbackGains.GetValueOrDefault(playbackId);
-                message = fields[2];
                 playbackGainPending = !WriteSettingsCore(waitMilliseconds: 0);
             }
             return;
@@ -250,6 +264,7 @@ public sealed partial class HapticSession
                 playbackGeneration = 0;
                 playbackRevision = null;
                 playbackId = "";
+                playbackName = "";
                 playbackGain = 0;
                 playbackGainPending = false;
                 ResetLevels();
@@ -274,7 +289,9 @@ public sealed partial class HapticSession
         triggerRight = values[7];
         triggerState = $"左 {TriggerMode(values[8])}  ·  右 {TriggerMode(values[9])}";
         history.Enqueue(inputLevel);
+        historyTimes.Enqueue(Stopwatch.GetTimestamp());
         while (history.Count > 160) history.Dequeue();
+        while (historyTimes.Count > 160) historyTimes.Dequeue();
         RefreshRunningStatus();
     }
 
@@ -333,6 +350,8 @@ public sealed partial class HapticSession
         {
             "open" when parts[2] is "5" or "32" or "33" =>
                 "控制接口被占用或拒绝访问。请从托盘退出北通智控后重试。",
+            "open" when parts[2] is "2" or "3" or "1167" =>
+                "原设备路径已失效，可能已从有线切换到接收器。请重新检测并选择当前连接的设备。",
             "open" => "未打开控制接口。请重连手柄或接收器后刷新设备。",
             "metadata" => $"读取控制接口信息失败（代码 {parts[2]}）。",
             "interface" => $"控制接口不匹配（HID {parts[3]}:{parts[4]}）。",

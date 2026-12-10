@@ -6,15 +6,95 @@ using KP70Studio.Core;
 
 namespace BT.Haptics.Core.Tests;
 
-public sealed class HapticSessionTests
+public sealed class HapticSessionTests : IDisposable
 {
+    private readonly DirectoryInfo dataDirectory = Directory.CreateTempSubdirectory("bt-session-tests-");
+    private ProfileStore TestStore() => new(dataDirectory.FullName);
+    public void Dispose() => dataDirectory.Delete(recursive: true);
+    [Fact]
+    public void WaveformWindowUsesActualReportTimestampsAndClearsOnReconnect()
+    {
+        var session = new HapticSession(null!, TestStore());
+        using Process worker = new();
+        SetField(session, "worker", worker);
+        var times = GetField<Queue<long>>(session, "historyTimes");
+        long now = Stopwatch.GetTimestamp();
+        times.Enqueue(now - 12 * Stopwatch.Frequency);
+        times.Enqueue(now);
+        Assert.Equal(12, session.GetStatus().HistoryDurationSeconds);
+        MethodInfo receive = typeof(HapticSession).GetMethod("ReceiveAudio", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        receive.Invoke(session, [worker, "AUDIO_RECONNECT"]);
+        Assert.Equal(0, session.GetStatus().HistoryDurationSeconds);
+    }
+    [Theory]
+    [InlineData("INPUT_RATE elapsed_ms=1000 xinput_reads=1873 state_changes=0 ds_writes=119 ds_stick_changes=0 max_poll_gap_us=1138", 119.0)]
+    [InlineData("INPUT_RATE ds_writes=60 elapsed_ms=500", 120.0)]
+    [InlineData("INPUT_RATE elapsed_ms=1000 ds_writes=0", 0.0)]
+    [InlineData("INPUT_RATE elapsed_ms=0 ds_writes=120", null)]
+    [InlineData("INPUT_RATE elapsed_ms=1000 ds_writes=-1", null)]
+    [InlineData("INPUT_RATE elapsed_ms=1000 xinput_reads=1873", null)]
+    [InlineData("HEALTH 0 1 722 2 68", null)]
+    public void VirtualReportRateUsesWritesAndElapsedTimeInsteadOfXInputPollCount(string line, double? expected)
+    {
+        Assert.Equal(expected, HapticSession.ParseVirtualReportRate(line));
+    }
+
+    [Fact]
+    public void OutputRateUsesWorkerMeasurementsAndClearsOnReconnect()
+    {
+        var session = new HapticSession(null!, TestStore());
+        using Process worker = new();
+        SetField(session, "worker", worker);
+        MethodInfo receive = typeof(HapticSession).GetMethod("ReceiveAudio", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        receive.Invoke(session, [worker, "READY"]);
+        Assert.Null(session.GetStatus().OutputRefreshRateHz);
+        receive.Invoke(session, [worker, "OUTPUT_RATE 87.5"]);
+        Assert.Equal(87.5, session.GetStatus().OutputRefreshRateHz);
+        foreach (string invalid in new[] { "NaN", "Infinity", "-1", "broken" })
+            receive.Invoke(session, [worker, $"OUTPUT_RATE {invalid}"]);
+        Assert.Equal(87.5, session.GetStatus().OutputRefreshRateHz);
+        SetField(session, "outputRateReceivedAt", Stopwatch.GetTimestamp() - 4 * Stopwatch.Frequency);
+        Assert.Null(session.GetStatus().OutputRefreshRateHz);
+        receive.Invoke(session, [worker, "OUTPUT_RATE 0"]);
+        Assert.Equal(0, session.GetStatus().OutputRefreshRateHz);
+        receive.Invoke(session, [worker, "AUDIO_RECONNECT"]);
+        Assert.Null(session.GetStatus().OutputRefreshRateHz);
+    }
+
+    [Theory]
+    [InlineData("扬声器 (Redmi 电脑音箱)", "扬声器 (Redmi 电脑音箱)")]
+    [InlineData("", "Windows 默认播放设备")]
+    public void PlaybackDisplayNameSurvivesReadyAndClearsOnReconnect(string name, string expected)
+    {
+        var session = new HapticSession(null!, TestStore());
+        using Process worker = new();
+        SetField(session, "worker", worker);
+        const string endpointId = "{0.0.0.00000000}.{635923c5-3e82-4502-a8b1-0e3bcdfe6afc}";
+        SetField(session, "playbackGains", new Dictionary<string, int> { [endpointId] = 6 });
+        MethodInfo receive = typeof(HapticSession).GetMethod("ReceiveAudio", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        receive.Invoke(session, [worker, $"AUDIO_ENDPOINT 1\t{endpointId}\t{name}"]);
+        receive.Invoke(session, [worker, "READY"]);
+        Assert.Equal(expected, session.GetStatus().PlaybackEndpointName);
+        Assert.Equal(endpointId, session.GetStatus().PlaybackEndpoint);
+        Assert.Equal(6, session.GetStatus().PlaybackGain);
+
+        receive.Invoke(session, [worker, "AUDIO_ENDPOINT 2\theadphones\t耳机"]);
+        Assert.Equal("耳机", session.GetStatus().PlaybackEndpointName);
+        Assert.Equal("headphones", session.GetStatus().PlaybackEndpoint);
+
+        receive.Invoke(session, [worker, "AUDIO_RECONNECT"]);
+        Assert.Empty(session.GetStatus().PlaybackEndpointName);
+        Assert.Empty(session.GetStatus().PlaybackEndpoint);
+    }
+
     [Fact]
     public async Task UpdateProfileRollsBackWhenSettingsMutexCannotBeAcquired()
     {
         var device = new DeviceInfo("5173", "receiver", "ready", true, "force", true);
         Profile previous = new(Kick: 30);
         Profile updated = new(Kick: 40);
-        var session = new HapticSession(null!, new ProfileStore());
+        var session = new HapticSession(null!, TestStore());
         using MemoryMappedFile map = MemoryMappedFile.CreateNew(Guid.NewGuid().ToString("N"), 1552);
         using MemoryMappedViewAccessor settings = map.CreateViewAccessor();
         using Mutex settingsLock = new(false, Guid.NewGuid().ToString("N"));
@@ -53,7 +133,7 @@ public sealed class HapticSessionTests
     [Fact]
     public async Task FailedStartLeavesErrorStateInsteadOfStopped()
     {
-        var session = new HapticSession(null!, new ProfileStore());
+        var session = new HapticSession(null!, TestStore());
         var device = new DeviceInfo("5128", "bluetooth", "grip", true, "review", false);
         var profile = new Profile(Grip: true, AudioGrip: true);
 
@@ -70,7 +150,7 @@ public sealed class HapticSessionTests
     public async Task PlaybackGainChangeRollsBackAndReportsWriteFailure()
     {
         var device = new DeviceInfo("5173", "receiver", "ready", true, "force", true);
-        var session = new HapticSession(null!, new ProfileStore());
+        var session = new HapticSession(null!, TestStore());
         using MemoryMappedFile map = MemoryMappedFile.CreateNew(Guid.NewGuid().ToString("N"), 1552);
         using MemoryMappedViewAccessor settings = map.CreateViewAccessor();
         using Mutex settingsLock = new(false, Guid.NewGuid().ToString("N"));
@@ -112,7 +192,7 @@ public sealed class HapticSessionTests
     [Fact]
     public async Task SavedGainIsRetriedAfterEndpointSettingsMutexBecomesAvailable()
     {
-        var session = new HapticSession(null!, new ProfileStore());
+        var session = new HapticSession(null!, TestStore());
         using MemoryMappedFile map = MemoryMappedFile.CreateNew(Guid.NewGuid().ToString("N"), 1552);
         using MemoryMappedViewAccessor settings = map.CreateViewAccessor();
         using Mutex settingsLock = new();
@@ -157,7 +237,7 @@ public sealed class HapticSessionTests
     {
         DirectoryInfo directory = Directory.CreateTempSubdirectory("bt-haptics-profile-");
         var device = new DeviceInfo(Path.Combine(directory.FullName, "5173"), "receiver", "ready", true, "force", true);
-        var store = new ProfileStore();
+        var store = TestStore();
         var session = new HapticSession(null!, store);
         var studio = (StudioService)RuntimeHelpers.GetUninitializedObject(typeof(StudioService));
         SetField(studio, "devices", new[] { device });
@@ -207,7 +287,7 @@ public sealed class HapticSessionTests
     [Fact]
     public void FailedPlaybackPersistenceRestoresSharedSettingsAndRejectsAnOldEndpointRequest()
     {
-        var session = new HapticSession(null!, new ProfileStore());
+        var session = new HapticSession(null!, TestStore());
         using MemoryMappedFile map = MemoryMappedFile.CreateNew(Guid.NewGuid().ToString("N"), 1552);
         using MemoryMappedViewAccessor settings = map.CreateViewAccessor();
         using Mutex settingsLock = new();
@@ -240,8 +320,8 @@ public sealed class HapticSessionTests
     [Fact]
     public void PreviousServiceRevisionIsRejectedForTheFirstEndpointAfterRestart()
     {
-        var previous = new HapticSession(null!, new ProfileStore());
-        var restarted = new HapticSession(null!, new ProfileStore());
+        var previous = new HapticSession(null!, TestStore());
+        var restarted = new HapticSession(null!, TestStore());
         using MemoryMappedFile map = MemoryMappedFile.CreateNew(Guid.NewGuid().ToString("N"), 1552);
         using MemoryMappedViewAccessor settings = map.CreateViewAccessor();
         using Mutex settingsLock = new();
@@ -272,7 +352,7 @@ public sealed class HapticSessionTests
     [Fact]
     public void SavingAProfileDuringReconnectDoesNotReportRunningBeforeReady()
     {
-        var session = new HapticSession(null!, new ProfileStore());
+        var session = new HapticSession(null!, TestStore());
         using MemoryMappedFile map = MemoryMappedFile.CreateNew(Guid.NewGuid().ToString("N"), 1552);
         using MemoryMappedViewAccessor settings = map.CreateViewAccessor();
         using Mutex settingsLock = new();
@@ -299,7 +379,7 @@ public sealed class HapticSessionTests
     {
         DirectoryInfo directory = Directory.CreateTempSubdirectory("bt-haptics-profile-");
         var device = new DeviceInfo(Path.Combine(directory.FullName, "5173"), "receiver", "ready", true, "force", true);
-        var store = new ProfileStore();
+        var store = TestStore();
         var studio = CreateStudio(device, store, new HapticSession(null!, store));
         try
         {
@@ -324,7 +404,7 @@ public sealed class HapticSessionTests
     {
         DirectoryInfo directory = Directory.CreateTempSubdirectory("bt-haptics-dualsense-");
         var device = new DeviceInfo(Path.Combine(directory.FullName, "5173"), "receiver", "ready", true, "force", true);
-        var store = new ProfileStore();
+        var store = TestStore();
         var session = new HapticSession(null!, store);
         var studio = CreateStudio(device, store, session);
         using MemoryMappedFile map = MemoryMappedFile.CreateNew(Guid.NewGuid().ToString("N"), 32);
@@ -366,7 +446,7 @@ public sealed class HapticSessionTests
     public async Task DualSenseStopRejectsAnOldSessionAndLetsTheBridgeRestoreTheDevice()
     {
         var device = new DeviceInfo("5173", "receiver", "ready", true, "force", true);
-        var store = new ProfileStore();
+        var store = TestStore();
         var session = new HapticSession(null!, store);
         var studio = CreateStudio(device, store, session);
         SetField(studio, "drivers", new DriverManager(null!));

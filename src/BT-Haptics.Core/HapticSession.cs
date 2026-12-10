@@ -17,6 +17,7 @@ public sealed partial class HapticSession
     private readonly object gate = new();
     private readonly SemaphoreSlim operation = new(1, 1);
     private readonly Queue<double> history = new();
+    private readonly Queue<long> historyTimes = new();
 
     private Process? worker;
     private long sessionRevision;
@@ -45,6 +46,11 @@ public sealed partial class HapticSession
     private int playbackGeneration;
     private Guid? playbackRevision;
     private string playbackId = "";
+    private string playbackName = "";
+    private double? outputRefreshRateHz;
+    private long outputRateReceivedAt;
+    private double? virtualReportRateHz;
+    private long virtualRateReceivedAt;
     private int playbackGain;
     private bool playbackGainPending;
     private int inputLevel;
@@ -67,6 +73,11 @@ public sealed partial class HapticSession
     public string SelectedDevicePid
     {
         get { lock (gate) return device?.Pid ?? ""; }
+    }
+
+    public DeviceInfo? ActiveDevice
+    {
+        get { lock (gate) return worker is not null ? device : null; }
     }
 
     public SessionStatus GetStatus()
@@ -94,7 +105,11 @@ public sealed partial class HapticSession
                 triggerRight,
                 triggerState,
                 history.ToArray(),
-                sessionId);
+                sessionId,
+                playbackName,
+                running && Stopwatch.GetElapsedTime(outputRateReceivedAt).TotalSeconds < 3 ? outputRefreshRateHz : null,
+                running && Stopwatch.GetElapsedTime(virtualRateReceivedAt).TotalSeconds < 3 ? virtualReportRateHz : null,
+                historyTimes.Count > 1 ? Stopwatch.GetElapsedTime(historyTimes.Peek(), historyTimes.Last()).TotalSeconds : 0);
         }
     }
 
@@ -120,6 +135,7 @@ public sealed partial class HapticSession
                 playbackGeneration = 0;
                 playbackRevision = null;
                 playbackId = "";
+                playbackName = "";
                 playbackGain = 0;
                 playbackGainPending = false;
                 dsSession = mode == "dualsense";
@@ -178,6 +194,11 @@ public sealed partial class HapticSession
                 return true;
             }
             Profile normalized = updated.Normalized(device);
+            if (worker is not null && !dsSession && normalized.AudioResponse != profile.AudioResponse)
+                throw new InvalidOperationException("请先停止音频震动，再切换连续音量／节奏脉冲模式。");
+            if (worker is not null && !dsSession && profile.AudioResponse == "rhythm"
+                && (normalized.EffectiveDialogueStrength() > 0 || normalized.EffectiveBgm()))
+                throw new InvalidOperationException("节奏脉冲模式不支持对白／背景音乐抑制，请先停止后切换模式。");
             if (dsSession || worker is null)
             {
                 persist?.Invoke();
@@ -330,6 +351,7 @@ public sealed partial class HapticSession
         playbackGeneration = 0;
         playbackRevision = null;
         playbackId = "";
+        playbackName = "";
         playbackGain = 0;
         playbackGainPending = false;
         ResetLevels();
@@ -337,17 +359,22 @@ public sealed partial class HapticSession
 
     private void ResetLevels()
     {
+        outputRefreshRateHz = null;
+        outputRateReceivedAt = 0;
+        virtualReportRateHz = null;
+        virtualRateReceivedAt = 0;
         inputLevel = shoulderLeft = shoulderRight = gripLeft = gripRight = triggerLeft = triggerRight = 0;
         triggerState = "左 待机  ·  右 待机";
         history.Clear();
+        historyTimes.Clear();
     }
 
     private void StartLog(string prefix, string product)
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.LogDirectory);
-            log = new StreamWriter(Path.Combine(AppPaths.LogDirectory,
+            Directory.CreateDirectory(profiles.LogDirectory);
+            log = new StreamWriter(Path.Combine(profiles.LogDirectory,
                 $"{prefix}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.log"))
             { AutoFlush = true };
             WriteLog("START " + product);

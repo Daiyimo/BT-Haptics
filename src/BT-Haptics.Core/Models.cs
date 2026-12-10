@@ -3,45 +3,19 @@ using System.Text.Json.Serialization;
 
 namespace KP70Studio.Core;
 
-public sealed record DeviceInfo(string Pid, string Transport, string Access, bool Input, string Path, bool Shoulders)
+public sealed record DeviceInfo(string Pid, string Transport, string Access, bool Input, string Path, bool Shoulders,
+    bool SessionAttached = false)
 {
-    private (string? Code, string Name, string? Art) Model => Pid switch
-    {
-        "5126" or "5128" => ("KP20A", "北通鲲鹏20 智控游戏手柄", "kp20eb.jpg"),
-        "5158" or "5159" => ("KP20D", "北通鲲鹏20 绝尘白", "kp20jcb.jpg"),
-        "516F" or "5170" => ("KP20DL", "北通鲲鹏20 战双帕弥什联名款", "kp20jcb.jpg"),
-        "5190" or "5191" => ("KP20EB", "北通鲲鹏20 精英版 · 丁未", "kp20eb.jpg"),
-        "5125" or "5127" => ("KP40A", "北通鲲鹏40 智控游戏手柄", "kp40.jpg"),
-        "5146" or "5145" => (null, "北通鲲鹏40", "kp40.jpg"),
-        "5155" or "5154" => ("KP40D", "北通鲲鹏40 明末联动款", "kp40.jpg"),
-        "515B" or "515C" => ("KP40D", "北通鲲鹏40 御铠白", "kp40.jpg"),
-        "515D" or "515E" => ("KP40F", "北通鲲鹏40 风驰白", "kp40.jpg"),
-        "5169" or "516A" => ("KP40F", "北通鲲鹏40 电掣黑", "kp40.jpg"),
-        "5164" or "5163" => ("KP40MCK", "北通鲲鹏40 鸣潮联名款", "kp40.jpg"),
-        "5166" or "5165" => ("KP40MCF", "北通鲲鹏40 鸣潮联名款", "kp40.jpg"),
-        "5195" or "5194" => ("KP40E", "北通鲲鹏40 精英版", "kp40e.jpg"),
-        "5134" or "5133" => ("KP50B", "北通鲲鹏50 云翼白", "kp50b.jpg"),
-        "5149" or "514A" => ("KP50C", "北通鲲鹏50 星穹紫", "kp50c.jpg"),
-        "5150" or "5151" => ("KP50D", "北通鲲鹏50 解限机联名款", "kp50c.jpg"),
-        "5153" or "5152" => ("KP50E", "北通鲲鹏50 解限机联名款", "kp50c.jpg"),
-        "512F" or "5130" => ("KP70A", "北通鲲鹏70 AI旗舰", "kp70c.jpg"),
-        "516D" or "516E" => ("KP70A1", "北通鲲鹏70 午马限定款", "kp70c.jpg"),
-        "515F" or "5160" => ("KP70B", "北通鲲鹏70 AI智控旗舰手柄", "kp70c.jpg"),
-        "5174" or "5173" => ("KP70C", "北通鲲鹏70 6D升级款", "kp70c.jpg"),
-        "518B" or "518A" => ("KP70C1", "北通鲲鹏70 异环联名款 · 薄荷", "kp70c.jpg"),
-        "518C" or "518D" => ("KP70C2", "北通鲲鹏70 异环联名款 · 安魂曲", "kp70c.jpg"),
-        "519B" or "519C" => ("KP70C3", "北通鲲鹏70 异环联名款 · 娜娜莉", "kp70c.jpg"),
-        "519D" or "519E" => ("KP70C4", "北通鲲鹏70 异环联名款 · 小吱", "kp70c.jpg"),
-        "5196" or "5161" or "5177" or "5197" or "519A" or "5162" => ("PG01A", "北通盘古 智控游戏手柄", "pangu.jpg"),
-        _ => (null, "北通手柄", null)
-    };
+    private DeviceModel Model => DeviceCatalog.Find(Pid);
 
     public string Name => Model.Name;
     public string Id => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
         System.Text.Encoding.UTF8.GetBytes(Pid + "\0" + Path.ToUpperInvariant())));
     public string? ModelCode => Model.Code;
+    internal IReadOnlyList<string> CompatibleProductIds => Model.ProductIds;
     public string? Art => Model.Art;
     public bool Direct => Access != "grip";
+    public bool NativeRhythm => Direct && ModelCode?.StartsWith("KP70C", StringComparison.Ordinal) == true;
 
     public bool SharedTriggers
     {
@@ -88,6 +62,7 @@ public sealed record DeviceInfo(string Pid, string Transport, string Access, boo
     {
         get
         {
+            if (SessionAttached) return "当前会话使用中，设备可能暂时隐藏";
             if (Access == "open") return "控制接口暂不可写";
             if (Access is "metadata" or "interface" or "length") return "控制接口需要检查";
             if (!Input) return "已检测到设备，等待 XInput 输入";
@@ -206,7 +181,8 @@ public sealed record Profile(
     bool LowLatencyDialogue = false,
     bool? Bgm = null,
     bool MixGrip = false,
-    TriggerOverrides? Triggers = null)
+    TriggerOverrides? Triggers = null,
+    string AudioResponse = "continuous")
 {
     public int EffectiveDialogueStrength() => Math.Clamp(DialogueStrength ?? (Dialogue ? 60 : 0), 0, 100);
 
@@ -218,6 +194,7 @@ public sealed record Profile(
 
     public Profile Normalized(DeviceInfo? device = null) => this with
     {
+        AudioResponse = AudioResponse == "rhythm" ? "rhythm" : "continuous",
         ShoulderGain = Math.Clamp(ShoulderGain, 0, 100),
         GripGain = Math.Clamp(GripGain, 0, 100),
         Base = Math.Clamp(Base, 0, device is { Direct: true, Linear: false } ? 36 : 100),
@@ -316,7 +293,9 @@ public sealed record DriverStatus(
     bool UsbReady,
     bool CanInstall,
     bool UsbUpgradeAvailable,
-    string Message);
+    string Message,
+    int? UsbControllerCount = null,
+    string UsbMessage = "");
 
 public sealed record SessionStatus(
     string State,
@@ -339,7 +318,11 @@ public sealed record SessionStatus(
     int TriggerRight,
     string TriggerState,
     IReadOnlyList<double> History,
-    Guid? SessionId = null);
+    Guid? SessionId = null,
+    string PlaybackEndpointName = "",
+    double? OutputRefreshRateHz = null,
+    double? VirtualReportRateHz = null,
+    double HistoryDurationSeconds = 0);
 
 public sealed record RuntimeStatus(
     string Version,
@@ -348,7 +331,10 @@ public sealed record RuntimeStatus(
     string LogDirectory,
     string SelectedDevicePid,
     SessionStatus Session,
-    DriverStatus Drivers);
+    DriverStatus Drivers,
+    DeviceInfo? ActiveDevice = null,
+    IReadOnlyList<DeviceInputRate>? InputRates = null);
 
 public sealed record StartSessionRequest(string Pid, string Mode, string? DeviceId = null);
+public sealed record MotorTestRequest(string Pid, string DeviceId, int Channel);
 

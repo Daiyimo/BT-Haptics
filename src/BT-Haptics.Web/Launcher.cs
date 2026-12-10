@@ -108,6 +108,7 @@ public static class Launcher
             }
             tray?.Dispose();
             showRegistration?.Unregister(null);
+            await studio.DisposeAsync();
         }
     }
 

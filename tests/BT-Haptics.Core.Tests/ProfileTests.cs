@@ -2,8 +2,11 @@ using KP70Studio.Core;
 
 namespace BT.Haptics.Core.Tests;
 
-public sealed class ProfileTests
+public sealed class ProfileTests : IDisposable
 {
+    private readonly DirectoryInfo dataDirectory = Directory.CreateTempSubdirectory("bt-profile-tests-");
+    private ProfileStore TestStore() => new(dataDirectory.FullName);
+    public void Dispose() => dataDirectory.Delete(recursive: true);
     [Fact]
     public void NormalizeClampsUnsafeValuesAndDropsInvalidCurves()
     {
@@ -158,7 +161,7 @@ public sealed class ProfileTests
     [Fact]
     public void PlaybackGainCannotBeAppliedWithoutAnActiveEndpoint()
     {
-        var session = new HapticSession(null!, new ProfileStore());
+        var session = new HapticSession(null!, TestStore());
 
         Assert.False(session.SetPlaybackGain(12));
     }
@@ -168,7 +171,7 @@ public sealed class ProfileTests
     {
         DirectoryInfo directory = Directory.CreateTempSubdirectory("bt-haptics-presets-");
         var device = new DeviceInfo(Path.Combine(directory.FullName, "5173"), "receiver", "ready", true, "force", true);
-        var store = new ProfileStore();
+        var store = TestStore();
         string path = AppPaths.PresetsPath(device.Pid);
         List<NamedPreset> presets = Enumerable.Range(0, 202)
             .Select(index => new NamedPreset($"Preset {index}", new Profile())).ToList();
@@ -193,7 +196,7 @@ public sealed class ProfileTests
     {
         DirectoryInfo directory = Directory.CreateTempSubdirectory("bt-haptics-presets-");
         var device = new DeviceInfo(Path.Combine(directory.FullName, "5173"), "receiver", "ready", true, "force", true);
-        var store = new ProfileStore();
+        var store = TestStore();
         try
         {
             List<NamedPreset> initial = store.SavePresets(device, [new NamedPreset("Existing", new Profile())]);
@@ -217,7 +220,7 @@ public sealed class ProfileTests
     {
         DirectoryInfo directory = Directory.CreateTempSubdirectory("bt-haptics-presets-");
         var device = new DeviceInfo(Path.Combine(directory.FullName, "5173"), "receiver", "ready", true, "force", true);
-        var store = new ProfileStore();
+        var store = TestStore();
         string first = new('a', 41);
         string second = new('b', 42);
         try

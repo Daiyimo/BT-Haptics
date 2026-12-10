@@ -3,14 +3,16 @@ using System.Security;
 
 namespace KP70Studio.Core;
 
-public sealed class StudioService
+public sealed class StudioService : IAsyncDisposable
 {
     private readonly EngineResources resources;
     private readonly DeviceScanner scanner;
     private readonly ProfileStore profiles = new();
     private readonly DriverManager drivers;
     private readonly HapticSession session;
+    private readonly InputReportMonitor inputReports;
     private readonly object optionsGate = new();
+    private readonly SemaphoreSlim sessionStart = new(1, 1);
     private IReadOnlyList<DeviceInfo> devices = Array.Empty<DeviceInfo>();
 
     public StudioService()
@@ -19,6 +21,7 @@ public sealed class StudioService
         scanner = new DeviceScanner(resources.EnginePath);
         drivers = new DriverManager(resources);
         session = new HapticSession(resources, profiles);
+        inputReports = new InputReportMonitor();
     }
 
     public EngineResources Resources => resources;
@@ -28,8 +31,15 @@ public sealed class StudioService
 
     public async Task<IReadOnlyList<DeviceInfo>> ScanDevicesAsync(CancellationToken cancellationToken = default)
     {
-        devices = await scanner.ScanAsync(cancellationToken);
+        devices = PreserveActiveDevice(await scanner.ScanAsync(cancellationToken), session.ActiveDevice);
+        inputReports.Observe(devices);
         return devices;
+    }
+
+    internal static IReadOnlyList<DeviceInfo> PreserveActiveDevice(IReadOnlyList<DeviceInfo> detected, DeviceInfo? active)
+    {
+        if (active is null || detected.Any(item => item.Id == active.Id)) return detected;
+        return [..detected, active with { SessionAttached = true }];
     }
 
     public IReadOnlyList<DeviceInfo> GetCachedDevices() => devices;
@@ -88,11 +98,42 @@ public sealed class StudioService
 
     public async Task StartSessionAsync(string pid, string mode, string? deviceId = null)
     {
-        if (mode is not ("audio" or "dualsense")) throw new ArgumentException("运行模式无效。", nameof(mode));
-        DeviceInfo device = ResolveSessionDevice(devices, pid, deviceId);
-        if (mode == "dualsense" && !device.ForceTriggers)
-            throw new InvalidOperationException("当前设备不支持 DualSense 兼容。");
-        await session.StartAsync(device, mode);
+        await sessionStart.WaitAsync();
+        try
+        {
+            if (mode is not ("audio" or "dualsense")) throw new ArgumentException("运行模式无效。", nameof(mode));
+            // Device paths and even the PID change when switching USB cable / receiver.
+            // Re-enumerate before opening a worker rather than trusting the page's cached selection.
+            await ScanDevicesAsync(CancellationToken.None);
+            DeviceInfo device = ResolveSessionDevice(devices, pid, deviceId);
+            if (mode == "dualsense" && !device.ForceTriggers)
+                throw new InvalidOperationException("当前设备不支持 DualSense 兼容。");
+            await session.StartAsync(device, mode);
+        }
+        finally { sessionStart.Release(); }
+    }
+
+    public async Task TestMotorAsync(string pid, string deviceId, int channel)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) throw new ArgumentException("请选择原生输出目标设备。", nameof(deviceId));
+        if (channel is < 0 or >= 6) throw new ArgumentOutOfRangeException(nameof(channel));
+        // Let an in-flight, bounded input query finish when the user clicks a
+        // motor button; the test page may have just polled the same HID interface.
+        if (!await sessionStart.WaitAsync(TimeSpan.FromSeconds(1)))
+            throw new InvalidOperationException("另一个会话或马达测试正在启动。");
+        try
+        {
+            if (session.GetStatus().State is not ("stopped" or "error"))
+                throw new InvalidOperationException("请先停止音频触觉或 DS 兼容，再进行原生马达测试。");
+            await ScanDevicesAsync(CancellationToken.None);
+            DeviceInfo target = ResolveSessionDevice(devices, pid, deviceId);
+            if (DeviceScanner.VendorAppRunning()) throw new InvalidOperationException("请先从托盘退出北通智控，避免两个程序同时控制马达。");
+            await NativeMotorTest.RunAsync(resources, target, channel);
+        }
+        finally
+        {
+            sessionStart.Release();
+        }
     }
 
     internal static DeviceInfo ResolveSessionDevice(IReadOnlyList<DeviceInfo> available, string pid, string? deviceId)
@@ -100,13 +141,30 @@ public sealed class StudioService
         DeviceInfo[] matches = available.Where(item => string.Equals(item.Pid, pid, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (deviceId is not null)
             return matches.FirstOrDefault(item => string.Equals(item.Id, deviceId, StringComparison.Ordinal))
-                ?? throw new KeyNotFoundException("所选手柄已断开，请刷新设备列表。");
+                ?? throw new KeyNotFoundException("所选手柄已断开或连接方式已改变，请重新检测并选择当前设备。");
         if (matches.Length > 1)
             throw new InvalidOperationException("有多台同型号手柄，请在设备列表指定一台。");
         return matches.FirstOrDefault() ?? throw new KeyNotFoundException("未找到该手柄，请刷新设备列表。");
     }
 
     public Task StopSessionAsync(Guid? sessionId = null) => session.StopAsync(sessionId);
+
+    public async Task<NativeButtonState> ReadNativeButtonsAsync(string pid, string deviceId, CancellationToken token)
+    {
+        if (!await sessionStart.WaitAsync(0, token)) return new(deviceId, false, 0, "正在进行其他设备操作。");
+        try
+        {
+            if (session.GetStatus().State is not ("stopped" or "error"))
+                return new(deviceId, false, 0, "请先停止音频触觉或 DS 兼容，读取映射前的物理多功能键。");
+            DeviceInfo target = ResolveSessionDevice(devices, pid, deviceId);
+            if (DeviceScanner.VendorAppRunning()) return new(deviceId, false, 0, "北通智控正在运行，请从托盘退出后读取原生物理按键。");
+            try { return await NativeButtonInput.ReadAsync(target, token); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            { return new(deviceId, false, 0, "未收到 M1–M6 物理输入，请确认设备连接并退出北通智控。"); }
+            catch (IOException ex) { return new(deviceId, false, 0, ex.Message); }
+        }
+        finally { sessionStart.Release(); }
+    }
 
     public bool TryBeginShutdown() => session.TryBeginShutdown(drivers.TryBeginShutdown);
 
@@ -120,7 +178,9 @@ public sealed class StudioService
             AppPaths.LogDirectory,
             session.SelectedDevicePid,
             sessionStatus,
-            drivers.GetStatus());
+            drivers.GetStatus(),
+            session.ActiveDevice,
+            inputReports.Snapshot());
     }
 
     public AppOptions GetOptions()
@@ -196,4 +256,6 @@ public sealed class StudioService
 
     private static string GetVersion() =>
         typeof(StudioService).Assembly.GetName().Version?.ToString() ?? "0.1.0";
+
+    public ValueTask DisposeAsync() => inputReports.DisposeAsync();
 }

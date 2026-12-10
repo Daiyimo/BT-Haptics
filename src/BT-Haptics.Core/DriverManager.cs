@@ -27,12 +27,13 @@ public sealed class DriverManager(EngineResources resources)
     {
         HidHideInstallation? hidHide = InstalledHidHide();
         UsbInstallation? usb = InstalledUsb();
-        bool usbReady = UsbReady();
+        int? controllerCount = UsbControllerProbe.ActiveCount();
+        bool usbReady = controllerCount == 1;
+        string usbMessage = UsbControllerProbe.Describe(controllerCount);
         string message = managing
             ? "驱动操作仍在进行，请勿重复操作。"
-            : hidHide is not null && usbReady
-                ? "DualSense 驱动已就绪。"
-                : "DualSense 兼容需要 HidHide 和 USB/IP。";
+            : hidHide is null ? "DualSense 兼容需要先安装 HidHide。"
+            : usbReady ? "DualSense 驱动已就绪。" : usbMessage;
         return new DriverStatus(
             hidHide is not null,
             hidHide?.Location,
@@ -42,7 +43,9 @@ public sealed class DriverManager(EngineResources resources)
             usbReady,
             !managing && !shuttingDown,
             CanUpgradeUsb(usb?.Version),
-            message);
+            message,
+            controllerCount,
+            usbMessage);
     }
 
     public async Task<string> ManageAsync(string driver, string action, bool confirm)
@@ -131,12 +134,6 @@ public sealed class DriverManager(EngineResources resources)
     }
 
     private static bool CanUpgradeUsb(Version? version) => version is not null && version < BundledUsbVersion;
-
-    private static bool UsbReady()
-    {
-        using RegistryKey? key = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Services\\usbip2_ude");
-        return key is not null;
-    }
 
     private static UsbInstallation? InstalledUsb()
     {

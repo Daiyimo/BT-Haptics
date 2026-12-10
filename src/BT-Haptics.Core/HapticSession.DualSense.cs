@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.MemoryMappedFiles;
 using System.Text;
 
@@ -67,6 +68,11 @@ public sealed partial class HapticSession
                         message = "正在重新连接实体手柄…";
                     }
                     if (stopping) return;
+                    if (ParseVirtualReportRate(args.Data) is double hz)
+                    {
+                        virtualReportRateHz = hz;
+                        virtualRateReceivedAt = Stopwatch.GetTimestamp();
+                    }
                     if (args.Data == "ISOLATING")
                     {
                         state = "starting";
@@ -129,6 +135,21 @@ public sealed partial class HapticSession
     }
 
     private string CurrentDsMapName { get; set; } = "";
+
+    internal static double? ParseVirtualReportRate(string line)
+    {
+        if (!line.StartsWith("INPUT_RATE ", StringComparison.Ordinal)) return null;
+        long elapsed = 0;
+        long writes = -1;
+        foreach (string field in line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1))
+        {
+            string[] pair = field.Split('=', 2);
+            if (pair.Length != 2) continue;
+            if (pair[0] == "elapsed_ms" && long.TryParse(pair[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long ms)) elapsed = ms;
+            if (pair[0] == "ds_writes" && long.TryParse(pair[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long count)) writes = count;
+        }
+        return elapsed > 0 && writes >= 0 ? writes * 1000.0 / elapsed : null;
+    }
 
     private static string ExplainDualSenseError(string error)
     {

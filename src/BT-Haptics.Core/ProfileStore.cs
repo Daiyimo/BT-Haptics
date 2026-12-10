@@ -5,25 +5,32 @@ namespace KP70Studio.Core;
 
 public sealed class ProfileStore
 {
+    internal string DataDirectory { get; }
+    internal string LogDirectory => Path.Combine(DataDirectory, "logs");
+    public ProfileStore(string? dataDirectory = null) => DataDirectory = dataDirectory ?? AppPaths.ProfileDirectory;
+    private string DataPath(string pid, string suffix) => Path.Combine(DataDirectory, pid + suffix);
     private const int MaxPresets = 200;
     private readonly object presetsGate = new();
+    public static Profile DefaultProfile(DeviceInfo device) =>
+        new Profile(Shoulder: true, ShoulderGain: 65, Grip: !device.Direct).Normalized(device);
+    public static DualSenseProfile DefaultDualSense() => new([65, 65, 65, 65], [true, true, true, true]);
 
     public Profile LoadProfile(DeviceInfo device)
     {
-        Profile fallback = new(Shoulder: true, ShoulderGain: 65, Grip: !device.Direct);
-        string path = AppPaths.ProfilePath(device.Pid);
-        if (device.Direct && !File.Exists(path)) path = Path.Combine(AppPaths.ProfileDirectory, "profile.json");
+        Profile fallback = DefaultProfile(device);
+        string path = TransportProfilePath(device, DataDirectory, ".json");
+        if (device.Direct && !File.Exists(path)) path = Path.Combine(DataDirectory, "profile.json");
         return JsonStore.Read<Profile>(path)?.Normalized(device) ?? fallback;
     }
 
     public void SaveProfile(DeviceInfo device, Profile profile) =>
-        JsonStore.Write(AppPaths.ProfilePath(device.Pid), profile.Normalized(device));
+        JsonStore.Write(DataPath(device.Pid, ".json"), profile.Normalized(device));
 
     public List<NamedPreset> LoadPresets(DeviceInfo device)
     {
         lock (presetsGate)
         {
-            return (JsonStore.Read<List<NamedPreset>>(AppPaths.PresetsPath(device.Pid)) ?? [])
+            return (JsonStore.Read<List<NamedPreset>>(TransportProfilePath(device, DataDirectory, ".presets.json")) ?? [])
                 .Where(preset => preset is not null && preset.Settings is not null)
                 .Select(preset => preset with { Settings = preset.Settings.Normalized(device) })
                 .ToList();
@@ -44,7 +51,7 @@ public sealed class ProfileStore
             if (expectedTag is not null && !string.Equals(expectedTag, GetETag(current), StringComparison.Ordinal))
                 return null;
             List<NamedPreset> normalized = NormalizePresets(device, presets, current);
-            JsonStore.Write(AppPaths.PresetsPath(device.Pid), normalized);
+            JsonStore.Write(DataPath(device.Pid, ".presets.json"), normalized);
             return normalized;
         }
     }
@@ -85,25 +92,37 @@ public sealed class ProfileStore
             }
             if (added == 0) throw new InvalidDataException("同名预设已存在。");
             merged = NormalizePresets(device, merged, current);
-            JsonStore.Write(AppPaths.PresetsPath(device.Pid), merged);
+            JsonStore.Write(DataPath(device.Pid, ".presets.json"), merged);
             return new PresetImportResult(1, device.Name, device.ModelCode, device.Pid, merged, added);
         }
     }
 
     public DualSenseProfile LoadDualSense(DeviceInfo device) => NormalizeDualSense(
-        JsonStore.Read<DualSenseProfile>(AppPaths.DualSensePath(device.Pid)));
+        JsonStore.Read<DualSenseProfile>(TransportProfilePath(device, DataDirectory, ".dualsense.json")));
+
+    internal static string TransportProfilePath(DeviceInfo device, string directory, string suffix)
+    {
+        string own = Path.Combine(directory, device.Pid + suffix);
+        if (File.Exists(own)) return own;
+        return device.CompatibleProductIds.Where(pid => !string.Equals(pid, device.Pid, StringComparison.OrdinalIgnoreCase))
+            .Select(pid => Path.Combine(directory, pid + suffix))
+            .Where(File.Exists)
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault() ?? own;
+    }
 
     public void SaveDualSense(DeviceInfo device, DualSenseProfile profile) =>
-        JsonStore.Write(AppPaths.DualSensePath(device.Pid), NormalizeDualSense(profile));
+        JsonStore.Write(DataPath(device.Pid, ".dualsense.json"), NormalizeDualSense(profile));
 
     public AppOptions LoadOptions()
     {
-        AppOptions options = JsonStore.Read<AppOptions>(AppPaths.OptionsPath) ?? new AppOptions();
+        AppOptions options = JsonStore.Read<AppOptions>(Path.Combine(DataDirectory, "app-options.json")) ?? new AppOptions();
         return options with { PlaybackGains = NormalizePlaybackGains(options.PlaybackGains) };
     }
 
     public void SaveOptions(AppOptions options) =>
-        JsonStore.Write(AppPaths.OptionsPath, options with { PlaybackGains = NormalizePlaybackGains(options.PlaybackGains) });
+        JsonStore.Write(Path.Combine(DataDirectory, "app-options.json"), options with { PlaybackGains = NormalizePlaybackGains(options.PlaybackGains) });
 
     public static List<NamedPreset> NormalizePresets(DeviceInfo device, IReadOnlyList<NamedPreset> presets) =>
         NormalizePresets(device, presets, []);
