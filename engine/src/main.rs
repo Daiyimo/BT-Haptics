@@ -2,6 +2,8 @@
 mod dsp;
 #[cfg(any(windows, test))]
 mod protocol;
+#[cfg(any(windows, test))]
+mod rhythm;
 #[cfg(windows)]
 mod win;
 

@@ -21,6 +21,7 @@ pub struct Motors {
     product: u16,
     active_slot: Option<u32>,
     last: [u16; 2],
+    successful_writes: u64,
 }
 
 impl Motors {
@@ -41,6 +42,7 @@ impl Motors {
             product,
             active_slot: None,
             last: [0; 2],
+            successful_writes: 0,
         })
     }
 
@@ -59,8 +61,11 @@ impl Motors {
             self.silence();
         }
         if let (Some(slot), Some(levels)) = (slot, levels) {
-            if (self.active_slot != Some(slot) || self.last != levels) && !write(slot, levels) {
-                return false;
+            if self.active_slot != Some(slot) || self.last != levels {
+                if !write(slot, levels) {
+                    return false;
+                }
+                self.successful_writes = self.successful_writes.saturating_add(1);
             }
             self.active_slot = Some(slot);
             self.last = levels;
@@ -72,10 +77,26 @@ impl Motors {
         if let Some(slot) = self.active_slot.take()
             && self.last != [0; 2]
             && self.matches(slot)
+            && write(slot, [0; 2])
         {
-            write(slot, [0; 2]);
+            self.successful_writes = self.successful_writes.saturating_add(1);
         }
         self.last = [0; 2];
+    }
+
+    pub fn take_successful_writes(&mut self) -> u64 {
+        std::mem::take(&mut self.successful_writes)
+    }
+
+    pub fn read_buttons(&self) -> Option<(u16, [u8; 2])> {
+        use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+        let mut matches = (0..4).filter(|&slot| self.matches(slot));
+        let slot = matches.next().filter(|_| matches.next().is_none())?;
+        let mut state = XINPUT_STATE::default();
+        (unsafe { XInputGetState(slot, &mut state) } == 0).then_some((
+            state.Gamepad.wButtons.0,
+            [state.Gamepad.bLeftTrigger, state.Gamepad.bRightTrigger],
+        ))
     }
 }
 

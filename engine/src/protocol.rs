@@ -31,6 +31,10 @@ pub struct Settings {
     pub grip_enabled: bool,
     pub needs_compatibility_worker: bool,
     pub grip: [GripChannel; 2],
+    pub channels: [GripChannel; 6],
+    pub enabled: [bool; 6],
+    pub press_only: [bool; 6],
+    pub trigger: [[u8; 3]; 2],
     pub playback_generation: i32,
     pub playback_gain_db: i32,
 }
@@ -39,7 +43,7 @@ impl Settings {
     pub fn decode(bytes: &[u8; SETTINGS_SIZE]) -> Self {
         let value =
             |offset: usize| i32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-        let grip = GRIP_CHANNELS.map(|index| {
+        let channels = std::array::from_fn(|index| {
             let base = 36 + index * 44;
             let mut bands = DEFAULT_GRIP_BANDS;
             if value(base + 12) != 0 {
@@ -72,12 +76,29 @@ impl Settings {
             }
         });
         Self {
+            channels,
+            enabled: [
+                value(0) != 0,
+                value(0) != 0,
+                value(4) != 0,
+                value(4) != 0,
+                value(8) != 0,
+                value(8) != 0,
+            ],
+            press_only: std::array::from_fn(|i| value(300 + i * 4) != 0),
+            trigger: std::array::from_fn(|i| {
+                [
+                    value(340 + i * 4).clamp(0, 40) as u8,
+                    value(332 + i * 4).clamp(0, 60) as u8,
+                    value(348 + i * 4).clamp(1, 63) as u8,
+                ]
+            }),
             grip_enabled: value(4) != 0,
             needs_compatibility_worker: value(0) != 0
                 || value(8) != 0
                 || value(356) != 0
                 || value(360) & 7 != 0,
-            grip,
+            grip: GRIP_CHANNELS.map(|i| channels[i]),
             playback_generation: value(1544),
             playback_gain_db: value(1548).clamp(-24, 24),
         }

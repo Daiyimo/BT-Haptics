@@ -1,5 +1,7 @@
 mod audio;
 mod ipc;
+mod native;
+mod rhythm_worker;
 mod xinput;
 
 use std::{
@@ -22,9 +24,23 @@ const RECONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [command, name, parent, product, _path, extra @ ..] = args.as_slice() else {
+    if let [command, path, product, channel] = args.as_slice()
+        && command == "--motor-test"
+    {
+        return native::test(path, u16::from_str_radix(product, 16)?, channel.parse()?);
+    }
+    let [command, name, parent, product, path, extra @ ..] = args.as_slice() else {
         return Err("Usage: bt-haptics-engine --studio-calibration MAP PARENT_PID PRODUCT_ID PATH [--dry-run]".into());
     };
+    if command == "--studio-calibration" && extra.first().is_some_and(|x| x == "--native-rhythm") {
+        return rhythm_worker::run(
+            name,
+            parent.parse()?,
+            u16::from_str_radix(product, 16)?,
+            path,
+            extra.iter().any(|x| x == "--dry-run"),
+        );
+    }
     let dry_run = match extra {
         [] => false,
         [flag] if flag == "--dry-run" => true,
@@ -65,6 +81,10 @@ pub fn run() -> Result<()> {
         let stable_at = now + RECONNECT_LIMIT;
         let mut report_at = now;
         let mut last_audio = None;
+        let mut rate_started = now;
+        if let Some(motors) = &mut motors {
+            motors.take_successful_writes();
+        }
 
         while !session.wait_for_stop(POLL_MS)? {
             now = Instant::now();
@@ -97,6 +117,15 @@ pub fn run() -> Result<()> {
             }
             let output = settings.grip_enabled.then(|| dsp.output(settings.grip));
             let bound = motors.as_mut().is_some_and(|motors| motors.drive(output));
+            let measured_at = Instant::now();
+            let elapsed = measured_at.duration_since(rate_started);
+            if elapsed >= Duration::from_secs(1) {
+                if let Some(motors) = &mut motors {
+                    let hz = motors.take_successful_writes() as f64 / elapsed.as_secs_f64();
+                    println!("OUTPUT_RATE {hz:.1}");
+                }
+                rate_started = measured_at;
+            }
             if now >= report_at {
                 report_at = now + REPORT_PERIOD;
                 let [left, right] = if bound || dry_run {

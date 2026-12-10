@@ -2,19 +2,20 @@ use std::f32::consts::TAU;
 
 use crate::protocol::{BAND_COUNT, GripChannel};
 
-const FREQUENCIES: [f32; BAND_COUNT] = [40.0, 100.0, 250.0, 630.0, 1600.0, 4000.0, 10_000.0];
+pub(crate) const FREQUENCIES: [f32; BAND_COUNT] =
+    [40.0, 100.0, 250.0, 630.0, 1600.0, 4000.0, 10_000.0];
 
 #[derive(Clone, Copy, Default)]
-struct Band {
+pub(crate) struct Band {
     b0: f32,
     a1: f32,
     a2: f32,
     delay: [f32; 2],
-    power: f32,
+    pub(crate) power: f32,
 }
 
 impl Band {
-    fn new(frequency: f32, sample_rate: f32) -> Self {
+    pub(crate) fn new(frequency: f32, sample_rate: f32) -> Self {
         if frequency >= sample_rate / 2.0 {
             return Self::default();
         }
@@ -28,7 +29,7 @@ impl Band {
         }
     }
 
-    fn push(&mut self, sample: f32, decay: f32) {
+    pub(crate) fn push(&mut self, sample: f32, decay: f32) {
         let filtered = self.b0 * sample + self.delay[0];
         self.delay[0] = self.delay[1] - self.a1 * filtered;
         self.delay[1] = -self.b0 * sample - self.a2 * filtered;
