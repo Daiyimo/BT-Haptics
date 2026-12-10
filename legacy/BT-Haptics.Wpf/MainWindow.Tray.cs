@@ -119,7 +119,7 @@ public partial class MainWindow
 
 	private void OnClosing(object? sender, CancelEventArgs args)
 	{
-		if ((managingDriver && !driverOperationOverdue) || switchingMode)
+		if (managingDriver || switchingMode)
 		{
 			args.Cancel = true;
 		}
@@ -149,19 +149,35 @@ public partial class MainWindow
 				args.Cancel = true;
 				if (text == "tray")
 				{
-					SaveProfile();
+					if (!SaveProfile())
+					{
+						System.Windows.MessageBox.Show(this, "配置保存失败，请重试。", "保存失败");
+						return;
+					}
 					SaveDsProfile();
 					HideToTray();
 				}
 			}
 			else if (worker != null)
 			{
+				if (!SaveProfile())
+				{
+					args.Cancel = true;
+					System.Windows.MessageBox.Show(this, "配置保存失败，请重试。", "保存失败");
+					return;
+				}
+				SaveDsProfile();
 				args.Cancel = (closing = true);
 				StopWorker();
 			}
 			else
 			{
-				SaveProfile();
+				if (!SaveProfile())
+				{
+					args.Cancel = true;
+					System.Windows.MessageBox.Show(this, "配置保存失败，请重试。", "保存失败");
+					return;
+				}
 				SaveDsProfile();
 			}
 		}

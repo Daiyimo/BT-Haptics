@@ -10,48 +10,48 @@ public sealed partial class HapticSession
     private Task StartDualSenseCore()
     {
         DeviceInfo selected;
-        lock (gate)
-        {
-            selected = device ?? throw new InvalidOperationException("未选择手柄。");
-            dsInstance = new Mutex(false, "Local\\KunpengDS5.Control", out bool createdNew);
-            if (!createdNew)
-            {
-                dsInstance.Dispose();
-                dsInstance = null;
-                throw new InvalidOperationException("请先退出独立的鲲鹏 DualSense 程序。");
-            }
-            StartLog("dualsense", selected.Pid);
-            string mapName = "Local\\AudioRumble-DS-" + Guid.NewGuid().ToString("N");
-            map = MemoryMappedFile.CreateNew(mapName, 32);
-            settings = map.CreateViewAccessor();
-            dsSession = true;
-            settings.Write(20, selected.ForceTriggers ? 1 : 0);
-            settings.Write(DsMotionOffset, selected.ForceTriggers ? 1 : 0);
-            UpdateDualSense(selected.Pid, dualSense);
-            state = "starting";
-            message = "正在隔离实体手柄并创建虚拟 DualSense…";
-            engine = "DualSense 桥接";
-            CurrentDsMapName = mapName;
-        }
-
-        ProcessStartInfo start = new(resources.BridgePath)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        start.ArgumentList.Add(CurrentDsMapName);
-        start.ArgumentList.Add(Environment.ProcessId.ToString());
-        start.ArgumentList.Add(selected.Pid);
-        start.ArgumentList.Add(selected.Path);
-        start.ArgumentList.Add("--share-buttons");
-        start.ArgumentList.Add("--motion-settings");
-        Process process = new() { StartInfo = start, EnableRaisingEvents = true };
+        Process? process = null;
         try
         {
+            lock (gate)
+            {
+                selected = device ?? throw new InvalidOperationException("未选择手柄。");
+                dsInstance = new Mutex(false, "Local\\KunpengDS5.Control", out bool createdNew);
+                if (!createdNew)
+                {
+                    dsInstance.Dispose();
+                    dsInstance = null;
+                    throw new InvalidOperationException("请先退出独立的鲲鹏 DualSense 程序。");
+                }
+                StartLog("dualsense", selected.Pid);
+                string mapName = "Local\\AudioRumble-DS-" + Guid.NewGuid().ToString("N");
+                map = MemoryMappedFile.CreateNew(mapName, 32);
+                settings = map.CreateViewAccessor();
+                settings.Write(20, selected.ForceTriggers ? 1 : 0);
+                settings.Write(DsMotionOffset, selected.ForceTriggers ? 1 : 0);
+                UpdateDualSense(selected.Pid, dualSense);
+                state = "starting";
+                message = "正在隔离实体手柄并创建虚拟 DualSense…";
+                engine = "DualSense 桥接";
+                CurrentDsMapName = mapName;
+            }
+
+            ProcessStartInfo start = new(resources.BridgePath)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            start.ArgumentList.Add(CurrentDsMapName);
+            start.ArgumentList.Add(Environment.ProcessId.ToString());
+            start.ArgumentList.Add(selected.Pid);
+            start.ArgumentList.Add(selected.Path);
+            start.ArgumentList.Add("--share-buttons");
+            start.ArgumentList.Add("--motion-settings");
+            process = new() { StartInfo = start, EnableRaisingEvents = true };
             lock (gate) worker = process;
             process.OutputDataReceived += (_, args) =>
             {
@@ -62,6 +62,7 @@ public sealed partial class HapticSession
                     WriteLog(args.Data);
                     if (args.Data == "USB_RESTORING")
                     {
+                        running = false;
                         state = "restoring";
                         message = "正在重新连接实体手柄…";
                     }
@@ -86,15 +87,18 @@ public sealed partial class HapticSession
             _ = MonitorDualSenseExit(process);
             return Task.CompletedTask;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        catch (Exception ex)
         {
+            string failure = ex.Message;
             lock (gate)
             {
-                state = "error";
-                message = ex.Message;
+                WriteLog(failure);
                 ReleaseSession();
+                error = failure;
+                state = "error";
+                message = failure;
             }
-            process.Dispose();
+            process?.Dispose();
             throw;
         }
     }
@@ -149,6 +153,7 @@ public sealed partial class HapticSession
             _ when error.Contains("virtual USB bus", StringComparison.Ordinal)
                 || error.Contains("usbip-win2", StringComparison.Ordinal) =>
                 "虚拟 USB 手柄创建失败。请确认 usbip-win2 UDE 驱动已启用。\n" + error,
+            _ when string.IsNullOrWhiteSpace(error) => "DualSense 桥接异常退出，无法确认实体手柄已恢复。",
             _ => error
         };
     }

@@ -488,7 +488,7 @@ public partial class MainWindow
 	{
 		if (worker == null && !switchingMode)
 		{
-			SaveProfile();
+			if (!SaveProfile()) return;
 			SaveDsProfile();
 			selected = null;
 			if (demoMode)

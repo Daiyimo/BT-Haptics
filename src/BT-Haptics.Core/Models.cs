@@ -110,15 +110,15 @@ public sealed record ChannelTuning(
     double[][]? Points = null,
     int Travel = 9)
 {
-    public ChannelTuning Normalized() => this with
+    public ChannelTuning Normalized(bool forceTrigger = false) => this with
     {
         Gain = Math.Clamp(Gain, 0, 100),
         Sensitivity = Math.Clamp(Sensitivity, 10, 250),
         Threshold = Math.Clamp(Threshold, 0, 100),
-        Base = Math.Clamp(Base, 0, 100),
-        Kick = Math.Clamp(Kick, 0, 100),
-        Start = Math.Clamp(Start, 0, 100),
-        Frequency = Math.Clamp(Frequency, 0, 100),
+        Base = Math.Clamp(Base, 0, forceTrigger ? 36 : 100),
+        Kick = Math.Clamp(Kick, 0, forceTrigger ? 60 : 100),
+        Start = Math.Clamp(Start, 0, forceTrigger ? 40 : 100),
+        Frequency = Math.Clamp(Frequency, forceTrigger ? 1 : 0, forceTrigger ? 63 : 100),
         Travel = Math.Clamp(Travel, 0, 100),
         Curve = Curve is { Length: 7 } bands ? bands.Select(value => Math.Clamp(value, 0, 100)).ToArray() : null,
         Points = FrequencyCurve.ValidPoints(Points) ? Points : null
@@ -165,9 +165,9 @@ public static class FrequencyCurve
 
 public sealed record TriggerTuning(int Strength, int Base = 9, int Start = 12, int Frequency = 20, int Travel = 9, bool FollowShared = false)
 {
-    public TriggerTuning Normalized() => this with
+    public TriggerTuning Normalized(bool linear = true) => this with
     {
-        Strength = Math.Clamp(Strength, 0, 100),
+        Strength = Math.Clamp(Strength, 0, linear ? 100 : 60),
         Base = Math.Clamp(Base, 0, 36),
         Start = Math.Clamp(Start, 0, 40),
         Frequency = Math.Clamp(Frequency, 1, 63),
@@ -216,14 +216,15 @@ public sealed record Profile(
         return GripBgm || ShoulderBgm;
     }
 
-    public Profile Normalized() => this with
+    public Profile Normalized(DeviceInfo? device = null) => this with
     {
         ShoulderGain = Math.Clamp(ShoulderGain, 0, 100),
         GripGain = Math.Clamp(GripGain, 0, 100),
-        Base = Math.Clamp(Base, 0, 100),
-        Kick = Math.Clamp(Kick, 0, 100),
-        Start = Math.Clamp(Start, 0, 100),
-        Frequency = Math.Clamp(Frequency, 0, 100),
+        Base = Math.Clamp(Base, 0, device is { Direct: true, Linear: false } ? 36 : 100),
+        Kick = Math.Clamp(Kick, 0, device is { Direct: true, Linear: false } ? 60 : 100),
+        Start = Math.Clamp(Start, 0, device is { Direct: true, Linear: false } ? 40 : 100),
+        Frequency = Math.Clamp(Frequency, device is { Direct: true, Linear: false } ? 1 : 0,
+            device is { Direct: true, Linear: false } ? 63 : 100),
         Sensitivity = Math.Clamp(Sensitivity, 10, 250),
         ShoulderSensitivity = ShoulderSensitivity is { } value ? Math.Clamp(value, 10, 250) : null,
         GripSensitivity = GripSensitivity is { } grip ? Math.Clamp(grip, 10, 250) : null,
@@ -232,9 +233,14 @@ public sealed record Profile(
         GripThreshold = Math.Clamp(GripThreshold, 0, 100),
         TriggerThreshold = Math.Clamp(TriggerThreshold, 0, 100),
         CloseAction = CloseAction is "tray" or "exit" ? CloseAction : "ask",
-        Channels = Channels is { Length: 6 } values ? values.Select(value => value?.Normalized()).ToArray() : null,
+        Channels = Channels is { Length: 6 } values
+            ? values.Select((value, index) => value?.Normalized(device is { Direct: true, Linear: false } && index >= 4)).ToArray()
+            : null,
         Triggers = Triggers is { Left: not null } or { Right: not null }
-            ? new TriggerOverrides(Triggers.Left?.Normalized(), Triggers.Right?.Normalized()) : null
+            ? new TriggerOverrides(
+                Triggers.Left?.Normalized(device is not { Direct: true } || device.Linear),
+                Triggers.Right?.Normalized(device is not { Direct: true } || device.Linear))
+            : null
     };
 
     public ChannelTuning CommonTuning(int index) => (index / 2) switch
@@ -246,11 +252,12 @@ public sealed record Profile(
 
     public ChannelTuning OutputChannel(DeviceInfo device, int index)
     {
-        ChannelTuning channel = Channels?[index] ?? CommonTuning(index);
+        bool forceTrigger = device.Direct && !device.Linear && index >= 4;
+        ChannelTuning channel = (Channels?[index] ?? CommonTuning(index)).Normalized(forceTrigger);
         TriggerTuning? trigger = index switch { 4 => Triggers?.Left, 5 => Triggers?.Right, _ => null };
         if (trigger is null || !device.Direct) return channel;
 
-        trigger = (trigger.FollowShared ? new TriggerTuning(Kick, Base, Start, Frequency) : trigger).Normalized();
+        trigger = (trigger.FollowShared ? new TriggerTuning(Kick, Base, Start, Frequency) : trigger).Normalized(device.Linear);
         return channel with
         {
             Gain = device.Linear ? trigger.Strength : channel.Gain,
@@ -265,6 +272,13 @@ public sealed record Profile(
 
 public sealed record NamedPreset(string Name, Profile Settings);
 public sealed record PresetPack(int Version, string Model, string? ModelCode, string ProductId, List<NamedPreset> Presets);
+public sealed record PresetImportResult(
+    int Version,
+    string Model,
+    string? ModelCode,
+    string ProductId,
+    List<NamedPreset> Presets,
+    int Imported);
 public sealed record DualSenseProfile(int[] Gains, bool[] Enabled);
 
 [Flags]
@@ -301,6 +315,7 @@ public sealed record DriverStatus(
     string? UsbUninstaller,
     bool UsbReady,
     bool CanInstall,
+    bool UsbUpgradeAvailable,
     string Message);
 
 public sealed record SessionStatus(
@@ -313,6 +328,8 @@ public sealed record SessionStatus(
     string PlaybackEndpoint,
     int PlaybackGeneration,
     int PlaybackGain,
+    Guid? PlaybackRevision,
+    bool PlaybackGainPending,
     int InputLevel,
     int ShoulderLeft,
     int ShoulderRight,
@@ -321,7 +338,8 @@ public sealed record SessionStatus(
     int TriggerLeft,
     int TriggerRight,
     string TriggerState,
-    IReadOnlyList<double> History);
+    IReadOnlyList<double> History,
+    Guid? SessionId = null);
 
 public sealed record RuntimeStatus(
     string Version,

@@ -1,122 +1,76 @@
 # BT-Haptics
 
-Windows x64 兼容北通手柄的音频触觉社区工具。双击 `BT-Haptics.exe` 后会启动本地回环服务，并自动打开浏览器配置页；没有 WPF 桌面管理窗口。
+BT-Haptics 是适用于 Windows x64 的北通手柄触觉调节工具。它通过浏览器配置音频震动、扳机和预设，托盘负责打开配置页与退出服务。支持情况取决于手柄型号和连接方式。
 
-> BT-Haptics 是非官方开源社区项目，与北通官方无隶属关系。北通、鲲鹏、盘古等名称仅用于说明兼容设备；相关商标与产品图片权利归原权利方所有，本项目不将北通商标用作项目标识。
+## 快速开始
 
-## 运行
+1. 双击发布版的 `BT-Haptics.exe`，浏览器会打开本地配置页，默认地址为 [127.0.0.1:18821/release/](http://127.0.0.1:18821/release/)。
+2. 连接手柄或接收器，点击「重新检测」并选择设备。
+3. 调好参数后保存，再启动音频震动或 DualSense 兼容。离线演示可直接试调，试调结果仅在页面中预览。
 
-双击项目根目录的 [BT-Haptics.exe](BT-Haptics.exe)，浏览器将打开以下地址。
+服务只监听本机回环地址。关闭浏览器后服务仍在托盘运行，可从托盘重新打开页面或退出。停止 DualSense 兼容后，请保持实体手柄连接，直到设备恢复流程结束。
 
-```text
-http://127.0.0.1:18821/release/
-```
+如果默认端口被占用，可通过参数指定其他端口。也可在 EXE 同目录创建 `BT-Haptics.ini`，在 `[Runtime]` 下设置 `Port=18822`。
 
-- 服务只监听 `127.0.0.1`，不开放局域网访问。
-- 右下角托盘可重新打开配置页或退出服务；关闭浏览器不会停止触觉会话。
-- 重复启动 EXE 只会唤醒已运行实例并打开配置页。
-- 端口被占用时会提示失败，可改用其他端口：
+| 启动参数 | 用途 |
+| --- | --- |
+| `--port 18822` | 本次运行使用指定端口 |
+| `--no-browser` | 启动服务并驻留托盘 |
+| `--startup` | 随 Windows 登录启动并驻留托盘 |
 
-```powershell
-.\BT-Haptics.exe --port 18822
-```
+## 主要功能
 
-也可以在 EXE 同目录放置 `BT-Haptics.ini`：
+- 按设备能力调节左右肩键、握把和扳机的强度、灵敏度、门限和频率曲线。运行时可查看输入电平与各通道输出。
+- LT 和 RT 可跟随共用参数，也可独立调整与左右复制。线性振动、行程和力反馈选项按设备能力显示。
+- 支持播放设备增益、对白抑制及背景音乐抑制。只启用握把音频触觉、关闭附加音频处理且能通过 XInput 唯一识别设备时优先使用 Rust 引擎，其余模式由兼容组件处理。
+- 支持保存、重命名、删除、导入和导出预设，兼容旧版 JSON。其他窗口修改配置或预设后，基于旧版本的保存会提示冲突。
+- 支持符合条件的设备创建虚拟 DualSense。使用前请在「驱动与设置」检查 HidHide 和 USB/IP 是否就绪。
 
-```ini
-[Runtime]
-Port=18821
-```
+## 构建与发布
 
-其他参数：
-
-```powershell
-.\BT-Haptics.exe --no-browser
-.\BT-Haptics.exe --startup
-```
-
-## 功能
-
-- 北通鲲鹏/盘古设备扫描、型号识别与能力展示。
-- 肩键、握把、扳机六通道强度、灵敏度、门限和频率曲线。
-- 音频对白抑制、背景音乐策略、播放设备增益。
-- 预设保存、重命名、删除、导入和导出，兼容旧版 JSON。
-- DualSense 虚拟手柄兼容及 HidHide、USB/IP 驱动管理。
-- 实时音频输入与六通道输出电平。
-- Windows 启动项与托盘生命周期。
-
-未连接手柄时，首页显示演示机型的产品照片。点击「试调触觉」直接进入参数区，或连接兼容手柄后点击「重新检测」。演示改动只在当前页面预览，设备输出与保存均禁用。
-
-「触觉调节」「预设管理」「驱动与设置」分别打开独立视图，切换视图会保留本页尚未保存的调节。浏览器前进和返回会同步切换视图。
-
-音频触觉的扳机页支持 LT／RT 跟随共用设置、独立调节、左右复制和实时输出电平。线性振动、可调生效行程和力反馈的选项按设备能力展示。「扳机方案」可选择三档强度或套用现有预设中的扳机参数，保存后生效。独立调节沿用现有北通输出协议。 [DfoVibration 的设计参考](https://github.com/baiz13166-commits/DfoVibration-Xbox-Trigger/blob/xbox-trigger-background/CHANGELOG.md)
-
-## 构建
-
-开发机需要 .NET 8 SDK、Rustup 的 Windows x64 MSVC 工具链，以及 Visual Studio 的 C++ Build Tools 和 Windows SDK。MSBuild 会调用 Cargo 并把 Rust 引擎嵌入发布程序。
+在 Windows x64 开发机上安装 .NET 8 SDK、Rustup、MSVC C++ Build Tools 和 Windows SDK。项目使用 Rust stable 的 Windows MSVC 工具链，构建时由 MSBuild 调用 Cargo。
 
 ```powershell
 dotnet build .\BT-Haptics.sln -c Release
-dotnet run --project .\src\BT-Haptics.Web\BT-Haptics.Web.csproj
+dotnet run --project .\src\BT-Haptics.Web\BT-Haptics.Web.csproj -c Release
 ```
 
-运行发布脚本，将自包含的 Windows x64 EXE 更新到项目根目录。
+从源码生成运行包时，先退出托盘中的现有实例，再运行发布脚本。
 
 ```powershell
 .\tools\publish.ps1
 ```
 
-HTML、CSS、JavaScript、Rust 引擎和原生兼容组件均内嵌在 EXE 中。运行所需的引擎文件会按哈希释放到 `%LOCALAPPDATA%\BT-Haptics`。
-
-## 界面语言
-
-WebUI 的红白产品语言参考北通官网与北通游戏厅，但项目使用独立的 BT-Haptics Community 标识，不使用北通官方 Logo 或标语。设计 token 与组件规范记录在 [DESIGN.md](DESIGN.md)，产品图来源与权利说明见 [product-images.md](docs/product-images.md)。
+脚本会在项目根目录生成自包含的 `BT-Haptics.exe`，其中包含 WebUI、Rust 引擎和原生兼容组件。发布版运行时无需另装 .NET SDK 或 Rust 工具链。根目录 EXE 由 Git 忽略。
 
 ## 项目结构
 
-```text
-BT-Haptics/
-├── BT-Haptics.exe              Windows 启动入口
-├── BT-Haptics.sln              当前版解决方案
-├── src/
-│   ├── BT-Haptics.Web/         WebUI、托盘和本地服务
-│   └── BT-Haptics.Core/        设备、会话、配置及原生兼容资源
-├── engine/                     Rust 音频触觉引擎
-├── tests/                      .NET 自动化测试
-├── tools/                      发布和参考包检查工具
-├── docs/                       协议分析与产品图来源
-├── legacy/BT-Haptics.Wpf/      旧版 WPF 迁移参考
-└── artifacts/preview/          本地界面与图标验证截图
-```
-
-| 功能 | 源码 |
+| 路径 | 内容 |
 | --- | --- |
-| 本地服务、浏览器入口、托盘与启动参数 | [Launcher.cs](src/BT-Haptics.Web/Launcher.cs) |
-| Web API 与静态资源 | [WebApi.cs](src/BT-Haptics.Web/WebApi.cs)、[index.html](src/BT-Haptics.Web/wwwroot/index.html) |
-| 设备、配置、预设与数据兼容 | [StudioService.cs](src/BT-Haptics.Core/StudioService.cs)、[ProfileStore.cs](src/BT-Haptics.Core/ProfileStore.cs) |
-| 音频会话与共享内存协议 | [HapticSession.Audio.cs](src/BT-Haptics.Core/HapticSession.Audio.cs) |
-| DualSense 桥接会话 | [HapticSession.DualSense.cs](src/BT-Haptics.Core/HapticSession.DualSense.cs) |
-| 驱动检测与安装 | [DriverManager.cs](src/BT-Haptics.Core/DriverManager.cs) |
-| Rust 引擎、DSP 和 XInput | [win.rs](engine/src/win.rs)、[dsp.rs](engine/src/dsp.rs)、[protocol.rs](engine/src/protocol.rs) |
+| [src/BT-Haptics.Web](src/BT-Haptics.Web) | WebUI、本地 API、Windows 托盘和启动入口 |
+| [src/BT-Haptics.Core](src/BT-Haptics.Core) | 设备识别、配置、预设、会话控制及原生兼容资源 |
+| [engine](engine) | Rust 音频触觉引擎 |
+| [tests](tests) | .NET 自动化测试 |
+| [tools](tools) | 发布和参考包检查工具 |
+| [docs](docs) | 协议记录、兼容组件及产品图来源 |
+| [legacy/BT-Haptics.Wpf](legacy/BT-Haptics.Wpf) | 可单独构建的旧版 WPF 迁移参考 |
 
-旧版 WPF 源码可单独构建，供迁移和界面对照。正常开发和发布使用根目录解决方案中的 WebUI 项目。 [旧版 WPF 项目](legacy/BT-Haptics.Wpf/BT-Haptics.csproj)
-
-## 数据与兼容性
-
-设置和日志存放在 `%LOCALAPPDATA%\BT-Haptics`。旧版 `<PID>.json`、`<PID>.dualsense.json` 和 `<PID>.presets.json` 可继续作为数据放入新目录；原版目录为 `%LOCALAPPDATA%\KP70Studio`。
-
-音频模式会自动选择引擎。只启用音频握把且 XInput 能唯一识别手柄时使用 Rust；肩键、扳机、对白抑制、背景音乐策略和 DualSense 使用兼容引擎。
+配置和日志存放在 `%LOCALAPPDATA%\BT-Haptics`，原生资源也会按哈希解包到该目录。旧版 `%LOCALAPPDATA%\KP70Studio` 中的 `<PID>.json`、`<PID>.dualsense.json` 和 `<PID>.presets.json` 可在备份后复制到新目录。
 
 ## 验证
 
 ```powershell
+dotnet test .\BT-Haptics.sln -c Release
 Push-Location .\engine
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 Pop-Location
-
-dotnet build .\BT-Haptics.sln -c Release
-dotnet test .\BT-Haptics.sln -c Release
 ```
 
-当前环境没有实体手柄在线验收，真实肩键、握把、扳机、重连、驱动安装和虚拟设备创建仍需硬件环境联调。
+自动化验证覆盖配置与预设、会话控制和接口行为。实体手柄输出、驱动安装与设备恢复仍需实机验收。
+
+## 项目与素材来源
+
+BT-Haptics 是非官方社区项目。北通、鲲鹏、盘古等名称与产品图用于标识兼容设备。界面设计与素材来源见 [设计规范](DESIGN.md) 和 [产品图来源](docs/product-images.md)。
+
+仓库包含从参考包取得的兼容引擎、桥接程序和第三方组件。原生资源的来源与随附许可证见 [兼容组件记录](docs/reverse-engineering.md#原生资源和来源)。项目源码目前未附项目级许可证。

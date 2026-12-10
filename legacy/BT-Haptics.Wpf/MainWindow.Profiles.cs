@@ -33,6 +33,28 @@ public partial class MainWindow
 			}
 			return bgm == true;
 		}
+
+		public Profile Normalized(Device? device = null) => this with
+		{
+			ShoulderGain = Math.Clamp(ShoulderGain, 0, 100),
+			GripGain = Math.Clamp(GripGain, 0, 100),
+			Base = Math.Clamp(Base, 0, device is { Direct: true, Linear: false } ? 36 : 100),
+			Kick = Math.Clamp(Kick, 0, device is { Direct: true, Linear: false } ? 60 : 100),
+			Start = Math.Clamp(Start, 0, device is { Direct: true, Linear: false } ? 40 : 100),
+			Frequency = Math.Clamp(Frequency, device is { Direct: true, Linear: false } ? 1 : 0,
+				device is { Direct: true, Linear: false } ? 63 : 100),
+			Sensitivity = Math.Clamp(Sensitivity, 10, 250),
+			ShoulderSensitivity = ShoulderSensitivity is { } value ? Math.Clamp(value, 10, 250) : null,
+			GripSensitivity = GripSensitivity is { } grip ? Math.Clamp(grip, 10, 250) : null,
+			TriggerSensitivity = TriggerSensitivity is { } trigger ? Math.Clamp(trigger, 10, 250) : null,
+			ShoulderThreshold = Math.Clamp(ShoulderThreshold, 0, 100),
+			GripThreshold = Math.Clamp(GripThreshold, 0, 100),
+			TriggerThreshold = Math.Clamp(TriggerThreshold, 0, 100),
+			CloseAction = CloseAction is "tray" or "exit" ? CloseAction : "ask",
+			Channels = Channels is { Length: 6 } values
+				? values.Select((value, index) => value?.Normalized(device is { Direct: true, Linear: false } && index >= 4)).ToArray()
+				: null
+		};
 	}
 
 	private record NamedPreset(string Name, Profile Settings);
@@ -62,7 +84,7 @@ public partial class MainWindow
 
 	private static Profile LoadProfile(Device device)
 	{
-		Profile profile = new Profile(Shoulder: true, 65, !device.Direct);
+		Profile fallback = new Profile(Shoulder: true, 65, !device.Direct).Normalized(device);
 		try
 		{
 			string path = ProfilePath(device);
@@ -70,43 +92,37 @@ public partial class MainWindow
 			{
 				path = Path.Combine(ProfileDirectory, "profile.json");
 			}
-			return JsonSerializer.Deserialize<Profile>(File.ReadAllText(path)) ?? profile;
+			return (JsonSerializer.Deserialize<Profile>(File.ReadAllText(path)) ?? fallback).Normalized(device);
 		}
 		catch (IOException)
 		{
-			return profile;
+			return fallback;
 		}
 		catch (JsonException)
 		{
-			return profile;
+			return fallback;
 		}
 		catch (UnauthorizedAccessException)
 		{
-			return profile;
+			return fallback;
 		}
 	}
 
-	private void SaveProfile()
+	private bool SaveProfile()
 	{
-		if (!persistProfile)
-		{
-			return;
-		}
+		if (!persistProfile) return true;
 		Device? device = selected;
-		if (device is null)
-		{
-			return;
-		}
+		if (device is null) return true;
 		try
 		{
 			Directory.CreateDirectory(ProfileDirectory);
-			StoreJson(ProfilePath(device), Read());
+			StoreJson(ProfilePath(device), Read().Normalized(device));
+			return true;
 		}
-		catch (IOException)
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
 		{
-		}
-		catch (UnauthorizedAccessException)
-		{
+			StatusLine.Text = "配置保存失败：" + ex.Message;
+			return false;
 		}
 	}
 
@@ -268,7 +284,12 @@ public partial class MainWindow
 
 	private void LoadPresets()
 	{
-		presets = (persistProfile ? (ReadJson<List<NamedPreset>>(PresetsPath) ?? new List<NamedPreset>()) : new List<NamedPreset>());
+		List<NamedPreset> loaded = persistProfile ? (ReadJson<List<NamedPreset>>(PresetsPath) ?? new List<NamedPreset>()) : new List<NamedPreset>();
+		presets = loaded
+			.Where(preset => preset is not null && preset.Settings is not null
+				&& !string.IsNullOrWhiteSpace(preset.Name))
+			.Select(preset => preset with { Name = preset.Name.Trim(), Settings = preset.Settings.Normalized(SelectedDevice) })
+			.ToList();
 		workingSettings = Read();
 		ShowPresets(-1);
 	}
@@ -319,18 +340,40 @@ public partial class MainWindow
 		}
 	}
 
+	private static List<NamedPreset> NormalizePresets(Device device, List<NamedPreset> presets, List<NamedPreset> current)
+	{
+		if (presets.Count > 200 && presets.Count >= current.Count)
+			throw new InvalidDataException("预设数量过多，请先删除部分预设。");
+		HashSet<string> existingNames = current.Select(preset => preset.Name).ToHashSet(StringComparer.Ordinal);
+		List<NamedPreset> normalized = presets.Select((preset, index) =>
+		{
+			if (preset is null || preset.Settings is null || string.IsNullOrWhiteSpace(preset.Name))
+				throw new InvalidDataException($"第 {index + 1} 个预设名称无效。");
+			string name = preset.Name.Trim();
+			if (name.Length > 40 && !existingNames.Contains(preset.Name))
+				throw new InvalidDataException($"第 {index + 1} 个预设名称不能超过 40 个字符。");
+			return preset with { Name = name, Settings = preset.Settings.Normalized(device) };
+		}).ToList();
+		if (normalized.Select(preset => preset.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalized.Count)
+			throw new InvalidDataException("预设名称不能重复。");
+		return normalized;
+	}
+
 	private void ChangePresets(List<NamedPreset> updated, int index)
 	{
+		if (selected is null) return;
+		List<NamedPreset> normalized;
 		try
 		{
-			StoreJson(PresetsPath, updated);
+			normalized = NormalizePresets(SelectedDevice, updated, presets);
+			StoreJson(PresetsPath, normalized);
 		}
-		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
 		{
-			System.Windows.MessageBox.Show(this, "保存预设失败。", "预设");
+			System.Windows.MessageBox.Show(this, "保存预设失败：" + ex.Message, "预设");
 			return;
 		}
-		presets = updated;
+		presets = normalized;
 		ShowPresets(index);
 		SaveProfile();
 	}
@@ -446,6 +489,7 @@ public partial class MainWindow
 				System.Windows.MessageBox.Show(this, "同名预设已存在。", "导入预设");
 				return;
 			}
+			list2 = NormalizePresets(SelectedDevice, list2, presets);
 			StoreJson(PresetsPath, list2);
 			presets = list2;
 			ShowPresets(PresetIndex);

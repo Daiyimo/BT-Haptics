@@ -9,7 +9,12 @@ const state = {
   loadRevision: 0,
   editRevision: 0,
   profile: null,
+  profileTags: {},
   presets: [],
+  presetTag: null,
+  presetsBusy: false,
+  gainSaving: false,
+  gainEditRevision: null,
   dualSense: null,
   options: null,
   session: null,
@@ -31,6 +36,8 @@ const demoProfile = {
 
 let toastTimer;
 let statusTimer;
+let statusRequest = 0;
+let statusApplied = 0;
 
 const routes = {
   workspace: { page: "workspace", focus: "deviceTitle" },
@@ -63,17 +70,17 @@ function navigateTo(route) {
   renderRoute(true);
 }
 
-async function request(path, options = {}) {
+async function request(path, options = {}, includeETag = false) {
   const method = options.method || "GET";
   const headers = new Headers(options.headers || {});
   if (method !== "GET") headers.set("X-BT-Haptics-Request", "1");
-  if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (options.body !== undefined && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const response = await fetch(path, { ...options, headers });
   let data = null;
   const contentType = response.headers.get("content-type") || "";
   if (contentType.includes("application/json")) data = await response.json();
-  if (!response.ok) throw new Error(data?.error || `请求失败（${response.status}）`);
-  return data;
+  if (!response.ok) throw Object.assign(new Error(data?.error || `请求失败（${response.status}）`), { status: response.status });
+  return includeETag ? { data, tag: response.headers.get("etag") } : data;
 }
 
 function toast(message, error = false) {
@@ -112,7 +119,7 @@ function renderSaveState() {
   status.classList.toggle("dirty", dirty);
   $("saveProfile").disabled = state.demo || !state.profile || state.loading || state.saving || !dirty;
   for (const id of ["addPreset", "importPresets", "exportPresets"]) {
-    $(id).disabled = state.demo || !state.profile || state.loading || state.saving;
+    $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.presetsBusy;
   }
 }
 
@@ -132,15 +139,18 @@ async function init() {
 
 async function refreshDevices(event) {
   const buttons = [$("refreshDevices"), $("demoRefresh")];
-  if (buttons[0].disabled) return;
+  if (buttons[0].disabled || state.presetsBusy) return;
   for (const button of buttons) button.disabled = true;
   $("demoRefreshLabel").textContent = "正在检测…";
   try {
     await pollStatus();
+    const previousDevices = state.devices;
     const previous = state.selectedId;
     state.devices = await request("/api/devices");
     if (previous && selectedDevice() && state.profile) {
+      renderDevicePresentation(selectedDevice());
       renderDevices();
+      renderSession(state.session);
       return;
     }
     if (state.demo && !state.devices.length) {
@@ -149,7 +159,16 @@ async function refreshDevices(event) {
       return;
     }
     const next = selectedDevice() ?? (activeSession() ? null : state.devices[0]);
-    if (state.dirty.size && !next) toast("手柄已断开，未保存的改动不会应用。", true);
+    if (state.dirty.size && previous && next?.id !== previous) {
+      if (!confirm("当前手柄已断开或切换，未保存的修改将丢失。继续切换？")) {
+        state.devices = previousDevices;
+        renderDevices();
+        renderDevicePresentation(selectedDevice());
+        toast("已保留当前设备和未保存修改。", true);
+        return;
+      }
+      toast("未保存的修改未应用。", true);
+    }
     await loadDeviceData(next ?? null);
   } catch (error) {
     toast(error.message, true);
@@ -194,7 +213,7 @@ function renderDevices() {
 
 async function selectDevice(device) {
   if (state.selectedId === device.id) return;
-  if (activeSession() || state.busy || state.saving) {
+  if (activeSession() || state.busy || state.saving || state.presetsBusy) {
     toast("请等待当前操作结束再切换设备。", true);
     return;
   }
@@ -202,17 +221,7 @@ async function selectDevice(device) {
   await loadDeviceData(device);
 }
 
-async function loadDeviceData(device) {
-  const revision = ++state.loadRevision;
-  state.selectedId = device?.id ?? "";
-  state.demo = !device;
-  state.loading = !!device;
-  state.dirty.clear();
-  state.profile = null;
-  state.presets = [];
-  state.dualSense = null;
-  renderDevices();
-  renderPresets();
+function renderDevicePresentation(device) {
   $("deviceTitle").textContent = device?.name ?? "未连接手柄";
   $("deviceDetails").textContent = device ? `${device.details} · ${device.status}` : "先试调肩键、握把和扳机。接上手柄或接收器后，可重新检测设备。";
   $("deviceKicker").textContent = device ? "当前设备" : "离线演示";
@@ -231,16 +240,40 @@ async function loadDeviceData(device) {
     $("deviceImage").alt = device.name;
   }
   updateModeAvailability();
+}
+
+async function loadDeviceData(device) {
+  const revision = ++state.loadRevision;
+  state.selectedId = device?.id ?? "";
+  state.demo = !device;
+  state.loading = !!device;
+  state.dirty.clear();
+  state.profile = null;
+  state.profileTags = {};
+  state.presets = [];
+  state.presetTag = null;
+  state.dualSense = null;
+  renderDevices();
+  renderPresets();
+  renderDevicePresentation(device);
   renderSaveState();
   renderSession(state.session);
   try {
-    const data = device ? await Promise.all([
-      request(`/api/devices/${device.pid}/profile`),
-      request(`/api/devices/${device.pid}/presets`),
-      request(`/api/devices/${device.pid}/dualsense`)
-    ]) : [cloneProfile(demoProfile), [], { gains: [65, 65, 65, 65], enabled: [true, true, true, true] }];
+    const [profile, presetList, dualSense] = device ? await Promise.all([
+      request(`/api/devices/${device.pid}/profile`, {}, true),
+      request(`/api/devices/${device.pid}/presets`, {}, true),
+      request(`/api/devices/${device.pid}/dualsense`, {}, true)
+    ]) : [
+      { data: cloneProfile(demoProfile), tag: null },
+      { data: [], tag: null },
+      { data: { gains: [65, 65, 65, 65], enabled: [true, true, true, true] }, tag: null }
+    ];
     if (revision !== state.loadRevision) return;
-    [state.profile, state.presets, state.dualSense] = data;
+    state.profile = profile.data;
+    state.presets = presetList.data;
+    state.presetTag = presetList.tag;
+    state.dualSense = dualSense.data;
+    state.profileTags = { audio: profile.tag, dualsense: dualSense.tag };
     state.loading = false;
     applyProfileToForm();
     applyDualSenseToForm();
@@ -263,8 +296,11 @@ async function loadOptions() {
 }
 
 async function pollStatus() {
+  const revision = ++statusRequest;
   try {
     const status = await request("/api/status");
+    if (revision < statusApplied) return;
+    statusApplied = revision;
     state.session = status.session;
     state.drivers = status.drivers;
     $("versionChip").textContent = status.version;
@@ -278,6 +314,8 @@ async function pollStatus() {
     renderSession(status.session);
     renderDrivers(status.drivers);
   } catch (error) {
+    if (revision < statusApplied) return;
+    statusApplied = revision;
     $("serviceState").textContent = "连接中断";
     $("topbarServiceState").textContent = "连接中断";
     $("serviceDot").className = "status-dot error";
@@ -308,9 +346,12 @@ function renderSession(session) {
   $("playbackEndpoint").textContent = session.playbackEndpoint
     ? `播放设备：${session.playbackEndpoint}`
     : "播放设备：启动后识别";
-  $("playbackGain").disabled = !session.playbackGeneration;
-  if (document.activeElement !== $("playbackGain")) $("playbackGain").value = session.playbackGain;
-  $("playbackGainValue").textContent = `${session.playbackGain} dB`;
+  const gain = $("playbackGain");
+  gain.disabled = !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
+  if (state.gainEditRevision === null || state.gainEditRevision !== session.playbackRevision) {
+    gain.value = session.playbackGain;
+    $("playbackGainValue").textContent = session.playbackGainPending ? "正在恢复增益…" : `${session.playbackGain} dB`;
+  }
 
   const values = {
     shoulderLeft: session.shoulderLeft,
@@ -427,6 +468,14 @@ function setRange(id, value, outputId, suffix = "%") {
   if (outputId) $(outputId).textContent = `${input.value}${suffix}`;
 }
 
+function updateGripControls() {
+  const enabled = $("gripEnabled").checked && $("gripSource").value === "audio";
+  for (const id of ["gripGain", "gripSensitivity", "gripThreshold"]) $(id).disabled = !enabled;
+  $("gripHint").textContent = !$("gripEnabled").checked
+    ? "握把输出已关闭。"
+    : enabled ? "音频触觉模式：建议关闭游戏内的握把震动。" : "原生震动模式：强度由游戏控制。";
+}
+
 function applyProfileToForm() {
   const profile = state.profile;
   if (!profile) return;
@@ -435,9 +484,10 @@ function applyProfileToForm() {
   setRange("gripGain", profile.gripGain, "gripGainValue");
   setRange("gripSensitivity", profile.gripSensitivity ?? profile.sensitivity, "gripSensitivityValue");
   setRange("gripThreshold", profile.gripThreshold, "gripThresholdValue");
+  updateGripControls();
 
   $("triggerEnabled").checked = !!profile.trigger;
-  $("triggerPress").checked = !!profile.triggerPress;
+  $("triggerPress").checked = !!profile.triggerPress && !!editableDevice()?.linear;
   setSharedTriggerFields(profile, editableDevice());
 
   $("shoulderEnabled").checked = !!profile.shoulder;
@@ -526,13 +576,13 @@ function readProfileFromForm() {
   profile.gripSensitivity = Number($("gripSensitivity").value);
   profile.gripThreshold = Number($("gripThreshold").value);
   const device = editableDevice();
+  profile.triggerPress = !!device?.linear && $("triggerPress").checked;
   if (device?.direct) {
     profile.trigger = $("triggerEnabled").checked;
     profile.kick = Number($("triggerKick").value);
     profile.triggerSensitivity = Number($("triggerSensitivity").value);
     profile.triggerThreshold = Number($("triggerThreshold").value);
-    if (device.linear) profile.triggerPress = $("triggerPress").checked;
-    else {
+    if (!device.linear) {
       profile.base = Number($("triggerBase").value);
       profile.start = Number($("triggerStart").value);
       profile.frequency = Number($("triggerFrequency").value);
@@ -614,33 +664,55 @@ async function saveProfile() {
   const mode = state.mode;
   const edit = state.editRevision;
   const selection = state.loadRevision;
+  const path = `/api/devices/${device.pid}/${mode === "audio" ? "profile" : "dualsense"}`;
+  const tag = state.profileTags[mode];
   const payload = mode === "audio" ? readProfileFromForm() : readDualSenseFromForm();
   state.saving = true;
   renderSaveState();
   renderSession(state.session);
   try {
-    const saved = await request(`/api/devices/${device.pid}/${mode === "audio" ? "profile" : "dualsense"}`, {
-      method: "PUT", body: JSON.stringify(payload)
-    });
-    if (selection !== state.loadRevision || edit !== state.editRevision) return false;
-    if (mode === "audio") {
-      state.profile = saved;
-      applyProfileToForm();
-    } else {
-      state.dualSense = saved;
-      applyDualSenseToForm();
-    }
-    state.dirty.delete(mode);
+    const saved = await request(path, {
+      method: "PUT",
+      headers: tag ? { "If-Match": tag } : {},
+      body: JSON.stringify(payload)
+    }, true);
+    if (selection !== state.loadRevision) return false;
+    state.profileTags[mode] = saved.tag;
+    if (edit !== state.editRevision) return false;
+    applySavedProfile(mode, saved);
     toast("配置已保存。");
     return true;
   } catch (error) {
-    toast(error.message, true);
+    if ([412, 428].includes(error.status) && selection === state.loadRevision && edit === state.editRevision &&
+        confirm(`${error.message}\n载入最新配置会放弃此页尚未保存的修改。现在载入？`)) {
+      try {
+        const latest = await request(path, {}, true);
+        if (selection === state.loadRevision && edit === state.editRevision) {
+          applySavedProfile(mode, latest);
+          toast("已载入最新配置。");
+        }
+      } catch (refreshError) {
+        toast(refreshError.message, true);
+      }
+    } else toast(error.message, true);
     return false;
   } finally {
     state.saving = false;
     renderSaveState();
     renderSession(state.session);
   }
+}
+
+function applySavedProfile(mode, saved) {
+  if (mode === "audio") {
+    state.profile = saved.data;
+    applyProfileToForm();
+  } else {
+    state.dualSense = saved.data;
+    applyDualSenseToForm();
+  }
+  state.profileTags[mode] = saved.tag;
+  state.dirty.delete(mode);
 }
 
 function setMode(mode) {
@@ -659,7 +731,9 @@ async function toggleSession() {
   renderSession(state.session);
   try {
     if (activeSession()) {
-      await request("/api/session/stop", { method: "POST", body: "{}" });
+      await request("/api/session/stop", {
+        method: "POST", body: JSON.stringify({ sessionId: state.session.sessionId })
+      });
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;
       if (device.id !== state.selectedId) return;
@@ -688,29 +762,35 @@ function renderDrivers(drivers) {
     : "创建虚拟 USB 手柄。";
   $("hidHideButton").textContent = drivers.hidHideInstalled ? "卸载 HidHide" : "安装 HidHide";
   $("usbButton").textContent = drivers.usbInstalled ? "卸载 USB/IP" : "安装 USB/IP";
-  $("hidHideButton").disabled = !drivers.canInstall || !!activeSession();
-  $("usbButton").disabled = !drivers.canInstall || !!activeSession();
+  const driverBlocked = !drivers.canInstall || !!activeSession();
+  $("hidHideButton").disabled = driverBlocked;
+  $("usbButton").disabled = driverBlocked;
+  $("usbUpgradeButton").hidden = !drivers.usbUpgradeAvailable || driverBlocked;
+  $("usbUpgradeButton").disabled = driverBlocked;
   $("dualSenseState").textContent = drivers.hidHideInstalled && drivers.usbReady
     ? "驱动已就绪"
     : "需要 HidHide + USB/IP";
 }
 
-async function manageDriver(driver) {
+async function manageDriver(driver, actionOverride = null) {
   const drivers = state.drivers;
   if (!drivers) return;
   const installed = driver === "hidhide" ? drivers.hidHideInstalled : drivers.usbInstalled;
   const name = driver === "hidhide" ? "HidHide" : "USB/IP";
-  const action = installed ? "uninstall" : "install";
-  if (!confirm(`继续${action === "uninstall" ? "卸载" : "安装"} ${name}？请先退出其他使用该驱动的软件。`)) return;
+  const action = actionOverride || (installed ? "uninstall" : "install");
+  const verb = action === "upgrade" ? "升级" : action === "uninstall" ? "卸载" : "安装";
+  if (!confirm(`继续${verb} ${name}？请先退出其他使用该驱动的软件。`)) return;
+  for (const id of ["hidHideButton", "usbButton", "usbUpgradeButton"]) $(id).disabled = true;
   try {
     const result = await request("/api/drivers/manage", {
       method: "POST",
       body: JSON.stringify({ driver, action, confirm: true })
     });
     toast(result.message);
-    await pollStatus();
   } catch (error) {
     toast(error.message, true);
+  } finally {
+    await pollStatus();
   }
 }
 
@@ -729,7 +809,7 @@ function renderPresets() {
     list.append(empty);
     return;
   }
-  state.presets.forEach((preset, index) => {
+  state.presets.forEach((preset) => {
     const row = document.createElement("div");
     row.className = "preset-row";
     const name = document.createElement("span");
@@ -739,7 +819,9 @@ function renderPresets() {
     apply.type = "button";
     apply.className = "secondary-button";
     apply.textContent = "应用";
+    apply.disabled = state.presetsBusy;
     apply.addEventListener("click", () => {
+      if (state.presetsBusy || !state.presets.includes(preset)) return;
       state.profile = cloneProfile(preset.settings);
       applyProfileToForm();
       markDirty();
@@ -750,75 +832,107 @@ function renderPresets() {
     rename.type = "button";
     rename.className = "secondary-button";
     rename.textContent = "重命名";
-    rename.addEventListener("click", () => renamePreset(index));
+    rename.disabled = state.presetsBusy;
+    rename.addEventListener("click", () => renamePreset(preset));
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "secondary-button danger";
     remove.textContent = "删除";
-    remove.addEventListener("click", () => deletePreset(index));
+    remove.disabled = state.presetsBusy;
+    remove.addEventListener("click", () => deletePreset(preset));
     row.append(name, apply, rename, remove);
     list.append(row);
   });
 }
 
+function presetNameError(name, current = null) {
+  if (!name) return "请输入预设名称。";
+  if (name.length > 40) return "预设名称不能超过 40 个字符。";
+  if (state.presets.some((preset) => preset !== current && preset.name.toLowerCase() === name.toLowerCase()))
+    return "这个名称已存在。";
+  return null;
+}
+
 async function addPreset() {
-  if (!selectedDevice() || !state.profile) return;
+  if (!selectedDevice() || !state.profile || state.presetsBusy) return;
   const name = prompt("预设名称", "");
   if (name === null) return;
   const trimmed = name.trim();
-  if (!trimmed) return toast("请输入预设名称。", true);
-  if (state.presets.some((preset) => preset.name.toLowerCase() === trimmed.toLowerCase()))
-    return toast("这个名称已存在。", true);
-  const profile = readProfileFromForm();
-  state.presets.push({ name: trimmed, settings: profile });
-  await persistPresets();
+  const error = presetNameError(trimmed);
+  if (error) return toast(error, true);
+  await savePresetList([...state.presets, { name: trimmed, settings: readProfileFromForm() }]);
 }
 
-async function renamePreset(index) {
-  const current = state.presets[index];
+async function renamePreset(current) {
+  if (state.presetsBusy || !state.presets.includes(current)) return;
   const name = prompt("预设名称", current.name);
   if (name === null) return;
   const trimmed = name.trim();
-  if (!trimmed) return toast("请输入预设名称。", true);
-  if (state.presets.some((preset, itemIndex) => itemIndex !== index && preset.name.toLowerCase() === trimmed.toLowerCase()))
-    return toast("这个名称已存在。", true);
-  state.presets[index] = { ...current, name: trimmed };
-  await persistPresets();
+  const error = presetNameError(trimmed, current);
+  if (error) return toast(error, true);
+  await savePresetList(state.presets.map((preset) => preset === current ? { ...preset, name: trimmed } : preset));
 }
 
-async function deletePreset(index) {
-  const preset = state.presets[index];
+async function deletePreset(preset) {
+  if (state.presetsBusy || !state.presets.includes(preset)) return;
   if (!confirm(`删除预设「${preset.name}」？`)) return;
-  state.presets.splice(index, 1);
-  await persistPresets();
+  await savePresetList(state.presets.filter((item) => item !== preset));
 }
 
-async function persistPresets() {
-  const device = selectedDevice();
-  if (!device) return;
-  state.presets = await request(`/api/devices/${device.pid}/presets`, {
-    method: "PUT",
-    body: JSON.stringify(state.presets)
+async function savePresetList(presets) {
+  await persistPresets(async (path) => {
+    const saved = await request(path, {
+      method: "PUT",
+      headers: state.presetTag ? { "If-Match": state.presetTag } : {},
+      body: JSON.stringify(presets)
+    }, true);
+    return { presets: saved.data, tag: saved.tag, message: "预设已保存。" };
   });
-  renderPresets();
-  toast("预设已保存。");
 }
 
 async function importPresets(file) {
-  const device = selectedDevice();
-  if (!file || !device) return;
+  if (!file) return;
   if (file.size > 2 * 1024 * 1024) return toast("预设文件不能超过 2 MB。", true);
-  const text = await file.text();
+  await persistPresets(async (path) => {
+    const text = await file.text();
+    const { data, tag } = await request(`${path}/import`, { method: "POST", body: text }, true);
+    return { presets: data.presets, tag, message: `已导入 ${data.imported} 个预设。` };
+  });
+}
+
+async function persistPresets(send) {
+  const device = selectedDevice();
+  if (!device || state.loading || state.presetsBusy) return;
+  const selection = state.loadRevision;
+  const path = `/api/devices/${device.pid}/presets`;
+  state.presetsBusy = true;
+  renderPresets();
+  renderSaveState();
   try {
-    const pack = await request(`/api/devices/${device.pid}/presets/import`, {
-      method: "POST",
-      body: text
-    });
-    state.presets = pack.presets;
-    renderPresets();
-    toast(`已导入 ${pack.presets.length} 个预设。`);
+    const result = await send(path);
+    if (selection === state.loadRevision) {
+      state.presets = result.presets;
+      state.presetTag = result.tag;
+    }
+    toast(result.message);
   } catch (error) {
-    toast(error.message, true);
+    if ([412, 428].includes(error.status) && selection === state.loadRevision) {
+      state.presetTag = null;
+      try {
+        const latest = await request(path, {}, true);
+        if (selection === state.loadRevision) {
+          state.presets = latest.data;
+          state.presetTag = latest.tag;
+        }
+        toast("已读取最新预设。本次修改未应用，请核对后重试。", true);
+      } catch {
+        toast("本次修改未应用，读取最新预设失败。", true);
+      }
+    } else toast(error.message, true);
+  } finally {
+    state.presetsBusy = false;
+    renderPresets();
+    renderSaveState();
   }
 }
 
@@ -849,15 +963,33 @@ function bindEvents() {
   document.querySelectorAll(".segmented button").forEach((button) => {
     button.addEventListener("click", () => setMode(button.dataset.mode));
   });
-  $("playbackGain").addEventListener("change", async () => {
+  const gain = $("playbackGain");
+  gain.addEventListener("pointerdown", () => {
+    state.gainEditRevision = state.session?.playbackRevision ?? null;
+  });
+  gain.addEventListener("pointercancel", () => { state.gainEditRevision = null; });
+  gain.addEventListener("blur", () => { state.gainEditRevision = null; });
+  gain.addEventListener("input", () => {
+    state.gainEditRevision ??= state.session?.playbackRevision ?? null;
+    $("playbackGainValue").textContent = `${gain.value} dB`;
+  });
+  gain.addEventListener("change", async () => {
+    const playbackRevision = state.gainEditRevision;
+    state.gainEditRevision = null;
+    if (!playbackRevision || state.gainSaving) return;
+    state.gainSaving = true;
+    gain.disabled = true;
     try {
       await request("/api/session/playback-gain", {
         method: "PUT",
-        body: JSON.stringify({ gain: Number($("playbackGain").value) })
+        body: JSON.stringify({ gain: Number(gain.value), playbackRevision })
       });
-      await pollStatus();
     } catch (error) {
       toast(error.message, true);
+    } finally {
+      state.gainSaving = false;
+      await pollStatus();
+      renderSession(state.session);
     }
   });
 
@@ -883,7 +1015,10 @@ function bindEvents() {
   }
 
   for (const id of ["gripEnabled", "gripSource", "triggerEnabled", "triggerPress", "shoulderEnabled", "shoulderPress", "bgmSuppression", "dialogueLowLatency"]) {
-    $(id).addEventListener("change", () => markDirty());
+    $(id).addEventListener("change", () => {
+      if (id === "gripEnabled" || id === "gripSource") updateGripControls();
+      markDirty();
+    });
   }
   $("channelSelect").addEventListener("change", loadChannel);
   $("channelOverride").addEventListener("change", () => {
@@ -916,7 +1051,11 @@ function bindEvents() {
 
   $("addPreset").addEventListener("click", addPreset);
   $("importPresets").addEventListener("click", () => $("presetFile").click());
-  $("presetFile").addEventListener("change", () => importPresets($("presetFile").files[0]));
+  $("presetFile").addEventListener("change", (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    importPresets(file);
+  });
   $("exportPresets").addEventListener("click", () => {
     const device = selectedDevice();
     if (device) window.location.href = `/api/devices/${device.pid}/presets/export`;
@@ -924,6 +1063,7 @@ function bindEvents() {
 
   $("hidHideButton").addEventListener("click", () => manageDriver("hidhide"));
   $("usbButton").addEventListener("click", () => manageDriver("usb"));
+  $("usbUpgradeButton").addEventListener("click", () => manageDriver("usb", "upgrade"));
   $("startAtLogin").addEventListener("change", async () => {
     try {
       state.options = await request("/api/options", {

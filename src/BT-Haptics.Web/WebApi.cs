@@ -26,15 +26,10 @@ public static class WebApi
                 await next();
             }
             catch (Exception error) when (!context.Response.HasStarted && context.Request.Path.StartsWithSegments("/api")
-                && error is ArgumentException or InvalidDataException or JsonException or KeyNotFoundException or InvalidOperationException)
+                && ApiErrorHandling.ShouldHandle(error))
             {
-                context.Response.StatusCode = error switch
-                {
-                    KeyNotFoundException => StatusCodes.Status404NotFound,
-                    InvalidOperationException => StatusCodes.Status409Conflict,
-                    _ => StatusCodes.Status400BadRequest
-                };
-                await context.Response.WriteAsJsonAsync(new { error = error is JsonException ? "无法读取 JSON 配置。" : error.Message });
+                context.Response.StatusCode = ApiErrorHandling.StatusCode(error);
+                await context.Response.WriteAsJsonAsync(new { error = ApiErrorHandling.Message(error) });
             }
         });
 
@@ -51,21 +46,26 @@ public static class WebApi
         app.MapGet("/api/status", (StudioService studio) => Results.Ok(studio.GetRuntimeStatus(port)));
         app.MapGet("/api/devices", async (StudioService studio, CancellationToken cancellationToken) =>
             Results.Ok(await studio.ScanDevicesAsync(cancellationToken)));
-        app.MapGet("/api/devices/{pid}/profile", (StudioService studio, string pid) =>
-            Results.Ok(studio.GetProfile(pid)));
-        app.MapPut("/api/devices/{pid}/profile", (StudioService studio, string pid, Profile profile) =>
+        app.MapGet("/api/devices/{pid}/profile", (StudioService studio, string pid, HttpContext context) =>
+            VersionedResponse(context, studio.GetProfile(pid)));
+        app.MapPut("/api/devices/{pid}/profile", (StudioService studio, string pid, Profile profile, HttpContext context) =>
         {
-            studio.SaveProfile(pid, profile);
-            studio.Session.UpdateProfile(pid, profile);
-            return Results.Ok(studio.GetProfile(pid));
+            string expectedTag = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
+            return VersionedResponse(context, studio.SaveProfile(pid, profile, expectedTag));
         });
 
-        app.MapGet("/api/devices/{pid}/presets", (StudioService studio, string pid) =>
-            Results.Ok(studio.GetPresets(pid)));
-        app.MapPut("/api/devices/{pid}/presets", (StudioService studio, string pid, List<NamedPreset> presets) =>
+        app.MapGet("/api/devices/{pid}/presets", (StudioService studio, string pid, HttpContext context) =>
+            VersionedResponse(context, studio.GetPresets(pid)));
+        app.MapPut("/api/devices/{pid}/presets", (StudioService studio, string pid, List<NamedPreset> presets, HttpContext context) =>
         {
-            studio.SavePresets(pid, presets);
-            return Results.Ok(studio.GetPresets(pid));
+            string expectedTag = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(expectedTag))
+                return Results.Json(new { error = "请先读取最新的预设列表再修改。" }, statusCode: StatusCodes.Status428PreconditionRequired);
+            List<NamedPreset>? saved = studio.SavePresets(pid, presets, expectedTag);
+            return saved is null
+                ? Results.Json(new { error = "预设已在其他窗口更新，请核对最新列表后重试。" }, statusCode: StatusCodes.Status412PreconditionFailed)
+                : VersionedResponse(context, saved);
         });
         app.MapPost("/api/devices/{pid}/presets/import", async (StudioService studio, string pid, HttpContext context) =>
         {
@@ -74,7 +74,8 @@ public static class WebApi
             using StreamReader reader = new(context.Request.Body, Encoding.UTF8);
             string json = await reader.ReadToEndAsync();
             if (json.Length > 2 * 1024 * 1024) return Results.BadRequest(new { error = "预设文件过大。" });
-            return Results.Ok(studio.ImportPresets(pid, json));
+            PresetImportResult imported = studio.ImportPresets(pid, json);
+            return VersionedResponse(context, imported.Presets, imported);
         });
         app.MapGet("/api/devices/{pid}/presets/export", (StudioService studio, string pid) =>
         {
@@ -84,13 +85,13 @@ public static class WebApi
             return Results.File(payload, "application/json", $"{device.ModelCode ?? device.Pid}-{device.Pid}-预设.json");
         });
 
-        app.MapGet("/api/devices/{pid}/dualsense", (StudioService studio, string pid) =>
-            Results.Ok(studio.GetDualSense(pid)));
-        app.MapPut("/api/devices/{pid}/dualsense", (StudioService studio, string pid, DualSenseProfile profile) =>
+        app.MapGet("/api/devices/{pid}/dualsense", (StudioService studio, string pid, HttpContext context) =>
+            VersionedResponse(context, studio.GetDualSense(pid)));
+        app.MapPut("/api/devices/{pid}/dualsense", (StudioService studio, string pid, DualSenseProfile profile, HttpContext context) =>
         {
-            studio.SaveDualSense(pid, profile);
-            studio.Session.UpdateDualSense(pid, profile);
-            return Results.Ok(studio.GetDualSense(pid));
+            string expectedTag = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
+            return VersionedResponse(context, studio.SaveDualSense(pid, profile, expectedTag));
         });
 
         app.MapGet("/api/session", (StudioService studio) => Results.Ok(studio.Session.GetStatus()));
@@ -105,14 +106,18 @@ public static class WebApi
             await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId);
             return Results.Ok(studio.Session.GetStatus());
         });
-        app.MapPost("/api/session/stop", async (StudioService studio) =>
+        app.MapPost("/api/session/stop", async (StudioService studio, StopSessionRequest request) =>
         {
-            await studio.StopSessionAsync();
+            if (request.SessionId is not Guid sessionId || sessionId == Guid.Empty)
+                return Results.BadRequest(new { error = "请刷新会话状态后再停止。" });
+            await studio.StopSessionAsync(sessionId);
             return Results.Ok(studio.Session.GetStatus());
         });
         app.MapPut("/api/session/playback-gain", (StudioService studio, PlaybackGainRequest request) =>
         {
-            studio.Session.SetPlaybackGain(request.Gain);
+            if (request.PlaybackRevision is null || request.PlaybackRevision == Guid.Empty)
+                throw new ArgumentException("请刷新配置页面后再调节播放增益。");
+            studio.SetPlaybackGain(request.Gain, request.PlaybackRevision);
             return Results.Ok(studio.Session.GetStatus());
         });
 
@@ -126,6 +131,16 @@ public static class WebApi
             studio.SaveOptions(options);
             return Results.Ok(studio.GetOptions());
         });
+    }
+
+    private static IResult MissingProfileVersion() =>
+        Results.Json(new { error = "请先读取最新配置再保存。" }, statusCode: StatusCodes.Status428PreconditionRequired);
+
+    private static IResult VersionedResponse<T>(HttpContext context, T value, object? body = null)
+    {
+        context.Response.Headers.ETag = ProfileStore.GetETag(value);
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(body ?? (object?)value);
     }
 
     private static bool AllowedHost(HttpContext context, int port)
@@ -182,5 +197,6 @@ public static class WebApi
     }
 }
 
-public sealed record PlaybackGainRequest(int Gain);
+public sealed record PlaybackGainRequest(int Gain, Guid? PlaybackRevision);
+public sealed record StopSessionRequest(Guid? SessionId);
 public sealed record DriverActionRequest(string Driver, string Action, bool Confirm);

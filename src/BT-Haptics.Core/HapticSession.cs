@@ -11,7 +11,6 @@ public sealed partial class HapticSession
     private const int PlaybackCalibrationOffset = 1544;
     private const int StudioSettingsSize = 1552;
     private const int DsMotionOffset = 28;
-    private const int DsButtonOffset = 24;
 
     private readonly EngineResources resources;
     private readonly ProfileStore profiles;
@@ -21,6 +20,7 @@ public sealed partial class HapticSession
 
     private Process? worker;
     private long sessionRevision;
+    private Guid? sessionId;
     private EventWaitHandle? stop;
     private MemoryMappedFile? map;
     private MemoryMappedViewAccessor? settings;
@@ -34,6 +34,7 @@ public sealed partial class HapticSession
     private bool rustAudioSession;
     private bool running;
     private bool stopping;
+    private bool shuttingDown;
     private bool dsSession;
     private bool padBound;
     private bool dialogueUnavailable;
@@ -42,8 +43,10 @@ public sealed partial class HapticSession
     private string message = "";
     private string engine = "音频引擎 · 自动选择";
     private int playbackGeneration;
+    private Guid? playbackRevision;
     private string playbackId = "";
     private int playbackGain;
+    private bool playbackGainPending;
     private int inputLevel;
     private int shoulderLeft;
     private int shoulderRight;
@@ -58,6 +61,7 @@ public sealed partial class HapticSession
     {
         this.resources = resources;
         this.profiles = profiles;
+        playbackGains = ProfileStore.NormalizePlaybackGains(profiles.LoadOptions().PlaybackGains);
     }
 
     public string SelectedDevicePid
@@ -79,6 +83,8 @@ public sealed partial class HapticSession
                 playbackId,
                 playbackGeneration,
                 playbackGain,
+                playbackRevision,
+                playbackGainPending,
                 inputLevel,
                 shoulderLeft,
                 shoulderRight,
@@ -87,26 +93,40 @@ public sealed partial class HapticSession
                 triggerLeft,
                 triggerRight,
                 triggerState,
-                history.ToArray());
+                history.ToArray(),
+                sessionId);
         }
     }
 
-    public async Task StartAsync(DeviceInfo selected, Profile selectedProfile, string mode,
-        DualSenseProfile selectedDualSense, Dictionary<string, int>? gains = null)
+    internal Task StartAsync(DeviceInfo selected, string mode) => StartAsync(selected, null, mode, null);
+
+    public async Task StartAsync(DeviceInfo selected, Profile? selectedProfile, string mode,
+        DualSenseProfile? selectedDualSense, Dictionary<string, int>? gains = null)
     {
         await operation.WaitAsync();
         try
         {
             lock (gate)
             {
+                if (shuttingDown) throw new InvalidOperationException("应用正在退出，无法启动触觉会话。");
                 if (worker is not null) throw new InvalidOperationException("当前已有触觉会话正在运行。");
                 sessionRevision++;
+                sessionId = Guid.NewGuid();
                 device = selected;
-                profile = selectedProfile.Normalized();
-                dualSense = ProfileStore.NormalizeDualSense(selectedDualSense);
-                playbackGains = gains is null
-                    ? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
-                    : new Dictionary<string, int>(gains, StringComparer.OrdinalIgnoreCase);
+                profile = selectedProfile?.Normalized(selected) ?? profiles.LoadProfile(selected);
+                dualSense = selectedDualSense is null
+                    ? profiles.LoadDualSense(selected) : ProfileStore.NormalizeDualSense(selectedDualSense);
+                playbackGains = ProfileStore.NormalizePlaybackGains(gains ?? profiles.LoadOptions().PlaybackGains);
+                playbackGeneration = 0;
+                playbackRevision = null;
+                playbackId = "";
+                playbackGain = 0;
+                playbackGainPending = false;
+                dsSession = mode == "dualsense";
+                state = "starting";
+                message = dsSession ? "正在启动 DualSense 兼容…" : "正在启动音频触觉…";
+                engine = dsSession ? "DualSense 桥接" : "音频引擎 · 自动选择";
+
                 error = null;
                 padBound = false;
                 dialogueUnavailable = false;
@@ -122,12 +142,22 @@ public sealed partial class HapticSession
         }
     }
 
-    public async Task StopAsync()
+    internal bool TryBeginShutdown(Func<bool> beginDriverShutdown)
+    {
+        lock (gate)
+        {
+            if (dsSession || !beginDriverShutdown()) return false;
+            shuttingDown = true;
+            return true;
+        }
+    }
+
+    public async Task StopAsync(Guid? expectedSessionId = null)
     {
         await operation.WaitAsync();
         try
         {
-            await StopCore();
+            await StopCore(expectedSessionId);
         }
         finally
         {
@@ -135,44 +165,93 @@ public sealed partial class HapticSession
         }
     }
 
-    public void UpdateProfile(string pid, Profile updated)
+    public bool UpdateProfile(string pid, Profile updated) => UpdateProfile(pid, updated, null);
+
+    internal bool UpdateProfile(string pid, Profile updated, Action? persist, Action? validate = null)
     {
         lock (gate)
         {
-            if (device is null || !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase)) return;
-            profile = updated.Normalized();
-            WriteSettingsCore();
-            if (worker is not null && !dsSession && !stopping) RefreshRunningStatus();
+            validate?.Invoke();
+            if (device is null || !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase))
+            {
+                persist?.Invoke();
+                return true;
+            }
+            Profile normalized = updated.Normalized(device);
+            if (dsSession || worker is null)
+            {
+                persist?.Invoke();
+                profile = normalized;
+                return true;
+            }
+
+            Profile previous = profile;
+            profile = normalized;
+            try
+            {
+                if (!WriteSettingsCore(persist))
+                {
+                    profile = previous;
+                    return false;
+                }
+            }
+            catch
+            {
+                profile = previous;
+                throw;
+            }
+            if (!stopping) RefreshRunningStatus();
+            return true;
         }
     }
 
-    public void UpdateDualSense(string pid, DualSenseProfile updated)
+    public void UpdateDualSense(string pid, DualSenseProfile updated) => UpdateDualSense(pid, updated, null);
+
+    internal void UpdateDualSense(string pid, DualSenseProfile updated, Action? persist)
     {
         lock (gate)
         {
+            persist?.Invoke();
             if (device is null || !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase)) return;
             dualSense = ProfileStore.NormalizeDualSense(updated);
             if (!dsSession || settings is null) return;
-            for (int index = 0; index < 4; index++)
+            int[] output = new int[4];
+            for (int index = 0; index < output.Length; index++)
             {
-                bool supported = index >= 2 || device?.Shoulders == true;
-                int value = supported && dualSense.Enabled[index] ? dualSense.Gains[index] : 0;
-                settings.Write((index + 1) * sizeof(int), value);
+                bool supported = index >= 2 || device.Shoulders;
+                output[index] = supported && dualSense.Enabled[index] ? dualSense.Gains[index] : 0;
             }
+            settings.WriteArray(sizeof(int), output, 0, output.Length);
         }
     }
 
-    public void SetPlaybackGain(int value)
+    public bool SetPlaybackGain(int value) => SetPlaybackGain(value, null, null);
+
+    internal bool SetPlaybackGain(int value, Guid? expectedRevision, Action? persist)
     {
         lock (gate)
         {
+            if (playbackGeneration <= 0 || playbackId.Length == 0 || stopping) return false;
+            if (expectedRevision is not null && expectedRevision != playbackRevision)
+                throw new InvalidOperationException("播放设备已切换，请确认当前设备后重新调节。");
+            int previousGain = playbackGain;
+            bool hadPrevious = playbackGains.TryGetValue(playbackId, out int previousSaved);
             playbackGain = Math.Clamp(value, -24, 24);
-            if (playbackGeneration > 0 && playbackId.Length > 0)
+            if (playbackGain == 0) playbackGains.Remove(playbackId);
+            else playbackGains[playbackId] = playbackGain;
+            try
             {
-                if (playbackGain == 0) playbackGains.Remove(playbackId);
-                else playbackGains[playbackId] = playbackGain;
-                WriteSettingsCore();
+                if (!WriteSettingsCore(persist))
+                    throw new TimeoutException("触觉引擎设置写入超时，播放增益未应用。");
             }
+            catch
+            {
+                playbackGain = previousGain;
+                if (hadPrevious) playbackGains[playbackId] = previousSaved;
+                else playbackGains.Remove(playbackId);
+                throw;
+            }
+            return true;
         }
     }
 
@@ -181,23 +260,30 @@ public sealed partial class HapticSession
         lock (gate) return new Dictionary<string, int>(playbackGains, StringComparer.OrdinalIgnoreCase);
     }
 
-    private async Task StopCore()
+    private async Task StopCore(Guid? expectedSessionId)
     {
         Process? process;
         lock (gate)
         {
+            if (expectedSessionId is not null && expectedSessionId != sessionId)
+                throw new InvalidOperationException("触觉会话已切换，请确认当前会话后再停止。");
+            if (stopping) return;
             sessionRevision++;
-            if (worker is null)
+            if (worker is null) return;
+            process = worker;
+            if (dsSession)
             {
-                ReleaseSession();
+                if (settings is null) throw new InvalidOperationException("无法发送 DualSense 恢复指令。");
+                settings.Write(0, 1);
+                stopping = true;
+                state = "restoring";
+                message = "正在结束 DualSense 兼容并恢复实体手柄，请保持连接。";
                 return;
             }
+            stop?.Set();
             stopping = true;
             state = "stopping";
             message = "正在停止触觉输出…";
-            process = worker;
-            if (dsSession) settings?.Write(0, 1);
-            else stop?.Set();
         }
         try
         {
@@ -235,12 +321,17 @@ public sealed partial class HapticSession
         running = false;
         stopping = false;
         dsSession = false;
+        padBound = false;
+        dialogueUnavailable = false;
+        error = null;
         state = "stopped";
         message = "已停止触觉输出。";
         engine = "音频引擎 · 自动选择";
         playbackGeneration = 0;
+        playbackRevision = null;
         playbackId = "";
         playbackGain = 0;
+        playbackGainPending = false;
         ResetLevels();
     }
 

@@ -32,10 +32,10 @@ public static class Launcher
             return 0;
         }
 
+        using EventWaitHandle show = OpenShowEvent();
         using Mutex instance = new(false, InstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
-            using EventWaitHandle show = OpenShowEvent();
             show.Set();
             return 0;
         }
@@ -74,13 +74,12 @@ public static class Launcher
             await app.StartAsync();
             string url = $"http://127.0.0.1:{options.Port}/release/";
 
-            using EventWaitHandle show = OpenShowEvent();
             showRegistration = ThreadPool.RegisterWaitForSingleObject(show, static (state, _) =>
             {
                 OpenBrowser((string)state!);
             }, url, -1, executeOnlyOnce: false);
 
-            tray = CreateTray(url);
+            tray = CreateTray(url, studio);
             ApplicationContext context = new();
             context.ThreadExit += (_, _) =>
             {
@@ -112,15 +111,40 @@ public static class Launcher
         }
     }
 
-    private static EventWaitHandle OpenShowEvent() =>
-        new(false, EventResetMode.AutoReset, ShowEventName);
+    private static EventWaitHandle OpenShowEvent()
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                return EventWaitHandle.OpenExisting(ShowEventName);
+            }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                try
+                {
+                    return new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+                }
+                catch (WaitHandleCannotBeOpenedException)
+                {
+                    // 另一个实例可能刚好在打开检查和创建之间生成了事件。
+                }
+            }
+        }
+        return EventWaitHandle.OpenExisting(ShowEventName);
+    }
 
-    private static NotifyIcon CreateTray(string url)
+    private static NotifyIcon CreateTray(string url, StudioService studio)
     {
         using Stream stream = typeof(Launcher).Assembly.GetManifestResourceStream("BT-Haptics.Web.tray.ico")
             ?? throw new IOException("程序包缺少托盘图标。");
         Icon icon = new(stream);
-        TrayMenu menu = new(icon, () => OpenBrowser(url), Application.ExitThread);
+        TrayMenu menu = new(icon, () => OpenBrowser(url), () =>
+        {
+            if (studio.TryBeginShutdown()) Application.ExitThread();
+            else MessageBox.Show("请等待驱动操作完成。若 DualSense 兼容正在运行，请先在配置页停止会话，再等待实体手柄恢复。",
+                "BT Haptics", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        });
         NotifyIcon tray = new()
         {
             Icon = icon,

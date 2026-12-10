@@ -9,21 +9,30 @@ public sealed class DriverManager(EngineResources resources)
 {
     private const string UsbKey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{199505b0-b93d-4521-a8c7-897818e0205a}_is1";
     private static readonly Version BundledUsbVersion = new(0, 9, 8, 1);
-    private static readonly Version UsbUnloadBugVersion = new(0, 9, 8, 0);
-    private bool managing;
-    private bool overdue;
+    private readonly object operationGate = new();
+    private volatile bool managing;
+    private volatile bool shuttingDown;
 
-    public bool IsManaging => managing;
-    public bool IsOverdue => overdue;
+    public bool TryBeginShutdown()
+    {
+        lock (operationGate)
+        {
+            if (managing) return false;
+            shuttingDown = true;
+            return true;
+        }
+    }
 
     public DriverStatus GetStatus()
     {
         HidHideInstallation? hidHide = InstalledHidHide();
         UsbInstallation? usb = InstalledUsb();
         bool usbReady = UsbReady();
-        string message = hidHide is not null && usbReady
-            ? "DualSense 驱动已就绪。"
-            : "DualSense 兼容需要 HidHide 和 USB/IP。";
+        string message = managing
+            ? "驱动操作仍在进行，请勿重复操作。"
+            : hidHide is not null && usbReady
+                ? "DualSense 驱动已就绪。"
+                : "DualSense 兼容需要 HidHide 和 USB/IP。";
         return new DriverStatus(
             hidHide is not null,
             hidHide?.Location,
@@ -31,7 +40,8 @@ public sealed class DriverManager(EngineResources resources)
             usb?.Version?.ToString(),
             usb?.Uninstaller,
             usbReady,
-            !managing,
+            !managing && !shuttingDown,
+            CanUpgradeUsb(usb?.Version),
             message);
     }
 
@@ -40,20 +50,35 @@ public sealed class DriverManager(EngineResources resources)
         if (!confirm) throw new InvalidOperationException("驱动操作需要明确确认。");
         if (driver is not ("usb" or "hidhide")) throw new ArgumentException("未知驱动。", nameof(driver));
         if (action is not ("install" or "uninstall" or "upgrade")) throw new ArgumentException("未知操作。", nameof(action));
-        if (managing) throw new InvalidOperationException("另一个驱动操作仍在进行。");
         bool usb = driver == "usb";
         string name = usb ? "USB/IP" : "HidHide";
-        UsbInstallation? usbInstallation = usb ? InstalledUsb() : null;
-        Guid? hidHideProduct = usb ? null : InstalledHidHide()?.Product;
-        bool uninstall = action == "uninstall" || (action == "install" && (usbInstallation is not null || hidHideProduct.HasValue));
-        string operation = action == "upgrade" ? "升级" : uninstall ? "卸载" : "安装";
+        bool uninstall = action == "uninstall";
+        string operation = action switch
+        {
+            "uninstall" => "卸载",
+            "upgrade" => "升级",
+            _ => "安装"
+        };
         using (new Mutex(false, "Local\\KunpengDS5.Control", out bool createdNew))
         {
-            if (!createdNew) throw new InvalidOperationException("请先关闭正在运行的 DS5 兼容模式。");
-            managing = true;
+            lock (operationGate)
+            {
+                if (shuttingDown) throw new InvalidOperationException("应用正在退出，无法开始驱动操作。");
+                if (managing) throw new InvalidOperationException("另一个驱动操作仍在进行。");
+                if (!createdNew) throw new InvalidOperationException("请先关闭正在运行的 DS5 兼容模式。");
+                managing = true;
+            }
             string? temporary = null;
             try
             {
+                UsbInstallation? usbInstallation = usb ? InstalledUsb() : null;
+                Guid? hidHideProduct = usb ? null : InstalledHidHide()?.Product;
+                bool alreadyInstalled = usb ? usbInstallation is not null : hidHideProduct.HasValue;
+                if (action == "install" && alreadyInstalled) return $"{name} 已安装，无需重复安装。";
+                if (uninstall && !alreadyInstalled) return $"{name} 未安装。";
+                if (action == "upgrade" && (!usb || !CanUpgradeUsb(usbInstallation?.Version)))
+                    throw new InvalidOperationException("当前没有可升级的 USB/IP 版本，请刷新驱动状态。");
+
                 ProcessStartInfo start = new() { UseShellExecute = true, Verb = "runas" };
                 Directory.CreateDirectory(AppPaths.LogDirectory);
                 string log = Path.Combine(AppPaths.LogDirectory,
@@ -78,13 +103,8 @@ public sealed class DriverManager(EngineResources resources)
                         : $"/passive /norestart /log \"{log}\"";
                 }
                 using Process process = Process.Start(start) ?? throw new IOException("无法启动 Windows 安装程序。");
-                Task completion = process.WaitForExitAsync();
-                if (await Task.WhenAny(completion, Task.Delay(TimeSpan.FromSeconds(90))) != completion)
-                {
-                    overdue = true;
-                    throw new TimeoutException($"{name} {operation}仍在进行，请勿重复操作。");
-                }
-                await completion;
+                // 必须等提权安装程序退出后再释放协调互斥体，避免超时后重复启动安装程序。
+                await process.WaitForExitAsync();
                 int exitCode = process.ExitCode;
                 bool succeeded = exitCode is 0 or 1641 or 3010;
                 bool installed = usb
@@ -105,11 +125,12 @@ public sealed class DriverManager(EngineResources resources)
                 {
                     try { File.Delete(temporary); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
-                managing = false;
-                overdue = false;
+                lock (operationGate) managing = false;
             }
         }
     }
+
+    private static bool CanUpgradeUsb(Version? version) => version is not null && version < BundledUsbVersion;
 
     private static bool UsbReady()
     {

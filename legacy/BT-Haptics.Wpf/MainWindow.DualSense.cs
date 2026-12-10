@@ -226,7 +226,7 @@ public partial class MainWindow
 	{
 		if (base.IsInitialized && TuningDevice is not null && worker == null)
 		{
-			SaveProfile();
+			if (!SaveProfile()) return;
 			SaveDsProfile();
 			RefreshMode();
 		}

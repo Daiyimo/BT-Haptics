@@ -149,8 +149,10 @@
               <label class="range-field"><span>强度 <output id="gripGainValue">50%</output></span><input type="range" id="gripGain" min="0" max="100" step="1" value="50"></label>
               <label class="range-field"><span>灵敏度 <output id="gripSensitivityValue">100%</output></span><input type="range" id="gripSensitivity" min="10" max="250" step="1" value="100"></label>
               <label class="range-field"><span>门限 <output id="gripThresholdValue">5%</output></span><input type="range" id="gripThreshold" min="0" max="100" step="1" value="5"></label>
-            </div></div>
-          </section>
+            </div>
+            <p class="panel-hint" id="gripHint">音频触觉模式：建议关闭游戏内的握把震动。</p>
+          </div>
+        </section>
 
           <section class="panel" id="triggerPanel">
             <header class="panel-head">
@@ -307,7 +309,7 @@
         <div class="panel">
           <div class="panel-body"><div class="settings-grid">
             <div class="setting-block"><div class="setting-title"><span>HidHide</span><span class="chip" id="hidHideChip">检测中</span></div><p>隐藏实体手柄，供虚拟 DualSense 使用。</p><button class="secondary-button" id="hidHideButton" type="button">安装</button></div>
-            <div class="setting-block"><div class="setting-title"><span>USB/IP</span><span class="chip" id="usbChip">检测中</span></div><p id="usbVersion">创建虚拟 USB 手柄。</p><button class="secondary-button" id="usbButton" type="button">安装</button></div>
+            <div class="setting-block"><div class="setting-title"><span>USB/IP</span><span class="chip" id="usbChip">检测中</span></div><p id="usbVersion">创建虚拟 USB 手柄。</p><div class="panel-actions"><button class="secondary-button" id="usbButton" type="button">安装</button><button class="secondary-button" id="usbUpgradeButton" type="button" hidden>升级 USB/IP</button></div></div>
             <div class="setting-block"><div class="setting-title"><span>随 Windows 启动</span><label class="switch"><input type="checkbox" id="startAtLogin" aria-label="随 Windows 启动"><span class="track"></span></label></div><p>登录后驻留托盘，不自动打开浏览器。</p></div>
             <div class="setting-block path-block"><div class="setting-title"><span>本机数据</span></div><p id="profilePath">—</p><p id="logPath">—</p></div>
           </div></div>

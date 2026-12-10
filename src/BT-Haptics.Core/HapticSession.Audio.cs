@@ -11,28 +11,30 @@ public sealed partial class HapticSession
     {
         DeviceInfo selected;
         long revision;
-        lock (gate)
-        {
-            selected = device ?? throw new InvalidOperationException("未选择手柄。");
-            revision = sessionRevision;
-            StartLog("audio", selected.Pid);
-            rustAudioSession = !forceCompatibility && XInputInterop.CanUseRustGrip(selected, profile);
-            WriteLog(rustAudioSession ? "BACKEND Rust/XInput" : "BACKEND compatibility");
-            string mapName = "KP70Studio_" + Guid.NewGuid().ToString("N");
-            currentMapName = mapName;
-            stop = new EventWaitHandle(false, EventResetMode.ManualReset, mapName + "_stop");
-            map = MemoryMappedFile.CreateNew(mapName, StudioSettingsSize);
-            settings = map.CreateViewAccessor();
-            settingsLock = new Mutex(false, mapName + "_lock");
-            WriteSettingsCore();
-            state = "starting";
-            message = "正在打开 Windows 音频与手柄输出…";
-            engine = rustAudioSession ? "Rust · XInput" : "兼容音频引擎";
-        }
-
+        bool useRust = false;
         try
         {
-            ProcessStartInfo start = new(rustAudioSession ? resources.RustEnginePath : resources.EnginePath)
+            lock (gate)
+            {
+                selected = device ?? throw new InvalidOperationException("未选择手柄。");
+                revision = sessionRevision;
+                StartLog("audio", selected.Pid);
+                useRust = !forceCompatibility && XInputInterop.CanUseRustGrip(selected, profile);
+                rustAudioSession = useRust;
+                WriteLog(useRust ? "BACKEND Rust/XInput" : "BACKEND compatibility");
+                string mapName = "KP70Studio_" + Guid.NewGuid().ToString("N");
+                currentMapName = mapName;
+                stop = new EventWaitHandle(false, EventResetMode.ManualReset, mapName + "_stop");
+                map = MemoryMappedFile.CreateNew(mapName, StudioSettingsSize);
+                settings = map.CreateViewAccessor();
+                settingsLock = new Mutex(false, mapName + "_lock");
+                if (!WriteSettingsCore()) throw new TimeoutException("触觉引擎设置写入超时。");
+                state = "starting";
+                message = "正在打开 Windows 音频与手柄输出…";
+                engine = useRust ? "Rust · XInput" : "兼容音频引擎";
+            }
+
+            ProcessStartInfo start = new(useRust ? resources.RustEnginePath : resources.EnginePath)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -101,23 +103,27 @@ public sealed partial class HapticSession
         }
         catch (Exception ex)
         {
-            bool retry = rustAudioSession && !forceCompatibility;
+            string failure = ex.Message;
+            bool retry = useRust && !forceCompatibility && device is not null;
             lock (gate)
             {
-                error = ex.Message;
-                WriteLog(ex.Message);
-                state = "error";
-                message = ex.Message;
+                WriteLog(failure);
                 ReleaseSession();
+                if (!retry)
+                {
+                    error = failure;
+                    state = "error";
+                    message = failure;
+                }
             }
-            if (retry && device is not null) return StartAudioCore(forceCompatibility: true);
+            if (retry) return StartAudioCore(forceCompatibility: true);
             throw;
         }
     }
 
-    private void WriteSettingsCore()
+    private bool WriteSettingsCore(Action? persist = null, int waitMilliseconds = 40)
     {
-        if (settings is null || settingsLock is null || device is null) return;
+        if (settings is null || settingsLock is null || device is null) return false;
         bool linearEffects = device.LinearEffects;
         List<int> values = new(XboxShortcutOffset / sizeof(int))
         {
@@ -169,18 +175,38 @@ public sealed partial class HapticSession
         }
         try
         {
-            if (!settingsLock.WaitOne(40)) return;
+            if (!settingsLock.WaitOne(waitMilliseconds)) return false;
         }
         catch (AbandonedMutexException)
         {
         }
         try
         {
-            settings.WriteArray(0, values.ToArray(), 0, values.Count);
-            settings.Write(PlaybackCalibrationOffset, playbackGeneration);
-            settings.Write(PlaybackCalibrationOffset + sizeof(int), playbackGain);
+            // Keep uncommitted settings hidden from the worker until the disk write finishes.
+            int[]? previous = null;
+            if (persist is not null)
+            {
+                previous = new int[values.Count + 2];
+                settings.ReadArray(0, previous, 0, values.Count);
+                settings.ReadArray(PlaybackCalibrationOffset, previous, values.Count, 2);
+            }
+            try
+            {
+                settings.WriteArray(0, values.ToArray(), 0, values.Count);
+                settings.Write(PlaybackCalibrationOffset, playbackGeneration);
+                settings.Write(PlaybackCalibrationOffset + sizeof(int), playbackGain);
+                persist?.Invoke();
+            }
+            catch when (previous is not null)
+            {
+                settings.WriteArray(0, previous, 0, values.Count);
+                settings.WriteArray(PlaybackCalibrationOffset, previous, values.Count, 2);
+                throw;
+            }
+            playbackGainPending = false;
         }
         finally { settingsLock.ReleaseMutex(); }
+        return true;
     }
 
     private void ReceiveAudio(Process process, string line)
@@ -200,10 +226,11 @@ public sealed partial class HapticSession
             if (fields.Length == 3 && int.TryParse(fields[0], out int generation) && generation > 0)
             {
                 playbackGeneration = generation;
+                playbackRevision = Guid.NewGuid();
                 playbackId = fields[1];
                 playbackGain = playbackGains.GetValueOrDefault(playbackId);
                 message = fields[2];
-                WriteSettingsCore();
+                playbackGainPending = !WriteSettingsCore(waitMilliseconds: 0);
             }
             return;
         }
@@ -221,8 +248,10 @@ public sealed partial class HapticSession
             case "AUDIO_RECONNECT":
                 running = false;
                 playbackGeneration = 0;
+                playbackRevision = null;
                 playbackId = "";
                 playbackGain = 0;
+                playbackGainPending = false;
                 ResetLevels();
                 state = "reconnecting";
                 message = "正在重连播放设备…";
@@ -252,6 +281,8 @@ public sealed partial class HapticSession
     private void RefreshRunningStatus()
     {
         if (stopping) return;
+        if (playbackGainPending) WriteSettingsCore(waitMilliseconds: 0);
+        if (!running) return;
         bool requiresBinding = (profile.Grip && profile.AudioGrip)
             || (device?.Direct == true && profile.Trigger && (!device.Linear || profile.TriggerPress))
             || (device?.Shoulders == true && profile.Shoulder && profile.ShoulderPress);

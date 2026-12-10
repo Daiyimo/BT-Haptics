@@ -18,8 +18,6 @@ public partial class MainWindow
 
 	private bool managingDriver;
 
-	private bool driverOperationOverdue;
-
 	private const string UsbKey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{199505b0-b93d-4521-a8c7-897818e0205a}_is1";
 
 	private static readonly Version BundledUsbVersion = new Version(0, 9, 8, 1);
@@ -173,10 +171,6 @@ public partial class MainWindow
 		bool flag = sender == UsbUpgradeButton;
 		bool usb = sender == UsbDriverButton || flag;
 		string name = (usb ? "USB/IP" : "HidHide");
-		UsbInstallation? usbInstallation = (usb ? InstalledUsb() : null);
-		Guid? value = (usb ? ((Guid?)null) : InstalledHidHide()?.Product);
-		bool uninstall = !flag && (usbInstallation is not null || value.HasValue);
-		string action = (flag ? "升级" : (uninstall ? "卸载" : "安装"));
 		bool createdNew;
 		using (new Mutex(initiallyOwned: false, "Local\\KunpengDS5.Control", out createdNew))
 		{
@@ -185,6 +179,16 @@ public partial class MainWindow
 				DriverStatus.Text = "请先关闭正在运行的 DS5 兼容模式。";
 				return;
 			}
+			UsbInstallation? usbInstallation = usb ? InstalledUsb() : null;
+			if (flag && (usbInstallation?.Version is not { } installedVersion || installedVersion >= BundledUsbVersion))
+			{
+				DriverStatus.Text = "当前没有可升级的 USB/IP 版本。";
+				RefreshDriverButton();
+				return;
+			}
+			Guid? value = usb ? null : InstalledHidHide()?.Product;
+			bool uninstall = !flag && (usbInstallation is not null || value.HasValue);
+			string action = flag ? "升级" : uninstall ? "卸载" : "安装";
 			string messageBoxText = ((usb && usbInstallation?.Version == UsbUnloadBugVersion) ? "USB/IP 0.9.8.0 使用过虚拟手柄后可能卡在驱动卸载。请先重启 Windows，再直接回到这里操作，期间别启动虚拟手柄。已重启并确认要继续吗？" : $"继续{action} {name}？请先退出其他使用此驱动的软件。");
 			if ((uninstall || flag) && System.Windows.MessageBox.Show(this, messageBoxText, action + " " + name, MessageBoxButton.YesNo, MessageBoxImage.Exclamation, MessageBoxResult.No) != MessageBoxResult.Yes)
 			{
@@ -230,13 +234,8 @@ public partial class MainWindow
 					setup.Arguments = (usb ? ("/SP- /SILENT /NORESTART /RESTARTEXITCODE=3010 /LOG=\"" + log + "\"") : ("/passive /norestart /log \"" + log + "\""));
 				}
 				using Process process = Process.Start(setup) ?? throw new IOException("无法启动 Windows 安装程序。");
-				Task completion = process.WaitForExitAsync();
-				if (await Task.WhenAny(completion, Task.Delay(TimeSpan.FromSeconds(90.0))) != completion)
-				{
-					driverOperationOverdue = true;
-					DriverStatus.Text = name + " " + action + "仍在进行，请勿重复操作。";
-				}
-				await completion;
+				// 必须等提权安装程序退出后再释放窗口和协调状态，避免重复操作。
+				await process.WaitForExitAsync();
 				int exitCode = process.ExitCode;
 				UsbInstallation? usbInstallation2 = (usb ? InstalledUsb() : null);
 				bool flag2 = !usb
@@ -279,7 +278,6 @@ public partial class MainWindow
 					}
 				}
 				managingDriver = false;
-				driverOperationOverdue = false;
 				RefreshDriverButton();
 				RunButton.IsEnabled = !demoMode;
 			}

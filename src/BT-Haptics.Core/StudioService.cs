@@ -10,6 +10,7 @@ public sealed class StudioService
     private readonly ProfileStore profiles = new();
     private readonly DriverManager drivers;
     private readonly HapticSession session;
+    private readonly object optionsGate = new();
     private IReadOnlyList<DeviceInfo> devices = Array.Empty<DeviceInfo>();
 
     public StudioService()
@@ -45,31 +46,45 @@ public sealed class StudioService
 
     public Profile GetProfile(string pid) => profiles.LoadProfile(RequireDevice(pid));
 
-    public void SaveProfile(string pid, Profile profile) => profiles.SaveProfile(RequireDevice(pid), profile);
+    public Profile SaveProfile(string pid, Profile profile, string? expectedTag = null)
+    {
+        DeviceInfo device = RequireDevice(pid);
+        Profile normalized = profile.Normalized(device);
+        Action? validate = expectedTag is null ? null : () => RequireCurrentVersion(expectedTag, profiles.LoadProfile(device));
+        if (!session.UpdateProfile(pid, normalized, () => profiles.SaveProfile(device, normalized), validate))
+            throw new TimeoutException("运行中的引擎设置写入超时，配置未保存。");
+        return normalized;
+    }
 
     public List<NamedPreset> GetPresets(string pid) => profiles.LoadPresets(RequireDevice(pid));
 
-    public void SavePresets(string pid, List<NamedPreset> presets)
-    {
-        DeviceInfo device = RequireDevice(pid);
-        if (presets.Count > 200) throw new InvalidDataException("预设数量过多。");
-        List<NamedPreset> normalized = presets.Select((preset, index) =>
-        {
-            if (string.IsNullOrWhiteSpace(preset.Name) || preset.Name.Trim().Length > 40)
-                throw new InvalidDataException($"第 {index + 1} 个预设名称无效。");
-            return preset with { Name = preset.Name.Trim(), Settings = preset.Settings.Normalized() };
-        }).ToList();
-        if (normalized.Select(preset => preset.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalized.Count)
-            throw new InvalidDataException("预设名称不能重复。");
-        profiles.SavePresets(device, normalized);
-    }
+    public List<NamedPreset> SavePresets(string pid, List<NamedPreset> presets) =>
+        profiles.SavePresets(RequireDevice(pid), presets);
 
-    public PresetPack ImportPresets(string pid, string json) => profiles.ImportPresets(RequireDevice(pid), json);
+    public List<NamedPreset>? SavePresets(string pid, List<NamedPreset> presets, string expectedTag) =>
+        profiles.SavePresets(RequireDevice(pid), presets, expectedTag);
+
+    public PresetImportResult ImportPresets(string pid, string json) => profiles.ImportPresets(RequireDevice(pid), json);
 
     public DualSenseProfile GetDualSense(string pid) => profiles.LoadDualSense(RequireDevice(pid));
 
-    public void SaveDualSense(string pid, DualSenseProfile profile) =>
-        profiles.SaveDualSense(RequireDevice(pid), profile);
+    public DualSenseProfile SaveDualSense(string pid, DualSenseProfile profile, string? expectedTag = null)
+    {
+        DeviceInfo device = RequireDevice(pid);
+        DualSenseProfile normalized = ProfileStore.NormalizeDualSense(profile);
+        session.UpdateDualSense(pid, normalized, () =>
+        {
+            if (expectedTag is not null) RequireCurrentVersion(expectedTag, profiles.LoadDualSense(device));
+            profiles.SaveDualSense(device, normalized);
+        });
+        return normalized;
+    }
+
+    private static void RequireCurrentVersion<T>(string expectedTag, T current)
+    {
+        if (!string.Equals(expectedTag, ProfileStore.GetETag(current), StringComparison.Ordinal))
+            throw new ConfigurationConflictException();
+    }
 
     public async Task StartSessionAsync(string pid, string mode, string? deviceId = null)
     {
@@ -77,10 +92,7 @@ public sealed class StudioService
         DeviceInfo device = ResolveSessionDevice(devices, pid, deviceId);
         if (mode == "dualsense" && !device.ForceTriggers)
             throw new InvalidOperationException("当前设备不支持 DualSense 兼容。");
-        Profile profile = profiles.LoadProfile(device);
-        DualSenseProfile dualSense = profiles.LoadDualSense(device);
-        AppOptions options = profiles.LoadOptions();
-        await session.StartAsync(device, profile, mode, dualSense, options.PlaybackGains);
+        await session.StartAsync(device, mode);
     }
 
     internal static DeviceInfo ResolveSessionDevice(IReadOnlyList<DeviceInfo> available, string pid, string? deviceId)
@@ -94,11 +106,12 @@ public sealed class StudioService
         return matches.FirstOrDefault() ?? throw new KeyNotFoundException("未找到该手柄，请刷新设备列表。");
     }
 
-    public Task StopSessionAsync() => session.StopAsync();
+    public Task StopSessionAsync(Guid? sessionId = null) => session.StopAsync(sessionId);
+
+    public bool TryBeginShutdown() => session.TryBeginShutdown(drivers.TryBeginShutdown);
 
     public RuntimeStatus GetRuntimeStatus(int port)
     {
-        AppOptions options = profiles.LoadOptions();
         SessionStatus sessionStatus = session.GetStatus();
         return new RuntimeStatus(
             GetVersion(),
@@ -110,17 +123,38 @@ public sealed class StudioService
             drivers.GetStatus());
     }
 
-    public AppOptions GetOptions() => profiles.LoadOptions() with { StartAtLogin = GetStartAtLogin() };
+    public AppOptions GetOptions()
+    {
+        lock (optionsGate)
+        {
+            AppOptions options = profiles.LoadOptions();
+            return options with { StartAtLogin = GetStartAtLogin(), PlaybackGains = session.GetPlaybackGains() };
+        }
+    }
 
     public void SaveOptions(AppOptions options)
     {
-        options = options with
+        lock (optionsGate)
         {
-            Theme = options.Theme is "dark" or "light" ? options.Theme : "red",
-            CloseAction = options.CloseAction is "tray" or "exit" ? options.CloseAction : "ask"
-        };
-        profiles.SaveOptions(options);
-        SetStartAtLogin(options.StartAtLogin);
+            options = options with
+            {
+                Theme = options.Theme is "dark" or "light" ? options.Theme : "red",
+                CloseAction = options.CloseAction is "tray" or "exit" ? options.CloseAction : "ask",
+                PlaybackGains = session.GetPlaybackGains()
+            };
+            profiles.SaveOptions(options);
+            SetStartAtLogin(options.StartAtLogin);
+        }
+    }
+
+    public void SetPlaybackGain(int value, Guid? playbackRevision = null)
+    {
+        lock (optionsGate)
+        {
+            if (!session.SetPlaybackGain(value, playbackRevision, () =>
+                profiles.SaveOptions(profiles.LoadOptions() with { PlaybackGains = session.GetPlaybackGains() })))
+                throw new InvalidOperationException("当前没有可调节的播放设备，或会话正在停止。");
+        }
     }
 
     public bool GetStartAtLogin()
