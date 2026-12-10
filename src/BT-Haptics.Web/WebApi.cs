@@ -37,8 +37,12 @@ public static class WebApi
         app.MapGet("/release/", ServeIndex);
         app.MapGet("/styles.css", ServeStyles);
         app.MapGet("/app.js", ServeScript);
+        app.MapGet("/gamepad-model.js", (HttpContext context) => WriteResource(context, "gamepad-model.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/gamepad-test.js", (HttpContext context) => WriteResource(context, "gamepad-test.js", "text/javascript; charset=utf-8"));
         app.MapGet("/trigger-tuning.js", (HttpContext context) => WriteResource(context, "trigger-tuning.js", "text/javascript; charset=utf-8"));
         app.MapGet("/favicon.svg", ServeFavicon);
+        app.MapGet("/controller-kp70c.png", (HttpContext context) => WriteResource(context, "controller-kp70c.png", "image/png"));
+        app.MapGet("/controller-dualsense.png", (HttpContext context) => WriteResource(context, "controller-dualsense.png", "image/png"));
         app.MapGet("/device-{name}.jpg", (HttpContext context, string name) =>
             WriteResource(context, $"device-{name}.jpg", "image/jpeg"));
 
@@ -48,6 +52,8 @@ public static class WebApi
             Results.Ok(await studio.ScanDevicesAsync(cancellationToken)));
         app.MapGet("/api/devices/{pid}/profile", (StudioService studio, string pid, HttpContext context) =>
             VersionedResponse(context, studio.GetProfile(pid)));
+        app.MapGet("/api/devices/{pid}/defaults", (StudioService studio, string pid) =>
+            Results.Ok(new { profile = ProfileStore.DefaultProfile(studio.RequireDevice(pid)), dualSense = ProfileStore.DefaultDualSense() }));
         app.MapPut("/api/devices/{pid}/profile", (StudioService studio, string pid, Profile profile, HttpContext context) =>
         {
             string expectedTag = context.Request.Headers.IfMatch.ToString();
@@ -95,13 +101,18 @@ public static class WebApi
         });
 
         app.MapGet("/api/session", (StudioService studio) => Results.Ok(studio.Session.GetStatus()));
+        app.MapPost("/api/test/motor", async (StudioService studio, MotorTestRequest request) =>
+        {
+            await studio.TestMotorAsync(request.Pid, request.DeviceId, request.Channel);
+            return Results.Ok(new { ok = true, message = "测试指令已完成，请以实际手感确认通道。" });
+        });
         app.MapPost("/api/session/start", async (StudioService studio, StartSessionRequest request) =>
         {
             if (request.Mode == "dualsense")
             {
                 DriverStatus drivers = studio.Drivers.GetStatus();
                 if (!drivers.HidHideInstalled || !drivers.UsbReady)
-                    return Results.BadRequest(new { error = "DualSense 兼容需要先安装 HidHide 和 USB/IP。" });
+                    return Results.BadRequest(new { error = drivers.Message });
             }
             await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId);
             return Results.Ok(studio.Session.GetStatus());
@@ -122,6 +133,8 @@ public static class WebApi
         });
 
         app.MapGet("/api/drivers", (StudioService studio) => Results.Ok(studio.Drivers.GetStatus()));
+        app.MapGet("/api/test/buttons/{pid}", async (StudioService studio, string pid, string deviceId, CancellationToken token) =>
+            Results.Ok(await studio.ReadNativeButtonsAsync(pid, deviceId, token)));
         app.MapPost("/api/drivers/manage", async (StudioService studio, DriverActionRequest request) =>
             Results.Ok(new { message = await studio.Drivers.ManageAsync(request.Driver, request.Action, request.Confirm) }));
 

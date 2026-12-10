@@ -30,10 +30,11 @@
     <nav class="topnav" aria-label="页面导航">
       <a href="#workspace" data-route="workspace" data-nav aria-current="page">触觉调节</a>
       <a href="#presets" data-route="presets" data-nav>预设管理</a>
+      <a href="#gamepad-test" data-route="gamepad-test" data-nav>手柄测试</a>
       <a href="#drivers" data-route="drivers" data-nav>驱动与设置</a>
     </nav>
     <div class="topbar-status">
-      <button class="topbar-stop" id="topbarStop" type="button" hidden><svg aria-hidden="true"><use href="#i-stop"></use></svg>停止触觉</button>
+      <button class="topbar-stop" id="topbarStop" type="button" hidden><svg aria-hidden="true"><use href="#i-stop"></use></svg><span id="topbarStopLabel">停止音频震动</span></button>
       <span class="local-service">本地服务</span>
       <span class="status-dot" id="serviceDot"></span>
       <span id="topbarServiceState">正在连接</span>
@@ -48,6 +49,9 @@
         </a>
         <a href="#presets" data-route="presets" data-nav>
           <span class="nav-icon"><svg aria-hidden="true"><use href="#i-presets"></use></svg></span><span>预设管理</span>
+        </a>
+        <a href="#gamepad-test" data-route="gamepad-test" data-nav>
+          <span class="nav-icon"><svg aria-hidden="true"><use href="#i-controller"></use></svg></span><span>手柄测试</span>
         </a>
         <a href="#drivers" data-route="drivers" data-nav>
           <span class="nav-icon"><svg aria-hidden="true"><use href="#i-settings"></use></svg></span><span>驱动与设置</span>
@@ -66,12 +70,6 @@
         </div>
       </section>
 
-      <section class="service-card" aria-label="本地服务状态">
-        <div class="service-card-head"><span>本地服务</span><span class="chip" id="versionChip">—</span></div>
-        <div class="service-card-row"><span class="status-dot on" id="serviceCardDot"></span><div><strong id="serviceState">正在连接</strong><span id="serviceAddress">127.0.0.1:18821</span></div></div>
-      </section>
-
-      <footer class="sidebar-footer"><span class="status-dot subtle"></span><span>仅监听本机回环地址</span></footer>
     </aside>
 
     <main class="main" id="mainContent">
@@ -96,6 +94,7 @@
                 <svg aria-hidden="true"><use href="#i-play"></use></svg><span>启动音频震动</span>
               </button>
             </div>
+            <p class="session-target-notice" id="sessionTargetNotice" hidden></p>
           </div>
           <div class="hero-product" id="liveProduct">
             <div class="product-halo"></div>
@@ -113,10 +112,15 @@
             <div><h2 id="liveTitle">实时触觉状态</h2><p id="liveMessage">启动后可查看音频输入与六通道输出。</p></div>
             <div class="engine-label" id="engineLabel">音频引擎 · 自动选择</div>
           </div>
-          <div class="live-grid">
+          <div id="liveDualSense" class="ds-session-overview" hidden>
+            <div><span>虚拟手柄</span><strong id="dsLiveState">未启动</strong><small>Sony DualSense · USB/IP</small></div>
+            <div><span>虚拟手柄刷新率</span><strong id="dsLiveRate">— Hz</strong><small>桥接上报的输入报告频率</small></div>
+            <a class="secondary-button" id="dsLiveTest" href="#gamepad-test" data-route="gamepad-test">进入 DS 兼容测试<svg aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+          </div>
+          <div class="live-grid" id="liveAudioGrid">
             <div class="wave-wrap">
               <canvas id="waveform" width="960" height="180" aria-label="最近音频输入电平"></canvas>
-              <div class="wave-axis"><span>−8 秒</span><span>−4 秒</span><span>现在</span></div>
+              <div class="wave-axis"><span id="waveHistoryStart">—</span><span id="waveHistoryMiddle">—</span><span>现在</span></div>
             </div>
             <div class="meters" aria-label="当前输出电平">
               <div class="meter"><span>肩 L</span><div class="meter-track"><i id="meterShoulderLeft"></i></div><output id="valueShoulderLeft">0%</output></div>
@@ -127,10 +131,11 @@
               <div class="meter"><span>扳 R</span><div class="meter-track"><i id="meterTriggerRight"></i></div><output id="valueTriggerRight">0%</output></div>
             </div>
           </div>
-          <div class="live-footer">
-            <span id="playbackEndpoint">播放设备：启动后识别</span>
+          <div class="live-footer" id="liveAudioFooter">
+            <span id="playbackEndpoint">音频输出设备：启动后识别</span>
             <label class="inline-field" for="playbackGain">播放增益 <input id="playbackGain" type="range" min="-24" max="24" step="1" value="0" disabled><output id="playbackGainValue">0 dB</output></label>
           </div>
+          <div class="audio-gain-warning" id="audioGainWarning" hidden><span>当前播放增益较高，可能压平音频峰谷、掩盖节奏。建议先用 0 dB 对比。</span><button class="secondary-button" id="resetPlaybackGain" type="button">恢复 0 dB</button></div>
         </section>
 
         <div class="mode-bar" id="tuning" tabindex="-1" role="region" aria-label="触觉参数">
@@ -138,10 +143,16 @@
             <button type="button" data-mode="audio" aria-pressed="true">音频触觉</button>
             <button type="button" data-mode="dualsense" aria-pressed="false">DualSense 兼容</button>
           </div>
-          <div class="save-bar"><span id="saveState" role="status">正在读取配置</span><button class="secondary-button" id="saveProfile" type="button" disabled><svg><use href="#i-save"></use></svg>保存配置</button></div>
+          <div class="save-bar"><span id="saveState" role="status">正在读取配置</span><button class="secondary-button compact-button" id="resetProfile" type="button" disabled><svg aria-hidden="true"><use href="#i-refresh"></use></svg>恢复默认</button><button class="secondary-button compact-button" id="saveProfile" type="button" disabled><svg><use href="#i-save"></use></svg>保存配置</button></div>
         </div>
 
         <div id="audioPanels">
+          <section class="panel" id="audioResponsePanel"><header class="panel-head"><div><h3>音频响应</h3><span>选择持续音量或短促节奏</span></div></header><div class="panel-body">
+            <div class="audio-response-controls"><label class="field"><span>响应方式</span><select id="audioResponse"><option value="continuous">连续音量 · 持续声会持续震动</option><option value="rhythm">节奏脉冲 · 跟随音频突起</option></select></label><button id="applyMusicRhythm" class="secondary-button compact-button music-preset-button" type="button"><svg aria-hidden="true"><use href="#i-tune"></use></svg>音乐节奏预设</button></div>
+            <p class="panel-hint" id="audioResponseHint">肩键、握把和扳机是三个输出部位，频段由各通道曲线决定，并非自动固定为高、中、低三分频。</p>
+            <p class="panel-hint">音乐节奏方案：握把侧重低频鼓点，肩键侧重中高频敲击，扳机短促反冲；持续音符会退回安静，不会为了维持音量一直震动。套用后保存配置再启动。</p>
+            <p id="channelOverrideNotice" class="channel-override-notice" hidden></p>
+          </div></section>
           <section class="panel" id="gripPanel">
             <header class="panel-head"><div><h3>握把</h3><span>Grip</span></div><label class="switch"><input type="checkbox" id="gripEnabled" aria-label="启用握把输出"><span class="track"></span></label></header>
             <div class="panel-body"><div class="control-grid">
@@ -168,6 +179,7 @@
                 </div>
               </div>
               <div class="trigger-sides" id="triggerSides"></div>
+              <p class="panel-hint">“节奏跟随”突出低频节拍、降低常驻阻力，并关闭对白与背景音乐抑制。套用后保存生效；建议配合 0 dB 播放增益对比。反冲频率是扳机效果参数，不是音频刷新率。</p>
               <details class="trigger-common">
                 <summary>共用触发与灵敏度</summary>
                 <div class="control-grid">
@@ -301,6 +313,53 @@
         </div>
       </section>
 
+      <section id="gamepad-test" data-page aria-labelledby="gamepadTestTitle" hidden>
+        <header class="page-heading"><h1 id="gamepadTestTitle" tabindex="-1">手柄测试</h1><p>按下每一颗按键，转动摇杆，检查扳机行程与握把震动。</p></header>
+        <div class="test-toolbar">
+          <div class="segmented" role="group" aria-label="测试模式">
+            <button type="button" data-test-mode="native" aria-pressed="true">北通原生测试</button>
+            <button type="button" data-test-mode="dualsense" aria-pressed="false">DS 兼容测试</button>
+          </div>
+          <button class="secondary-button" id="testReset" type="button">重置测试记录</button>
+        </div>
+        <p class="test-mode-hint" id="testModeHint">连接北通手柄后按任意键唤醒。原生测试无需启动触觉会话。</p>
+        <section class="panel test-connection" aria-label="测试设备">
+          <div><span class="eyebrow" id="testModeLabel">BEITONG · NATIVE</span><h2 id="testConnectionState" aria-live="polite">等待手柄输入</h2><p id="testDeviceName">请按一下手柄上的按键，让浏览器识别设备。</p></div>
+          <label class="field"><span>测试设备</span><select id="testDeviceSelect" aria-label="选择测试手柄"><option value="">尚未识别到设备</option></select></label>
+        </section>
+        <div class="test-summary" aria-label="测试概览">
+          <div><span>游戏输入已测</span><strong id="testButtonCount">0 / 0</strong></div>
+          <div class="test-pressed-summary"><span>当前按键（游戏收到）</span><strong id="testPressed">—</strong></div>
+          <div><span>页面采样频率</span><strong id="testSampleRate">— Hz</strong></div>
+          <div class="test-mapping-summary"><span>输入布局</span><strong id="testMapping">—</strong></div>
+        </div>
+        <div class="test-main-grid">
+          <section class="panel test-controller-panel"><header class="panel-head"><div><h3>按键与扳机</h3><span>按下即亮，已测试的按键保留标记</span></div></header>
+            <div class="test-controller" id="testController" aria-label="手柄按键实时示意"></div>
+            <div id="testMultiKeys" class="test-multikeys"><strong>多功能键 · 物理输入</strong><p id="testMultiKeyHint" class="panel-hint">正在连接原生输入接口…</p></div>
+            <p class="panel-hint" id="testLayoutHint">标准布局下显示对应键位；非标准布局请查看下方原始数据。</p>
+            <div class="test-triggers"><div><label id="testLtLabel">LT</label><strong id="testLtValue">—</strong><div><i id="testLtBar"></i></div><small id="testLtPeak">最大 —</small></div><div><label id="testRtLabel">RT</label><strong id="testRtValue">—</strong><div><i id="testRtBar"></i></div><small id="testRtPeak">最大 —</small></div></div>
+          </section>
+          <section class="panel"><header class="panel-head"><div><h3>摇杆轨迹</h3><span>松手查看回中，缓慢推满一圈查看圆度</span></div></header>
+            <div class="test-sticks"><div><h4>左摇杆</h4><canvas id="testLeftStick" width="280" height="280" aria-label="左摇杆位置与轨迹"></canvas><output id="testLeftAxes">X — · Y —</output><p id="testLeftCenter">当前位置偏移 —</p><p id="testLeftCircle">圆周覆盖 0 / 24</p></div><div><h4>右摇杆</h4><canvas id="testRightStick" width="280" height="280" aria-label="右摇杆位置与轨迹"></canvas><output id="testRightAxes">X — · Y —</output><p id="testRightCenter">当前位置偏移 —</p><p id="testRightCircle">圆周覆盖 0 / 24</p></div></div>
+            <p class="panel-hint">保留原始轴值，不添加死区或自动校准。圆度按各方向的最大半径与单位圆偏差计算；页面采样频率不代表硬件回报率。</p>
+          </section>
+        </div>
+        <section class="panel"><header class="panel-head"><div><h3>按键检查</h3><span>绿色边框表示已按过，红色表示正在按下</span></div></header><div id="testButtons" class="test-buttons"></div></section>
+        <div class="test-bottom-grid">
+          <section class="panel"><header class="panel-head"><div><h3>马达与扳机测试</h3><span>按设备能力测试输出通道</span></div></header><div class="panel-body">
+            <div id="testNativeMotorPanel"><h4>北通原生六通道</h4><p class="panel-hint" id="testNativeTarget">输出目标：侧栏所选的北通设备</p><div class="test-motor-grid">
+              <button class="secondary-button" data-native-motor="0" type="button" disabled>左肩键</button><button class="secondary-button" data-native-motor="1" type="button" disabled>右肩键</button>
+              <button class="secondary-button" data-native-motor="2" type="button" disabled>左握把</button><button class="secondary-button" data-native-motor="3" type="button" disabled>右握把</button>
+              <button class="secondary-button" data-native-motor="4" type="button" disabled>左扳机</button><button class="secondary-button" data-native-motor="5" type="button" disabled>右扳机</button>
+            </div><p class="panel-hint">直接向所选手柄发送两次短脉冲，不播放测试音，不使用音响。扳机力反馈请轻扣扳机感受；测试结束自动清零，不改动保存的配置。</p><p id="testNativeMotorHint" class="panel-hint" aria-live="polite">请先停止音频触觉和 DS 兼容，再测试原生六通道。</p></div>
+            <div class="test-browser-rumble"><h4>浏览器普通双马达</h4><div class="panel-actions test-rumble"><button class="secondary-button" data-test-rumble="left" type="button" disabled>左握把／低频</button><button class="secondary-button" data-test-rumble="right" type="button" disabled>右握把／高频</button><button class="secondary-button" data-test-rumble="both" type="button" disabled>双握把</button></div><p id="testRumbleHint" class="panel-hint" aria-live="polite">连接后检查浏览器是否支持震动。</p><p class="panel-hint">此接口只提供普通双马达反馈；DS 模式下不能从这里单独指定北通肩键。需要逐个测试六通道时，请停止兼容并切到北通原生测试。</p></div>
+          </div></section>
+          <section class="panel"><header class="panel-head"><div><h3>原始输入</h3><span id="testRawInfo">0 键 · 0 轴</span></div></header><div class="panel-body"><div id="testRaw" class="test-raw">等待设备输入</div></div></section>
+        </div>
+        <p class="test-footnote">“当前按键”显示游戏收到的映射结果；M1–M6 另从北通原生接口读取。接口不可用时明确提示，不把映射后的普通按键当作物理多功能键。</p>
+      </section>
+
       <section id="drivers" data-page aria-labelledby="driversTitle" hidden>
         <header class="page-heading">
           <h1 id="driversTitle" tabindex="-1">驱动与设置</h1>
@@ -314,6 +373,12 @@
             <div class="setting-block path-block"><div class="setting-title"><span>本机数据</span></div><p id="profilePath">—</p><p id="logPath">—</p></div>
           </div></div>
         </div>
+        <details class="panel runtime-diagnostics"><summary>运行诊断 · 版本、地址与触觉输出</summary><section class="service-card" aria-label="本地服务状态">
+          <div class="service-card-head"><span>本地服务</span><span class="chip" id="versionChip">—</span></div>
+          <div class="service-card-row"><span class="status-dot on" id="serviceCardDot"></span><div><strong id="serviceState">正在连接</strong><span id="serviceAddress">127.0.0.1:18821</span></div></div>
+          <div class="service-refresh"><span id="refreshRateLabel">触觉输出刷新率</span><span id="outputRefreshRate" title="启动触觉会话后测量。">— Hz</span></div>
+          <p class="service-refresh-note" id="refreshRateNote" hidden></p><p class="panel-hint">输入回报率显示在设备卡片下方。这里统计触觉指令发送，不代表马达机械响应速度。</p>
+        </section></details>
       </section>
 
       <footer class="page-footer">BT-Haptics Community · 非官方开源社区项目 · 关闭页面不会停止触觉会话，请从托盘退出。</footer>
@@ -322,6 +387,8 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="presetFile" accept=".json,application/json" hidden>
   <script src="/trigger-tuning.js"></script>
+  <script src="/gamepad-model.js"></script>
+  <script src="/gamepad-test.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

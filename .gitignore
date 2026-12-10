@@ -8,3 +8,4 @@ engine/target/
 .tools/
 .vs/
 *.user
+**/node_modules/

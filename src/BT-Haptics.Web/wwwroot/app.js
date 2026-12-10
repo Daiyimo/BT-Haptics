@@ -6,6 +6,7 @@ const state = {
   demo: false,
   loading: false,
   saving: false,
+  resetting: false,
   loadRevision: 0,
   editRevision: 0,
   profile: null,
@@ -18,11 +19,14 @@ const state = {
   dualSense: null,
   options: null,
   session: null,
+  activeDevice: null,
+  inputRates: [],
   drivers: null,
   mode: "audio",
   dirty: new Set(),
   channelIndex: 0,
-  busy: false
+  busy: false,
+  motorTesting: false
 };
 
 const demoDevice = {
@@ -38,11 +42,13 @@ let toastTimer;
 let statusTimer;
 let statusRequest = 0;
 let statusApplied = 0;
+let statusPolling = false;
 
 const routes = {
   workspace: { page: "workspace", focus: "deviceTitle" },
   tuning: { page: "workspace", focus: "tuning" },
   presets: { page: "presets", focus: "presetsTitle" },
+  "gamepad-test": { page: "gamepad-test", focus: "gamepadTestTitle" },
   drivers: { page: "drivers", focus: "driversTitle" }
 };
 
@@ -54,6 +60,7 @@ function renderRoute(moveFocus = false) {
     if (link.dataset.route === route.page) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  document.dispatchEvent(new CustomEvent("bth:route", { detail: route.page }));
   if (!moveFocus && !hash) return;
   const target = $(route.focus);
   if (moveFocus) target.focus({ preventScroll: true });
@@ -118,15 +125,36 @@ function renderSaveState() {
     : state.saving ? "正在保存" : dirty ? "有未保存修改" : "配置已保存";
   status.classList.toggle("dirty", dirty);
   $("saveProfile").disabled = state.demo || !state.profile || state.loading || state.saving || !dirty;
+  $("resetProfile").disabled = !state.profile || state.loading || state.saving || state.resetting || activeSession() || state.motorTesting;
   for (const id of ["addPreset", "importPresets", "exportPresets"]) {
     $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.presetsBusy;
   }
+  renderChannelOverrides();
+}
+
+function renderChannelOverrides() {
+  const names = ["左肩键", "右肩键", "左握把", "右握把", "左扳机", "右扳机"];
+  const overrides = names.filter((_,i) => state.profile?.channels?.[i]);
+  const note = $("channelOverrideNotice");
+  note.hidden = !overrides.length;
+  note.textContent = `独立通道已启用：${overrides.join("、")}。肩键／握把的整组调节会同步到左右独立通道；频段曲线保留。扳机独立强度请在左右扳机卡片调节。`;
+}
+
+function syncGroupChannelField(id) {
+  const fields = {shoulderGain:[0,"gain"],shoulderSensitivity:[0,"sensitivity"],shoulderThreshold:[0,"threshold"],
+    gripGain:[2,"gain"],gripSensitivity:[2,"sensitivity"],gripThreshold:[2,"threshold"]};
+  const field = fields[id];
+  if (!field || !state.profile?.channels) return;
+  for (const i of [field[0],field[0]+1]) {
+    if (state.profile.channels[i]) state.profile.channels[i] = {...state.profile.channels[i],[field[1]]:Number($(id).value)};
+  }
+  loadChannel();
 }
 
 async function init() {
   try {
     await refreshDevices();
-    statusTimer = setInterval(pollStatus, 500);
+    statusTimer = setInterval(pollStatus, 100);
     await loadOptions();
   } catch (error) {
     toast(error.message, true);
@@ -139,7 +167,7 @@ async function init() {
 
 async function refreshDevices(event) {
   const buttons = [$("refreshDevices"), $("demoRefresh")];
-  if (buttons[0].disabled || state.presetsBusy) return;
+  if (buttons[0].disabled || state.presetsBusy || state.motorTesting) return;
   for (const button of buttons) button.disabled = true;
   $("demoRefreshLabel").textContent = "正在检测…";
   try {
@@ -207,13 +235,36 @@ function renderDevices() {
     const unit = sameModel.length > 1 ? ` · 设备 ${sameModel.indexOf(device) + 1}` : "";
     button.querySelector(".device-meta").textContent = device.details + unit;
     button.addEventListener("click", () => selectDevice(device));
-    list.append(button);
+    const item = document.createElement("div");
+    item.className = "device-item";
+    const rate = document.createElement("div");
+    rate.className = "device-input-rate";
+    rate.dataset.deviceId = device.id;
+    rate.innerHTML = `<span>实时回报率</span><strong class="input-rate-value">测量中…</strong><small class="input-rate-note"></small>`;
+    item.append(button, rate);
+    list.append(item);
+  }
+  renderInputRates();
+}
+
+function renderInputRates(disconnected = false) {
+  for (const element of document.querySelectorAll(".device-input-rate")) {
+    const reading = state.inputRates.find(rate => rate.deviceId === element.dataset.deviceId);
+    const measured = !disconnected && Number.isFinite(reading?.hertz);
+    element.querySelector(".input-rate-value").textContent = disconnected ? "— Hz"
+      : measured ? `${Math.round(reading.hertz).toLocaleString("en-US")} Hz`
+      : reading?.state === "unavailable" ? "暂不可测" : "测量中…";
+    const note = disconnected ? "服务连接中断" : measured ? "输入实测 · 转动摇杆观察"
+      : reading?.state === "unavailable" ? "输入接口不可用" : "等待原生输入接口";
+    element.querySelector(".input-rate-note").textContent = note;
+    element.title = disconnected ? note : reading?.message
+      ?? "Windows HID 实收输入报告率，约 1 秒更新；静止时可能减少上报。";
   }
 }
 
 async function selectDevice(device) {
   if (state.selectedId === device.id) return;
-  if (activeSession() || state.busy || state.saving || state.presetsBusy) {
+  if (activeSession() || state.busy || state.motorTesting || state.saving || state.presetsBusy) {
     toast("请等待当前操作结束再切换设备。", true);
     return;
   }
@@ -222,6 +273,7 @@ async function selectDevice(device) {
 }
 
 function renderDevicePresentation(device) {
+  document.dispatchEvent(new CustomEvent("bth:device", { detail: device }));
   $("deviceTitle").textContent = device?.name ?? "未连接手柄";
   $("deviceDetails").textContent = device ? `${device.details} · ${device.status}` : "先试调肩键、握把和扳机。接上手柄或接收器后，可重新检测设备。";
   $("deviceKicker").textContent = device ? "当前设备" : "离线演示";
@@ -295,14 +347,38 @@ async function loadOptions() {
   $("startAtLogin").checked = !!state.options.startAtLogin;
 }
 
+async function commitPlaybackGain(value, playbackRevision) {
+  if (!playbackRevision || state.gainSaving) return;
+  state.gainSaving = true;
+  $("playbackGain").disabled = true;
+  $("resetPlaybackGain").disabled = true;
+  try {
+    await request("/api/session/playback-gain", {
+      method: "PUT", body: JSON.stringify({ gain: value, playbackRevision })
+    });
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    state.gainSaving = false;
+    await pollStatus();
+    renderSession(state.session);
+  }
+}
+
 async function pollStatus() {
+  if (statusPolling) return;
+  statusPolling = true;
   const revision = ++statusRequest;
   try {
     const status = await request("/api/status");
     if (revision < statusApplied) return;
     statusApplied = revision;
     state.session = status.session;
+    state.activeDevice = status.activeDevice ?? null;
+    state.inputRates = status.inputRates ?? [];
+    renderInputRates();
     state.drivers = status.drivers;
+    document.dispatchEvent(new CustomEvent("bth:session", { detail: status.session }));
     $("versionChip").textContent = status.version;
     $("serviceAddress").textContent = `127.0.0.1:${status.port}`;
     $("serviceState").textContent = "服务运行中";
@@ -313,18 +389,57 @@ async function pollStatus() {
     $("logPath").textContent = status.logDirectory;
     renderSession(status.session);
     renderDrivers(status.drivers);
+    const owner = state.activeDevice;
+    if (activeSession() && owner && owner.id !== state.selectedId && !state.dirty.size
+        && !state.loading && !state.saving && !state.presetsBusy && !state.motorTesting) {
+      if (!state.devices.some(device => device.id === owner.id)) state.devices.push(owner);
+      await loadDeviceData(owner);
+    }
   } catch (error) {
     if (revision < statusApplied) return;
     statusApplied = revision;
     $("serviceState").textContent = "连接中断";
+    renderInputRates(true);
+    $("outputRefreshRate").textContent = "— Hz";
+    $("outputRefreshRate").title = "服务连接中断";
+    $("refreshRateNote").hidden = true;
     $("topbarServiceState").textContent = "连接中断";
     $("serviceDot").className = "status-dot error";
     $("serviceCardDot").className = "status-dot error";
+  } finally {
+    statusPolling = false;
   }
 }
 
 function renderSession(session) {
   if (!session) return;
+  const otherTarget = activeSession() && state.activeDevice && state.activeDevice.id !== state.selectedId;
+  $("sessionTargetNotice").hidden = !otherTarget;
+  $("sessionTargetNotice").textContent = otherTarget
+    ? `当前会话使用 ${state.activeDevice.name}。此页未保存的修改已保留；停止按钮控制正在运行的会话。`
+    : "";
+  const rate = $("outputRefreshRate");
+  const sessionActive = !["stopped", "error"].includes(session.state);
+  const runningMode = session.engine === "DualSense 桥接" ? "dualsense" : "audio";
+  if (sessionActive && state.mode !== runningMode) {
+    state.mode = runningMode;
+    updateModeAvailability();
+    renderSaveState();
+  }
+  const virtual = session.engine === "DualSense 桥接" || (!sessionActive && state.mode === "dualsense");
+  const nativeRhythm = session.engine === "Rust · 六通道节奏";
+  $("refreshRateLabel").textContent = virtual ? "虚拟手柄刷新率" : nativeRhythm ? "触觉指令发送率" : "触觉输出刷新率";
+  const hz = virtual ? session.virtualReportRateHz : session.outputRefreshRateHz;
+  const reporting = session.running && Number.isFinite(hz);
+  const rateUnsupported = session.running && !virtual && session.engine === "兼容音频引擎" && !reporting;
+  rate.textContent = reporting ? `${hz.toFixed(1)} Hz`
+    : rateUnsupported ? "不支持测量" : session.running ? "等待数据" : session.state === "starting" ? "测量中…" : "— Hz";
+  $("refreshRateNote").hidden = !rateUnsupported;
+  $("refreshRateNote").textContent = rateUnsupported ? "兼容音频引擎未提供实际输出次数，不代表震动异常。" : "";
+  rate.title = reporting ? virtual ? "由桥接报告的 ds_writes 与实际测量时长计算，表示虚拟 DualSense 输入报告的写入频率。"
+    : nativeRhythm ? "约一秒内各原生通道成功发送的指令总数；同一轮可能发送多条，不代表马达或输入刷新率。"
+    : "最近一秒成功提交到手柄的触觉输出次数；输出不变时会减少发送，不代表 USB 硬件回报率。"
+    : rateUnsupported ? "当前扳机使用兼容音频引擎，它未提供实际输出次数，不能测量输出刷新率。" : session.running ? "等待引擎上报刷新率；过期数据不继续显示。" : "启动触觉会话后测量。";
   const chip = $("sessionChip");
   const label = chip.querySelector("span:last-child");
   const dot = chip.querySelector(".status-dot");
@@ -341,13 +456,23 @@ function renderSession(session) {
   label.textContent = labels[session.state] || session.state;
   chip.className = `state-chip ${session.state}`;
   dot.className = `status-dot ${session.state === "running" ? "on" : session.state === "error" ? "error" : session.state === "stopped" ? "" : "warn"}`;
-  $("liveMessage").textContent = session.message || (session.running ? "触觉输出正在运行。" : "启动后可查看音频输入与六通道输出。");
+  $("liveTitle").textContent = virtual ? "DualSense 兼容状态" : "实时触觉状态";
+  $("liveAudioGrid").hidden = virtual;
+  $("liveAudioFooter").hidden = virtual;
+  $("liveDualSense").hidden = !virtual;
+  $("dsLiveState").textContent = session.running && virtual ? "已连接" : labels[session.state] || session.state;
+  $("dsLiveRate").textContent = virtual && reporting ? `${hz.toFixed(1)} Hz` : "— Hz";
+  $("liveMessage").textContent = session.message || (virtual
+    ? session.running ? "虚拟 DualSense 已就绪，游戏输入与反馈由桥接传递。" : "启动兼容后可检查虚拟手柄连接和报告刷新率。"
+    : session.running ? "音频触觉输出正在运行。" : "启动后可查看音频输入与六通道输出。");
   $("engineLabel").textContent = session.engine;
   $("playbackEndpoint").textContent = session.playbackEndpoint
-    ? `播放设备：${session.playbackEndpoint}`
-    : "播放设备：启动后识别";
+    ? `音频输出设备：${session.playbackEndpointName || "Windows 默认播放设备"}`
+    : "音频输出设备：启动后识别";
   const gain = $("playbackGain");
   gain.disabled = !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
+  $("audioGainWarning").hidden = virtual || !session.running || session.playbackGain <= 6;
+  $("resetPlaybackGain").disabled = gain.disabled;
   if (state.gainEditRevision === null || state.gainEditRevision !== session.playbackRevision) {
     gain.value = session.playbackGain;
     $("playbackGainValue").textContent = session.playbackGainPending ? "正在恢复增益…" : `${session.playbackGain} dB`;
@@ -365,28 +490,35 @@ function renderSession(session) {
     $(`meter${name[0].toUpperCase()}${name.slice(1)}`).style.width = `${Math.max(0, Math.min(100, value))}%`;
     $(`value${name[0].toUpperCase()}${name.slice(1)}`).textContent = `${value}%`;
   }
-  drawWaveform(session.history || []);
+  if (!virtual) drawWaveform(session.history || []);
+  const historySeconds = Number.isFinite(session.historyDurationSeconds) ? Math.max(0, session.historyDurationSeconds) : 0;
+  $("waveHistoryStart").textContent = historySeconds ? `−${historySeconds.toFixed(1)} 秒` : "—";
+  $("waveHistoryMiddle").textContent = historySeconds ? `−${(historySeconds / 2).toFixed(1)} 秒` : "—";
   renderTriggerOutput(session);
 
   const button = $("sessionButton");
   const running = activeSession();
-  const stopUnavailable = state.busy || ["stopping", "restoring"].includes(session.state);
+  const stopUnavailable = state.busy || state.motorTesting || ["stopping", "restoring"].includes(session.state);
   $("sessionActions").hidden = state.demo && !running;
   $("livePanel").hidden = $("sessionActions").hidden;
   const stop = $("topbarStop");
   stop.hidden = !running;
   stop.disabled = stopUnavailable;
-  button.disabled = running ? stopUnavailable : state.busy || !selectedDevice() || !state.profile || state.loading || state.saving;
+  $("topbarStopLabel").textContent = virtual ? "停止 DS 兼容" : "停止音频震动";
+  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !selectedDevice() || !state.profile || state.loading || state.saving;
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
   button.querySelector("span").textContent = running
-    ? "停止触觉会话"
+    ? session.state === "restoring" ? "正在恢复实体手柄…" : session.state === "stopping" ? "正在停止…" : virtual ? "停止 DualSense 兼容" : "停止音频震动"
     : state.mode === "dualsense" ? "启动 DualSense 兼容" : "启动音频震动";
   const device = editableDevice();
-  document.querySelectorAll(".segmented button").forEach((item) => {
+  document.querySelectorAll(".segmented button[data-mode]").forEach((item) => {
     const unsupported = item.dataset.mode === "dualsense" && !device?.forceTriggers;
     item.disabled = unsupported || running || ["starting", "stopping"].includes(session.state);
   });
+  $("audioResponse").disabled = running || state.loading;
+  $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !state.profile;
+  $("applyMusicRhythm").disabled = running || state.loading || (!state.demo && !device?.nativeRhythm);
 }
 
 function drawWaveform(history) {
@@ -433,11 +565,16 @@ function drawWaveform(history) {
 
 function updateModeAvailability() {
   const device = editableDevice();
+  const rhythmSupported = state.demo || !!device?.nativeRhythm;
+  $("audioResponse").querySelector('[value="rhythm"]').disabled = !rhythmSupported;
+  $("audioResponse").disabled = activeSession() || state.loading;
+  $("applyMusicRhythm").disabled = !rhythmSupported || activeSession() || state.loading;
+  updateAudioResponseControls();
   const dualSenseButton = document.querySelector('.segmented button[data-mode="dualsense"]');
   dualSenseButton.disabled = !device?.forceTriggers;
   dualSenseButton.title = device?.forceTriggers ? "" : "当前设备不支持 DualSense 兼容";
-  if (state.mode === "dualsense" && !device?.forceTriggers) state.mode = "audio";
-  document.querySelectorAll(".segmented button").forEach((button) => {
+  if (state.mode === "dualsense" && !device?.forceTriggers && !(activeSession() && state.session.engine === "DualSense 桥接")) state.mode = "audio";
+  document.querySelectorAll(".segmented button[data-mode]").forEach((button) => {
     button.setAttribute("aria-pressed", button.dataset.mode === state.mode ? "true" : "false");
   });
   $("audioPanels").hidden = state.mode !== "audio";
@@ -476,9 +613,18 @@ function updateGripControls() {
     : enabled ? "音频触觉模式：建议关闭游戏内的握把震动。" : "原生震动模式：强度由游戏控制。";
 }
 
+function updateAudioResponseControls() {
+  const rhythm = $("audioResponse").value === "rhythm";
+  for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = rhythm;
+  $("audioResponseHint").textContent = rhythm
+    ? "节奏模式检测各频段的新能量，短促输出后快速释放。反冲频率是单次脉冲内部的振动频率，不是音乐 BPM；此模式不叠加对白或背景音乐抑制。"
+    : "连续音量模式会跟随持续声持续震动。三个输出部位的频段由各通道曲线决定，并非自动固定为高、中、低三分频。";
+}
+
 function applyProfileToForm() {
   const profile = state.profile;
   if (!profile) return;
+  $("audioResponse").value = profile.audioResponse || "continuous";
   $("gripEnabled").checked = !!profile.grip;
   $("gripSource").value = profile.audioGrip ? "audio" : "native";
   setRange("gripGain", profile.gripGain, "gripGainValue");
@@ -565,6 +711,7 @@ function commonChannel(profile, index) {
 
 function readProfileFromForm() {
   const profile = cloneProfile(state.profile);
+  profile.audioResponse = $("audioResponse").value;
   profile.shoulder = $("shoulderEnabled").checked;
   profile.shoulderGain = Number($("shoulderGain").value);
   profile.shoulderPress = $("shoulderPress").checked;
@@ -658,6 +805,22 @@ function readDualSenseFromForm() {
   };
 }
 
+async function resetProfile() {
+  if ($("resetProfile").disabled) return;
+  const selection = state.loadRevision, edit = state.editRevision, mode = state.mode;
+  state.resetting = true; renderSaveState();
+  try {
+    const defaults = state.demo ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true]}}
+      : await request(`/api/devices/${selectedDevice().pid}/defaults`);
+    if (selection !== state.loadRevision || edit !== state.editRevision || mode !== state.mode || activeSession()) return;
+    if (mode === "audio") { state.profile = defaults.profile; applyProfileToForm(); }
+    else { state.dualSense = defaults.dualSense; applyDualSenseToForm(); }
+    markDirty(mode);
+    toast(state.demo ? "演示参数已恢复默认。" : "当前模式已恢复默认，点击保存配置后生效。");
+  } catch(error) { toast(error.message,true); }
+  finally { state.resetting = false; renderSaveState(); }
+}
+
 async function saveProfile() {
   const device = selectedDevice();
   if (!state.profile || !device || state.loading || state.saving) return false;
@@ -716,7 +879,7 @@ function applySavedProfile(mode, saved) {
 }
 
 function setMode(mode) {
-  if (activeSession() || state.busy || state.saving) return;
+  if (activeSession() || state.busy || state.motorTesting || state.saving) return;
   state.mode = mode;
   updateModeAvailability();
   renderSaveState();
@@ -726,7 +889,7 @@ function setMode(mode) {
 async function toggleSession() {
   const device = selectedDevice();
   const mode = state.mode;
-  if (state.busy || (!activeSession() && (!device || !state.profile || state.loading || state.saving))) return;
+  if (state.busy || state.motorTesting || (!activeSession() && (!device || !state.profile || state.loading || state.saving))) return;
   state.busy = true;
   renderSession(state.session);
   try {
@@ -737,6 +900,12 @@ async function toggleSession() {
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;
       if (device.id !== state.selectedId) return;
+      const connected = await request("/api/devices");
+      if (!connected.some(item => item.id === device.id)) {
+        await refreshDevices();
+        toast("手柄连接方式已改变，设备列表已更新，请确认所选设备后再启动。", true);
+        return;
+      }
       await request("/api/session/start", {
         method: "POST",
         body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id })
@@ -744,6 +913,7 @@ async function toggleSession() {
     }
     await pollStatus();
   } catch (error) {
+    if (!activeSession() && [404, 409].includes(error.status)) await refreshDevices();
     toast(error.message, true);
   } finally {
     state.busy = false;
@@ -755,10 +925,10 @@ function renderDrivers(drivers) {
   if (!drivers) return;
   $("hidHideChip").textContent = drivers.hidHideInstalled ? "已安装" : "未安装";
   $("hidHideChip").classList.toggle("success", drivers.hidHideInstalled);
-  $("usbChip").textContent = drivers.usbInstalled ? "已安装" : "未安装";
+  $("usbChip").textContent = drivers.usbControllerCount > 1 ? "控制器冲突" : drivers.usbInstalled ? "已安装" : "未安装";
   $("usbChip").classList.toggle("success", drivers.usbInstalled && drivers.usbReady);
   $("usbVersion").textContent = drivers.usbVersion
-    ? `USB/IP ${drivers.usbVersion} · ${drivers.usbReady ? "驱动已就绪" : "驱动未就绪"}`
+    ? `USB/IP ${drivers.usbVersion} · ${drivers.usbMessage || (drivers.usbReady ? "驱动已就绪" : "驱动未就绪")}`
     : "创建虚拟 USB 手柄。";
   $("hidHideButton").textContent = drivers.hidHideInstalled ? "卸载 HidHide" : "安装 HidHide";
   $("usbButton").textContent = drivers.usbInstalled ? "卸载 USB/IP" : "安装 USB/IP";
@@ -769,7 +939,7 @@ function renderDrivers(drivers) {
   $("usbUpgradeButton").disabled = driverBlocked;
   $("dualSenseState").textContent = drivers.hidHideInstalled && drivers.usbReady
     ? "驱动已就绪"
-    : "需要 HidHide + USB/IP";
+    : drivers.message || "需要 HidHide + USB/IP";
 }
 
 async function manageDriver(driver, actionOverride = null) {
@@ -948,6 +1118,7 @@ function bindEvents() {
   $("refreshDevices").addEventListener("click", refreshDevices);
   $("demoRefresh").addEventListener("click", refreshDevices);
   $("saveProfile").addEventListener("click", saveProfile);
+  $("resetProfile").addEventListener("click", resetProfile);
   $("sessionButton").addEventListener("click", toggleSession);
   $("topbarStop").addEventListener("click", toggleSession);
   for (const link of document.querySelectorAll("a[data-route]")) {
@@ -960,7 +1131,7 @@ function bindEvents() {
   window.addEventListener("popstate", () => renderRoute(true));
   window.addEventListener("hashchange", () => renderRoute(true));
   renderRoute();
-  document.querySelectorAll(".segmented button").forEach((button) => {
+  document.querySelectorAll(".segmented button[data-mode]").forEach((button) => {
     button.addEventListener("click", () => setMode(button.dataset.mode));
   });
   const gain = $("playbackGain");
@@ -976,29 +1147,33 @@ function bindEvents() {
   gain.addEventListener("change", async () => {
     const playbackRevision = state.gainEditRevision;
     state.gainEditRevision = null;
-    if (!playbackRevision || state.gainSaving) return;
-    state.gainSaving = true;
-    gain.disabled = true;
-    try {
-      await request("/api/session/playback-gain", {
-        method: "PUT",
-        body: JSON.stringify({ gain: Number(gain.value), playbackRevision })
-      });
-    } catch (error) {
-      toast(error.message, true);
-    } finally {
-      state.gainSaving = false;
-      await pollStatus();
-      renderSession(state.session);
-    }
+    await commitPlaybackGain(Number(gain.value), playbackRevision);
   });
+  $("resetPlaybackGain").addEventListener("click", () => commitPlaybackGain(0, state.session?.playbackRevision));
 
   for (const [id, output] of [
     ["gripGain", "gripGainValue"], ["gripSensitivity", "gripSensitivityValue"], ["gripThreshold", "gripThresholdValue"],
     ["shoulderGain", "shoulderGainValue"], ["shoulderSensitivity", "shoulderSensitivityValue"], ["shoulderThreshold", "shoulderThresholdValue"],
     ["dialogueStrength", "dialogueStrengthValue"], ["channelGain", "channelGainValue"], ["channelSensitivity", "channelSensitivityValue"],
     ["channelThreshold", "channelThresholdValue"]
-  ]) bindRange(id, output);
+  ]) {
+    bindRange(id, output);
+    $(id).addEventListener("input", () => syncGroupChannelField(id));
+  }
+  $("audioResponse").addEventListener("change", () => {
+    if ($("audioResponse").value === "rhythm") {
+      $("dialogueStrength").value = 0; $("dialogueStrengthValue").textContent = "0%";
+      $("bgmSuppression").checked = false;
+    }
+    updateAudioResponseControls();
+    markDirty();
+  });
+  $("applyMusicRhythm").addEventListener("click", () => {
+    if (activeSession() || state.loading || !state.profile) return;
+    state.profile = buildMusicRhythmProfile(readProfileFromForm(), editableDevice());
+    applyProfileToForm(); markDirty();
+    toast("已套用六通道音乐节奏方案，保存配置后启动；左右参数与频段曲线已一起更新。");
+  });
   for (const [input] of Object.values(triggerSharedFields)) {
     $(input).addEventListener("input", () => {
       setSharedTriggerFields(readProfileFromForm(), editableDevice());
@@ -1082,6 +1257,16 @@ function bindEvents() {
     if (!state.dirty.size) return;
     event.preventDefault();
     event.returnValue = "";
+  });
+  const refreshIdleDevices = () => {
+    if (!activeSession() && !state.busy && !state.loading && !state.saving && !state.dirty.size) refreshDevices();
+  };
+  window.addEventListener("focus", refreshIdleDevices);
+  window.addEventListener("gamepadconnected", refreshIdleDevices);
+  window.addEventListener("gamepaddisconnected", refreshIdleDevices);
+  document.addEventListener("bth:motor-test", event => {
+    state.motorTesting = !!event.detail;
+    renderSession(state.session);
   });
 }
 

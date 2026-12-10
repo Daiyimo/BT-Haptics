@@ -1,0 +1,6 @@
+{
+  "name": "bt-haptics-browser-checks",
+  "private": true,
+  "scripts": { "test": "node --test ui.test.cjs" },
+  "devDependencies": { "playwright": "1.65.2" }
+}

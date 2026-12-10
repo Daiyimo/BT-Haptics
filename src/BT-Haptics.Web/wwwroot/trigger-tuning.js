@@ -1,5 +1,49 @@
 const triggerSides = ["left", "right"];
-const triggerStarts = { soft: ["轻柔", 15], balanced: ["均衡", 30], strong: ["强反馈", 50] };
+function buildMusicRhythmProfile(settings, device) {
+  const next = buildRhythmTriggerProfile(settings, device);
+  next.audioResponse = "rhythm";
+  next.shoulder = !!device.shoulders; next.shoulderGain = 35; next.shoulderSensitivity = 80; next.shoulderThreshold = 15;
+  next.grip = true; next.audioGrip = true; next.gripGain = 40; next.gripSensitivity = 90; next.gripThreshold = 12;
+  next.shoulderPress = false; next.triggerPress = false;
+  const curves = [[0,10,35,90,65,10,0], [85,100,30,0,0,0,0], [85,70,15,0,0,0,0]];
+  next.channels = Array.from({length:6}, (_,i) => ({
+    gain:i<2?35:i<4?40:100, sensitivity:i<2?80:i<4?90:70,
+    threshold:i<2?15:12, curve:[...curves[Math.floor(i/2)]], points:null,
+    base:0,kick:18,start:3,frequency:20,travel:9
+  }));
+  next.triggers = {left:{strength:18,base:0,start:3,frequency:20,travel:9,followShared:false},right:{strength:18,base:0,start:3,frequency:20,travel:9,followShared:false}};
+  return next;
+}
+const triggerStarts = { soft: ["轻柔", 15], balanced: ["均衡", 30], strong: ["强反馈", 50], rhythm: ["节奏跟随", 30] };
+
+function buildRhythmTriggerProfile(settings, device) {
+  const next = structuredClone(settings);
+  next.trigger = true;
+  next.triggerSensitivity = 70;
+  next.triggerThreshold = 12;
+  next.base = 0;
+  next.start = 3;
+  next.dialogue = false;
+  next.dialogueStrength = 0;
+  next.bgm = false;
+  next.gripBgm = false;
+  next.shoulderBgm = false;
+  next.channels = Array.from({ length: 6 }, (_, index) => next.channels?.[index] ?? null);
+  next.triggers ??= {};
+  for (const [index, side] of [[4, "left"], [5, "right"]]) {
+    const previous = next.channels[index] || {};
+    const trigger = next.triggers[side] || {};
+    const strength = Math.max(0, Math.min(device.linear ? 50 : 30, trigger.followShared ? next.kick ?? 30 : trigger.strength ?? next.kick ?? 30));
+    const frequency = trigger.frequency ?? next.frequency ?? 20;
+    next.channels[index] = {
+      ...previous, gain: Math.min(previous.gain ?? next.kick ?? 30, 40), sensitivity: 70,
+      threshold: 12, curve: [90, 75, 20, 0, 0, 0, 0], points: null,
+      base: 0, kick: strength, start: 3, frequency, travel: trigger.travel ?? 9
+    };
+    next.triggers[side] = { ...trigger, strength, base: 0, start: 3, frequency, travel: trigger.travel ?? 9, followShared: false };
+  }
+  return next;
+}
 const triggerSharedFields = {
   kick: ["triggerKick", "triggerKickValue"],
   base: ["triggerBase", "triggerBaseValue"],
@@ -97,7 +141,10 @@ function applyTriggerPreset() {
   if (!device?.direct || !state.profile || state.loading) return;
   const choice = $("triggerPreset").value;
   const builtIn = triggerStarts[choice];
-  if (builtIn) {
+  if (choice === "rhythm") {
+    state.profile = buildRhythmTriggerProfile(readProfileFromForm(), device);
+    applyProfileToForm();
+  } else if (builtIn) {
     const strength = builtIn[1];
     const current = sharedTrigger();
     setRange("triggerKick", strength, "triggerKickValue", device.linear ? "%" : "");
@@ -121,6 +168,8 @@ function applyTriggerPreset() {
   renderTriggerTuning();
   toast(state.demo ? "已套用到演示参数。" : "已套用扳机方案，保存配置后生效。");
 }
+
+if (typeof module !== "undefined" && module.exports) module.exports = { buildRhythmTriggerProfile, buildMusicRhythmProfile };
 
 function bindTriggerTuning() {
   const container = $("triggerSides");
