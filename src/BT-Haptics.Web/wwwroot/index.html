@@ -322,7 +322,7 @@
           </div>
           <button class="secondary-button" id="testReset" type="button">重置测试记录</button>
         </div>
-        <p class="test-mode-hint" id="testModeHint">连接北通手柄后按任意键唤醒。原生测试无需启动触觉会话。</p>
+        <p class="test-mode-hint" id="testModeHint">在侧栏选择北通手柄以读取物理按键。按任意键可让浏览器识别游戏输入设备。</p>
         <section class="panel test-connection" aria-label="测试设备">
           <div><span class="eyebrow" id="testModeLabel">BEITONG · NATIVE</span><h2 id="testConnectionState" aria-live="polite">等待手柄输入</h2><p id="testDeviceName">请按一下手柄上的按键，让浏览器识别设备。</p></div>
           <label class="field"><span>测试设备</span><select id="testDeviceSelect" aria-label="选择测试手柄"><option value="">尚未识别到设备</option></select></label>
@@ -357,7 +357,6 @@
           </div></section>
           <section class="panel"><header class="panel-head"><div><h3>原始输入</h3><span id="testRawInfo">0 键 · 0 轴</span></div></header><div class="panel-body"><div id="testRaw" class="test-raw">等待设备输入</div></div></section>
         </div>
-        <p class="test-footnote">“当前按键”显示游戏收到的映射结果；M1–M6 另从北通原生接口读取。接口不可用时明确提示，不把映射后的普通按键当作物理多功能键。</p>
       </section>
 
       <section id="drivers" data-page aria-labelledby="driversTitle" hidden>

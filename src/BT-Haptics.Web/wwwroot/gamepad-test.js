@@ -10,38 +10,57 @@
   let rumbleMessage = "";
   let pressedSignature = null;
   let nativeTarget = null, nativeSessionActive = false, nativeMotorBusy = false;
-  let nativeKeyPending = false, nativeKeyAt = 0, nativeMask = 0, nativeSeen = 0, nativeKeyRetryAt = 0;
-  let nativeKeyMessage = "等待原生输入接口";
+  let keyRequest = null, physicalInput = null, physicalInputAt = 0, nativeKeyRetryAt = 0;
+  let nativeSeen = 0, physicalButtonsSeen = 0;
+  let nativeKeyMessage = "正在读取物理按键。";
+
+  const physicalDiagram = () => mode === "native" && !!nativeTarget?.nativeButtons;
+  const canReadNativeKeys = () => physicalDiagram() && !page.hidden && !document.hidden && !nativeSessionActive && !nativeMotorBusy;
+  const currentPhysicalInput = () => canReadNativeKeys() && performance.now() - physicalInputAt < 250 ? physicalInput : null;
+
+  function clearPhysicalInput() {
+    keyRequest?.abort();
+    physicalInput = null;
+    nativeKeyRetryAt = 0;
+    nativeKeyMessage = "正在读取物理按键。";
+  }
 
   function renderMultiKeys() {
     const panel = el("testMultiKeys");
     panel.hidden = mode !== "native";
-    const valid = nativeKeyAt > 0 && performance.now() - nativeKeyAt < 700 && !nativeSessionActive;
-    panel.classList.toggle("unavailable", !valid);
+    const input = currentPhysicalInput();
+    panel.classList.toggle("unavailable", !input);
     document.querySelectorAll("[data-mkey-overlay]").forEach(node => {
       const bit = 1 << Number(node.dataset.mkeyOverlay);
-      node.classList.toggle("pressed", valid && !!(nativeMask & bit));
+      node.classList.toggle("pressed", !!(input?.mask & bit));
       node.classList.toggle("tested", !!(nativeSeen & bit));
     });
-    el("testMultiKeyHint").textContent = nativeSessionActive ? "请先停止触觉或 DS 会话，读取映射前物理按键。"
-      : `物理读取目标：${nativeTarget?.name || "未选择设备"}。${nativeKeyMessage}`;
+    el("testMultiKeyHint").textContent = !nativeTarget ? "在侧栏选择要读取物理按键的北通手柄。"
+      : !nativeTarget.nativeButtons ? "所选型号尚未支持独立 M1–M6 物理输入。"
+      : `${nativeTarget.name} · ${nativeTarget.details}。${nativeSessionActive ? "停止触觉或 DS 会话后可读取物理按键。" : nativeKeyMessage}`;
   }
   async function pollMultiKeys() {
-    if (nativeKeyPending || performance.now() < nativeKeyRetryAt || page.hidden || document.hidden || mode !== "native" || !nativeTarget || nativeSessionActive || nativeMotorBusy) return;
+    if (keyRequest || performance.now() < nativeKeyRetryAt || !canReadNativeKeys()) return;
     const target = nativeTarget;
-    if (!target.nativeRhythm) { nativeKeyMessage = "所选型号尚未支持独立 M1–M6 物理输入。"; renderMultiKeys(); return; }
-    nativeKeyPending = true;
+    const request = new AbortController();
+    keyRequest = request;
     try {
-      const response = await fetch(`/api/test/buttons/${target.pid}?deviceId=${encodeURIComponent(target.id)}`);
+      const response = await fetch(`/api/test/buttons/${target.pid}?deviceId=${encodeURIComponent(target.id)}`, { cache: "no-store", signal: request.signal });
       const input = await response.json();
-      if (nativeTarget?.id !== target.id) return;
-      nativeKeyMessage = input.message || "物理按键接口不可用";
-      nativeKeyAt = response.ok && input.available ? performance.now() : 0;
-      nativeMask = response.ok && input.available ? input.mask : 0;
-      nativeKeyRetryAt = performance.now() + (input.available ? 0 : 2000);
-      nativeSeen |= nativeMask;
-    } catch { nativeKeyAt = 0; nativeMask = 0; nativeKeyMessage = "原生输入读取中断，请检查服务与手柄连接。"; }
-    finally { nativeKeyPending = false; renderMultiKeys(); }
+      if (request.signal.aborted) return;
+      physicalInput = response.ok && input.available && input.deviceId === target.id && Number.isInteger(input.buttons) ? input : null;
+      physicalInputAt = performance.now();
+      nativeKeyMessage = response.ok && input.deviceId !== target.id ? "未收到当前手柄的物理按键。"
+        : input.message || input.error || "物理按键接口不可用。";
+      nativeKeyRetryAt = physicalInput ? 0 : physicalInputAt + 500;
+      nativeSeen |= physicalInput?.mask ?? 0;
+      physicalButtonsSeen |= physicalInput?.buttons ?? 0;
+    } catch {
+      if (request.signal.aborted) return;
+      physicalInput = null;
+      nativeKeyRetryAt = performance.now() + 500;
+      nativeKeyMessage = "原生输入读取中断，请检查服务与手柄连接。";
+    } finally { keyRequest = null; }
   }
 
   function pads() {
@@ -55,6 +74,7 @@
   }
   function reset() {
     nativeSeen = 0;
+    physicalButtonsSeen = 0;
     seen = new Set(); peaks = [0, 0]; trails = [[], []]; circles = [[], []];
     samples = 0; rateStart = 0; layout = "";
     rumbleMessage = "";
@@ -108,10 +128,6 @@
       item.append(name, value); item.title = `B${i}`;
       el("testButtons").append(item);
     }
-    el("testController").classList.toggle("unmapped", !standard);
-    el("testLayoutHint").textContent = !pad ? "等待设备输入。" : standard
-      ? "标准布局：按键标签与位置对应；设备额外公开的按键显示在下方。"
-      : "此设备未提供标准布局，示意图不作键位推断；请按 B 编号和原始轴值测试。";
   }
   function updateDevices() {
     const list = pads();
@@ -150,6 +166,12 @@
     renderNativeMotors();
     renderMultiKeys();
     const standard = pad?.mapping === "standard";
+    const physical = physicalDiagram();
+    const input = currentPhysicalInput();
+    el("testController").classList.toggle("unmapped", !physical && !standard);
+    el("testLayoutHint").textContent = physical ? "示意图显示侧栏手柄的物理按键。下方按键检查显示游戏收到的输入。"
+      : !pad ? "等待设备输入。" : standard ? "示意图和下方按键检查显示游戏收到的输入。"
+      : "此设备未提供标准布局，请按 B 编号和原始轴值测试。";
     const shape = `${selected}:${pad?.mapping}:${pad?.buttons.length}`;
     if (shape !== layout) { layout = shape; buildButtons(pad); }
     el("testConnectionState").textContent = pad ? "手柄已连接" : "等待手柄输入";
@@ -178,8 +200,8 @@
     }
     document.querySelectorAll("[data-test-button]").forEach(node => {
       const i = Number(node.dataset.testButton), button = standard ? pad?.buttons[i] : null;
-      node.classList.toggle("pressed", !!button && (button.pressed || M.buttonValue(button) > .5));
-      node.classList.toggle("tested", standard && seen.has(i));
+      node.classList.toggle("pressed", physical ? !!(input?.buttons & (1 << i)) : !!button && (button.pressed || M.buttonValue(button) > .5));
+      node.classList.toggle("tested", physical ? !!(physicalButtonsSeen & (1 << i)) : standard && seen.has(i));
     });
     document.querySelectorAll("[data-stick]").forEach(node => {
       const offset = Number(node.dataset.stick) * 2;
@@ -236,33 +258,40 @@
     frame = 0; samples = 0; rateStart = 0;
     if (!page.hidden && !document.hidden) frame = requestAnimationFrame(tick);
     else {
+      clearPhysicalInput();
       stopRumble();
     }
   }
   document.querySelectorAll("[data-test-mode]").forEach(button => button.addEventListener("click", () => {
-    stopRumble(); mode = button.dataset.testMode; selected = ""; signature = ""; reset(); diagram();
+    stopRumble(); clearPhysicalInput(); mode = button.dataset.testMode; selected = ""; signature = ""; reset(); diagram();
     document.querySelectorAll("[data-test-mode]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
     el("testModeLabel").textContent = mode === "dualsense" ? "DUALSENSE · COMPATIBILITY" : "BEITONG · NATIVE";
     el("testModeHint").textContent = mode === "dualsense" ? "先在触觉调节页启动 DS 兼容，再测试虚拟手柄输入。若同时连接了实体 DualSense，请按设备列表选择并按键确认；浏览器无法区分同型号的实体与虚拟手柄。"
-      : "原生测试无需启动触觉会话。标准接口可能显示为 Xbox / XInput；请选择并按键确认设备，背键映射会显示为映射后的按键。";
+      : "在侧栏选择北通手柄以读取物理按键。标准接口可能显示为 Xbox / XInput，可在下方选择要检查的游戏输入设备。";
     updateDevices(); render(currentPad());
   }));
   el("testDeviceSelect").addEventListener("change", event => { stopRumble(); selected = event.target.value; reset(); render(currentPad()); });
   el("dsLiveTest").addEventListener("click", () => document.querySelector('[data-test-mode="dualsense"]').click());
   el("testReset").addEventListener("click", () => { reset(); render(currentPad()); });
   document.addEventListener("bth:device", event => {
-    if (nativeTarget?.id !== event.detail?.id) { nativeKeyAt = 0; nativeMask = 0; nativeSeen = 0; nativeKeyRetryAt = 0; }
-    if (nativeTarget?.id !== event.detail?.id) el("testNativeMotorHint").textContent = "输出目标已更新，请先停止其他会话再选择通道。";
+    if (nativeTarget?.id !== event.detail?.id) {
+      clearPhysicalInput();
+      nativeSeen = 0;
+      physicalButtonsSeen = 0;
+      el("testNativeMotorHint").textContent = "输出目标已更新，请先停止其他会话再选择通道。";
+    }
     nativeTarget = event.detail; renderNativeMotors();
   });
   document.addEventListener("bth:session", event => {
-    nativeSessionActive = !!event.detail && !["stopped", "error"].includes(event.detail.state);
+    const active = !!event.detail && !["stopped", "error"].includes(event.detail.state);
+    if (nativeSessionActive !== active) clearPhysicalInput();
+    nativeSessionActive = active;
     renderNativeMotors();
   });
   document.querySelectorAll("[data-native-motor]").forEach(button => button.addEventListener("click", async () => {
     if (button.disabled || !nativeTarget) return;
     const target = nativeTarget, channel = Number(button.dataset.nativeMotor);
-    nativeMotorBusy = true; renderNativeMotors();
+    nativeMotorBusy = true; clearPhysicalInput(); renderNativeMotors();
     document.dispatchEvent(new CustomEvent("bth:motor-test", { detail: true }));
     el("testNativeMotorHint").textContent = `正在静音测试${button.textContent}，请感受两次短脉冲…`;
     try {
@@ -289,9 +318,9 @@
     finally { rumbling = false; }
   }));
   document.addEventListener("bth:route", sync);
-  setInterval(pollMultiKeys, 250);
+  setInterval(pollMultiKeys, 50);
   document.addEventListener("visibilitychange", sync);
-  window.addEventListener("pagehide", stopRumble);
+  window.addEventListener("pagehide", () => { clearPhysicalInput(); stopRumble(); });
   window.addEventListener("gamepadconnected", () => { signature = ""; });
   window.addEventListener("gamepaddisconnected", event => {
     signature = ""; stopRumble();

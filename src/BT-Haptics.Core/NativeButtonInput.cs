@@ -4,81 +4,131 @@ using Microsoft.Win32.SafeHandles;
 
 namespace KP70Studio.Core;
 
-public sealed record NativeButtonState(string DeviceId, bool Available, int Mask, string Message);
+public sealed record NativeButtonState(string DeviceId, bool Available, int Mask, string Message, int? Buttons = null);
 
 internal static class NativeButtonInput
 {
+    private const byte ReportId = 2;
+    private const byte QueryKeys = 0x25;
+    private const byte QueryStatus = 0x21;
+    private const int OutputReportSize = 64;
+    private const int PhysicalReportLength = 12;
+
     internal static Task<NativeButtonState> ReadAsync(DeviceInfo device, CancellationToken token) =>
-        Task.Run(() => Read(device, token), CancellationToken.None);
+        Task.Run(() => Read(device, token), token);
 
     private static NativeButtonState Read(DeviceInfo device, CancellationToken token)
     {
-        if (!device.NativeRhythm) return new(device.Id, false, 0, "当前型号尚未验证独立多功能键协议。");
-        using SafeFileHandle handle = Open(device);
-        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(600);
-        using PendingIo input = new(handle);
-        input.Begin(read: true);
-        using PendingIo output = new(handle);
-        byte[] query = new byte[64]; query[0] = 2; query[1] = 0x25;
-        output.Begin(read: false, query);
-        output.Complete(timeout.Token);
-        for (int attempt = 0; attempt < 24; attempt++)
+        if (!device.NativeButtons) return new(device.Id, false, 0, "当前型号尚未验证独立多功能键协议。");
+        using SafeFileHandle handle = Open(device, out int inputLength);
+        byte[]? report = Exchange(handle, inputLength, QueryKeys, 120, token);
+        if (report is null)
         {
-            byte[] report = input.Complete(timeout.Token);
-            if (TryDecode(report, out int mask)) return new(device.Id, true, mask, "M1–M6 物理输入");
-            input.Begin(read: true);
+            // The official USB/receiver client polls status with app channel 1 before
+            // continuing to query keys. Retry after that status exchange when no key report arrives.
+            Exchange(handle, inputLength, QueryStatus, 120, token);
+            report = Exchange(handle, inputLength, QueryKeys, 240, token);
         }
-        return new(device.Id, false, 0, "未收到物理按键报告。");
+        if (report is not null && TryDecode(report, out int mask, out int buttons))
+            return new(device.Id, true, mask, "映射前物理按键已连接。", buttons);
+        return new(device.Id, false, 0, "未收到映射前的物理按键报告。");
     }
 
-    private static SafeFileHandle Open(DeviceInfo device)
+    private static byte[]? Exchange(SafeFileHandle handle, int inputLength, byte command, int milliseconds, CancellationToken token)
     {
-        SafeFileHandle handle = CreateFile(device.Path, 0xc0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
-        if (handle.IsInvalid) throw new IOException("原生按键接口不可用，请退出北通智控并停止触觉会话。");
-        if (!HidD_GetPreparsedData(handle, out IntPtr prep)) { handle.Dispose(); throw new IOException("无法读取原生输入描述。"); }
-        IntPtr caps = Marshal.AllocHGlobal(64);
-        bool valid;
+        token.ThrowIfCancellationRequested();
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(milliseconds);
+        using PendingIo input = new(handle, inputLength);
+        using PendingIo output = new(handle, OutputReportSize);
+        byte[] query = new byte[OutputReportSize];
+        query[0] = ReportId;
+        query[1] = command;
+        if (command == QueryStatus) query[3] = 0x10;
         try
         {
-            valid = HidP_GetCaps(prep, caps) == 0x00110000 && (ushort)Marshal.ReadInt16(caps, 2) == 0xff
-                && Marshal.ReadInt16(caps, 0) == 3 && Marshal.ReadInt16(caps, 4) == 64 && Marshal.ReadInt16(caps, 6) == 64;
+            input.Begin(read: true);
+            output.Begin(read: false, query);
+            output.Complete(timeout.Token);
+            while (!timeout.IsCancellationRequested)
+            {
+                byte[] report = input.Complete(timeout.Token);
+                if (HasHeader(report, command, command == QueryKeys ? PhysicalReportLength : 5)) return report;
+                input.Begin(read: true);
+            }
         }
-        finally { Marshal.FreeHGlobal(caps); HidD_FreePreparsedData(prep); }
-        if (!valid) { handle.Dispose(); throw new IOException("当前接口未提供已验证的北通原生按键报告。"); }
-        HidD_SetNumInputBuffers(handle, 128);
-        return handle;
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+        token.ThrowIfCancellationRequested();
+        return null;
     }
 
-    internal static bool TryDecode(ReadOnlySpan<byte> report, out int mask)
+    private static SafeFileHandle Open(DeviceInfo device, out int inputLength)
+    {
+        SafeFileHandle handle = CreateFile(device.Path, 0xc0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+        try
+        {
+            if (handle.IsInvalid) throw new IOException("无法打开原生按键接口，请检查手柄连接。");
+            var attributes = new HidAttributes { Size = (uint)Marshal.SizeOf<HidAttributes>() };
+            if (!HidD_GetAttributes(handle, ref attributes) || attributes.VendorId != 0x20bc
+                || attributes.ProductId.ToString("X4") != device.Pid)
+                throw new IOException("原生按键接口与所选手柄不匹配，请重新检测设备。");
+            if (!HidD_GetPreparsedData(handle, out IntPtr prep)) throw new IOException("无法读取原生输入描述。");
+            IntPtr caps = Marshal.AllocHGlobal(64);
+            try
+            {
+                if (HidP_GetCaps(prep, caps) != 0x00110000 || Marshal.ReadInt16(caps, 0) != 3
+                    || Marshal.ReadInt16(caps, 2) != 0xff || Marshal.ReadInt16(caps, 6) != OutputReportSize)
+                    throw new IOException("当前接口未提供已验证的北通原生按键报告。");
+                inputLength = (ushort)Marshal.ReadInt16(caps, 4);
+                if (inputLength < PhysicalReportLength) throw new IOException("原生按键报告的长度不足。");
+            }
+            finally { Marshal.FreeHGlobal(caps); HidD_FreePreparsedData(prep); }
+            HidD_SetNumInputBuffers(handle, 128);
+            return handle;
+        }
+        catch { handle.Dispose(); throw; }
+    }
+
+    private static bool HasHeader(ReadOnlySpan<byte> report, byte command, int minimumLength) =>
+        report.Length >= minimumLength && report[0] == ReportId && report[1] == command;
+
+    internal static bool TryDecode(ReadOnlySpan<byte> report, out int mask, out int buttons)
     {
         mask = 0;
-        // Official kp70c.js: six axes bytes followed by little-endian button
-        // bits. M1–M6 are bits 16–21 of the raw (pre-mapping) buttons.
-        if (report.Length < 12 || report[0] != 2 || report[1] != 0x25) return false;
+        buttons = 0;
+        if (!HasHeader(report, QueryKeys, PhysicalReportLength)) return false;
+        // The first block contains six axes and four physical button bytes. The
+        // mapped game output starts at byte 12. Translate to the diagram's indices.
         mask = report[10] & 0x3f;
+        buttons = (report[8] & 0x0f) << 12; // D-pad: Up, Down, Left, Right
+        buttons |= (report[8] & 0x10) << 5; // Start
+        buttons |= (report[8] & 0x20) << 3; // Back
+        buttons |= (report[8] & 0xc0) << 4; // LS, RS
+        buttons |= (report[9] & 0x03) << 4; // LB, RB
+        buttons |= report[9] >> 4;         // A, B, X, Y
+        if (report[6] >= 10) buttons |= 1 << 6;
+        if (report[7] >= 10) buttons |= 1 << 7;
         return true;
     }
 
-    private sealed class PendingIo : IDisposable
+    private sealed class PendingIo(SafeFileHandle handle, int size) : IDisposable
     {
-        private readonly SafeFileHandle handle;
         private readonly EventWaitHandle signal = new(false, EventResetMode.ManualReset);
-        private readonly IntPtr buffer = Marshal.AllocHGlobal(64);
+        private readonly IntPtr buffer = Marshal.AllocHGlobal(size);
         private readonly IntPtr overlapped = Marshal.AllocHGlobal(Marshal.SizeOf<Overlapped>());
         private bool pending;
-
-        internal PendingIo(SafeFileHandle handle) { this.handle = handle; }
 
         internal void Begin(bool read, byte[]? data = null)
         {
             signal.Reset();
             Marshal.StructureToPtr(new Overlapped { Event = signal.SafeWaitHandle.DangerousGetHandle() }, overlapped, false);
             if (data is not null) Marshal.Copy(data, 0, buffer, data.Length);
-            bool ok = read ? ReadFile(handle, buffer, 64, out _, overlapped) : WriteFile(handle, buffer, 64, out _, overlapped);
+            bool ok = read ? ReadFile(handle, buffer, (uint)size, IntPtr.Zero, overlapped)
+                : WriteFile(handle, buffer, (uint)size, IntPtr.Zero, overlapped);
             int error = Marshal.GetLastWin32Error();
             if (!ok && error != 997) throw new IOException("原生输入查询失败。", new Win32Exception(error));
             pending = true;
+            if (ok) signal.Set();
         }
 
         internal byte[] Complete(CancellationToken token)
@@ -87,7 +137,7 @@ internal static class NativeButtonInput
             if (!GetOverlappedResult(handle, overlapped, out uint length, false))
                 throw new IOException("原生输入读取失败。", new Win32Exception(Marshal.GetLastWin32Error()));
             pending = false;
-            byte[] data = new byte[Math.Min(length, 64)];
+            byte[] data = new byte[Math.Min(length, (uint)size)];
             Marshal.Copy(buffer, data, 0, data.Length);
             return data;
         }
@@ -102,14 +152,17 @@ internal static class NativeButtonInput
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Overlapped { public IntPtr Internal, InternalHigh; public uint Offset, OffsetHigh; public IntPtr Event; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HidAttributes { public uint Size; public ushort VendorId, ProductId, VersionNumber; }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ReadFile(SafeFileHandle handle, IntPtr buffer, uint length, out uint read, IntPtr overlapped);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool WriteFile(SafeFileHandle handle, IntPtr buffer, uint length, out uint written, IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ReadFile(SafeFileHandle handle, IntPtr buffer, uint length, IntPtr read, IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool WriteFile(SafeFileHandle handle, IntPtr buffer, uint length, IntPtr written, IntPtr overlapped);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetOverlappedResult(SafeFileHandle handle, IntPtr overlapped, out uint length, bool wait);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CancelIoEx(SafeFileHandle handle, IntPtr overlapped);
-    [DllImport("hid.dll")] private static extern bool HidD_GetPreparsedData(SafeFileHandle handle, out IntPtr data);
-    [DllImport("hid.dll")] private static extern bool HidD_FreePreparsedData(IntPtr data);
+    [DllImport("hid.dll")] [return: MarshalAs(UnmanagedType.U1)] private static extern bool HidD_GetAttributes(SafeFileHandle handle, ref HidAttributes attributes);
+    [DllImport("hid.dll")] [return: MarshalAs(UnmanagedType.U1)] private static extern bool HidD_GetPreparsedData(SafeFileHandle handle, out IntPtr data);
+    [DllImport("hid.dll")] [return: MarshalAs(UnmanagedType.U1)] private static extern bool HidD_FreePreparsedData(IntPtr data);
     [DllImport("hid.dll")] private static extern int HidP_GetCaps(IntPtr data, IntPtr caps);
-    [DllImport("hid.dll")] private static extern bool HidD_SetNumInputBuffers(SafeFileHandle handle, uint count);
+    [DllImport("hid.dll")] [return: MarshalAs(UnmanagedType.U1)] private static extern bool HidD_SetNumInputBuffers(SafeFileHandle handle, uint count);
 }

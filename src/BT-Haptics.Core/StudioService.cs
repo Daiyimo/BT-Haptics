@@ -159,8 +159,6 @@ public sealed class StudioService : IAsyncDisposable
             DeviceInfo target = ResolveSessionDevice(devices, pid, deviceId);
             if (DeviceScanner.VendorAppRunning()) return new(deviceId, false, 0, "北通智控正在运行，请从托盘退出后读取原生物理按键。");
             try { return await NativeButtonInput.ReadAsync(target, token); }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested)
-            { return new(deviceId, false, 0, "未收到 M1–M6 物理输入，请确认设备连接并退出北通智控。"); }
             catch (IOException ex) { return new(deviceId, false, 0, ex.Message); }
         }
         finally { sessionStart.Release(); }

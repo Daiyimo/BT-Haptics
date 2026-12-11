@@ -16,6 +16,7 @@ public sealed record DeviceInfo(string Pid, string Transport, string Access, boo
     public string? Art => Model.Art;
     public bool Direct => Access != "grip";
     public bool NativeRhythm => Direct && ModelCode?.StartsWith("KP70C", StringComparison.Ordinal) == true;
+    public bool NativeButtons => ModelCode?.StartsWith("KP70C", StringComparison.Ordinal) == true;
 
     public bool SharedTriggers
     {
