@@ -1,4 +1,6 @@
 #[cfg(any(windows, test))]
+mod adaptive;
+#[cfg(any(windows, test))]
 mod dsp;
 #[cfg(any(windows, test))]
 mod protocol;

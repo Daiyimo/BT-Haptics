@@ -29,6 +29,13 @@ pub fn run() -> Result<()> {
         println!("{}", field(&audio::default_endpoint_name()?));
         return Ok(());
     }
+    if args.as_slice() == ["--audio-processes"] {
+        let _com = Com::initialize()?;
+        for (id, pid, name) in audio::list_processes()? {
+            println!("{id}\t{pid}\t{}", field(&name));
+        }
+        return Ok(());
+    }
     if let [command, path, product, channel] = args.as_slice()
         && command == "--motor-test"
     {
@@ -37,13 +44,31 @@ pub fn run() -> Result<()> {
     let [command, name, parent, product, path, extra @ ..] = args.as_slice() else {
         return Err("Usage: bt-haptics-engine --studio-calibration MAP PARENT_PID PRODUCT_ID PATH [--dry-run]".into());
     };
-    if command == "--studio-calibration" && extra.first().is_some_and(|x| x == "--native-rhythm") {
+    if command == "--studio-calibration"
+        && extra
+            .first()
+            .is_some_and(|x| x == "--native-rhythm" || x == "--adaptive-process")
+    {
+        let (source, flags) = if extra[0] == "--adaptive-process" {
+            let [_, id, flags @ ..] = extra else {
+                return Err("Missing audio process identity".into());
+            };
+            (Some(id.as_str()), flags)
+        } else {
+            (None, &extra[1..])
+        };
+        let dry_run = match flags {
+            [] => false,
+            [flag] if flag == "--dry-run" => true,
+            _ => return Err("Unknown rhythm worker arguments".into()),
+        };
         return rhythm_worker::run(
             name,
             parent.parse()?,
             u16::from_str_radix(product, 16)?,
             path,
-            extra.iter().any(|x| x == "--dry-run"),
+            dry_run,
+            source,
         );
     }
     let dry_run = match extra {
@@ -69,7 +94,7 @@ pub fn run() -> Result<()> {
     }
 
     while !session.wait_for_stop(0)? {
-        let Some(capture) = open_capture(&session, reconnect_until)? else {
+        let Some(capture) = open_capture(&session, reconnect_until, None)? else {
             break;
         };
         generation = generation.saturating_add(1);
@@ -166,9 +191,16 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-fn open_capture(session: &Session, reconnect_until: Option<Instant>) -> Result<Option<Capture>> {
+fn open_capture(
+    session: &Session,
+    reconnect_until: Option<Instant>,
+    target: Option<&audio::ProcessTarget>,
+) -> Result<Option<Capture>> {
     loop {
-        match Capture::start() {
+        if target.is_some_and(audio::ProcessTarget::exited) {
+            return Err("AUDIO_PROCESS_EXITED".into());
+        }
+        match target.map_or_else(Capture::start, Capture::start_process) {
             Ok(capture) => return Ok(Some(capture)),
             Err(error) if reconnect_until.is_none_or(|until| Instant::now() >= until) => {
                 return Err(error);

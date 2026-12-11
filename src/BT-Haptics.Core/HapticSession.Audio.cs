@@ -7,11 +7,13 @@ namespace KP70Studio.Core;
 
 public sealed partial class HapticSession
 {
-    private Task StartAudioCore(bool forceCompatibility)
+    private Task StartAudioCore(bool forceCompatibility, string? audioProcessId = null)
     {
         DeviceInfo selected;
         long revision;
         bool useRust = false;
+        bool adaptive = false;
+        bool nativeRhythm = false;
         try
         {
             lock (gate)
@@ -19,10 +21,17 @@ public sealed partial class HapticSession
                 selected = device ?? throw new InvalidOperationException("未选择手柄。");
                 revision = sessionRevision;
                 StartLog("audio", selected.Pid);
-                bool rhythm = profile.AudioResponse == "rhythm";
-                if (rhythm && (!selected.NativeRhythm || profile.EffectiveBgm() || profile.EffectiveDialogueStrength() > 0))
-                    throw new InvalidOperationException("节奏脉冲目前支持鲲鹏70 6D系列；请关闭对白／背景音乐抑制，或选择连续音量模式。");
-                useRust = !forceCompatibility && (rhythm || XInputInterop.CanUseRustGrip(selected, profile));
+                adaptive = profile.AudioResponse == "adaptive";
+                nativeRhythm = profile.AudioResponse is "rhythm" or "adaptive";
+                if (nativeRhythm && (!selected.NativeRhythm || profile.EffectiveBgm() || profile.EffectiveDialogueStrength() > 0))
+                    throw new InvalidOperationException("当前响应方式需要鲲鹏70 6D系列，并使用自身的音频检测。");
+                if (adaptive)
+                {
+                    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
+                        throw new InvalidOperationException("游戏进程音频采集需要支持进程环回的 Windows 版本。");
+                    if (!ValidAudioProcessId(audioProcessId)) throw new ArgumentException("请先选择正在播放声音的游戏进程。");
+                }
+                useRust = !forceCompatibility && (nativeRhythm || XInputInterop.CanUseRustGrip(selected, profile));
                 rustAudioSession = useRust;
                 WriteLog(useRust ? "BACKEND Rust/XInput" : "BACKEND compatibility");
                 string mapName = "KP70Studio_" + Guid.NewGuid().ToString("N");
@@ -34,7 +43,7 @@ public sealed partial class HapticSession
                 if (!WriteSettingsCore()) throw new TimeoutException("触觉引擎设置写入超时。");
                 state = "starting";
                 message = "正在打开 Windows 音频与手柄输出…";
-                engine = rhythm ? "Rust · 六通道节奏" : useRust ? "Rust · XInput" : "兼容音频引擎";
+                engine = adaptive ? "Rust · 自适应游戏触觉" : nativeRhythm ? "Rust · 六通道节奏" : useRust ? "Rust · XInput" : "兼容音频引擎";
             }
 
             ProcessStartInfo start = new(useRust ? resources.RustEnginePath : resources.EnginePath)
@@ -51,7 +60,12 @@ public sealed partial class HapticSession
             start.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
             start.ArgumentList.Add(selected.Pid);
             start.ArgumentList.Add(selected.Path);
-            if (profile.AudioResponse == "rhythm") start.ArgumentList.Add("--native-rhythm");
+            if (adaptive)
+            {
+                start.ArgumentList.Add("--adaptive-process");
+                start.ArgumentList.Add(audioProcessId!);
+            }
+            else if (nativeRhythm) start.ArgumentList.Add("--native-rhythm");
             Process process = new() { StartInfo = start, EnableRaisingEvents = true };
             lock (gate) worker = process;
             process.OutputDataReceived += (_, args) =>
@@ -81,7 +95,7 @@ public sealed partial class HapticSession
                     lock (gate)
                     {
                         if (!ReferenceEquals(worker, process)) return;
-                        retry = process.ExitCode != 0 && rustAudioSession && !stopping && profile.AudioResponse != "rhythm";
+                        retry = process.ExitCode != 0 && rustAudioSession && !stopping && !nativeRhythm;
                         FinishAudio(process);
                     }
                     if (retry)
@@ -108,7 +122,7 @@ public sealed partial class HapticSession
         catch (Exception ex)
         {
             string failure = ex.Message;
-            bool retry = useRust && !forceCompatibility && device is not null && profile.AudioResponse != "rhythm";
+            bool retry = useRust && !forceCompatibility && device is not null && !nativeRhythm;
             lock (gate)
             {
                 WriteLog(failure);
@@ -123,6 +137,14 @@ public sealed partial class HapticSession
             if (retry) return StartAudioCore(forceCompatibility: true);
             throw;
         }
+    }
+
+    private static bool ValidAudioProcessId(string? id)
+    {
+        if (id is null || id.Length > 32) return false;
+        string[] parts = id.Split(':', 2);
+        return parts.Length == 2 && uint.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out uint pid)
+            && pid > 0 && ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong started) && started > 0;
     }
 
     private bool WriteSettingsCore(Action? persist = null, int waitMilliseconds = 40)
@@ -344,6 +366,8 @@ public sealed partial class HapticSession
         if (error == "No accessible Windows playback device for loopback capture")
             return "无法连接 Windows 默认播放设备。请检查音频输出设置。";
         if (error == "XBOX_MIX_DISCONNECTED") return "原生+音频模式已断开，请重新连接手柄。";
+        if (error == "AUDIO_PROCESS_EXITED") return "所选游戏进程已退出。请刷新音源并重新选择。";
+        if (error == "AUDIO_PROCESS_ACTIVATION_TIMEOUT") return "打开游戏进程音频超时，请刷新音源后重试。";
         string[]? parts = error?.Split(' ');
         if (parts is not { Length: 6 } || parts[0] != "CONTROL") return error ?? "输出已中断。";
         return parts[1] switch

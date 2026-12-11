@@ -46,13 +46,31 @@ public sealed class StudioService : IAsyncDisposable
 
     public IReadOnlyList<DeviceInfo> GetCachedDevices() => devices;
 
-    public async Task<string?> GetDefaultPlaybackNameAsync(CancellationToken token)
+    public Task<string?> GetDefaultPlaybackNameAsync(CancellationToken token) => ReadAudioProbeAsync("--default-playback", token);
+
+    public async Task<IReadOnlyList<AudioProcess>> GetAudioProcessesAsync(CancellationToken token)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
+            throw new InvalidOperationException("游戏进程音频采集需要支持进程环回的 Windows 版本。");
+        string output = await ReadAudioProbeAsync("--audio-processes", token)
+            ?? throw new IOException("无法读取 Windows 音频进程，请重新扫描。");
+        List<AudioProcess> sources = [];
+        foreach (string line in output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            string[] fields = line.Split('\t', 3);
+            if (fields.Length == 3 && uint.TryParse(fields[1], out uint pid))
+                sources.Add(new AudioProcess(fields[0], pid, fields[2]));
+        }
+        return sources.OrderBy(source => source.Name, StringComparer.OrdinalIgnoreCase).ThenBy(source => source.Pid).ToArray();
+    }
+
+    private async Task<string?> ReadAudioProbeAsync(string command, CancellationToken token)
     {
         using var process = new Process
         {
             StartInfo = new ProcessStartInfo(resources.RustEnginePath)
             {
-                Arguments = "--default-playback",
+                Arguments = command,
                 CreateNoWindow = true,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -72,8 +90,8 @@ public sealed class StudioService : IAsyncDisposable
             token.ThrowIfCancellationRequested();
             return null;
         }
-        string name = (await output).Trim();
-        return process.ExitCode == 0 && name.Length > 0 ? name : null;
+        string result = (await output).Trim();
+        return process.ExitCode == 0 ? result : null;
     }
 
     public DeviceInfo RequireDevice(string pid)
@@ -128,7 +146,7 @@ public sealed class StudioService : IAsyncDisposable
             throw new ConfigurationConflictException();
     }
 
-    public async Task StartSessionAsync(string pid, string mode, string? deviceId = null)
+    public async Task StartSessionAsync(string pid, string mode, string? deviceId = null, string? audioProcessId = null)
     {
         await sessionStart.WaitAsync();
         try
@@ -140,7 +158,7 @@ public sealed class StudioService : IAsyncDisposable
             DeviceInfo device = ResolveSessionDevice(devices, pid, deviceId);
             if (mode == "dualsense" && !device.ForceTriggers)
                 throw new InvalidOperationException("当前设备不支持 DualSense 兼容。");
-            await session.StartAsync(device, mode);
+            await session.StartAsync(device, mode, audioProcessId);
         }
         finally { sessionStart.Release(); }
     }

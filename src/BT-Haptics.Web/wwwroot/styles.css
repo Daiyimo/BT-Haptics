@@ -191,6 +191,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .compact-button { align-self: center; min-height: 38px; height: 38px; padding: 0 13px; border-radius: var(--radius-sm); font-weight: 600; white-space: nowrap; }
 .audio-response-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
 .audio-response-controls .field { width: min(100%, 300px); }
+.adaptive-mode :is(#triggerPanel, #audioPanel, #bandGrid, label:has(#gripSensitivity, #gripThreshold, #shoulderSensitivity, #shoulderThreshold, #channelSensitivity, #channelThreshold)) { display: none; }
 .music-preset-button { align-self: end; border-color: rgba(206,61,62,.25); background: var(--red-softer); color: var(--red-ink); }
 .music-preset-button svg, .compact-button svg { width: 15px; height: 15px; }
 .save-bar { flex-wrap: wrap; justify-content: flex-end; }

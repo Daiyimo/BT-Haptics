@@ -113,10 +113,11 @@ public sealed partial class HapticSession
         }
     }
 
-    internal Task StartAsync(DeviceInfo selected, string mode) => StartAsync(selected, null, mode, null);
+    internal Task StartAsync(DeviceInfo selected, string mode, string? audioProcessId = null) =>
+        StartAsync(selected, null, mode, null, audioProcessId: audioProcessId);
 
     public async Task StartAsync(DeviceInfo selected, Profile? selectedProfile, string mode,
-        DualSenseProfile? selectedDualSense, Dictionary<string, int>? gains = null)
+        DualSenseProfile? selectedDualSense, Dictionary<string, int>? gains = null, string? audioProcessId = null)
     {
         await operation.WaitAsync();
         try
@@ -150,7 +151,7 @@ public sealed partial class HapticSession
                 ResetLevels();
             }
             if (mode == "dualsense") await StartDualSenseCore();
-            else await StartAudioCore(forceCompatibility: false);
+            else await StartAudioCore(forceCompatibility: false, audioProcessId);
         }
         finally
         {
@@ -195,10 +196,10 @@ public sealed partial class HapticSession
             }
             Profile normalized = updated.Normalized(device);
             if (worker is not null && !dsSession && normalized.AudioResponse != profile.AudioResponse)
-                throw new InvalidOperationException("请先停止音频震动，再切换连续音量／节奏脉冲模式。");
-            if (worker is not null && !dsSession && profile.AudioResponse == "rhythm"
+                throw new InvalidOperationException("请先停止音频触觉，再切换响应方式。");
+            if (worker is not null && !dsSession && (profile.AudioResponse is "rhythm" or "adaptive")
                 && (normalized.EffectiveDialogueStrength() > 0 || normalized.EffectiveBgm()))
-                throw new InvalidOperationException("节奏脉冲模式不支持对白／背景音乐抑制，请先停止后切换模式。");
+                throw new InvalidOperationException("当前响应方式无法叠加兼容引擎的人声或背景音乐抑制。");
             if (dsSession || worker is null)
             {
                 persist?.Invoke();

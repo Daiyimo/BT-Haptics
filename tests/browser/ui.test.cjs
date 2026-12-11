@@ -21,6 +21,7 @@ test('home setup, defaults and physical-only M buttons',async()=>{
   const receiver={...device,id:'B'.repeat(64),transport:'receiver',details:'KP70C · 20BC:5173 · USB 接收器'};
   const olderDevice={...device,id:'C'.repeat(64),pid:'5128',name:'北通鲲鹏20',art:'kp20eb.jpg',nativeRhythm:false};
   let devices=[device,receiver,olderDevice],playback='测试耳机',activeDevice=null;
+  const game={id:'482:133777777777700000',pid:482,name:'test-game.exe'};
   const defaults={shoulder:true,shoulderGain:65,grip:false,audioGrip:false,gripGain:50,trigger:false,kick:30,base:9,start:12,frequency:20,sensitivity:100,shoulderThreshold:2,gripThreshold:5,triggerThreshold:20,channels:null,triggers:null,audioResponse:'continuous'};
   let profile={...defaults,audioResponse:'rhythm',shoulderGain:7,channels:Array.from({length:6},()=>({gain:90,sensitivity:200,threshold:1}))};
   const dsDefaults={gains:[65,65,65,65],enabled:[true,true,true,true]};
@@ -35,11 +36,13 @@ test('home setup, defaults and physical-only M buttons',async()=>{
    if(p==='/api/status')json={version:'1.0.0.0',port:18821,profileDirectory:'test',logDirectory:'test',session,activeDevice,drivers:{hidHideInstalled:true,usbInstalled:true,usbReady:true},inputRates:[]};
    else if(p==='/api/devices')json=devices;
    else if(p==='/api/audio/default-playback')json={name:playback};
+   else if(p==='/api/audio/processes')json=[game];
    else if(p==='/api/test/motor'){await testPulse;json={ok:true};}
    else if(p==='/api/session/start'){
     const start=req.postDataJSON();
     activeDevice=devices.find(item=>item.id===start.deviceId);
-    session={...stoppedSession,state:'running',running:true,sessionId:'test-session',playbackEndpointName:'引擎测试音箱'};
+    session={...stoppedSession,state:'running',running:true,sessionId:'test-session',
+     engine:start.audioProcessId?'Rust · 自适应游戏触觉':'音频引擎 · 自动选择',playbackEndpointName:start.audioProcessId?game.name:'引擎测试音箱'};
     json=session;
    }
    else if(p==='/api/session/stop'){activeDevice=null;session=stoppedSession;json=session;}
@@ -135,6 +138,20 @@ test('home setup, defaults and physical-only M buttons',async()=>{
    await page.waitForFunction(()=>!document.querySelector('#toast').classList.contains('show'));
    await page.screenshot({path:path.join(artifacts,'home-mobile.png')});
   }
+  await page.locator('#audioResponse').selectOption('adaptive');
+  await page.locator('#setupAudioProcess').locator('option').last().waitFor({state:'attached'});
+  assert.equal(await page.locator('#sessionButton').isDisabled(),true);
+  assert.equal(await page.locator('#gripEnabled').isChecked(),true);
+  assert.equal(await page.locator('#triggerPanel').isVisible(),false);
+  await page.locator('#setupAudioProcess').selectOption(game.id);
+  const adaptiveStart=page.waitForRequest(request=>request.url().endsWith('/api/session/start'));
+  await page.locator('#sessionButton').click();
+  assert.deepEqual((await adaptiveStart).postDataJSON(),{pid:device.pid,deviceId:device.id,mode:'audio',audioProcessId:game.id});
+  assert.equal(profile.audioResponse,'adaptive');
+  assert.equal(profile.audioGrip,true);
+  await page.waitForFunction(name=>document.querySelector('#setupPlayback').value===name,game.name);
+  await page.locator('#sessionButton').click();
+  await page.waitForFunction(()=>state.session.state==='stopped');
   devices=[];
   page.once('dialog',dialog=>dialog.accept());
   await page.locator('#setupRefresh').click();

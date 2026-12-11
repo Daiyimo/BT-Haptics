@@ -16,6 +16,10 @@ use windows::Win32::{
 use windows::core::{GUID, PWSTR};
 
 use super::Result;
+use super::ipc::Handle;
+
+mod process_loopback;
+pub use process_loopback::{ProcessTarget, list_processes};
 
 pub struct Com;
 
@@ -133,15 +137,17 @@ pub struct Capture {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     format: Format,
+    _ready_event: Option<Handle>,
     pub id: String,
     pub name: String,
 }
 
+fn device_enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+}
+
 fn default_device() -> Result<IMMDevice> {
-    unsafe {
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        Ok(devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?)
-    }
+    unsafe { Ok(device_enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)?) }
 }
 
 fn take_string(text: PWSTR) -> Result<String> {
@@ -188,6 +194,7 @@ impl Capture {
                 client,
                 capture,
                 format,
+                _ready_event: None,
                 id,
                 name,
             })

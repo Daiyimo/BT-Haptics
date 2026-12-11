@@ -23,6 +23,9 @@ const state = {
   inputRates: [],
   drivers: null,
   defaultPlayback: undefined,
+  audioProcessId: "",
+  audioProcessesLoading: false,
+  audioProcessHint: "播放游戏声音后刷新并选择进程。",
   mode: "audio",
   dirty: new Set(),
   channelIndex: 0,
@@ -63,7 +66,7 @@ function renderRoute(moveFocus = false) {
     else link.removeAttribute("aria-current");
   }
   document.dispatchEvent(new CustomEvent("bth:route", { detail: route.page }));
-  if (route.page === "workspace") refreshDefaultPlayback();
+  if (route.page === "workspace") refreshSetupAudio();
   if (!moveFocus && !hash) return;
   const target = $(route.focus);
   if (moveFocus) target.focus({ preventScroll: true });
@@ -172,7 +175,7 @@ async function refreshDevices(event) {
   const buttons = [$("refreshDevices"), $("setupRefresh")];
   if (buttons[0].disabled || state.presetsBusy || state.motorTesting) return;
   for (const button of buttons) button.disabled = true;
-  if (event) refreshDefaultPlayback();
+  if (event) refreshSetupAudio();
   try {
     await pollStatus();
     const previousDevices = state.devices;
@@ -222,14 +225,61 @@ async function refreshDefaultPlayback() {
   }
 }
 
+function usesGameAudio() {
+  return state.mode === "audio" && !!state.profile && $("audioResponse").value === "adaptive";
+}
+
+function refreshSetupAudio() {
+  if (usesGameAudio()) refreshAudioProcesses();
+  else refreshDefaultPlayback();
+}
+
+async function refreshAudioProcesses() {
+  if (state.audioProcessesLoading || activeSession() || !usesGameAudio() || $("workspace").hidden || document.hidden) return;
+  state.audioProcessesLoading = true;
+  renderSession(state.session);
+  const select = $("setupAudioProcess");
+  try {
+    const sources = await request("/api/audio/processes", { cache: "no-store" });
+    const previous = state.audioProcessId;
+    const keepSelection = sources.some(process => process.id === previous);
+    state.audioProcessId = keepSelection ? previous : "";
+    select.replaceChildren(new Option(sources.length ? "请选择游戏进程" : "没有可选的音频进程", ""));
+    for (const process of sources) select.add(new Option(`${process.name} · PID ${process.pid}`, process.id));
+    select.value = state.audioProcessId;
+    state.audioProcessHint = sources.length ? "播放游戏声音后可在列表中找到它。" : "请先让游戏播放声音，再刷新进程。";
+    if (previous && !keepSelection) state.audioProcessHint = "之前选择的进程已离开列表，请重新选择。";
+  } catch (error) {
+    state.audioProcessId = "";
+    select.replaceChildren(new Option("音频进程不可用", ""));
+    state.audioProcessHint = error.message;
+  } finally {
+    state.audioProcessesLoading = false;
+    renderSession(state.session);
+  }
+}
+
 function renderSetupPlayback() {
-  const current = activeSession() && state.session.playbackEndpointName;
+  const running = activeSession();
+  const adaptive = running ? state.session.engine === "Rust · 自适应游戏触觉" : usesGameAudio();
+  const picking = adaptive && !running && !state.demo;
+  const current = running && state.session.playbackEndpointName;
+  $("setupProcessRow").hidden = !picking;
+  $("setupPlaybackRow").hidden = picking;
+  $("setupSoundSettings").hidden = adaptive && running;
+  $("setupAudioProcess").disabled = state.audioProcessesLoading || state.busy;
+  $("setupProcessRefresh").disabled = state.audioProcessesLoading || state.busy;
+  if (picking) {
+    $("setupPlaybackHint").textContent = state.audioProcessesLoading ? "正在读取 Windows 音频进程…" : state.audioProcessHint;
+    return;
+  }
   const source = current || state.defaultPlayback || (state.defaultPlayback === undefined
     ? "正在识别播放设备…" : "暂未识别到播放设备");
   const output = $("setupPlayback");
-  if (output.value !== source) output.value = source;
-  output.title = source;
-  $("setupPlaybackHint").textContent = current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
+  const label = adaptive && running && !current ? "正在打开游戏进程…" : source;
+  if (output.value !== label) output.value = label;
+  output.title = label;
+  $("setupPlaybackHint").textContent = adaptive && running ? "会话游戏进程" : current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
 }
 
 function renderDevices() {
@@ -360,6 +410,7 @@ async function loadDeviceData(device) {
     applyProfileToForm();
     applyDualSenseToForm();
     renderPresets();
+    if (usesGameAudio()) refreshAudioProcesses();
   } catch (error) {
     if (revision === state.loadRevision) toast(error.message, true);
   } finally {
@@ -405,7 +456,7 @@ async function pollStatus() {
     statusApplied = revision;
     const wasActive = activeSession();
     state.session = status.session;
-    if (wasActive && !activeSession()) refreshDefaultPlayback();
+    if (wasActive && !activeSession()) refreshSetupAudio();
     state.activeDevice = status.activeDevice ?? null;
     state.inputRates = status.inputRates ?? [];
     renderInputRates();
@@ -459,7 +510,7 @@ function renderSession(session) {
     renderSaveState();
   }
   const virtual = session.engine === "DualSense 桥接" || (!sessionActive && state.mode === "dualsense");
-  const nativeRhythm = session.engine === "Rust · 六通道节奏";
+  const nativeRhythm = ["Rust · 六通道节奏", "Rust · 自适应游戏触觉"].includes(session.engine);
   $("refreshRateLabel").textContent = virtual ? "虚拟手柄刷新率" : nativeRhythm ? "触觉指令发送率" : "触觉输出刷新率";
   const hz = virtual ? session.virtualReportRateHz : session.outputRefreshRateHz;
   const reporting = session.running && Number.isFinite(hz);
@@ -541,7 +592,8 @@ function renderSession(session) {
   stop.hidden = !running;
   stop.disabled = stopUnavailable;
   $("topbarStopLabel").textContent = virtual ? "停止 DS 兼容" : "停止音频震动";
-  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !selectedDevice() || !state.profile || state.loading || state.saving;
+  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !selectedDevice() || !state.profile || state.loading || state.saving
+    || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
   button.querySelector("span").textContent = running
@@ -603,6 +655,7 @@ function updateModeAvailability() {
   const device = editableDevice();
   const rhythmSupported = state.demo || !!device?.nativeRhythm;
   $("audioResponse").querySelector('[value="rhythm"]').disabled = !rhythmSupported;
+  $("audioResponse").querySelector('[value="adaptive"]').disabled = !rhythmSupported;
   $("audioResponse").disabled = activeSession() || state.loading;
   $("applyMusicRhythm").disabled = !rhythmSupported || activeSession() || state.loading;
   updateAudioResponseControls();
@@ -623,12 +676,6 @@ function updateModeAvailability() {
   $("audioPanels").inert = state.loading || !state.profile;
   $("dualsensePanel").inert = state.loading || !state.profile;
   for (let index = 0; index < 2; index++) $(`dsMotor${index}`).hidden = !device?.shoulders;
-  for (const option of $("channelSelect").options) {
-    const index = +option.value;
-    option.hidden = index < 2 ? !device?.shoulders : index > 3 && !device?.direct;
-    option.disabled = option.hidden;
-  }
-  if ($("channelSelect").selectedOptions[0]?.disabled) $("channelSelect").value = "2";
   renderTriggerTuning();
   $("dualSenseState").textContent = state.drivers?.hidHideInstalled && state.drivers?.usbReady
     ? "驱动已就绪"
@@ -650,9 +697,21 @@ function updateGripControls() {
 }
 
 function updateAudioResponseControls() {
-  const rhythm = $("audioResponse").value === "rhythm";
-  for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = rhythm;
-  $("audioResponseHint").textContent = rhythm
+  const response = $("audioResponse").value;
+  const device = editableDevice();
+  $("audioPanels").classList.toggle("adaptive-mode", response === "adaptive");
+  for (const option of $("channelSelect").options) {
+    const index = Number(option.value);
+    option.hidden = index < 2 ? !device?.shoulders : index > 3 && (response === "adaptive" || !device?.direct);
+    option.disabled = option.hidden;
+  }
+  if ($("channelSelect").selectedOptions[0]?.disabled) {
+    $("channelSelect").value = "2";
+    loadChannel();
+  }
+  for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = response !== "continuous";
+  $("audioResponseHint").textContent = response === "adaptive" ? "在首页音源选择游戏进程。自动门限跟随背景，肩键表达短击，握把补上重冲击的余震。此模式用前四通道的开关与增益。"
+    : response === "rhythm"
     ? "节奏模式检测各频段的新能量，短促输出后快速释放。反冲频率是单次脉冲内部的振动频率，不是音乐 BPM；此模式不叠加对白或背景音乐抑制。"
     : "连续音量模式会跟随持续声持续震动。三个输出部位的频段由各通道曲线决定，并非自动固定为高、中、低三分频。";
 }
@@ -920,12 +979,15 @@ function setMode(mode) {
   updateModeAvailability();
   renderSaveState();
   renderSession(state.session);
+  refreshSetupAudio();
 }
 
 async function toggleSession() {
   const device = selectedDevice();
   const mode = state.mode;
-  if (state.busy || state.motorTesting || (!activeSession() && (!device || !state.profile || state.loading || state.saving))) return;
+  const audioProcessId = usesGameAudio() ? state.audioProcessId : "";
+  if (state.busy || state.motorTesting || (!activeSession() && (!device || !state.profile || state.loading || state.saving
+      || (usesGameAudio() && (!audioProcessId || state.audioProcessesLoading))))) return;
   state.busy = true;
   $("setupFeedback").hidden = true;
   renderSession(state.session);
@@ -945,7 +1007,7 @@ async function toggleSession() {
       }
       await request("/api/session/start", {
         method: "POST",
-        body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id })
+        body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id, ...(audioProcessId && { audioProcessId }) })
       });
     }
     await pollStatus();
@@ -1187,6 +1249,11 @@ function bindEvents() {
   bindTriggerTuning();
   $("refreshDevices").addEventListener("click", refreshDevices);
   $("setupRefresh").addEventListener("click", refreshDevices);
+  $("setupProcessRefresh").addEventListener("click", refreshAudioProcesses);
+  $("setupAudioProcess").addEventListener("change", event => {
+    state.audioProcessId = event.target.value;
+    renderSession(state.session);
+  });
   $("setupDevice").addEventListener("change", async (event) => {
     const select = event.target;
     const device = state.devices.find(item => item.id === select.value);
@@ -1242,12 +1309,21 @@ function bindEvents() {
     $(id).addEventListener("input", () => syncGroupChannelField(id));
   }
   $("audioResponse").addEventListener("change", () => {
-    if ($("audioResponse").value === "rhythm") {
+    if ($("audioResponse").value !== "continuous") {
       $("dialogueStrength").value = 0; $("dialogueStrengthValue").textContent = "0%";
       $("bgmSuppression").checked = false;
     }
+    if ($("audioResponse").value === "adaptive") {
+      $("gripEnabled").checked = true;
+      $("gripSource").value = "audio";
+      $("shoulderEnabled").checked = !!editableDevice()?.shoulders;
+      $("shoulderPress").checked = false;
+      updateGripControls();
+    }
     updateAudioResponseControls();
     markDirty();
+    renderSession(state.session);
+    refreshSetupAudio();
   });
   $("applyMusicRhythm").addEventListener("click", () => {
     if (activeSession() || state.loading || !state.profile) return;
@@ -1343,7 +1419,7 @@ function bindEvents() {
     if (!activeSession() && !state.busy && !state.loading && !state.saving && !state.dirty.size) refreshDevices();
   };
   window.addEventListener("focus", refreshIdleDevices);
-  window.addEventListener("focus", refreshDefaultPlayback);
+  window.addEventListener("focus", refreshSetupAudio);
   window.addEventListener("gamepadconnected", refreshIdleDevices);
   window.addEventListener("gamepaddisconnected", refreshIdleDevices);
 }

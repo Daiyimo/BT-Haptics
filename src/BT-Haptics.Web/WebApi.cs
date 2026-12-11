@@ -50,6 +50,8 @@ public static class WebApi
         app.MapGet("/api/status", (StudioService studio) => Results.Ok(studio.GetRuntimeStatus(port)));
         app.MapGet("/api/audio/default-playback", async (StudioService studio, CancellationToken token) =>
             Results.Ok(new { name = await studio.GetDefaultPlaybackNameAsync(token) }));
+        app.MapGet("/api/audio/processes", async (StudioService studio, CancellationToken token) =>
+            Results.Ok(await studio.GetAudioProcessesAsync(token)));
         app.MapGet("/api/devices", async (StudioService studio, CancellationToken cancellationToken) =>
             Results.Ok(await studio.ScanDevicesAsync(cancellationToken)));
         app.MapGet("/api/devices/{pid}/profile", (StudioService studio, string pid, HttpContext context) =>
@@ -116,7 +118,7 @@ public static class WebApi
                 if (!drivers.HidHideInstalled || !drivers.UsbReady)
                     return Results.BadRequest(new { error = drivers.Message });
             }
-            await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId);
+            await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId, request.AudioProcessId);
             return Results.Ok(studio.Session.GetStatus());
         });
         app.MapPost("/api/session/stop", async (StudioService studio, StopSessionRequest request) =>

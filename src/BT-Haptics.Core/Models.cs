@@ -195,7 +195,7 @@ public sealed record Profile(
 
     public Profile Normalized(DeviceInfo? device = null) => this with
     {
-        AudioResponse = AudioResponse == "rhythm" ? "rhythm" : "continuous",
+        AudioResponse = AudioResponse is "rhythm" or "adaptive" ? AudioResponse : "continuous",
         ShoulderGain = Math.Clamp(ShoulderGain, 0, 100),
         GripGain = Math.Clamp(GripGain, 0, 100),
         Base = Math.Clamp(Base, 0, device is { Direct: true, Linear: false } ? 36 : 100),
@@ -336,6 +336,7 @@ public sealed record RuntimeStatus(
     DeviceInfo? ActiveDevice = null,
     IReadOnlyList<DeviceInputRate>? InputRates = null);
 
-public sealed record StartSessionRequest(string Pid, string Mode, string? DeviceId = null);
+public sealed record AudioProcess(string Id, uint Pid, string Name);
+public sealed record StartSessionRequest(string Pid, string Mode, string? DeviceId = null, string? AudioProcessId = null);
 public sealed record MotorTestRequest(string Pid, string DeviceId, int Channel);
 

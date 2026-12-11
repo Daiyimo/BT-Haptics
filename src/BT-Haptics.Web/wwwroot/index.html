@@ -91,9 +91,13 @@
               </div>
               <div class="setup-field">
                 <span id="setupPlaybackLabel">音源</span>
-                <div class="setup-field-row">
+                <div class="setup-field-row" id="setupPlaybackRow">
                   <output class="setup-playback" id="setupPlayback" aria-labelledby="setupPlaybackLabel" aria-describedby="setupPlaybackHint" aria-live="off">正在识别播放设备…</output>
-                  <a class="secondary-button compact-button" href="ms-settings:sound" aria-label="打开 Windows 声音设置">声音设置</a>
+                  <a class="secondary-button compact-button" id="setupSoundSettings" href="ms-settings:sound" aria-label="打开 Windows 声音设置">声音设置</a>
+                </div>
+                <div class="setup-field-row" id="setupProcessRow" hidden>
+                  <select id="setupAudioProcess" aria-labelledby="setupPlaybackLabel" aria-describedby="setupPlaybackHint"><option value="">请选择游戏进程</option></select>
+                  <button class="secondary-button compact-button setup-refresh" id="setupProcessRefresh" type="button" aria-label="刷新音频进程" title="刷新音频进程"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
                 </div>
                 <small id="setupPlaybackHint">Windows 默认播放设备</small>
               </div>
@@ -160,8 +164,8 @@
         </div>
 
         <div id="audioPanels">
-          <section class="panel" id="audioResponsePanel"><header class="panel-head"><div><h3>音频响应</h3><span>选择持续音量或短促节奏</span></div></header><div class="panel-body">
-            <div class="audio-response-controls"><label class="field"><span>响应方式</span><select id="audioResponse"><option value="continuous">连续音量 · 持续声会持续震动</option><option value="rhythm">节奏脉冲 · 跟随音频突起</option></select></label><button id="applyMusicRhythm" class="secondary-button compact-button music-preset-button" type="button"><svg aria-hidden="true"><use href="#i-tune"></use></svg>音乐节奏预设</button></div>
+          <section class="panel" id="audioResponsePanel"><header class="panel-head"><div><h3>音频响应</h3></div></header><div class="panel-body">
+            <div class="audio-response-controls"><label class="field"><span>响应方式</span><select id="audioResponse"><option value="continuous">连续音量 · 持续声会持续震动</option><option value="rhythm">节奏脉冲 · 跟随音频突起</option><option value="adaptive">自适应游戏触觉 · 按进程采集</option></select></label><button id="applyMusicRhythm" class="secondary-button compact-button music-preset-button" type="button"><svg aria-hidden="true"><use href="#i-tune"></use></svg>音乐节奏预设</button></div>
             <p class="panel-hint" id="audioResponseHint">肩键、握把和扳机是三个输出部位，频段由各通道曲线决定，并非自动固定为高、中、低三分频。</p>
             <p class="panel-hint">音乐节奏方案：握把侧重低频鼓点，肩键侧重中高频敲击，扳机短促反冲；持续音符会退回安静，不会为了维持音量一直震动。套用后保存配置再启动。</p>
             <p id="channelOverrideNotice" class="channel-override-notice" hidden></p>

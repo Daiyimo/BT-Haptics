@@ -11,6 +11,22 @@ public sealed class HapticSessionTests : IDisposable
     private readonly DirectoryInfo dataDirectory = Directory.CreateTempSubdirectory("bt-session-tests-");
     private ProfileStore TestStore() => new(dataDirectory.FullName);
     public void Dispose() => dataDirectory.Delete(recursive: true);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("512:0")]
+    [InlineData("512:12:34")]
+    public async Task AdaptiveAudioRequiresAValidProcessIdentity(string? source)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348)) return;
+        var device = new DeviceInfo("5173", "usb", "ready", true, "synthetic", true);
+        var profile = new Profile(AudioResponse: "adaptive");
+        var session = new HapticSession(null!, TestStore());
+
+        await Assert.ThrowsAsync<ArgumentException>(() => session.StartAsync(device, profile, "audio", null, audioProcessId: source));
+        Assert.Equal("error", session.GetStatus().State);
+    }
+
     [Fact]
     public void WaveformWindowUsesActualReportTimestampsAndClearsOnReconnect()
     {
