@@ -76,24 +76,41 @@
       <section id="workspace" data-page aria-label="触觉调节">
         <section class="device-hero" id="deviceHero" aria-labelledby="deviceTitle">
           <div class="hero-copy">
-            <span class="eyebrow" id="deviceKicker">当前设备</span>
-            <h1 id="deviceTitle" tabindex="-1">正在检测手柄</h1>
-            <p id="deviceDetails">正在查找可用于触觉输出的设备。</p>
-            <div class="hero-actions" id="demoActions" hidden>
-              <a class="primary-button" href="#tuning" data-route="tuning">
-                试调触觉<svg aria-hidden="true"><use href="#i-arrow"></use></svg>
-              </a>
-              <button class="secondary-button" id="demoRefresh" type="button">
-                <svg aria-hidden="true"><use href="#i-refresh"></use></svg><span id="demoRefreshLabel">重新检测</span>
-              </button>
-            </div>
-            <p id="demoNotice" class="demo-notice" hidden>仅供演示，调整不会保存或应用到实际手柄。</p>
-            <div class="hero-actions" id="sessionActions">
+            <div class="setup-heading">
+              <h1 id="deviceTitle" tabindex="-1">触觉调节</h1>
               <span class="state-chip" id="sessionChip"><span class="status-dot"></span><span>未启动</span></span>
-              <button class="primary-button" id="sessionButton" type="button" disabled>
-                <svg aria-hidden="true"><use href="#i-play"></use></svg><span>启动音频震动</span>
-              </button>
             </div>
+            <div class="setup-grid">
+              <div class="setup-field">
+                <label for="setupDevice">手柄</label>
+                <div class="setup-field-row">
+                  <select id="setupDevice" aria-describedby="deviceDetails" disabled><option value="">正在检测手柄…</option></select>
+                  <button class="secondary-button compact-button setup-refresh" id="setupRefresh" type="button" aria-label="重新检测手柄" title="重新检测手柄"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
+                </div>
+                <small id="deviceDetails">正在扫描兼容手柄</small>
+              </div>
+              <div class="setup-field">
+                <span id="setupPlaybackLabel">音源</span>
+                <div class="setup-field-row">
+                  <output class="setup-playback" id="setupPlayback" aria-labelledby="setupPlaybackLabel" aria-describedby="setupPlaybackHint" aria-live="off">正在识别播放设备…</output>
+                  <a class="secondary-button compact-button" href="ms-settings:sound" aria-label="打开 Windows 声音设置">声音设置</a>
+                </div>
+                <small id="setupPlaybackHint">Windows 默认播放设备</small>
+              </div>
+            </div>
+            <div class="hero-actions">
+              <div class="segmented" role="group" aria-label="运行模式">
+                <button type="button" data-mode="audio" aria-pressed="true">音频触觉</button>
+                <button type="button" data-mode="dualsense" aria-pressed="false">DualSense 兼容</button>
+              </div>
+              <div class="setup-buttons">
+                <button class="secondary-button" id="setupMotorTest" type="button" title="通过左握把发出两次短脉冲" disabled><svg aria-hidden="true"><use href="#i-tune"></use></svg><span>测试震动</span></button>
+                <a class="secondary-button" id="setupGamepadTest" href="#gamepad-test" data-route="gamepad-test" hidden><svg aria-hidden="true"><use href="#i-controller"></use></svg>手柄测试</a>
+                <button class="primary-button" id="sessionButton" type="button" disabled><svg aria-hidden="true"><use href="#i-play"></use></svg><span>启动音频震动</span></button>
+              </div>
+            </div>
+            <div id="demoActions" class="setup-demo" hidden><a href="#tuning" data-route="tuning">离线试调<svg aria-hidden="true"><use href="#i-arrow"></use></svg></a><small>仅供预览，修改不会应用到手柄。</small></div>
+            <p class="setup-feedback" id="setupFeedback" role="status" hidden></p>
             <p class="session-target-notice" id="sessionTargetNotice" hidden></p>
           </div>
           <div class="hero-product" id="liveProduct">
@@ -132,17 +149,13 @@
             </div>
           </div>
           <div class="live-footer" id="liveAudioFooter">
-            <span id="playbackEndpoint">音频输出设备：启动后识别</span>
             <label class="inline-field" for="playbackGain">播放增益 <input id="playbackGain" type="range" min="-24" max="24" step="1" value="0" disabled><output id="playbackGainValue">0 dB</output></label>
           </div>
           <div class="audio-gain-warning" id="audioGainWarning" hidden><span>当前播放增益较高，可能压平音频峰谷、掩盖节奏。建议先用 0 dB 对比。</span><button class="secondary-button" id="resetPlaybackGain" type="button">恢复 0 dB</button></div>
         </section>
 
         <div class="mode-bar" id="tuning" tabindex="-1" role="region" aria-label="触觉参数">
-          <div class="segmented" role="group" aria-label="运行模式">
-            <button type="button" data-mode="audio" aria-pressed="true">音频触觉</button>
-            <button type="button" data-mode="dualsense" aria-pressed="false">DualSense 兼容</button>
-          </div>
+          <h2>触觉参数</h2>
           <div class="save-bar"><span id="saveState" role="status">正在读取配置</span><button class="secondary-button compact-button" id="resetProfile" type="button" disabled><svg aria-hidden="true"><use href="#i-refresh"></use></svg>恢复默认</button><button class="secondary-button compact-button" id="saveProfile" type="button" disabled><svg><use href="#i-save"></use></svg>保存配置</button></div>
         </div>
 

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using Microsoft.Win32;
 using System.Security;
 
@@ -43,6 +45,36 @@ public sealed class StudioService : IAsyncDisposable
     }
 
     public IReadOnlyList<DeviceInfo> GetCachedDevices() => devices;
+
+    public async Task<string?> GetDefaultPlaybackNameAsync(CancellationToken token)
+    {
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo(resources.RustEnginePath)
+            {
+                Arguments = "--default-playback",
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                StandardOutputEncoding = Encoding.UTF8
+            }
+        };
+        token.ThrowIfCancellationRequested();
+        if (!process.Start()) return null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) process.Kill();
+            await output;
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+        string name = (await output).Trim();
+        return process.ExitCode == 0 && name.Length > 0 ? name : null;
+    }
 
     public DeviceInfo RequireDevice(string pid)
     {

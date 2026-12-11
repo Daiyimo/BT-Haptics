@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-test('defaults, compact controls and physical-only M buttons',async()=>{
+test('home setup, defaults and physical-only M buttons',async()=>{
  const root=path.resolve(__dirname,'../../src/BT-Haptics.Web/wwwroot');
  const server=http.createServer((req,res)=>{
   const file=path.resolve(root,req.url==='/'?'index.html':req.url.split('?')[0].slice(1));
@@ -17,18 +17,32 @@ test('defaults, compact controls and physical-only M buttons',async()=>{
  try{
   const page=await browser.newPage({viewport:{width:1440,height:1000}}), errors=[],writes=[];
   page.on('pageerror',error=>errors.push(error.message));
-  const device={id:'A'.repeat(64),pid:'5173',name:'北通鲲鹏70 6D升级款',details:'KP70C · 20BC:5173 · USB',status:'肩键震动 · 握把震动 · 扳机力反馈',art:'kp70c.jpg',access:'ready',direct:true,input:true,shoulders:true,forceTriggers:true,nativeRhythm:true,nativeButtons:true};
+  const device={id:'A'.repeat(64),pid:'5173',name:'北通鲲鹏70 6D升级款',details:'KP70C · 20BC:5173 · USB',status:'肩键震动 · 握把震动 · 扳机力反馈',transport:'usb',art:'kp70c.jpg',access:'ready',direct:true,input:true,shoulders:true,forceTriggers:true,nativeRhythm:true,nativeButtons:true};
+  const receiver={...device,id:'B'.repeat(64),transport:'receiver',details:'KP70C · 20BC:5173 · USB 接收器'};
+  const olderDevice={...device,id:'C'.repeat(64),pid:'5128',name:'北通鲲鹏20',art:'kp20eb.jpg',nativeRhythm:false};
+  let devices=[device,receiver,olderDevice],playback='测试耳机',activeDevice=null;
   const defaults={shoulder:true,shoulderGain:65,grip:false,audioGrip:false,gripGain:50,trigger:false,kick:30,base:9,start:12,frequency:20,sensitivity:100,shoulderThreshold:2,gripThreshold:5,triggerThreshold:20,channels:null,triggers:null,audioResponse:'continuous'};
   let profile={...defaults,audioResponse:'rhythm',shoulderGain:7,channels:Array.from({length:6},()=>({gain:90,sensitivity:200,threshold:1}))};
   const dsDefaults={gains:[65,65,65,65],enabled:[true,true,true,true]};
   let dualSense={gains:[0,20,30,40],enabled:[false,true,true,true]},mask=0,buttons=0,available=true,inputDeviceId=device.id;
-  const session={state:'stopped',running:false,engine:'音频引擎 · 自动选择',message:'',history:[],playbackGain:0,inputLevel:0,shoulderLeft:0,shoulderRight:0,gripLeft:0,gripRight:0,triggerLeft:0,triggerRight:0};
+  const stoppedSession={state:'stopped',running:false,engine:'音频引擎 · 自动选择',message:'',history:[],playbackGain:0,inputLevel:0,shoulderLeft:0,shoulderRight:0,gripLeft:0,gripRight:0,triggerLeft:0,triggerRight:0};
+  let session=stoppedSession,finishTest;
+  const testPulse=new Promise(resolve=>{finishTest=resolve;});
   await page.route('**/api/**',async route=>{
    const req=route.request(),url=new URL(req.url()),p=url.pathname;
    if(req.method()==='PUT'){writes.push({path:p,body:req.postDataJSON()});if(p.endsWith('/profile'))profile=req.postDataJSON();if(p.endsWith('/dualsense'))dualSense=req.postDataJSON();}
    let json;
-   if(p==='/api/status')json={version:'1.0.0.0',port:18821,profileDirectory:'test',logDirectory:'test',session,drivers:{hidHideInstalled:true,usbInstalled:true,usbReady:true},inputRates:[]};
-   else if(p==='/api/devices')json=[device];
+   if(p==='/api/status')json={version:'1.0.0.0',port:18821,profileDirectory:'test',logDirectory:'test',session,activeDevice,drivers:{hidHideInstalled:true,usbInstalled:true,usbReady:true},inputRates:[]};
+   else if(p==='/api/devices')json=devices;
+   else if(p==='/api/audio/default-playback')json={name:playback};
+   else if(p==='/api/test/motor'){await testPulse;json={ok:true};}
+   else if(p==='/api/session/start'){
+    const start=req.postDataJSON();
+    activeDevice=devices.find(item=>item.id===start.deviceId);
+    session={...stoppedSession,state:'running',running:true,sessionId:'test-session',playbackEndpointName:'引擎测试音箱'};
+    json=session;
+   }
+   else if(p==='/api/session/stop'){activeDevice=null;session=stoppedSession;json=session;}
    else if(p.endsWith('/defaults'))json={profile:defaults,dualSense:dsDefaults};
    else if(p.endsWith('/profile'))json=profile;
    else if(p.endsWith('/dualsense'))json=dualSense;
@@ -41,6 +55,34 @@ test('defaults, compact controls and physical-only M buttons',async()=>{
   await page.addInitScript(()=>{window.buttons=Array.from({length:17},()=>({value:0,pressed:false}));Object.defineProperty(navigator,'getGamepads',{value:()=>[{id:'Beitong 20bc',index:0,connected:true,mapping:'standard',axes:[0,0,0,0],buttons}]});});
   await page.goto(`http://127.0.0.1:${server.address().port}/#workspace`);
   await page.waitForFunction(()=>state.profile&&!state.loading);
+  await page.waitForFunction(()=>document.querySelector('#setupPlayback').value==='测试耳机');
+  assert.equal(await page.locator('#setupDevice').inputValue(),device.id);
+  await page.locator('#setupDevice').selectOption(olderDevice.id);
+  await page.locator('#setupGamepadTest').click();
+  assert.equal(await page.locator('#gamepad-test').isVisible(),true);
+  await page.locator('.side-nav a[href="#workspace"]').click();
+  await page.locator('#setupDevice').selectOption(receiver.id);
+  await page.waitForFunction(()=>state.profile&&!state.loading);
+  assert.equal(await page.locator('#setupDevice').inputValue(),receiver.id);
+  const motor=page.waitForRequest(request=>request.url().endsWith('/api/test/motor'));
+  await page.locator('#setupMotorTest').click();
+  assert.deepEqual((await motor).postDataJSON(),{pid:receiver.pid,deviceId:receiver.id,channel:2});
+  assert.equal(await page.locator('#sessionButton').isDisabled(),true);
+  assert.equal(await page.locator('#setupDevice').isDisabled(),true);
+  finishTest();
+  await page.waitForFunction(()=>document.querySelector('#setupFeedback').textContent.includes('已发送'));
+  const start=page.waitForRequest(request=>request.url().endsWith('/api/session/start'));
+  await page.locator('#sessionButton').click();
+  assert.deepEqual((await start).postDataJSON(),{pid:receiver.pid,deviceId:receiver.id,mode:'audio'});
+  await page.waitForFunction(()=>document.querySelector('#setupPlayback').value==='引擎测试音箱');
+  assert.equal(await page.locator('#setupDevice').isDisabled(),true);
+  await page.locator('#sessionButton').click();
+  await page.waitForFunction(()=>document.querySelector('#setupPlayback').value==='测试耳机');
+  await page.locator('#setupDevice').selectOption(device.id);
+  await page.waitForFunction(()=>state.profile&&!state.loading);
+  playback='测试音箱';
+  await page.locator('#setupRefresh').click();
+  await page.waitForFunction(()=>document.querySelector('#setupPlayback').value==='测试音箱');
   assert.equal(await page.locator('#resetProfile').isEnabled(),true);
   await page.locator('#resetProfile').click();
   await page.waitForFunction(()=>document.querySelector('#audioResponse').value==='continuous');
@@ -55,7 +97,7 @@ test('defaults, compact controls and physical-only M buttons',async()=>{
   assert.deepEqual(await page.evaluate(()=>state.dualSense),dsDefaults);assert.equal(writes.length,1);
   await page.locator('[data-mode="audio"]').click();
   assert.ok(await page.locator('#applyMusicRhythm').evaluate(el=>{const style=getComputedStyle(el);return el.getBoundingClientRect().height===38&&parseFloat(style.borderRadius)<12;}));
-  const artifacts=process.env.ARTIFACT_DIR;if(artifacts){fs.mkdirSync(artifacts,{recursive:true});await page.screenshot({path:path.join(artifacts,'defaults-and-controls.png'),fullPage:true});}
+  const artifacts=process.env.ARTIFACT_DIR;if(artifacts){fs.mkdirSync(artifacts,{recursive:true});await page.locator('#deviceHero').screenshot({path:path.join(artifacts,'home-desktop.png')});}
   await page.locator('.side-nav a[href="#gamepad-test"]').click();
   await page.waitForFunction(()=>document.querySelector('#testConnectionState').textContent==='手柄已连接');
   assert.equal(await page.locator('[data-mkey-overlay]').count(),6);
@@ -87,6 +129,20 @@ test('defaults, compact controls and physical-only M buttons',async()=>{
   if(artifacts)await page.locator('.test-controller-panel').screenshot({path:path.join(artifacts,'physical-mkeys.png')});
   await page.setViewportSize({width:390,height:844});await page.locator('.topnav a[href="#workspace"]').click();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(await page.locator('#setupPlayback').isVisible(),true);
+  assert.equal(await page.locator('#setupMotorTest').isVisible(),true);
+  if(artifacts){
+   await page.waitForFunction(()=>!document.querySelector('#toast').classList.contains('show'));
+   await page.screenshot({path:path.join(artifacts,'home-mobile.png')});
+  }
+  devices=[];
+  page.once('dialog',dialog=>dialog.accept());
+  await page.locator('#setupRefresh').click();
+  await page.waitForFunction(()=>state.demo);
+  assert.equal(await page.locator('#sessionButton').isDisabled(),true);
+  assert.equal(await page.locator('#setupMotorTest').isDisabled(),true);
+  await page.locator('#demoActions a').click();
+  assert.equal(await page.locator('#tuning').isVisible(),true);
   assert.deepEqual(errors,[]);
  }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
 });

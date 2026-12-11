@@ -24,6 +24,11 @@ const RECONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["--default-playback"] {
+        let _com = Com::initialize()?;
+        println!("{}", field(&audio::default_endpoint_name()?));
+        return Ok(());
+    }
     if let [command, path, product, channel] = args.as_slice()
         && command == "--motor-test"
     {

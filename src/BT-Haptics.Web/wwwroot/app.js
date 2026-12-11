@@ -22,6 +22,7 @@ const state = {
   activeDevice: null,
   inputRates: [],
   drivers: null,
+  defaultPlayback: undefined,
   mode: "audio",
   dirty: new Set(),
   channelIndex: 0,
@@ -43,6 +44,7 @@ let statusTimer;
 let statusRequest = 0;
 let statusApplied = 0;
 let statusPolling = false;
+let playbackPolling = false;
 
 const routes = {
   workspace: { page: "workspace", focus: "deviceTitle" },
@@ -61,6 +63,7 @@ function renderRoute(moveFocus = false) {
     else link.removeAttribute("aria-current");
   }
   document.dispatchEvent(new CustomEvent("bth:route", { detail: route.page }));
+  if (route.page === "workspace") refreshDefaultPlayback();
   if (!moveFocus && !hash) return;
   const target = $(route.focus);
   if (moveFocus) target.focus({ preventScroll: true });
@@ -166,10 +169,10 @@ async function init() {
 }
 
 async function refreshDevices(event) {
-  const buttons = [$("refreshDevices"), $("demoRefresh")];
+  const buttons = [$("refreshDevices"), $("setupRefresh")];
   if (buttons[0].disabled || state.presetsBusy || state.motorTesting) return;
   for (const button of buttons) button.disabled = true;
-  $("demoRefreshLabel").textContent = "正在检测…";
+  if (event) refreshDefaultPlayback();
   try {
     await pollStatus();
     const previousDevices = state.devices;
@@ -202,15 +205,42 @@ async function refreshDevices(event) {
     toast(error.message, true);
   } finally {
     for (const button of buttons) button.disabled = false;
-    $("demoRefreshLabel").textContent = "重新检测";
   }
+}
+
+async function refreshDefaultPlayback() {
+  if (playbackPolling || $("workspace").hidden || document.hidden) return;
+  playbackPolling = true;
+  try {
+    const playback = await request("/api/audio/default-playback", { cache: "no-store" });
+    state.defaultPlayback = playback?.name || "";
+  } catch {
+    state.defaultPlayback = "";
+  } finally {
+    playbackPolling = false;
+    renderSetupPlayback();
+  }
+}
+
+function renderSetupPlayback() {
+  const current = activeSession() && state.session.playbackEndpointName;
+  const source = current || state.defaultPlayback || (state.defaultPlayback === undefined
+    ? "正在识别播放设备…" : "暂未识别到播放设备");
+  const output = $("setupPlayback");
+  if (output.value !== source) output.value = source;
+  output.title = source;
+  $("setupPlaybackHint").textContent = current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
 }
 
 function renderDevices() {
   const list = $("deviceList");
+  const select = $("setupDevice");
   list.replaceChildren();
+  select.replaceChildren();
   $("deviceCount").textContent = `${state.devices.length} 台`;
   if (!state.devices.length) {
+    select.add(new Option("未检测到兼容手柄", ""));
+    select.disabled = true;
     const empty = document.createElement("div");
     empty.className = "list-empty";
     empty.textContent = "未检测到兼容手柄。";
@@ -233,6 +263,8 @@ function renderDevices() {
     button.querySelector(".device-name").textContent = device.name;
     const sameModel = state.devices.filter(item => item.pid === device.pid);
     const unit = sameModel.length > 1 ? ` · 设备 ${sameModel.indexOf(device) + 1}` : "";
+    const transport = device.transport === "receiver" ? "USB 接收器" : device.transport === "bluetooth" ? "蓝牙" : device.transport === "usb" ? "USB" : "";
+    select.add(new Option(`${device.name}${transport ? ` · ${transport}` : ""}${unit}`, device.id));
     button.querySelector(".device-meta").textContent = device.details + unit;
     button.addEventListener("click", () => selectDevice(device));
     const item = document.createElement("div");
@@ -244,6 +276,8 @@ function renderDevices() {
     item.append(button, rate);
     list.append(item);
   }
+  if (!selectedDevice()) select.prepend(new Option("请选择手柄", ""));
+  select.value = state.selectedId;
   renderInputRates();
 }
 
@@ -274,16 +308,11 @@ async function selectDevice(device) {
 
 function renderDevicePresentation(device) {
   document.dispatchEvent(new CustomEvent("bth:device", { detail: device }));
-  $("deviceTitle").textContent = device?.name ?? "未连接手柄";
-  $("deviceDetails").textContent = device ? `${device.details} · ${device.status}` : "先试调肩键、握把和扳机。接上手柄或接收器后，可重新检测设备。";
-  $("deviceKicker").textContent = device ? "当前设备" : "离线演示";
-  $("deviceHero").classList.toggle("offline-hero", !device);
+  $("deviceDetails").textContent = device ? device.status : "接上手柄或接收器后，点击刷新检测。";
   $("demoActions").hidden = !!device;
-  $("demoNotice").hidden = !!device;
   $("demoProduct").hidden = !!device;
   $("liveProduct").hidden = !device;
-  $("sessionActions").hidden = !device && !activeSession();
-  $("livePanel").hidden = $("sessionActions").hidden;
+  $("livePanel").hidden = !device && !activeSession();
   if (!device && !$("demoProductImage").hasAttribute("src")) $("demoProductImage").src = "/device-kp70c.jpg";
   $("deviceImage").toggleAttribute("hidden", !device?.art);
   $("deviceImagePlaceholder").toggleAttribute("hidden", !!device?.art);
@@ -296,6 +325,7 @@ function renderDevicePresentation(device) {
 
 async function loadDeviceData(device) {
   const revision = ++state.loadRevision;
+  if (state.selectedId !== device?.id) $("setupFeedback").hidden = true;
   state.selectedId = device?.id ?? "";
   state.demo = !device;
   state.loading = !!device;
@@ -373,7 +403,9 @@ async function pollStatus() {
     const status = await request("/api/status");
     if (revision < statusApplied) return;
     statusApplied = revision;
+    const wasActive = activeSession();
     state.session = status.session;
+    if (wasActive && !activeSession()) refreshDefaultPlayback();
     state.activeDevice = status.activeDevice ?? null;
     state.inputRates = status.inputRates ?? [];
     renderInputRates();
@@ -466,9 +498,7 @@ function renderSession(session) {
     ? session.running ? "虚拟 DualSense 已就绪，游戏输入与反馈由桥接传递。" : "启动兼容后可检查虚拟手柄连接和报告刷新率。"
     : session.running ? "音频触觉输出正在运行。" : "启动后可查看音频输入与六通道输出。");
   $("engineLabel").textContent = session.engine;
-  $("playbackEndpoint").textContent = session.playbackEndpoint
-    ? `音频输出设备：${session.playbackEndpointName || "Windows 默认播放设备"}`
-    : "音频输出设备：启动后识别";
+  renderSetupPlayback();
   const gain = $("playbackGain");
   gain.disabled = !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
   $("audioGainWarning").hidden = virtual || !session.running || session.playbackGain <= 6;
@@ -499,8 +529,14 @@ function renderSession(session) {
   const button = $("sessionButton");
   const running = activeSession();
   const stopUnavailable = state.busy || state.motorTesting || ["stopping", "restoring"].includes(session.state);
-  $("sessionActions").hidden = state.demo && !running;
-  $("livePanel").hidden = $("sessionActions").hidden;
+  $("livePanel").hidden = state.demo && !running;
+  const target = selectedDevice();
+  const quickMotor = !!target?.nativeRhythm && target.input && !running;
+  $("setupDevice").disabled = !state.devices.length || running || state.loading || stopUnavailable || state.saving || state.presetsBusy;
+  $("setupMotorTest").hidden = !!target && !quickMotor;
+  $("setupMotorTest").disabled = !quickMotor || stopUnavailable || state.loading;
+  $("setupMotorTest").querySelector("span").textContent = state.motorTesting ? "测试中…" : "测试震动";
+  $("setupGamepadTest").hidden = !target || quickMotor;
   const stop = $("topbarStop");
   stop.hidden = !running;
   stop.disabled = stopUnavailable;
@@ -891,6 +927,7 @@ async function toggleSession() {
   const mode = state.mode;
   if (state.busy || state.motorTesting || (!activeSession() && (!device || !state.profile || state.loading || state.saving))) return;
   state.busy = true;
+  $("setupFeedback").hidden = true;
   renderSession(state.session);
   try {
     if (activeSession()) {
@@ -918,6 +955,39 @@ async function toggleSession() {
   } finally {
     state.busy = false;
     renderSession(state.session);
+  }
+}
+
+async function runMotorTest(device, channel) {
+  if (state.busy || state.motorTesting || activeSession() || state.selectedId !== device.id)
+    throw new Error("请等待当前设备操作结束再测试震动。");
+  state.motorTesting = true;
+  document.dispatchEvent(new CustomEvent("bth:motor-test", { detail: true }));
+  renderSession(state.session);
+  try {
+    await request("/api/test/motor", {
+      method: "POST", body: JSON.stringify({ pid: device.pid, deviceId: device.id, channel })
+    });
+  } finally {
+    state.motorTesting = false;
+    document.dispatchEvent(new CustomEvent("bth:motor-test", { detail: false }));
+    renderSession(state.session);
+  }
+}
+
+async function testSetupMotor() {
+  const device = selectedDevice();
+  if ($("setupMotorTest").disabled || !device) return;
+  const feedback = $("setupFeedback");
+  feedback.hidden = false;
+  feedback.classList.remove("error");
+  feedback.textContent = "正在测试左握把，请感受两次短脉冲。";
+  try {
+    await runMotorTest(device, 2);
+    feedback.textContent = "已发送两次左握把测试脉冲。";
+  } catch (error) {
+    feedback.classList.add("error");
+    feedback.textContent = error.message;
   }
 }
 
@@ -1116,7 +1186,18 @@ function bindRange(id, outputId, suffix = "%") {
 function bindEvents() {
   bindTriggerTuning();
   $("refreshDevices").addEventListener("click", refreshDevices);
-  $("demoRefresh").addEventListener("click", refreshDevices);
+  $("setupRefresh").addEventListener("click", refreshDevices);
+  $("setupDevice").addEventListener("change", async (event) => {
+    const select = event.target;
+    const device = state.devices.find(item => item.id === select.value);
+    select.value = state.selectedId;
+    if (device) await selectDevice(device);
+  });
+  $("setupMotorTest").addEventListener("click", testSetupMotor);
+  $("setupGamepadTest").addEventListener("click", () => {
+    const mode = activeSession() && state.mode === "dualsense" ? "dualsense" : "native";
+    document.querySelector(`[data-test-mode="${mode}"]`).click();
+  });
   $("saveProfile").addEventListener("click", saveProfile);
   $("resetProfile").addEventListener("click", resetProfile);
   $("sessionButton").addEventListener("click", toggleSession);
@@ -1262,12 +1343,9 @@ function bindEvents() {
     if (!activeSession() && !state.busy && !state.loading && !state.saving && !state.dirty.size) refreshDevices();
   };
   window.addEventListener("focus", refreshIdleDevices);
+  window.addEventListener("focus", refreshDefaultPlayback);
   window.addEventListener("gamepadconnected", refreshIdleDevices);
   window.addEventListener("gamepaddisconnected", refreshIdleDevices);
-  document.addEventListener("bth:motor-test", event => {
-    state.motorTesting = !!event.detail;
-    renderSession(state.session);
-  });
 }
 
 bindEvents();

@@ -291,20 +291,17 @@
   document.querySelectorAll("[data-native-motor]").forEach(button => button.addEventListener("click", async () => {
     if (button.disabled || !nativeTarget) return;
     const target = nativeTarget, channel = Number(button.dataset.nativeMotor);
-    nativeMotorBusy = true; clearPhysicalInput(); renderNativeMotors();
-    document.dispatchEvent(new CustomEvent("bth:motor-test", { detail: true }));
     el("testNativeMotorHint").textContent = `正在静音测试${button.textContent}，请感受两次短脉冲…`;
     try {
-      const response = await fetch("/api/test/motor", { method: "POST", headers: { "Content-Type": "application/json", "X-BT-Haptics-Request": "1" }, body: JSON.stringify({ pid: target.pid, deviceId: target.id, channel }) });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "原生通道测试失败");
+      await runMotorTest(target, channel);
       el("testNativeMotorHint").textContent = `${button.textContent}测试指令已完成，请根据实际手感确认。`;
     } catch (error) { el("testNativeMotorHint").textContent = error.message; }
-    finally {
-      nativeMotorBusy = false; renderNativeMotors();
-      document.dispatchEvent(new CustomEvent("bth:motor-test", { detail: false }));
-    }
   }));
+  document.addEventListener("bth:motor-test", event => {
+    nativeMotorBusy = !!event.detail;
+    if (nativeMotorBusy) clearPhysicalInput();
+    renderNativeMotors();
+  });
   document.querySelectorAll("[data-test-rumble]").forEach(button => button.addEventListener("click", async () => {
     const pad = currentPad(), actuator = pad?.vibrationActuator;
     if (!actuator?.playEffect || rumbling) return;

@@ -161,6 +161,10 @@ fn endpoint_name(device: &IMMDevice) -> Result<String> {
     }
 }
 
+pub fn default_endpoint_name() -> Result<String> {
+    endpoint_name(&default_device()?)
+}
+
 impl Capture {
     pub fn start() -> Result<Self> {
         let device = default_device()?;
