@@ -90,18 +90,28 @@ def source_files(root):
 
 def tracked_paths(root):
     """Read Git's index, or the manifest carried inside an extracted source archive."""
-    result = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "-z"],
-                            capture_output=True)
-    if result.returncode == 0:
-        return {entry.decode("utf-8") for entry in result.stdout.split(b"\0") if entry}
     manifest = root / SOURCE_MANIFEST
+    entries = None
     if manifest.is_file():
         lines = manifest.read_text(encoding="utf-8").splitlines()
         if lines and lines[0] == SOURCE_MANIFEST_HEADER:
             entries = {line for line in lines[1:] if line}
-            if entries and not any(Path(line).is_absolute() or ".." in Path(line).parts for line in entries):
-                return entries
-    detail = result.stderr.decode("utf-8", errors="replace").strip()
+            if not entries or any(Path(line).is_absolute() or ".." in Path(line).parts for line in entries):
+                entries = None
+    detail = ""
+    try:
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], capture_output=True)
+        if top.returncode == 0 and Path(top.stdout.decode("utf-8", errors="replace").strip()).resolve() == Path(root).resolve():
+            result = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "-z"], capture_output=True)
+            if result.returncode == 0:
+                return {entry.decode("utf-8") for entry in result.stdout.split(b"\0") if entry}
+            detail = result.stderr.decode("utf-8", errors="replace").strip()
+        elif top.returncode != 0:
+            detail = top.stderr.decode("utf-8", errors="replace").strip()
+    except OSError as error:
+        detail = str(error)
+    if entries is not None:
+        return entries
     raise SystemExit("source packing requires a Git work tree or the SOURCE-MANIFEST.txt from a source archive: " + detail)
 
 

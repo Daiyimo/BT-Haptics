@@ -5,6 +5,7 @@ import tempfile
 import types
 import unittest
 import zipfile
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +79,12 @@ class SourcePackTests(unittest.TestCase):
                 archive.extractall(extracted)
             self.assertFalse((extracted / ".git").exists())
             self.assertTrue((extracted / public_release.SOURCE_MANIFEST).is_file())
+            self.assertEqual(originals, {path.relative_to(extracted).as_posix()
+                                         for path in public_release.source_files(extracted)})
+            with mock.patch.object(public_release.subprocess, "run", side_effect=FileNotFoundError("git")):
+                self.assertEqual(originals, {path.relative_to(extracted).as_posix()
+                                             for path in public_release.source_files(extracted)})
+            subprocess.run(["git", "init", "-q"], cwd=Path(temp), check=True)
             self.assertEqual(originals, {path.relative_to(extracted).as_posix()
                                          for path in public_release.source_files(extracted)})
             (extracted / "src/BT-Haptics.Core/LocalOnly.cs").write_text("// local again", encoding="utf-8")

@@ -37,6 +37,7 @@ internal static class ManagedLoopback
         Span<byte> neutral = stackalloc byte[33];
         Protocol.WriteInput(neutral, default);
         Isolation? isolation = null;
+        bool stopFailed = false;
         try
         {
             ushort product = native ? ushort.Parse(args[5], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture) : (ushort)0;
@@ -137,10 +138,21 @@ internal static class ManagedLoopback
                 finally { bridge.Send(neutral); }
             }
         }
+        catch
+        {
+            stopFailed = true;
+            throw;
+        }
         finally
         {
-            try { bridge.Stop(); }
-            finally { isolation?.Dispose(); }
+            Exception? stopError = null;
+            try { bridge.Stop(); } catch (Exception error) { stopError = error; }
+            try { isolation?.Dispose(); } catch (Exception error) { stopError ??= error; }
+            if (stopError is not null)
+            {
+                if (!stopFailed) throw stopError;
+                Console.Error.WriteLine("Bridge teardown after failure: " + stopError.Message);
+            }
         }
 
         if (reason != "stop") throw new IOException(reason);
