@@ -277,7 +277,8 @@ public sealed record PresetImportResult(
     string ProductId,
     List<NamedPreset> Presets,
     int Imported);
-public sealed record DualSenseProfile(int[] Gains, bool[] Enabled, bool MotionEnabled = true);
+public sealed record DualSenseProfile(int[] Gains, bool[] Enabled, bool MotionEnabled = false,
+    bool TouchEnabled = false, bool TriggerEffects = false);
 
 [Flags]
 public enum PlayMode

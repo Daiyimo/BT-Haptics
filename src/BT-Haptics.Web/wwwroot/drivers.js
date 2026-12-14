@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { $, state, activeSession } from "./state.js";
-import { toast } from "./api.js";
+import { request, toast } from "./api.js";
 import { pollStatus } from "./workspace.js";
 import { renderDsChecks } from "./dualsense.js";
 

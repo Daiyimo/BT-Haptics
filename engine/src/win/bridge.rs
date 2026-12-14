@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use super::{Result, ipc::Session, native::NativeMotors};
+
+// Reuse the audio worker's map capacity and synchronization objects, but a
+// distinct namespace and frame. The producer publishes only the latest sample.
+const PREFIX: &str = r"Local\BTHaptics.Feedback.v2.";
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetTickCount64() -> u64;
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Output {
+    levels: [u8; 6],
+    trigger: [[u8; 3]; 2],
+    damping: [bool; 2],
+    motion: bool,
+}
+
+fn decode(frame: [u8; 25], now: u64) -> Result<Output> {
+    let sent = u64::from_le_bytes(frame[..8].try_into().unwrap());
+    if frame[22..24] != *b"B2" || now.wrapping_sub(sent) >= 120 {
+        return Err("Missing or stale bridge feedback".into());
+    }
+    let mut out = Output {
+        motion: frame[24] == 1,
+        levels: frame[8..14].try_into().unwrap(),
+        ..Output::default()
+    };
+    for side in 0..2 {
+        let i = 14 + 4 * side;
+        let mode = frame[i];
+        let [start, force, hz] = [frame[i + 1], frame[i + 2], frame[i + 3]];
+        if mode > 2
+            || start > 40
+            || force > 12
+            || hz > 63
+            || (mode == 2 && hz == 0)
+            || (mode != 0 && force == 0)
+            || (mode == 0) != (out.levels[4 + side] == 0)
+        {
+            return Err("Invalid bridge trigger command".into());
+        }
+        out.trigger[side] = [start, force, hz];
+        out.damping[side] = mode == 1;
+    }
+    Ok(out)
+}
+
+pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<()> {
+    let dry_run = path == "-" && product == 0;
+    let valid_target = matches!(product, 0x5173 | 0x5174 | 0x518a..=0x518d | 0x519b..=0x519e)
+        && path
+            .to_ascii_lowercase()
+            .starts_with(&format!(r"\\?\hid#vid_20bc&pid_{product:04x}"));
+    if !name
+        .strip_prefix(PREFIX)
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+        || !(dry_run || valid_target)
+    {
+        return Err("Invalid native bridge target".into());
+    }
+    let session = Session::open(name, parent)?;
+    if session.wait_for_stop(0)? {
+        return Ok(());
+    }
+    let mut motors = if dry_run {
+        None
+    } else {
+        Some(NativeMotors::open(path, product)?)
+    };
+    if let Some(m) = &mut motors {
+        m.silence()?;
+    }
+    println!("FEEDBACK_READY v1");
+    let mut next_motion = 0;
+    let result = (|| -> Result<()> {
+        while !session.wait_for_stop(4)? {
+            let frame = session
+                .read_locked(20)?
+                .ok_or("Bridge feedback lock timed out")?;
+            let out = decode(frame, unsafe { GetTickCount64() })?;
+            if session.wait_for_stop(0)? {
+                break;
+            }
+            if let Some(m) = &mut motors {
+                m.drive(out.levels, out.trigger, out.damping)?;
+                let now = unsafe { GetTickCount64() };
+                if out.motion && now >= next_motion {
+                    m.query_motion()?;
+                    next_motion = now + 25;
+                }
+            } else if out.levels != [0; 6] {
+                println!("SAMPLE {:?}", out.levels);
+            }
+        }
+        Ok(())
+    })();
+    if let Some(m) = &mut motors {
+        m.silence()?;
+    }
+    result?;
+    println!("FEEDBACK_CLOSED v1");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn feedback_order_signature_and_expiry() {
+        let mut frame = [0u8; 25];
+        frame[..8].copy_from_slice(&200u64.to_le_bytes());
+        frame[8..14].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        assert!(decode(frame, 200).is_err());
+        frame[22..24].copy_from_slice(b"B2");
+        assert!(decode(frame, 200).is_err());
+        frame[14..22].copy_from_slice(&[1, 8, 12, 0, 2, 0, 10, 50]);
+        let out = decode(frame, 319).unwrap();
+        assert_eq!(out.damping, [true, false]);
+        assert_eq!(out.trigger, [[8, 12, 0], [0, 10, 50]]);
+        frame[16] = 13;
+        assert!(decode(frame, 200).is_err());
+        frame[16] = 12;
+        assert_eq!(decode(frame, 319).unwrap().levels, [1, 2, 3, 4, 5, 6]);
+        assert!(decode(frame, 199).is_err());
+        assert!(decode(frame, 320).is_err());
+    }
+}

@@ -12,7 +12,6 @@ public sealed partial class HapticSession
     private const int XboxShortcutOffset = 1540;
     private const int PlaybackCalibrationOffset = 1544;
     private const int StudioSettingsSize = 1552;
-    private const int DsMotionOffset = 28;
     private string? dsStage;
     private bool dsAudioWarning;
 
@@ -35,7 +34,6 @@ public sealed partial class HapticSession
     private Profile profile = new();
     private DualSenseProfile dualSense = new([65, 65, 65, 65], [true, true, true, true]);
     private Dictionary<string, int> playbackGains = new(StringComparer.OrdinalIgnoreCase);
-    private bool rustAudioSession;
     private bool running;
     private bool stopping;
     private bool shuttingDown;
@@ -124,7 +122,7 @@ public sealed partial class HapticSession
         DualSenseProfile? selectedDualSense, Dictionary<string, int>? gains = null, string? audioProcessId = null,
         string? expectedTag = null)
     {
-        if (EngineResources.PublicBuild && mode == "dualsense")
+        if (mode == "dualsense")
             throw new InvalidOperationException("公开版尚未提供 DualSense 桥接。");
         await operation.WaitAsync();
         try
@@ -138,7 +136,7 @@ public sealed partial class HapticSession
                     ? profiles.LoadDualSense(selected) : ProfileStore.NormalizeDualSense(selectedDualSense);
                 if (expectedTag is not null)
                 {
-                    var currentTag = mode == "dualsense" ? ProfileStore.GetETag(dsSettings) : ProfileStore.GetETag(audioSettings);
+                    var currentTag = ProfileStore.GetETag(audioSettings);
                     if (expectedTag != currentTag) throw new ConfigurationConflictException();
                 }
                 // Do not silently switch a requested per-game capture to the system mix.
@@ -155,25 +153,18 @@ public sealed partial class HapticSession
                 playbackName = "";
                 playbackGain = 0;
                 playbackGainPending = false;
-                dsSession = mode == "dualsense";
-                dsStage = dsSession ? "starting" : null;
+                dsStage = null;
                 dsAudioWarning = false;
                 state = "starting";
-                message = dsSession ? "正在启动 DualSense 兼容…" : "正在启动音频触觉…";
-                engine = dsSession ? "DualSense 桥接" : "音频引擎 · 自动选择";
-
+                message = "正在启动音频触觉…";
+                engine = "音频引擎 · 自动选择";
                 error = null;
                 padBound = false;
                 dialogueUnavailable = false;
                 history.Clear();
                 ResetLevels();
-                if (!dsSession)
-                {
-                    StartAudioCore(forceCompatibility: false, audioProcessId);
-                    return;
-                }
+                StartAudioCore(audioProcessId);
             }
-            await StartDualSenseCore();
         }
         finally
         {
@@ -224,7 +215,7 @@ public sealed partial class HapticSession
                 throw new InvalidOperationException("请先停止音频触觉，切换游戏方案后重新选择游戏进程。");
             if (worker is not null && !dsSession && (profile.AudioResponse is "rhythm" or "adaptive")
                 && (normalized.EffectiveDialogueStrength() > 0 || normalized.EffectiveBgm()))
-                throw new InvalidOperationException("当前响应方式无法叠加兼容引擎的人声或背景音乐抑制。");
+                throw new InvalidOperationException("对白频段和背景声抑制仅适用于连续模式。");
             if (dsSession || worker is null)
             {
                 persist?.Invoke();
@@ -269,7 +260,8 @@ public sealed partial class HapticSession
                 output[index] = supported && dualSense.Enabled[index] ? dualSense.Gains[index] : 0;
             }
             settings.WriteArray(sizeof(int), output, 0, output.Length);
-            settings.Write(DsMotionOffset, device.ForceTriggers && dualSense.MotionEnabled ? 1 : 0);
+            settings.Write(20, device.ForceTriggers && dualSense.TriggerEffects ? 1 : 0);
+            settings.Write(28, (dualSense.TouchEnabled ? 1 : 0) | (dualSense.MotionEnabled ? 2 : 0));
         }
     }
 
@@ -320,27 +312,13 @@ public sealed partial class HapticSession
             process = worker;
             if (dsSession)
             {
-                if (settings is null) throw new InvalidOperationException("无法发送 DualSense 恢复指令。");
-                settings.Write(0, 1);
-                if (dsLoopback)
-                {
-                    dsLoopbackStopAt = Stopwatch.GetTimestamp();
-                    stopping = true;
-                    running = false;
-                    state = "stopping";
-                    dsStage = "loopback-stopping";
-                    message = "等待软件桥接确认已清理。";
-                    return;
-                }
+                settings!.Write(0, 1);
+                dsLoopbackStopAt = Stopwatch.GetTimestamp();
                 stopping = true;
                 running = false;
-                state = "restoring";
-                // Only USB_RESTORING from the bridge acknowledges the request.
-                if (dsStage != "restoring")
-                {
-                    dsStage = "stop-requested";
-                    message = "已请求停止 DualSense，等待桥接恢复实体手柄，请保持连接。";
-                }
+                state = "stopping";
+                dsStage = dsLoopback ? "loopback-stopping" : "native-stopping";
+                message = dsLoopback ? "等待软件桥接确认已清理。" : "等待桥接关闭设备并确认输出归零。";
                 return;
             }
             stop?.Set();
@@ -378,7 +356,6 @@ public sealed partial class HapticSession
     {
         worker?.Dispose();
         worker = null;
-        rustAudioSession = false;
         releaseUnconfirmed = false;
         try { log?.Dispose(); } catch (IOException) { }
         log = null;

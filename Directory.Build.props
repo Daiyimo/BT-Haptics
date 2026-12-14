@@ -1,9 +1,11 @@
 <Project>
   <PropertyGroup>
     <Version>1.0.0</Version>
-    <IncludeLegacyPayloads Condition="'$(IncludeLegacyPayloads)' == ''">false</IncludeLegacyPayloads>
-    <DefineConstants Condition="'$(IncludeLegacyPayloads)' == 'true'">$(DefineConstants);INCLUDE_LEGACY_PAYLOADS</DefineConstants>
+    <DefineConstants Condition="'$(EnableBridgeLab)' == 'true'">$(DefineConstants);ENABLE_BRIDGE_LAB</DefineConstants>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
   </PropertyGroup>
+  <Target Name="RejectLegacyPayloads" BeforeTargets="PrepareForBuild" Condition="'$(IncludeLegacyPayloads)' == 'true'">
+    <Error Text="Legacy binary distribution is disabled. Use EnableBridgeLab for the source-built preview." />
+  </Target>
 </Project>

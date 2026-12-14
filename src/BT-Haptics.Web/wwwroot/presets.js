@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { $, state, activeSession } from "./state.js";
 import { request, toast } from "./api.js";
-import { cloneProfile } from "./profile.js";
+import { cloneProfile, applyProfileToForm } from "./profile.js";
 import { markDirty, renderSaveState, renderSession, selectedDevice } from "./workspace.js";
 import { readProfileFromForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";

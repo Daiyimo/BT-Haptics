@@ -65,7 +65,7 @@ def audit_bundle(path, extracted):
 def source_files(root):
     exact = ("LICENSE", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
              "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml",
-             "docs/public-release.md", "tools/publish.ps1", "tools/public_release.py",
+             "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/public_release.py",
              "tools/test-public-release.ps1")
     for name in exact:
         yield root / name

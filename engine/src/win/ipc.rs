@@ -97,18 +97,8 @@ impl Session {
 
     // A bounded wait protects the stop path even if the UI holds the settings mutex.
     pub fn settings(&mut self, timeout_ms: u32) -> Result<Settings> {
-        let wait = unsafe { WaitForSingleObject(self.lock.0, timeout_ms) };
-        match wait {
-            WAIT_OBJECT_0 | WAIT_ABANDONED => {
-                let guard = MutexGuard(self.lock.0);
-                let bytes = unsafe {
-                    self.view
-                        .0
-                        .Value
-                        .cast::<[u8; SETTINGS_SIZE]>()
-                        .read_unaligned()
-                };
-                drop(guard);
+        match self.read_locked::<SETTINGS_SIZE>(timeout_ms)? {
+            Some(bytes) => {
                 if let Some((last, settings)) = self.previous
                     && last == bytes
                 {
@@ -118,9 +108,22 @@ impl Session {
                 self.previous = Some((bytes, settings));
                 Ok(settings)
             }
-            WAIT_TIMEOUT => self.previous.map(|(_, settings)| settings).ok_or_else(|| {
+            None => self.previous.map(|(_, settings)| settings).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::TimedOut, "Audio settings mutex timed out").into()
             }),
+        }
+    }
+
+    pub(super) fn read_locked<const N: usize>(&self, timeout_ms: u32) -> Result<Option<[u8; N]>> {
+        assert!(N <= SETTINGS_SIZE);
+        match unsafe { WaitForSingleObject(self.lock.0, timeout_ms) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => {
+                let _guard = MutexGuard(self.lock.0);
+                Ok(Some(unsafe {
+                    self.view.0.Value.cast::<[u8; N]>().read_unaligned()
+                }))
+            }
+            WAIT_TIMEOUT => Ok(None),
             _ => Err(io::Error::last_os_error().into()),
         }
     }

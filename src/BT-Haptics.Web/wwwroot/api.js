@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+import { $ } from "./state.js";
 let toastTimer;
 
 async function request(path, options = {}, includeETag = false) {

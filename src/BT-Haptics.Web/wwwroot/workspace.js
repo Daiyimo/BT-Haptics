@@ -2,11 +2,10 @@
 // Copyright (c) 2026 Daiyimo
 import { $, state, defaultBands, activeSession, demoDevice, demoProfile } from "./state.js";
 import { request, toast } from "./api.js";
-import { applyProfileToForm, applyDualSenseToForm, applySavedProfile, readProfileFromForm, readDualSenseFromForm, setMode, loadChannel, updateChannelFromForm } from "./profile.js";
+import { cloneProfile, applyProfileToForm, applyDualSenseToForm, applySavedProfile, readProfileFromForm, readDualSenseFromForm, setMode, loadChannel, updateChannelFromForm } from "./profile.js";
 import { renderPresets, savedMixLocked } from "./presets.js";
 import { resetFormatScan, renderDsChecks, bridgeReady } from "./dualsense.js";
 import { renderDrivers } from "./drivers.js";
-let statusTimer;
 let statusRequest = 0;
 let statusApplied = 0;
 let statusPolling = false;
@@ -517,7 +516,8 @@ function renderSession(session) {
     : state.mode === "dualsense" ? "启动 DualSense 兼容" : "启动音频震动";
   const device = editableDevice();
   document.querySelectorAll(".segmented button[data-mode]").forEach((item) => {
-    const unsupported = item.dataset.mode === "dualsense" && !device?.forceTriggers;
+    const unsupported = item.dataset.mode === "dualsense" &&
+      (!document.documentElement.classList.contains("bridge-native") || !device?.forceTriggers);
     item.disabled = unsupported || running || ["starting", "stopping"].includes(session.state);
   });
   $("audioResponse").disabled = running || state.loading;
@@ -576,7 +576,7 @@ function updateModeAvailability() {
   $("applyMusicRhythm").disabled = !rhythmSupported || activeSession() || state.loading;
   updateAudioResponseControls();
   const dualSenseButton = document.querySelector('.segmented button[data-mode="dualsense"]');
-  const publicRelease = document.documentElement.classList.contains("public-release");
+  const publicRelease = !document.documentElement.classList.contains("bridge-native");
   dualSenseButton.disabled = publicRelease || !device?.forceTriggers;
   dualSenseButton.title = device?.forceTriggers ? "" : "当前设备不支持 DualSense 兼容";
   if (state.mode === "dualsense" && (publicRelease || !device?.forceTriggers) && !(activeSession() && state.session.engine === "DualSense 桥接")) state.mode = "audio";
@@ -593,9 +593,9 @@ function updateModeAvailability() {
   $("dualsensePanel").inert = state.loading || !state.profile;
   for (let index = 0; index < 2; index++) $(`dsMotor${index}`).hidden = !device?.shoulders;
   renderTriggerTuning();
-  $("dualSenseState").textContent = state.drivers?.hidHideInstalled && state.drivers?.usbReady
-    ? "驱动已就绪"
-    : "需要 HidHide + USB/IP";
+  const isolated = document.documentElement.classList.contains("bridge-isolated");
+  $("dualSenseState").textContent = isolated ? "隔离实验 · HidHide + USB/IP" : "原生输出实验 · USB/IP";
+  if (isolated) $("dsIsolationNote").textContent = "启动后临时隐藏实体手柄，停止后撤销本次修改。请先退出游戏和其他映射工具，等桥接就绪再开游戏。";
 }
 
 function setRange(id, value, outputId, suffix = "%") {
@@ -646,7 +646,7 @@ function updateAudioResponseControls() {
   $("audioResponseHint").textContent = response === "adaptive" ? "在首页选择游戏进程。肩键响应短击，握把表现低频余震，扳机跟随冲击短促反弹。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
     : response === "rhythm"
     ? "节奏模式检测各频段的新能量，短促输出后快速释放。反冲频率是单次脉冲内部的振动频率，不是音乐 BPM；此模式不叠加对白或背景音乐抑制。"
-    : "连续音量模式会跟随持续声持续震动。三个输出部位的频段由各通道曲线决定，并非自动固定为高、中、低三分频。";
+    : "连续模式限唯一 XInput 手柄的音频握把。请关闭肩部与扳机，可使用对白频段和背景声抑制。";
 }
 
 export { state, activeSession };
@@ -676,5 +676,3 @@ export { updateAudioResponseControls };
 export { selectedDevice, editableDevice, markDirty, renderSaveState, syncGroupChannelField };
 
 export { renderChannelOverrides };
-
-export { statusTimer };

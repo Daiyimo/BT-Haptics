@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Daiyimo
 param([Parameter(Mandatory)][string]$Candidate, [switch]$TestWorkerStall)
 $ErrorActionPreference = 'Stop'
@@ -51,12 +51,12 @@ function Get-LocalJson([string]$path) {
     }
     ConvertFrom-Json -InputObject $response.Content
 }
-function Start-App([bool]$lab) {
+function Start-App([bool]$lab, [string]$mode = '--ds-loopback-preview') {
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
     try { $script:port = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
     $options = @('--no-browser', '--port', "$port")
-    if ($lab) { $options += @('--ds-loopback-preview', ('"' + $tool + '"')) }
+    if ($lab) { $options += @($mode, ('"' + $tool + '"')) }
     $p = Start-Process -FilePath $app -ArgumentList $options -WindowStyle Hidden -PassThru
     $script:base = "http://127.0.0.1:$port"
     try {
@@ -96,8 +96,21 @@ try {
     Assert ((Invoke-LocalHttp 'bridge-lab/').StatusCode -eq 404) 'Lab page enabled by default.'
     Assert ((Submit 'api/session/bridge-loopback' '{}').StatusCode -eq 404) 'Lab start API enabled by default.'
 } finally { Stop-Owned $p }
+foreach ($mode in '--ds-native-preview','--ds-isolated-preview') {
+    $p = Start-App $true $mode
+    try {
+        $page = Invoke-LocalHttp 'release/'
+        Assert ($page.StatusCode -eq 200 -and $page.Content.Contains('class="public-release bridge-native')) 'Native page missing.'
+        Assert ($page.Content.Contains('bridge-isolated') -eq ($mode -eq '--ds-isolated-preview')) 'Isolation mode mismatch.'
+        Assert ((Submit 'api/session/bridge-loopback' '{}').StatusCode -eq 404) 'Unexpected software endpoint.'
+        Assert ((Submit 'api/session/start' '{"mode":"dualsense","pid":"5173"}').StatusCode -eq 400) 'Device selection missing.'
+        Assert ((Submit 'api/session/start' '{"mode":"dualsense","deviceId":"fake"}').StatusCode -eq 400) 'PID missing.'
+        Assert ((Submit 'api/session/start' '{"mode":"dualsense","pid":"5173","deviceId":"fake"}').StatusCode -eq 428) 'Profile version missing.'
+    } finally { Stop-Owned $p }
+}
 $p = Start-App $true
 try {
+    Assert ((Submit 'api/session/bridge-native' '{}').StatusCode -eq 404) 'Native output exposed in software mode.'
     $page = Invoke-LocalHttp 'bridge-lab/'
     Assert ($page.StatusCode -eq 200 -and $page.Content.Contains('api/session/bridge-loopback')) 'Lab page missing.'
     Assert ((Submit 'api/session/bridge-loopback' '{}' @{}).StatusCode -eq 403) 'Mutation marker missing but accepted.'

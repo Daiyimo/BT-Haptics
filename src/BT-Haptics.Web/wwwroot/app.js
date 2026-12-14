@@ -2,17 +2,17 @@
 // Copyright (c) 2026 Daiyimo
 import { $, state } from "./state.js";
 import { toast } from "./api.js";
-import { bindEvents } from "./events.js";
-import { refreshDevices, loadOptions, pollStatus, statusTimer, activeSession, selectedDevice, editableDevice,
+import { bindEvents, runMotorTest } from "./events.js";
+import { refreshDevices, loadOptions, pollStatus, updateResistanceControls, activeSession, selectedDevice, editableDevice,
   usesGameAudio, markDirty, renderSession, setRange } from "./workspace.js";
 import { applyProfileToForm, readProfileFromForm, readDualSenseFromForm, loadChannel, setMode } from "./profile.js";
-import { savePresetList } from "./presets.js";
+import { savePresetList, presetNameError } from "./presets.js";
 import { navigateTo } from "./routing.js";
 
 async function init() {
   try {
     await refreshDevices();
-    statusTimer = setInterval(() => { if (!document.hidden) pollStatus(); }, 100);
+    setInterval(() => { if (!document.hidden) pollStatus(); }, 100);
     await loadOptions();
   } catch (error) {
     toast(error.message, true);
@@ -28,7 +28,8 @@ async function init() {
 Object.assign(window, {
   $, state, toast, activeSession, selectedDevice, editableDevice, usesGameAudio,
   markDirty, renderSession, setRange, applyProfileToForm, readProfileFromForm,
-  readDualSenseFromForm, loadChannel, setMode, savePresetList, navigateTo
+  readDualSenseFromForm, loadChannel, setMode, savePresetList, navigateTo,
+  updateResistanceControls, runMotorTest, presetNameError
 });
 
 bindEvents();

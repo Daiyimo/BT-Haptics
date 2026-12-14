@@ -2,6 +2,8 @@ param(
     [Parameter(Mandatory)][string]$GoExe,
     [Parameter(Mandatory)][string]$ClangExe,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out'),
+    [switch]$OnlineModules,
+    [switch]$LocalModules,
     [switch]$SkipTests
 )
 $ErrorActionPreference = 'Stop'
@@ -37,18 +39,33 @@ try {
     $env:GOOS = 'windows'
     $env:GOARCH = 'amd64'
     $env:GOAMD64 = 'v1'
-    $proxyZip = Join-Path $PSScriptRoot 'viiper-go-proxy.zip'
-    $proxyHash = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'viiper-go-proxy.sha256') -Raw).Trim()
-    if ((Get-FileHash -LiteralPath $proxyZip).Hash -ne $proxyHash) { throw 'Unexpected Go dependency archive SHA-256.' }
-    $proxyPath = Join-Path $staging '.bth-go-proxy'
-    Expand-Archive -LiteralPath $proxyZip -DestinationPath $proxyPath
-    $env:GOPROXY = ([Uri]$proxyPath).AbsoluteUri
-    $env:GONOPROXY = 'none'
+    if ($OnlineModules -and $LocalModules) { throw 'Select only one module source.' }
+    $mode = '-mod=readonly'
+    if ($OnlineModules) {
+        # Source-only exports omit the module cache. Go verifies downloads against go.sum.
+        $env:GOPROXY = 'https://proxy.golang.org'
+        $env:GONOPROXY = 'none'
+    } elseif ($LocalModules) {
+        $proxyZip = Join-Path $PSScriptRoot 'viiper-go-proxy.zip'
+        $proxyHash = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'viiper-go-proxy.sha256') -Raw).Trim()
+        if ((Get-FileHash -LiteralPath $proxyZip).Hash -ne $proxyHash) { throw 'Unexpected Go dependency archive SHA-256.' }
+        $proxyPath = Join-Path $staging '.bth-go-proxy'
+        Expand-Archive -LiteralPath $proxyZip -DestinationPath $proxyPath
+        $env:GOPROXY = ([Uri]$proxyPath).AbsoluteUri
+        $env:GONOPROXY = 'none'
+    } else {
+        $vendors = Join-Path $PSScriptRoot 'viiper-go-sources.zip'
+        $hash = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'viiper-go-sources.sha256') -Raw).Trim()
+        if ((Get-FileHash -LiteralPath $vendors).Hash -ne $hash) { throw 'Unexpected Go sources.' }
+        Expand-Archive -LiteralPath $vendors -DestinationPath $staging
+        $mode = '-mod=vendor'
+        $env:GOPROXY = 'off'
+    }
     $env:GOMODCACHE = Join-Path $staging '.bth-go-modcache'
     if (!$SkipTests) {
-        Invoke-Checked $GoExe @('test','./device/dualsense/...','./internal/server/usb/...')
+        Invoke-Checked $GoExe @('test',$mode,'./device/dualsense/...','./internal/server/usb/...')
     }
-    Invoke-Checked $GoExe @('build','-mod=readonly','-buildmode=c-shared','-trimpath','-buildvcs=false','-ldflags=-s -w -buildid=asb-libviiper-v0.7.0-asb14','-o',(Join-Path $output 'libVIIPER.dll'),'./lib/viiper')
+    Invoke-Checked $GoExe @('build',$mode,'-buildmode=c-shared','-trimpath','-buildvcs=false','-ldflags=-s -w -buildid=asb-libviiper-v0.7.0-asb14','-o',(Join-Path $output 'libVIIPER.dll'),'./lib/viiper')
     Get-FileHash -LiteralPath (Join-Path $output 'libVIIPER.dll')
     Write-Host "Exact patched source used: $staging"
 }

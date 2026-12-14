@@ -45,7 +45,7 @@ internal sealed class Viiper
     private uint bus;
     private int feedbackActive;
     public uint Version { get; }
-    public FeedbackMailbox Grips { get; } = new();
+    public Feedback Feedback { get; } = new();
     public unsafe Viiper(string path)
     {
         nint handle = NativeLibrary.Load(Path.GetFullPath(path), typeof(Viiper).Assembly,
@@ -87,8 +87,7 @@ internal sealed class Viiper
     private unsafe void Receive(nuint context, byte* buffer, uint length)
     {
         if (Volatile.Read(ref feedbackActive) == 0 || buffer == null || length is < 3 or > 128) return;
-        if (Protocol.TryReadGrips(new ReadOnlySpan<byte>(buffer, (int)length), out var grips))
-            Grips.Store(grips, Stopwatch.GetTimestamp());
+        Feedback.Accept(new ReadOnlySpan<byte>(buffer, (int)length), Stopwatch.GetTimestamp());
     }
     public void Stop()
     {

@@ -177,7 +177,8 @@ public sealed class ProfileStore
             gains[i] = gainValues is { Length: 4 } ? Math.Clamp(gainValues[i], 0, i >= 2 ? 200 : 100) : 65;
             enabled[i] = enabledValues is not { Length: 4 } || enabledValues[i];
         }
-        return new DualSenseProfile(gains, enabled, profile?.MotionEnabled ?? true);
+        return new DualSenseProfile(gains, enabled, profile?.MotionEnabled ?? false,
+            profile?.TouchEnabled ?? false, profile?.TriggerEffects ?? false);
     }
 }
 

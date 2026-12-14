@@ -14,7 +14,7 @@ public static class WebApi
 {
     internal const int MaxPresetBytes = 2 * 1024 * 1024;
 
-    public static void Configure(WebApplication app, int port, string? loopbackTool = null)
+    public static void Configure(WebApplication app, int port, string? loopbackTool = null, bool nativePreview = false, bool isolated = false)
     {
         app.Use(async (context, next) =>
         {
@@ -37,11 +37,16 @@ public static class WebApi
             }
         });
 
-        if (loopbackTool is not null && EngineResources.PublicBuild)
-            throw new ArgumentException("公开版不含实验桥接入口。");
-        if (loopbackTool is not null) BridgeLab.Map(app, HapticSession.ValidateBridgeLoopbackPath(loopbackTool));
-        app.MapGet("/", ServeIndex);
-        app.MapGet("/release/", ServeIndex);
+        if (isolated && !nativePreview || nativePreview && loopbackTool is null)
+            throw new ArgumentException("桥接启动配置无效。");
+        if (loopbackTool is not null)
+        {
+            if (!EngineResources.BridgeLabEnabled) throw new ArgumentException("公开版不含实验桥接入口。");
+            loopbackTool = HapticSession.ValidateBridgeLoopbackPath(loopbackTool);
+            if (!nativePreview) BridgeLab.Map(app, loopbackTool);
+        }
+        app.MapGet("/", (HttpContext ctx) => ServeIndex(ctx, nativePreview, isolated));
+        app.MapGet("/release/", (HttpContext ctx) => ServeIndex(ctx, nativePreview, isolated));
         app.MapGet("/styles.css", ServeStyles);
         app.MapGet("/app.js", ServeScript);
         app.MapGet("/state.js", (HttpContext context) => WriteResource(context, "state.js", "text/javascript; charset=utf-8"));
@@ -129,16 +134,16 @@ public static class WebApi
         });
         app.MapPost("/api/session/start", async (StudioService studio, StartSessionRequest request, HttpContext context) =>
         {
-            if (request.Mode == "dualsense" && EngineResources.PublicBuild)
-                return Results.BadRequest(new { error = "公开版尚未提供 DualSense 桥接。" });
+            string? expectedTag = context.Request.Headers.IfMatch.FirstOrDefault();
             if (request.Mode == "dualsense")
             {
-                DriverStatus drivers = studio.Drivers.GetStatus();
-                if (!drivers.HidHideInstalled || !drivers.UsbReady)
-                    return Results.BadRequest(new { error = drivers.Message });
+                if (!nativePreview) return Results.BadRequest(new { error = "当前启动方式未开启 DualSense 桥接。" });
+                if (string.IsNullOrWhiteSpace(request.Pid) || string.IsNullOrWhiteSpace(request.DeviceId))
+                    return Results.BadRequest(new { error = "请选择桥接手柄。" });
+                if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
+                await studio.StartBridgeLabAsync(loopbackTool!, request.Pid, request.DeviceId, expectedTag, isolated);
             }
-            string? expectedTag = context.Request.Headers.IfMatch.FirstOrDefault();
-            await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId, request.AudioProcessId, expectedTag);
+            else await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId, request.AudioProcessId, expectedTag);
             return Results.Ok(studio.Session.GetStatus());
         });
         app.MapPost("/api/session/stop", async (StudioService studio, StopSessionRequest request) =>
@@ -226,17 +231,13 @@ public static class WebApi
         return context.Request.ContentType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) == true;
     }
 
-    private static async Task ServeIndex(HttpContext context)
+    private static async Task ServeIndex(HttpContext context, bool native, bool isolated)
     {
-        if (!EngineResources.PublicBuild)
-        {
-            await WriteResource(context, "index.html", "text/html; charset=utf-8");
-            return;
-        }
         using Stream resource = typeof(WebApi).Assembly.GetManifestResourceStream("BT-Haptics.Web.wwwroot.index.html")!;
         using var reader = new StreamReader(resource, Encoding.UTF8);
+        string mode = !native ? "" : isolated ? " bridge-native bridge-isolated" : " bridge-native";
         string html = (await reader.ReadToEndAsync()).Replace("<html lang=\"zh-CN\">",
-            "<html lang=\"zh-CN\" class=\"public-release\">", StringComparison.Ordinal);
+            $"<html lang=\"zh-CN\" class=\"public-release{mode}\">", StringComparison.Ordinal);
         context.Response.ContentType = "text/html; charset=utf-8";
         context.Response.Headers.CacheControl = "no-store";
         await context.Response.WriteAsync(html);

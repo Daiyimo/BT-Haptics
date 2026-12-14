@@ -100,9 +100,9 @@ public static class Launcher
                 json.SerializerOptions.PropertyNameCaseInsensitive = true;
             });
             app = builder.Build();
-            WebApi.Configure(app, options.Port, options.LoopbackTool);
+            WebApi.Configure(app, options.Port, options.LoopbackTool, options.NativePreview, options.Isolated);
             await app.StartAsync();
-            string url = $"http://127.0.0.1:{options.Port}/" + (options.LoopbackTool is null ? "release/" : "bridge-lab/");
+            string url = $"http://127.0.0.1:{options.Port}/" + (options.LoopbackTool is null || options.NativePreview ? "release/" : "bridge-lab/");
 
             showRegistration = ThreadPool.RegisterWaitForSingleObject(show, static (state, _) =>
             {
@@ -205,7 +205,7 @@ public static class Launcher
     }
 }
 
-public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, bool ShowHelp, string? LoopbackTool = null)
+public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, bool ShowHelp, string? LoopbackTool = null, bool NativePreview = false, bool Isolated = false)
 {
     public static LauncherOptions Parse(string[] args)
     {
@@ -215,6 +215,7 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
         bool startup = false;
         bool help = false;
         string? loopbackTool = null;
+        bool nativePreview = false, isolated = false;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -223,8 +224,13 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
                     port = parsed;
                     break;
                 case "--ds-loopback-preview":
-                    if (EngineResources.PublicBuild) throw new ArgumentException("公开版不含实验桥接入口。");
-                    if (++i >= args.Length) throw new ArgumentException("--ds-loopback-preview 需要桥接 EXE 的绝对路径。");
+                case "--ds-native-preview":
+                case "--ds-isolated-preview":
+                    if (loopbackTool is not null) throw new ArgumentException("请选择一种桥接实验模式。");
+                    isolated = args[i] == "--ds-isolated-preview";
+                    nativePreview = isolated || args[i] == "--ds-native-preview";
+                    if (!EngineResources.BridgeLabEnabled) throw new ArgumentException("公开版不含实验桥接入口。");
+                    if (++i >= args.Length) throw new ArgumentException("桥接实验需要桥接 EXE 的绝对路径。");
                     loopbackTool = HapticSession.ValidateBridgeLoopbackPath(args[i]);
                     break;
                 case "--no-browser":
@@ -238,7 +244,7 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
                     break;
             }
         }
-        if (startup && loopbackTool is not null) throw new ArgumentException("软件桥接实验不能设置为开机启动。");
-        return new LauncherOptions(port, noBrowser, startup, help, loopbackTool);
+        if (startup && loopbackTool is not null) throw new ArgumentException("桥接实验不能设置为开机启动。");
+        return new LauncherOptions(port, noBrowser, startup, help, loopbackTool, nativePreview, isolated);
     }
 }

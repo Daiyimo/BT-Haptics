@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 mod audio;
+mod bridge;
 mod hid_output;
 mod ipc;
 mod native;
@@ -13,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::dsp::{GripDsp, percent};
+use crate::dsp::{GripDsp, Suppression, percent};
 use audio::{Capture, Com};
 use ipc::Session;
 use xinput::Motors;
@@ -58,6 +59,14 @@ pub fn run() -> Result<()> {
     let [command, name, parent, product, path, extra @ ..] = args.as_slice() else {
         return Err("Usage: bt-haptics-engine --studio-calibration MAP PARENT_PID PRODUCT_ID PATH [--dry-run]".into());
     };
+    if command == "--bridge-feedback-v2" && extra.is_empty() {
+        return bridge::run(
+            name,
+            parent.parse()?,
+            u16::from_str_radix(product, 16)?,
+            path,
+        );
+    }
     if command == "--studio-calibration"
         && extra
             .first()
@@ -120,6 +129,7 @@ pub fn run() -> Result<()> {
         println!("READY");
 
         let mut dsp = GripDsp::new(capture.rate());
+        let mut filter = Suppression::new(capture.rate());
         let mut now = Instant::now();
         let mut endpoint_check = now + ENDPOINT_CHECK_PERIOD;
         let stable_at = now + RECONNECT_LIMIT;
@@ -148,11 +158,12 @@ pub fn run() -> Result<()> {
                 return Err("RUST_COMPATIBILITY_REQUIRED".into());
             }
             let input_gain = settings.playback_gain(generation);
-            match capture.drain(|frame| dsp.push(frame, input_gain)) {
+            match capture.drain(|frame| dsp.push(filter.apply(frame, &settings), input_gain)) {
                 Ok(true) => last_audio = Some(now),
                 Ok(false) => {
                     if last_audio.is_some_and(|last| now.duration_since(last) >= MAX_AUDIO_GAP) {
                         dsp = GripDsp::new(capture.rate());
+                        filter = Suppression::new(capture.rate());
                         last_audio = None;
                     }
                 }

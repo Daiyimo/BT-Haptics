@@ -6,49 +6,26 @@ namespace KP70Studio.Core;
 
 public sealed class EngineResources
 {
-    private readonly Dictionary<string, string> extracted = new(StringComparer.OrdinalIgnoreCase);
-
-#if INCLUDE_LEGACY_PAYLOADS
-    public static bool PublicBuild => false;
-#else
     public static bool PublicBuild => true;
+#if ENABLE_BRIDGE_LAB
+    public static bool BridgeLabEnabled => true;
+#else
+    public static bool BridgeLabEnabled => false;
 #endif
-    public string EnginePath { get; private set; } = "";
-    public string RustEnginePath { get; private set; } = "";
-    public string BridgePath { get; private set; } = "";
+    public string RustEnginePath { get; private init; } = "";
 
-    public static EngineResources Initialize()
+    public static EngineResources Initialize() => new() { RustEnginePath = ExtractEngine() };
+
+    public string EnsureInstaller(bool usb) => throw new InvalidOperationException("本版本不含驱动安装程序。");
+
+    private static string ExtractEngine()
     {
-        EngineResources resources = new();
-        resources.RustEnginePath = resources.Ensure("bt-haptics-engine.exe", "rust-engine");
-        if (PublicBuild) return resources;
-        resources.EnginePath = resources.Ensure("KP70HapticsEngine.exe", "engines");
-
-        resources.BridgePath = resources.Ensure("KunpengBridge.exe", "bridges");
-        string engineDirectory = Path.GetDirectoryName(resources.EnginePath)!;
-        string bridgeDirectory = Path.GetDirectoryName(resources.BridgePath)!;
-        resources.Ensure("libVIIPER.dll", "bridges", bridgeDirectory);
-        resources.Ensure("silero_vad.onnx", "engines", engineDirectory);
-        resources.Ensure("onnxruntime.dll", "engines", engineDirectory);
-        resources.Ensure("ONNX-Runtime-LICENSE.txt", "engines", engineDirectory);
-        resources.Ensure("Silero-VAD-LICENSE.txt", "engines", engineDirectory);
-        return resources;
-    }
-
-    public string EnsureInstaller(bool usb)
-    {
-        if (PublicBuild) throw new InvalidOperationException("公开版不安装或管理 DualSense 驱动。");
-        return Ensure(usb ? "UsbIpSetup.exe" : "HidHideSetup.exe", "drivers");
-    }
-
-    private string Ensure(string resource, string group, string? directory = null)
-    {
-        if (directory is null && extracted.TryGetValue(resource, out string? existing)) return existing;
+        const string resource = "bt-haptics-engine.exe";
         using Stream stream = typeof(EngineResources).Assembly.GetManifestResourceStream(resource)
             ?? throw new IOException($"程序包缺少 {resource}。");
         string hash = Convert.ToHexString(SHA256.HashData(stream));
         stream.Position = 0;
-        directory ??= Path.Combine(AppPaths.ProfileDirectory, group, hash);
+        string directory = Path.Combine(AppPaths.ProfileDirectory, "rust-engine", hash);
         string target = Path.Combine(directory, resource);
         Directory.CreateDirectory(directory);
         if (!Matches(target, hash))
@@ -75,7 +52,6 @@ public sealed class EngineResources
             }
         }
         if (!Matches(target, hash)) throw new IOException($"无法释放 {resource}。");
-        if (directory is not null) extracted[resource] = target;
         return target;
     }
 

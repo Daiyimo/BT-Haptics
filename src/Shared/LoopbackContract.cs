@@ -5,6 +5,7 @@ namespace BTHaptics.BridgeProtocol;
 internal static class LoopbackContract
 {
     public const string MapPrefix = @"Local\BTHaptics.DsLoopback.v1.";
+    public const string NativePrefix = @"Local\BTHaptics.DsNative.v1.";
     public const int Size = 32;
     public const int StopOffset = 0;
     // Reused only in the explicitly selected loopback protocol, not the legacy bridge.
@@ -14,7 +15,11 @@ internal static class LoopbackContract
     public const string Pulse = "BTH_LOOPBACK_PULSE v1";
     public const string Closed = "BTH_LOOPBACK_CLOSED v1";
 
-    public static bool ValidMapName(string name) => name.StartsWith(MapPrefix, StringComparison.Ordinal)
-        && Guid.TryParseExact(name.AsSpan(MapPrefix.Length), "N", out _);
+    public static bool ValidMapName(string name, bool native = false)
+    {
+        string prefix = native ? NativePrefix : MapPrefix;
+        return name.StartsWith(prefix, StringComparison.Ordinal)
+            && Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
+    }
     public static bool HasLease(int now, int renew) => unchecked((uint)(now - renew)) < LeaseMs;
 }

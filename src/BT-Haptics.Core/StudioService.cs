@@ -23,7 +23,7 @@ public sealed class StudioService : IAsyncDisposable
     public StudioService()
     {
         resources = EngineResources.Initialize();
-        scanner = new DeviceScanner(resources.EnginePath);
+        scanner = new DeviceScanner();
         drivers = new DriverManager(resources);
         session = new HapticSession(resources, profiles);
         inputReports = new InputReportMonitor();
@@ -180,6 +180,36 @@ public sealed class StudioService : IAsyncDisposable
     {
         if (!string.Equals(expectedTag, ProfileStore.GetETag(current), StringComparison.Ordinal))
             throw new ConfigurationConflictException();
+    }
+
+    public async Task StartBridgeLabAsync(string executable, string? pid = null,
+        string? deviceId = null, string? expectedTag = null, bool isolated = false)
+    {
+        await sessionStart.WaitAsync();
+        try
+        {
+            DeviceInfo? selected = null;
+            if (pid is not null)
+            {
+                selected = SelectBridgeTarget(await ScanDevicesAsync());
+                if (selected.Id != deviceId || selected.Pid != pid)
+                    throw new InvalidOperationException("所选手柄已改变，请重新选择。");
+                if (DeviceScanner.VendorAppRunning())
+                    throw new InvalidOperationException("请先从托盘退出北通智控。");
+                if (UsbControllerProbe.ActiveCount() != 1)
+                    throw new InvalidOperationException("需要一个可用的 usbip-win2 UDE 控制器。");
+            }
+            await session.StartBridgeLabAsync(executable, selected, expectedTag, isolated);
+        }
+        finally { sessionStart.Release(); }
+    }
+
+    internal static DeviceInfo SelectBridgeTarget(IReadOnlyList<DeviceInfo> devices)
+    {
+        if (devices is not [{ NativeRhythm: true, Input: true, SessionAttached: false, Access: "ready" } target]
+            || NativeDeviceDiscovery.SupportedPid(target.Path) != target.Pid)
+            throw new InvalidOperationException("请只连接一台可识别的鲲鹏 70 6D，并切换为 XInput 模式。");
+        return target;
     }
 
     public async Task StartSessionAsync(string pid, string mode, string? deviceId = null, string? audioProcessId = null,

@@ -44,8 +44,7 @@ public static class XInputInterop
     public static bool CanUseRustGrip(DeviceInfo device, Profile profile)
     {
         if ((device.Shoulders && profile.Shoulder) || (device.Direct && profile.Trigger)
-            || !profile.Grip || !profile.AudioGrip || profile.EffectiveBgm()
-            || profile.EffectiveDialogueStrength() > 0
+            || !profile.Grip || !profile.AudioGrip
             || !ushort.TryParse(device.Pid, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort product))
         {
             return false;

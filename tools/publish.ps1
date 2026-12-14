@@ -22,13 +22,18 @@ $vendor = Join-Path $audit 'rust-vendor'
 New-Item -ItemType Directory -Path $player,$audit | Out-Null
 Push-Location -LiteralPath $root
 try {
+    & ./tools/build-engine.ps1
     Push-Location -LiteralPath engine
     try {
-        Run-Checked 'cargo' @('build','--release','--locked')
-        Run-Checked 'cargo' @('vendor','--locked',$vendor)
+        if ((Test-Path -LiteralPath '.cargo/config.toml') -and (Test-Path -LiteralPath 'vendor')) {
+            # The exported public source already contains the locked crates.
+            Copy-Item -LiteralPath 'vendor' -Destination $vendor -Recurse
+        } else {
+            Run-Checked 'cargo' @('vendor','--locked',$vendor)
+        }
     } finally { Pop-Location }
     Run-Checked $DotNet @('publish','src/BT-Haptics.Web','-c','Release','-o',$player,
-        '-p:IncludeLegacyPayloads=false',"-p:Version=$Version","-p:RuntimeFrameworkVersion=$RuntimeVersion",'-p:NuGetAudit=false')
+        '-p:EnableBridgeLab=false',"-p:Version=$Version","-p:RuntimeFrameworkVersion=$RuntimeVersion",'-p:NuGetAudit=false')
     # Verify the shipped single file, not the intermediate bin/obj DLLs.
     Run-Checked $Python @('tools/public_release.py','audit',"$player/BT-Haptics.exe",$audit)
     Run-Checked $DotNet @('run','--project','tools/PublicBundleAudit','-c','Release','--',$audit,'engine/target/release/bt-haptics-engine.exe')

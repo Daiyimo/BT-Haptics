@@ -14,10 +14,9 @@ public sealed partial class HapticSession
     private bool releaseUnconfirmed;
 
     // Called under gate so profile validation and the worker's first settings are atomic.
-    private void StartAudioCore(bool forceCompatibility, string? audioProcessId = null)
+    private void StartAudioCore(string? audioProcessId = null)
     {
         DeviceInfo selected;
-        bool useRust = false;
         bool adaptive = false;
         bool nativeRhythm = false;
         try
@@ -34,12 +33,10 @@ public sealed partial class HapticSession
                     throw new InvalidOperationException("游戏进程音频采集需要支持进程环回的 Windows 版本。");
                 if (!ValidAudioProcessId(audioProcessId)) throw new ArgumentException("请先选择正在播放声音的游戏进程。");
             }
-            useRust = !forceCompatibility && (nativeRhythm || XInputInterop.CanUseRustGrip(selected, profile));
-            if (EngineResources.PublicBuild && !useRust)
+            if (!nativeRhythm && !XInputInterop.CanUseRustGrip(selected, profile))
                 throw new InvalidOperationException("公开版不含旧引擎。请选择节奏脉冲或自适应游戏触觉；连续模式只支持匹配唯一 XInput 手柄的纯握把设置。");
-            rustAudioSession = useRust;
             WriteLog(adaptive ? "BACKEND Rust/adaptive" : nativeRhythm ? "BACKEND Rust/rhythm"
-                : useRust ? "BACKEND Rust/XInput" : "BACKEND compatibility");
+                : "BACKEND Rust/XInput");
             string mapName = "KP70Studio_" + Guid.NewGuid().ToString("N");
             currentMapName = mapName;
             stop = new EventWaitHandle(false, EventResetMode.ManualReset, mapName + "_stop");
@@ -49,9 +46,9 @@ public sealed partial class HapticSession
             if (!WriteSettingsCore()) throw new TimeoutException("触觉引擎设置写入超时。");
             state = "starting";
             message = "正在打开 Windows 音频与手柄输出…";
-            engine = adaptive ? "Rust · 自适应游戏触觉" : nativeRhythm ? "Rust · 六通道节奏" : useRust ? "Rust · XInput" : "兼容音频引擎";
+            engine = adaptive ? "Rust · 自适应游戏触觉" : nativeRhythm ? "Rust · 六通道节奏" : "Rust · XInput";
 
-            ProcessStartInfo start = new(useRust ? resources.RustEnginePath : resources.EnginePath)
+            ProcessStartInfo start = new(resources.RustEnginePath)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -94,27 +91,22 @@ public sealed partial class HapticSession
             process.Start();
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
-            _ = MonitorAudioExitAsync(process, nativeRhythm);
+            _ = MonitorAudioExitAsync(process);
         }
         catch (Exception ex)
         {
             string failure = ex.Message;
-            bool retry = !EngineResources.PublicBuild && useRust && !forceCompatibility && device is not null && !nativeRhythm && !shuttingDown;
             WriteLog(failure);
             stop?.Set();
             ReleaseSession();
-            if (!retry)
-            {
-                error = failure;
-                state = "error";
-                message = failure;
-                throw;
-            }
-            StartAudioCore(forceCompatibility: true);
+            error = failure;
+            state = "error";
+            message = failure;
+            throw;
         }
     }
 
-    private async Task MonitorAudioExitAsync(Process process, bool nativeRhythm)
+    private async Task MonitorAudioExitAsync(Process process)
     {
         // Drain both pipes before handling even an immediate startup failure.
         // Stop owns the same operation gate and may already have released this worker.
@@ -125,16 +117,7 @@ public sealed partial class HapticSession
             lock (gate)
             {
                 if (!ReferenceEquals(worker, process)) return;
-                bool retry = !EngineResources.PublicBuild && process.ExitCode != 0 && !releaseUnconfirmed && rustAudioSession && !nativeRhythm
-                    && !stopping && !shuttingDown && device is not null && profile.AudioResponse == "continuous";
                 FinishAudio(process);
-                // Keep the session reserved between the two backends. A motor
-                // test must never see a transient "stopped" or "error" here.
-                if (retry)
-                {
-                    try { StartAudioCore(forceCompatibility: true); }
-                    catch (Exception) when (state == "error") { /* StartAudioCore recorded the failure. */ }
-                }
             }
         }
         finally { operation.Release(); }
@@ -346,9 +329,7 @@ public sealed partial class HapticSession
         if (requiresBinding && !padBound)
         {
             state = "waiting";
-            message = rustAudioSession
-                ? "正在等待所选的 XInput 手柄。请确认同型号手柄只连接了一台。"
-                : "正在识别手柄。若未自动绑定，可同时按住手柄的 LB + RB。";
+            message = "正在等待所选的 XInput 手柄。请确认同型号手柄只连接了一台。";
             return;
         }
         state = "running";

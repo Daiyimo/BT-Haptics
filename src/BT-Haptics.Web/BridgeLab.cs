@@ -10,10 +10,14 @@ internal static class BridgeLab
 {
     internal static void Map(WebApplication app, string trustedExecutable)
     {
-        app.MapGet("/bridge-lab/", () => Results.Content(Page, "text/html; charset=utf-8"));
-        app.MapPost("/api/session/bridge-loopback", async (StudioService studio) =>
+        const string route = "/api/session/bridge-loopback";
+        string page = Page.Replace("{{route}}", route)
+            .Replace("{{mode}}", "软件回环")
+            .Replace("{{description}}", "只验证软件启停与清理。不附加虚拟手柄，不操作实体手柄或驱动。");
+        app.MapGet("/bridge-lab/", () => Results.Content(page, "text/html; charset=utf-8"));
+        app.MapPost(route, async (StudioService studio) =>
         {
-            await studio.Session.StartBridgeLoopbackAsync(trustedExecutable);
+            await studio.StartBridgeLabAsync(trustedExecutable);
             return Results.Ok(studio.Session.GetStatus());
         });
     }
@@ -25,15 +29,15 @@ internal static class BridgeLab
         button{font:inherit;padding:.55rem .8rem;margin:.2rem .4rem .2rem 0}pre{white-space:pre-wrap}
         </style>
         <h1>DualSense 桥接实验</h1>
-        <p>只验证 Web 进程与新桥接的启动、停止和清理。不附加 USB 虚拟手柄，不操作实体手柄或驱动。</p>
-        <button id="start" disabled>启动软件回环</button><button id="stop" disabled>停止软件回环</button>
+        <p>{{description}}</p>
+        <button id="start" disabled>启动{{mode}}</button><button id="stop" disabled>停止{{mode}}</button>
         <pre id="state" role="status" aria-live="polite">正在读取会话…</pre>
         <p><a href="/release/">返回 BT-Haptics</a></p>
         <script>
         const start = document.getElementById("start"), stop = document.getElementById("stop");
         const status = document.getElementById("state");
         let current, busy = false, revision = 0, lastError = "";
-        const isLab = s => s?.engine === "DualSense 桥接实验 · 软件回环";
+        const isLab = s => s?.engine === "DualSense 桥接实验 · {{mode}}";
         const canStart = s => !!s && ["stopped", "error"].includes(s.state);
         const canStop = s => isLab(s) && ["starting", "running"].includes(s.state) && !!s.sessionId;
         function show() {
@@ -66,7 +70,7 @@ internal static class BridgeLab
           } catch(e) { lastError = e.message; }
           finally { busy = false; show(); }
         }
-        start.onclick = () => { if(canStart(current)) void command("/api/session/bridge-loopback", {}); };
+        start.onclick = () => { if(canStart(current)) void command("{{route}}", {}); };
         stop.onclick = () => { if(canStop(current)) void command("/api/session/stop", {sessionId:current.sessionId}); };
         void poll(); setInterval(poll, 500);
         </script></html>

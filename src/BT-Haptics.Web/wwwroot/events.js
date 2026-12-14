@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Daiyimo
 import { $, state, defaultBands, activeSession } from "./state.js";
 import { toast, request } from "./api.js";
-import { selectedDevice, editableDevice, usesGameAudio, markDirty, renderSaveState, syncGroupChannelField, refreshDevices, refreshSetupAudio, refreshAudioProcesses, renderSession, pollStatus, setRange, updateGripControls, updateModeAvailability, updateResistanceControls } from "./workspace.js";
-import { applyProfileToForm, readProfileFromForm, readDualSenseFromForm, setMode, loadChannel, updateChannelFromForm } from "./profile.js";
-import { savePresetList } from "./presets.js";
+import { selectDevice, commitPlaybackGain, selectedDevice, editableDevice, usesGameAudio, markDirty, renderSaveState, syncGroupChannelField, refreshDevices, refreshSetupAudio, refreshAudioProcesses, renderSession, pollStatus, setRange, updateGripControls, updateModeAvailability, updateResistanceControls } from "./workspace.js";
+import { commonChannel, saveProfile, applySavedProfile, resetProfile, applyProfileToForm, readProfileFromForm, readDualSenseFromForm, setMode, loadChannel, updateChannelFromForm } from "./profile.js";
+import { manageDriver } from "./drivers.js";
+import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { navigateTo, renderRoute } from "./routing.js";
 import { checkRenderFormats, resetFormatScan } from "./dualsense.js";
 
@@ -214,7 +215,7 @@ function bindEvents() {
     });
   }
 
-  $("dsMotion").addEventListener("change", () => markDirty("dualsense"));
+  for (const id of ["dsMotion","dsTouch","dsEffects"]) $(id).addEventListener("change", () => markDirty("dualsense"));
   $("dsCheckFormats").addEventListener("click", checkRenderFormats);
 
   for (const id of ["gripEnabled", "gripSource", "triggerEnabled", "triggerPress", "shoulderEnabled", "shoulderPress", "bgmSuppression", "dialogueLowLatency","adaptiveGripCurve","adaptiveShoulderEcho","adaptiveResistance"]) {

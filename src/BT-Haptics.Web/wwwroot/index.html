@@ -285,15 +285,15 @@
             </div>
           </section>
 
-          <section class="panel legacy-driver" id="audioPanel">
+          <section class="panel" id="audioPanel">
             <header class="panel-head"><div><h3>音频处理</h3><span>Audio processing</span></div></header>
             <div class="panel-body">
               <div class="control-grid">
                 <label class="range-field"><span>对白抑制 <output id="dialogueStrengthValue">0%</output></span><input type="range" id="dialogueStrength" min="0" max="100" step="1" value="0"></label>
                 <label class="check-row compact"><input type="checkbox" id="bgmSuppression"><span>抑制背景音乐</span></label>
-                <label class="check-row compact"><input type="checkbox" id="dialogueLowLatency"><span>对白检测低延迟模式</span></label>
+                <label class="check-row compact"><input type="checkbox" id="dialogueLowLatency"><span>对白频段即时衰减</span></label>
               </div>
-              <p class="panel-hint">对白抑制越高，人声对触觉输出的影响越小；需要兼容音频引擎。</p>
+              <p class="panel-hint">连续模式可减弱居中人声频段和持续背景声。即时衰减也会影响瞬态，只改变握把反馈，不影响扬声器。</p>
             </div>
           </section>
 
@@ -343,8 +343,10 @@
                 <label class="range-field"><span>强度 <output id="dsGain3Value">65%</output></span><input type="range" aria-label="右握把强度" id="dsGain3" min="0" max="200" step="1" value="65"></label>
               </div>
             </div>
-            <label class="check-row"><input type="checkbox" id="dsMotion" checked><span>向虚拟 DualSense 转发体感</span></label>
-            <p class="panel-hint">与扳机和震动独立。旧配置默认开启；关闭后保存。不同连接方式的体感仍须实机确认。</p>
+            <label class="check-row"><input type="checkbox" id="dsMotion"><span>向虚拟 DualSense 转发体感</span></label>
+            <label class="check-row"><input type="checkbox" id="dsTouch"><span>按住 Back 移动右摇杆模拟触摸，按下右摇杆模拟点击</span></label>
+            <label class="check-row"><input type="checkbox" id="dsEffects"><span>启用低力度自适应扳机（实验）</span></label>
+            <p class="panel-hint">体感轴向与比例尚待实测。手柄无响应时会自动停止转发过期数据。</p>
             <section class="ds-checklist" aria-label="DualSense 检查">
               <p><strong>驱动：</strong><span id="dsDriverCheck">等待检查</span> · <a href="#drivers" data-route="drivers">驱动与设置</a></p>
               <p><strong>桥接：</strong><span id="dsBridgeCheck">未启动</span></p>
@@ -354,7 +356,7 @@
               <p class="panel-hint" id="dsFormatSummary" role="status">只读取 Windows 播放设备的声道数和采样率，不录音、不切换设备。</p>
               <ul id="dsFormats"></ul>
             </section>
-            <p class="panel-hint">启动兼容会隔离实体手柄并创建虚拟 DualSense。先退出其他虚拟手柄工具，并避免游戏同时接收实体手柄或 Steam Input 的重复输入。</p>
+            <p class="panel-hint"><span id="dsIsolationNote">实体手柄仍可见，游戏可能收到重复输入。请先退出其他虚拟手柄工具。</span></p>
           </div>
         </section>
 
@@ -454,7 +456,7 @@
         <header class="page-heading">
           <h1 id="driversTitle" tabindex="-1">驱动与设置</h1>
           <p class="legacy-driver">管理 DualSense 兼容驱动和本地服务。</p>
-          <p class="public-only">公开预发行版仅提供鲲鹏 70 6D 的原生音频触觉，不安装驱动，也不提供 DualSense 兼容。</p>
+          <p class="public-only">本程序不会安装驱动。虚拟手柄实验需要单独启动，并使用已安装的 usbip-win2 UDE。</p>
         </header>
         <div class="panel">
           <div class="panel-body"><div class="settings-grid">
@@ -472,7 +474,7 @@
         </section></details>
       </section>
 
-      <p class="public-only panel-hint">公开测试版 · 鲲鹏 70 6D · 推荐节奏脉冲或自适应；连续模式仅支持纯握把设置。旧兼容引擎、虚拟 DualSense 与驱动安装不随包提供。</p>
+      <p class="public-only panel-hint">公开测试版 · 鲲鹏 70 6D · 推荐节奏脉冲或自适应；连续模式仅支持纯握把设置。虚拟手柄仅在实验模式开放。</p>
       <footer class="page-footer">BT-Haptics Community · 非官方开源社区项目 · 关闭页面不会停止触觉会话，请从托盘退出。</footer>
     </main>
   </div>

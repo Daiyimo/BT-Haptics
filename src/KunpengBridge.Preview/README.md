@@ -1,6 +1,8 @@
 # KunpengBridge 重建预览
 
-这是新的试验实现，**不是**旧 `KunpengBridge.exe` 的对应源码，也不得作为旧 EXE 的发布授权依据。当前只覆盖 XInput 按键、摇杆、模拟扳机输入，以及兼容震动和虚拟音频能量到双握把的回传；尚未实现 6D 原生波形、两肩两扳机、力反馈扳机、体感/触摸、现有 Web 进程控制协议、HidHide 隔离及恢复。旧桥接和 Web 发布入口保持不变。
+这是独立实现。Web 实验支持软件回环和原生六路输出预览，实体效果尚未验收。旧桥接缺失原始源码和分发授权。构建方式、已知差异和反编译核对结果见[开源桥接记录](../../docs/open-bridge.md)。
+
+以下为独立 CLI 功能，仅提供 XInput 双握把反馈。六路输出需要从 Web 实验入口启动。
 
 `Protocol` 依据 [ASB asb14 补丁](../../third_party/libviiper/viiper-v0.7.0-asb14.patch) 和 [ASB 协议定义](https://github.com/ReynArts/ApexSenseBridge/tree/35a2537619dfb385b04c3fcc4bba538c71308718/src/dualsense) 实现。物理手柄匹配沿用本仓库 XInput 的北通 VID/PID 检查；不猜测 XInput 槽，没有唯一匹配时停止。物理握把回传失效 120ms 后清零。仅独立试验使用，不安装驱动且不会修改 HidHide 配置。
 

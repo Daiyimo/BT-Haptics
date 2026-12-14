@@ -16,12 +16,21 @@ internal static class Bridge
             if (args is ["--self-test"])
             {
                 Protocol.SelfTest();
-                Console.WriteLine("PASS: ASB input/feedback, scaling and timeout");
+                Feedback.SelfTest();
+                Motion.SelfTest();
+                Isolation.SelfTest();
+                Console.WriteLine("PASS: ASB input/feedback, motion, scaling, expiry and simulated isolation recovery");
                 return 0;
             }
             if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
                 throw new PlatformNotSupportedException("Windows x64 required.");
-            if (args is ["--web-loopback-v1", ..])
+            if (args is ["--isolation-guard" or "--recover-isolation", ..]) return Isolation.RunGuard(args);
+            if (args is ["--test-output", var engine])
+            {
+                NativeOutput.SelfTest(engine);
+                return 0;
+            }
+            if (args is ["--web-loopback-v1" or "--web-native-v1", ..])
                 return ManagedLoopback.Run(args);
             if (args is ["--loopback-test", var testDll])
             {
@@ -71,7 +80,7 @@ internal static class Bridge
                     Protocol.WriteInput(input, state.Gamepad);
                     apiDevice.Send(input);
                     sent++;
-                    var (left, right) = apiDevice.Grips.At(Stopwatch.GetTimestamp());
+                    var (left, right) = apiDevice.Feedback.Grips(Stopwatch.GetTimestamp());
                     if (left != lastLeft || right != lastRight)
                     {
                         Pad.Write(slot, left, right);
@@ -176,29 +185,23 @@ internal static class Protocol
         if (pad.Lt > 30) buttons |= 0x0400;
         if (pad.Rt > 30) buttons |= 0x0800;
         BinaryPrimitives.WriteUInt16LittleEndian(dst[7..], buttons);
-        dst[31] = 100; // Virtual battery, not a physical measurement.
+        dst[32] = 0xc0; // ASB 14: request interleaved 2 kHz haptic samples.
         void Map(ushort source, ushort target) { if ((pad.Buttons & source) != 0) buttons |= target; }
     }
 
-    internal static bool TryReadGrips(ReadOnlySpan<byte> frame, out (ushort Left, ushort Right) grips)
+    // Hold Back and move the right stick to drag. R3 adds a touchpad click.
+    // Back on its own remains Share; an active gesture consumes the stick.
+    internal static void ApplyTouch(Span<byte> dst, Pad.Controls pad)
     {
-        grips = default;
-        if (frame.Length < 3 || BinaryPrimitives.ReadUInt16LittleEndian(frame[1..]) != frame.Length - 3)
-            return false;
-        var payload = frame[3..];
-        if (frame[0] == 1 && payload.Length >= 27 && ((payload[0] & 1) != 0 || (payload[4] & 4) != 0))
-        {
-            grips = ((ushort)(payload[3] * 257), (ushort)(payload[2] * 257));
-            return true;
-        }
-        if (frame[0] == 2 && payload.Length == 16)
-        {
-            // ASB low-rate energy, not raw PCM or native six-channel output.
-            grips = (BinaryPrimitives.ReadUInt16LittleEndian(payload[4..]),
-                BinaryPrimitives.ReadUInt16LittleEndian(payload[6..]));
-            return true;
-        }
-        return false;
+        if ((pad.Buttons & 0x20) == 0) return;
+        bool click = (pad.Buttons & 0x80) != 0;
+        if (!click && Math.Abs((int)pad.Rx) < 5000 && Math.Abs((int)pad.Ry) < 5000) return;
+        dst[2] = dst[3] = 128;
+        dst[8] &= 0x6f;
+        if (click) dst[7] |= 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(dst[9..], (ushort)((pad.Rx + 32768) * 1920 / 65536));
+        BinaryPrimitives.WriteUInt16LittleEndian(dst[11..], (ushort)((32767 - pad.Ry) * 1080 / 65536));
+        dst[13] = 1;
     }
 
     internal static void SelfTest()
@@ -206,40 +209,17 @@ internal static class Protocol
         static void Check(bool condition) { if (!condition) throw new InvalidDataException("Bridge self-test failed."); }
         Span<byte> frame = stackalloc byte[33];
         WriteInput(frame, default);
-        Check(frame[..4].SequenceEqual(new byte[] {128,128,128,128}) && frame[6] == 0 && frame[31] == 100);
+        Check(frame[..4].SequenceEqual(new byte[] {128,128,128,128}) && frame[6] == 0 && frame[32] == 0xc0);
+        var touch = new Pad.Controls { Buttons = 0xa0, Rx = short.MaxValue, Ry = short.MinValue };
+        WriteInput(frame, touch);
+        ApplyTouch(frame, touch);
+        Check(frame[13] == 1 && frame[7] == 2 && frame[8] == 0 && frame[2] == 128
+            && BinaryPrimitives.ReadUInt16LittleEndian(frame[9..]) == 1919
+            && BinaryPrimitives.ReadUInt16LittleEndian(frame[11..]) == 1079);
+        WriteInput(frame, default);
+        Check(frame[13] == 0 && frame[7] == 0);
         WriteInput(frame, new Pad.Controls { Buttons = 0x1009, Lx = short.MinValue, Ly = short.MaxValue, Lt = 128 });
         Check(frame[0] == 0 && frame[1] == 0 && frame[4] == 128 && frame[6] == 9
             && BinaryPrimitives.ReadUInt16LittleEndian(frame[7..]) == 0x0420);
-        frame.Clear();
-        var hid = frame[..30];
-        hid[0] = 1; hid[1] = 27; hid[3] = 1; hid[5] = 255; hid[6] = 10;
-        Check(TryReadGrips(hid, out var output) && output == (2570, 65535));
-        Check(!TryReadGrips(hid[..^1], out _));
-        hid[3] = 0;
-        Check(!TryReadGrips(hid, out _));
-        frame.Clear();
-        var energy = frame[..19];
-        energy[0] = 2; energy[1] = 16; energy[7] = 0x34; energy[8] = 0x12; energy[9] = 17;
-        Check(TryReadGrips(energy, out output) && output == (0x1234, 17));
-        var mailbox = new FeedbackMailbox();
-        long initial = 12345;
-        mailbox.Store(output, initial);
-        Check(mailbox.At(initial) == output && mailbox.At(initial - 1) == default);
-        Check(mailbox.At(initial + Stopwatch.Frequency / 4) == default);
-        mailbox.Store(default, initial + 1);
-        Check(mailbox.At(initial + 1) == default);
-    }
-}
-
-internal sealed class FeedbackMailbox
-{
-    private readonly object gate = new();
-    private (ushort, ushort) latest;
-    private long at = -1;
-    internal void Store((ushort, ushort) value, long now) { lock (gate) { latest = value; at = now; } }
-    internal (ushort, ushort) At(long now)
-    {
-        lock (gate) return at >= 0 && now >= at && Stopwatch.GetElapsedTime(at, now).TotalMilliseconds < 120
-            ? latest : default;
     }
 }

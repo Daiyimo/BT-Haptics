@@ -87,6 +87,14 @@ impl NativeMotors {
         }
         Ok(())
     }
+    // Poll an input report on the same bounded, identity-checked handle as
+    // motor writes. Never switch modes or update controller configuration.
+    pub(super) fn query_motion(&mut self) -> Result<()> {
+        let mut report = [0u8; 64];
+        report[..2].copy_from_slice(&[2, 0x35]);
+        self.write_timed(&report)
+    }
+
     fn write_timed(&mut self, packet: &[u8; 64]) -> Result<()> {
         let stamp = Instant::now();
         let result = self.output.write(packet);

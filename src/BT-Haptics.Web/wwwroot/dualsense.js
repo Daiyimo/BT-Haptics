@@ -42,7 +42,7 @@ async function checkRenderFormats() {
 
 function bridgeReady(session) {
   return !state.serviceDisconnected && session?.state === "running" && session.running &&
-    session.dualSenseStage === "bridge-ready";
+    session.dualSenseStage === "native-ready";
 }
 
 function renderDsChecks(session, drivers) {
@@ -53,18 +53,21 @@ function renderDsChecks(session, drivers) {
     $("dsLiveRate").textContent = "— Hz";
     return;
   }
-  $("dsDriverCheck").textContent = !drivers ? "等待检查"
-    : !drivers.hidHideInstalled ? "缺少 HidHide"
-    : drivers.usbControllerCount > 1 ? "USB/IP 控制器冲突"
-    : !drivers.usbReady ? (drivers.usbMessage || "USB/IP 未就绪") : "HidHide 与 USB/IP 已就绪";
-  const stages = {starting:"正在启动", isolating:"正在隔离实体手柄", "bridge-ready":"桥接报告已就绪",
-    "stop-requested":"已请求停止，等待桥接确认", restoring:"正在恢复实体手柄", "bridge-stopped":"已退出，请确认实体手柄恢复",
-    "restore-unconfirmed":"恢复未确认", "start-failed":"启动失败"};
+  $("dsDriverCheck").textContent = document.documentElement.classList.contains("bridge-isolated")
+    ? "启动时检查 USB/IP 和 HidHide" : "启动时检查 USB/IP，不隐藏实体手柄";
+  const stages = {
+    "native-ready":"桥接已就绪", "native-stopping":"正在清理", "native-failed":"桥接异常",
+    "native-stopped":"已停止", starting:"正在启动", "start-failed":"启动失败"
+  };
   $("dsBridgeCheck").textContent = stages[session?.dualSenseStage] || "未启动";
   const hz = session?.virtualReportRateHz;
   $("dsInputCheck").textContent = bridgeReady(session) && Number.isFinite(hz) && hz > 0
     ? `桥接写入 ${hz.toFixed(1)} Hz，未验证游戏是否收到` : "尚无可确认的报告";
-  $("dsFeedbackCheck").textContent = session?.dualSenseAudioWarning ? "桥接报告音频异常，请检查输出设备" : "未验证";
+  $("dsFeedbackCheck").textContent = bridgeReady(session)
+    ? ["肩部","握把","扳机"].map((label,i) => {
+        const k = ["shoulder","grip","trigger"][i];
+        return label + " " + session[k+"Left"] + "/" + session[k+"Right"] + "%";
+      }).join(" · ") + " · " + session.triggerState : "等待桥接";
 }
 
 export { bridgeReady };

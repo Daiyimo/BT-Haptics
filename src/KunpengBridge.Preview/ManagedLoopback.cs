@@ -11,8 +11,11 @@ internal static class ManagedLoopback
     [SupportedOSPlatform("windows")]
     public static int Run(string[] args)
     {
-        if (args is not ["--web-loopback-v1", var mapName, var pidText, var startText, var libPath]
-            || !LoopbackContract.ValidMapName(mapName)
+        bool isolate = args is ["--web-native-v1", _, _, _, _, _, _, _, "--isolate"];
+        bool native = isolate || args is ["--web-native-v1", _, _, _, _, _, _, _];
+        if ((!native && args is not ["--web-loopback-v1", _, _, _, _])
+            || args is not [_, var mapName, var pidText, var startText, var libPath, ..]
+            || !LoopbackContract.ValidMapName(mapName, native)
             || !int.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) || pid <= 0
             || !long.TryParse(startText, NumberStyles.None, CultureInfo.InvariantCulture, out long birth)
             || !Path.IsPathFullyQualified(libPath))
@@ -33,31 +36,98 @@ internal static class ManagedLoopback
         var bridge = new Viiper(libPath);
         Span<byte> neutral = stackalloc byte[33];
         Protocol.WriteInput(neutral, default);
+        Isolation? isolation = null;
         try
         {
-            bridge.Start(autoAttach: false);
-            bridge.Send(neutral);
-            reason = ExitReason(host, settings);
-            if (reason is null) Console.WriteLine(LoopbackContract.Ready);
-            long nextPulse = Environment.TickCount64 + 300;
-            while (reason is null)
+            ushort product = native ? ushort.Parse(args[5], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture) : (ushort)0;
+            uint slot = native ? Pad.FindUnique(product) : 0;
+            if (isolate)
             {
-                Thread.Sleep(20);
+                isolation = new Isolation(args[5], args[6], args[7]);
+                slot = WaitForPad(product, host, settings);
+            }
+            reason = ExitReason(host, settings);
+            if (reason == "stop")
+            {
+                isolation?.Dispose();
+                isolation = null;
+                Console.WriteLine(LoopbackContract.Closed);
+                return 0;
+            }
+            if (reason is not null) throw new IOException("Bridge startup cancelled: " + reason);
+            bridge.Start(autoAttach: native);
+            bridge.Send(neutral);
+            try
+            {
+                using var output = native ? new NativeOutput() : null;
                 reason = ExitReason(host, settings);
-                if (reason is null && Environment.TickCount64 >= nextPulse)
+                if (output is not null && reason is null)
+                    output.Start(args[7], product, args[6]);
+                using var motion = native ? new Motion(args[6]) : null;
+                bool motionLive = false;
+                reason ??= ExitReason(host, settings);
+                if (reason is null) Console.WriteLine(LoopbackContract.Ready);
+                long nextPulse = Environment.TickCount64 + 300;
+                long started = Environment.TickCount64, sent = 0;
+                Span<byte> input = stackalloc byte[33];
+                Span<int> gains = stackalloc int[4];
+                while (reason is null)
                 {
-                    Console.WriteLine(LoopbackContract.Pulse);
-                    nextPulse = Environment.TickCount64 + 300;
+                    if (output is not null)
+                    {
+                        if (Pad.FindUnique(product) != slot || Pad.GetState(slot, out var state) != 0)
+                            throw new IOException("Selected XInput controller disconnected or ambiguous.");
+                        Protocol.WriteInput(input, state.Gamepad);
+                        int flags = settings.ReadInt32(28);
+                        if ((flags & 1) != 0) Protocol.ApplyTouch(input, state.Gamepad);
+                        motionLive = (flags & 2) != 0 && motion!.Apply(input, Stopwatch.GetTimestamp());
+                        bridge.Send(input);
+                        sent++;
+                        for (int i = 0; i < 4; i++) gains[i] = settings.ReadInt32(4 + i * 4);
+                        output.Send(bridge.Feedback, gains, settings.ReadInt32(20) == 1, state.Gamepad.Lt, state.Gamepad.Rt, (flags & 2) != 0);
+                    }
+                    long now = Environment.TickCount64;
+                    if (now >= nextPulse)
+                    {
+                        isolation?.Check();
+                        Console.WriteLine(LoopbackContract.Pulse);
+                        if (output is not null) Console.WriteLine(output.Telemetry(motionLive));
+                        nextPulse = now + 300;
+                        if (native && now - started >= 1000)
+                        {
+                            Console.WriteLine($"INPUT_RATE elapsed_ms={now - started} ds_writes={sent}");
+                            started = now;
+                            sent = 0;
+                        }
+                    }
+                    Thread.Sleep(native ? 4 : 20);
+                    reason = ExitReason(host, settings);
                 }
             }
-            // Nothing is attached to the host. Neutralize the virtual device before removing it.
-            bridge.Send(neutral);
+            finally { bridge.Send(neutral); }
         }
-        finally { bridge.Stop(); }
+        finally
+        {
+            try { bridge.Stop(); }
+            finally { isolation?.Dispose(); }
+        }
 
         if (reason != "stop") throw new IOException(reason);
         Console.WriteLine(LoopbackContract.Closed);
         return 0;
+    }
+
+    // A visibility change can transiently invalidate the XInput slot. Only
+    // accept a unique matching controller before the first native output.
+    private static uint WaitForPad(ushort product, Process host, MemoryMappedViewAccessor settings)
+    {
+        long until = Environment.TickCount64 + 4000;
+        while (ExitReason(host, settings) is null)
+        {
+            try { return Pad.FindUnique(product); }
+            catch (IOException) when (Environment.TickCount64 < until) { Thread.Sleep(100); }
+        }
+        return uint.MaxValue;
     }
 
     private static string? ExitReason(Process host, MemoryMappedViewAccessor settings)

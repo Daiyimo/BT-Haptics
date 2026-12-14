@@ -29,6 +29,13 @@ jobs:
           cargo test --locked
       - name: .NET tests
         run: dotnet test BT-Haptics.sln -c Release --no-restore
+      - name: Bridge software tests
+        run: |
+          dotnet test BT-Haptics.sln -c Release --no-restore -p:EnableBridgeLab=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project src/KunpengBridge.Preview -c Release -- --self-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project src/KunpengBridge.Preview -c Release --no-build -- --test-output "$PWD/engine/target/release/bt-haptics-engine.exe"
       - name: Frontend tests
         run: node --test "tests/web/*.test.mjs"
       - name: Build

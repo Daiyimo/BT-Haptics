@@ -11,7 +11,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Condition="'$(IncludeLegacyPayloads)' == 'true'" Include="Native\*" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(RustEngineBinary)" LogicalName="bt-haptics-engine.exe" />
     <RustEngineInput Include="$(RustEngineDirectory)Cargo.toml;$(RustEngineDirectory)Cargo.lock;$(RustEngineDirectory)rust-toolchain.toml;$(RustEngineDirectory)src\**\*.rs" />
   </ItemGroup>

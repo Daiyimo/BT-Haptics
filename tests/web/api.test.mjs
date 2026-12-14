@@ -40,7 +40,7 @@ test("request preserves HTTP status on API errors", async () => {
 
 test("bridgeReady requires a connected running bridge session", () => {
   state.serviceDisconnected = false;
-  const session = { state: "running", running: true, dualSenseStage: "bridge-ready" };
+  const session = { state: "running", running: true, dualSenseStage: "native-ready" };
   assert.equal(bridgeReady(session), true);
   assert.equal(bridgeReady({ ...session, dualSenseStage: "starting" }), false);
   state.serviceDisconnected = true;

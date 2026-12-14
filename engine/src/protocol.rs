@@ -32,6 +32,9 @@ const DEFAULT_GRIP_BANDS: [f32; BAND_COUNT] = [0.65, 0.90, 0.55, 0.10, 0.0, 0.0,
 pub struct Settings {
     pub grip_enabled: bool,
     pub needs_compatibility_worker: bool,
+    pub dialogue: f32,
+    pub low_latency: bool,
+    pub suppress_bgm: bool,
     pub grip: [GripChannel; 2],
     pub channels: [GripChannel; 6],
     pub enabled: [bool; 6],
@@ -108,10 +111,10 @@ impl Settings {
                 ]
             }),
             grip_enabled: value(4) != 0,
-            needs_compatibility_worker: value(0) != 0
-                || value(8) != 0
-                || value(356) != 0
-                || value(360) & 7 != 0,
+            needs_compatibility_worker: value(0) != 0 || value(8) != 0,
+            dialogue: value(356).clamp(0, 100) as f32 / 100.0,
+            low_latency: value(360) & 8 != 0,
+            suppress_bgm: value(360) & 7 != 0,
             grip: GRIP_CHANNELS.map(|i| channels[i]),
             playback_generation: value(1544),
             playback_gain_db: value(1548).clamp(-24, 24),
@@ -133,6 +136,16 @@ mod tests {
 
     fn put(bytes: &mut [u8; SETTINGS_SIZE], offset: usize, value: i32) {
         bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    #[test]
+    fn continuous_filters_decode_without_legacy_worker() {
+        let mut bytes = [0u8; SETTINGS_SIZE];
+        put(&mut bytes, 356, 135);
+        put(&mut bytes, 360, 15);
+        let s = Settings::decode(&bytes);
+        assert_eq!(s.dialogue, 1.0);
+        assert!(s.low_latency && s.suppress_bgm && !s.needs_compatibility_worker);
     }
 
     #[test]

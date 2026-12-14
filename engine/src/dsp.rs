@@ -70,6 +70,53 @@ impl Band {
     }
 }
 
+// Attenuate sustained energy and center-panned speech-band content in the
+// haptic signal only. The original playback stream is never modified.
+pub(crate) struct Suppression {
+    low: f32,
+    high: f32,
+    slow: f32,
+    fast: f32,
+    coeff: [f32; 4],
+}
+
+impl Suppression {
+    pub fn new(rate: u32) -> Self {
+        let k = |hz: f32| 1.0 - (-TAU * hz / rate.max(1) as f32).exp();
+        Self {
+            low: 0.,
+            high: 0.,
+            slow: 0.,
+            fast: 0.,
+            coeff: [k(180.), k(3600.), k(0.6), k(32.)],
+        }
+    }
+
+    pub fn apply(&mut self, frame: [f32; 2], settings: &crate::protocol::Settings) -> [f32; 2] {
+        let samples = frame.map(|v| if v.is_finite() { v.clamp(-4., 4.) } else { 0. });
+        let mid = (samples[0] + samples[1]) * 0.5;
+        let [bass, treble, slow, fast] = self.coeff;
+        self.low += bass * (mid - self.low);
+        self.high += treble * (mid - self.high);
+        let level = samples[0].abs().max(samples[1].abs());
+        self.slow += slow * (level - self.slow);
+        self.fast += fast * (level - self.fast);
+        let attack = ((self.fast - self.slow) / (self.fast + 1e-6)).clamp(0., 1.);
+        let bed = if settings.suppress_bgm {
+            0.2 + 0.8 * attack
+        } else {
+            1.
+        };
+        let strength = settings.dialogue
+            * if settings.low_latency {
+                1.
+            } else {
+                1. - 0.65 * attack
+            };
+        samples.map(|x| (x - strength * (self.high - self.low)) * bed)
+    }
+}
+
 pub struct GripDsp {
     bands: [[Band; BAND_COUNT]; 2],
     input_power: f32,
@@ -138,6 +185,36 @@ pub fn percent(level: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuous_filters_preserve_stereo_and_reduce_sustained_center() {
+        let mut s = crate::protocol::Settings::default();
+        let mut filter = Suppression::new(48_000);
+        assert_eq!(filter.apply([0.6, 0.2], &s), [0.6, 0.2]);
+        s.dialogue = 1.;
+        let mut baseline = 0.;
+        let mut filtered = 0.;
+        for n in 0..48_000 {
+            let x = (TAU * 800. * n as f32 / 48_000.).sin();
+            let y = filter.apply([x, x], &s);
+            baseline += x * x;
+            filtered += y[0] * y[0];
+        }
+        assert!(filtered < baseline * 0.2);
+        let mut clean = Suppression::new(48_000);
+        assert_eq!(clean.apply([0.8, -0.8], &s), [0.8, -0.8]);
+        s.suppress_bgm = true;
+        s.dialogue = 0.;
+        for _ in 0..48_000 {
+            clean.apply([0.1, 0.1], &s);
+        }
+        assert!(clean.apply([0.1, 0.1], &s)[0] < 0.03);
+        for _ in 0..480 {
+            clean.apply([1., 1.], &s);
+        }
+        assert!(clean.apply([1., 1.], &s)[0] > 0.7);
+        assert_eq!(clean.apply([f32::NAN, f32::INFINITY], &s), [0., 0.]);
+    }
 
     #[test]
     fn percent_clamps_and_rounds() {

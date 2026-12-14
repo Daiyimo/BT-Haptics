@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { $, state, defaultBands, activeSession, demoProfile } from "./state.js";
-import { toast } from "./api.js";
-import { setRange, markDirty, renderSaveState, renderSession, syncGroupChannelField, refreshAudioProcesses, refreshSetupAudio, updateGripControls, updateModeAvailability } from "./workspace.js";
+import { request, toast } from "./api.js";
+import { editableDevice, selectedDevice, usesGameAudio, setRange, markDirty, renderSaveState, renderSession, syncGroupChannelField, refreshAudioProcesses, refreshSetupAudio, updateGripControls, updateModeAvailability } from "./workspace.js";
 
 function applyProfileToForm() {
   const profile = state.profile;
@@ -182,7 +182,9 @@ function updateChannelFromForm(editCurve = false) {
 function applyDualSenseToForm() {
   const profile = state.dualSense;
   if (!profile) return;
-  $("dsMotion").checked = profile.motionEnabled !== false;
+  $("dsMotion").checked = !!profile.motionEnabled;
+  $("dsTouch").checked = !!profile.touchEnabled;
+  $("dsEffects").checked = !!profile.triggerEffects;
   for (let index = 0; index < 4; index++) {
     setRange(`dsGain${index}`, profile.gains[index], `dsGain${index}Value`);
     $(`dsEnabled${index}`).checked = !!profile.enabled[index];
@@ -194,7 +196,7 @@ function readDualSenseFromForm() {
   return {
     gains: [0, 1, 2, 3].map((index) => Number($(`dsGain${index}`).value)),
     enabled: [0, 1, 2, 3].map((index) => $(`dsEnabled${index}`).checked),
-    motionEnabled: $("dsMotion").checked
+    motionEnabled: $("dsMotion").checked, touchEnabled: $("dsTouch").checked, triggerEffects: $("dsEffects").checked
   };
 }
 

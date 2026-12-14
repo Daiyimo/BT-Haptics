@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: GPL-3.0-only
 param([Parameter(Mandatory)][string]$PlayerDirectory)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Net.Http
@@ -41,6 +41,7 @@ try{
     Assert ($status.version -match '^1\.3\.0-rc') 'Not the intended public release candidate.'
     Assert ((Request 'release/').Body.Contains('class="public-release"')) 'Public UI marker missing.'
     Assert ((Request 'bridge-lab/').Code -eq 404) 'Local-only bridge lab is unexpectedly available.'
+    Assert ((Request 'api/session/bridge-native' '{}').Code -eq 404) 'Native bridge API unexpectedly available.'
     Assert ((Request 'api/session/bridge-loopback' '{}').Code -eq 404) 'Bridge lab API is unexpectedly available.'
     Assert ((Request 'api/session/start' '{"pid":"5173","mode":"dualsense"}').Code -eq 400) 'DualSense was not explicitly blocked.'
     $drivers=ConvertFrom-Json (Request 'api/drivers').Body

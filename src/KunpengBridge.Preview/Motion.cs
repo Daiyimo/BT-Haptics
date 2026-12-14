@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Diagnostics;
+
+// The controller may leave this stream silent. Do not synthesize orientation
+// from the sticks, retain an old sample, or issue any configuration command.
+internal sealed class Motion : IDisposable
+{
+    private readonly CancellationTokenSource stop = new();
+    private readonly byte[] sample = new byte[12];
+    private long stamp;
+    private Task? reader;
+    private readonly string? path;
+
+    internal Motion(string? path)
+    {
+        this.path = path;
+    }
+
+    private async Task ReadAsync(string path, CancellationToken token)
+    {
+        try
+        {
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
+                bufferSize: 1, FileOptions.Asynchronous);
+            byte[] report = new byte[64];
+            while (!token.IsCancellationRequested)
+            {
+                int n = await stream.ReadAsync(report, token);
+                if (n == 0) break;
+                Accept(report.AsSpan(0, n), Stopwatch.GetTimestamp());
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Console.WriteLine("MOTION_UNAVAILABLE");
+        }
+    }
+
+    internal void Accept(ReadOnlySpan<byte> report, long now)
+    {
+        if (report.Length != 64 || report[0] != 2 || report[1] != 0x35 || report[22] != 0xe7) return;
+        lock (sample)
+        {
+            report[2..14].CopyTo(sample);
+            stamp = sample.AsSpan().IndexOfAnyExcept((byte)0) < 0 ? 0 : now;
+        }
+    }
+
+    internal bool Apply(Span<byte> input, long now)
+    {
+        if (path is not null) reader ??= Task.Run(() => ReadAsync(path, stop.Token));
+        lock (sample)
+        {
+            var axes = input[19..31];
+            axes.Clear();
+            if (stamp == 0 || now < stamp || Stopwatch.GetElapsedTime(stamp, now).TotalMilliseconds >= 120)
+                return false;
+            // Experimental raw six-word order; axis signs and scale require fixture data.
+            sample.CopyTo(axes);
+            return true;
+        }
+    }
+
+    public void Dispose()
+    {
+        stop.Cancel();
+        if (reader is not null && !reader.Wait(500)) throw new IOException("Motion reader did not stop.");
+        stop.Dispose();
+    }
+
+    internal static void SelfTest()
+    {
+        using var stream = new Motion(null);
+        byte[] report = new byte[64], input = new byte[33];
+        report[0] = 2; report[1] = 0x35;
+        for (int i = 2; i < 14; i++) report[i] = (byte)(i + 127);
+        stream.Accept(report, 1);
+        if (stream.Apply(input, 1)) throw new InvalidDataException("Bad motion marker accepted.");
+        report[22] = 0xe7;
+        stream.Accept(report, 1);
+        if (!stream.Apply(input, 1) || !input.AsSpan(19,12).SequenceEqual(report.AsSpan(2,12))
+            || stream.Apply(input, Stopwatch.Frequency) || input.Any(b => b != 0))
+            throw new InvalidDataException("Motion sample order/expiry mismatch.");
+    }
+}
