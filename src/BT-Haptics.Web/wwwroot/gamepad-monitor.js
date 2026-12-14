@@ -121,7 +121,7 @@
     if (!ds) {
       el("testController").innerHTML = `<svg class="test-native-art" viewBox="0 0 900 650" role="img" aria-label="北通鲲鹏70 6D升级款官方机型图与按键高亮">
         <defs><linearGradient id="nativeDpad" x2=".8" y2="1"><stop stop-color="#f8f8f7"/><stop offset=".45" stop-color="#d9dbdd"/><stop offset="1" stop-color="#afb3b7"/></linearGradient></defs>
-        <image href="/controller-kp70c.png" x="81" y="76" width="738" height="552"/>
+        <image href="/kunpeng706d.png" x="81" y="76" width="738" height="552"/>
         <g transform="translate(15 0)"><path class="test-native-dpad" d="M329 298 H366 L403 336 V373 L366 410 H329 L292 373 V336 Z" fill="url(#nativeDpad)" stroke="#d4d6d8"/>
         <path d="M329 298 347 354 403 336 M347 354 366 410 M347 354 292 373" stroke="#f3f3f3" fill="none"/></g>
         <g class="test-native-overlay">
@@ -136,7 +136,7 @@
       return;
     }
     el("testController").innerHTML = `<svg class="test-ds-photo" viewBox="170 90 860 620" role="img" aria-label="PlayStation 官网 DualSense 白色手柄正视图与实时按键高亮">
-      <image href="/controller-dualsense.png" x="0" y="0" width="1200" height="800"/>
+      <image href="/ds5.png" x="0" y="0" width="1200" height="800"/>
       <g class="test-native-overlay">
         ${stick(10,490,396,55)}${stick(11,712,396,55)}
         ${round(0,825,349,"×",25)}${round(1,878,295,"○",25)}${round(2,773,294,"□",25)}${round(3,825,244,"△",25)}

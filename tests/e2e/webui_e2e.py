@@ -97,18 +97,18 @@ def run(app_dir: Path, out: Path):
             status = page.request.get(base + '/bridge-lab/').status
             api404 = page.request.post(base + '/api/session/bridge-loopback', headers={'X-BT-Haptics-Request': '1', 'Content-Type': 'application/json'}, data='{}').status
             check('default app exposes no bridge lab', status == 404 and api404 == 404, f'{status}/{api404}')
-            for asset, mime in (('device-kp70c.jpg', 'image/jpeg'), ('controller-kp70c.png', 'image/png'), ('controller-dualsense.png', 'image/png'), ('favicon.svg', 'image/svg+xml')):
+            for asset, mime in (('device-kp70c.jpg', 'image/jpeg'), ('kunpeng706d.png', 'image/png'), ('ds5.png', 'image/png'), ('favicon.svg', 'image/svg+xml')):
                 rr = page.request.get(base + '/' + asset)
                 notes.append({'asset': asset, 'status': rr.status, 'content_type': rr.headers.get('content-type'), 'bytes': len(rr.body())})
-                check('restored ' + asset + ' is the real asset', rr.status == 200 and rr.headers.get('content-type', '').startswith(mime) and len(rr.body()) > 1000, f"{rr.headers.get('content-type')} {len(rr.body())} bytes")
+                check(asset + ' is served as the expected asset', rr.status == 200 and rr.headers.get('content-type', '').startswith(mime) and len(rr.body()) > 1000, f"{rr.headers.get('content-type')} {len(rr.body())} bytes")
             page.close()
             page = browser.new_page(viewport={'width': 1440, 'height': 1000})
             attach(page, issues)
             page.goto(base + '/release/#gamepad-test', wait_until='domcontentloaded')
             page.wait_for_function("!document.querySelector('#gamepad-test').hidden", timeout=5000)
-            page.wait_for_function("document.querySelector('#testController').innerHTML.includes('controller-kp70c.png')", timeout=5000)
-            dims = image_dimensions(page, '/controller-kp70c.png')
-            check('native test diagram shows restored controller image', bool(dims) and dims[0] > 0, str(dims))
+            page.wait_for_function("document.querySelector('#testController').innerHTML.includes('kunpeng706d.png')", timeout=5000)
+            dims = image_dimensions(page, '/kunpeng706d.png')
+            check('native test diagram shows the authorized controller image', bool(dims) and dims[0] > 0, str(dims))
             page.screenshot(path=str(out / '05-gamepad-native.png'))
             check('DS test mode is hidden without bridge-native', not page.locator('button[data-test-mode="dualsense"]').is_visible())
             page.close()
@@ -119,9 +119,9 @@ def run(app_dir: Path, out: Path):
             page.wait_for_function("!document.querySelector('#gamepad-test').hidden", timeout=5000)
             check('native-preview exposes the DS compatibility test mode', page.locator('button[data-test-mode="dualsense"]').is_visible())
             page.locator('button[data-test-mode="dualsense"]').click()
-            page.wait_for_function("document.querySelector('#testController').innerHTML.includes('controller-dualsense.png')", timeout=5000)
-            dims = image_dimensions(page, '/controller-dualsense.png')
-            check('DS5 test diagram shows restored DualSense image', bool(dims) and dims[0] > 0, str(dims))
+            page.wait_for_function("document.querySelector('#testController').innerHTML.includes('ds5.png')", timeout=5000)
+            dims = image_dimensions(page, '/ds5.png')
+            check('DS5 test diagram shows the authorized DualSense image', bool(dims) and dims[0] > 0, str(dims))
             page.screenshot(path=str(out / '06-gamepad-ds5.png'))
             page.close()
         with launch(app, ['--ds-loopback-preview', str(preview)], out, 'bridge') as base:

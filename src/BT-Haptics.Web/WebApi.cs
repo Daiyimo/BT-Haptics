@@ -65,8 +65,8 @@ public static class WebApi
         app.MapGet("/game-presets.js", (HttpContext context) => WriteResource(context, "game-presets.js", "text/javascript; charset=utf-8"));
         app.MapGet("/six-channel-preview.js", (HttpContext context) => WriteResource(context, "six-channel-preview.js", "text/javascript; charset=utf-8"));
         app.MapGet("/favicon.svg", ServeFavicon);
-        app.MapGet("/controller-kp70c.png", (HttpContext context) => WriteResource(context, "controller-kp70c.png", "image/png"));
-        app.MapGet("/controller-dualsense.png", (HttpContext context) => WriteResource(context, "controller-dualsense.png", "image/png"));
+        app.MapGet("/kunpeng706d.png", (HttpContext context) => WriteResource(context, "kunpeng706d.png", "image/png"));
+        app.MapGet("/ds5.png", (HttpContext context) => WriteResource(context, "ds5.png", "image/png"));
         app.MapGet("/device-{name}.jpg", (HttpContext context, string name) =>
             WriteResource(context, $"device-{name}.jpg", "image/jpeg"));
 

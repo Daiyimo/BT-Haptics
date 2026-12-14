@@ -58,7 +58,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## 产品图片与 favicon
 
-设备图（`device-*.jpg`）、原生测试图 `controller-kp70c.png`、DualSense 图 `controller-dualsense.png` 与 `favicon.svg` 于 2026-12-15 按维护者要求从 `main` 恢复。本仓库未记录其原始授权依据，不能把恢复视为已完成授权确认；公开分发前需单独核对。
+设备图（`device-*.jpg`）与 `favicon.svg` 于 2026-12-15 按维护者要求从 `main` 恢复。本仓库未记录这两类素材的原始授权依据，不能把恢复视为已完成授权确认；公开分发前需单独核对。
+
+原生测试图 `kunpeng706d.png` 与 DualSense 图 `ds5.png` 是维护者从公共网络下载的素材。维护者已确认这两张图的分发不需要额外授权，因此不再列为授权待核对项。旧文件名 `controller-kp70c.png` 与 `controller-dualsense.png` 已移除，页面路由和 SVG 引用同步使用新文件名。
 
 ## 其他依赖
 
