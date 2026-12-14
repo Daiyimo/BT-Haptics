@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>BT-Haptics.Core</AssemblyName>
+    <RootNamespace>KP70Studio.Core</RootNamespace>
+    <RustEngineDirectory>$(MSBuildThisFileDirectory)..\..\engine\</RustEngineDirectory>
+    <RustEngineBinary>$(RustEngineDirectory)target\release\bt-haptics-engine.exe</RustEngineBinary>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Native\*" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(RustEngineBinary)" LogicalName="bt-haptics-engine.exe" />
+    <RustEngineInput Include="$(RustEngineDirectory)Cargo.toml;$(RustEngineDirectory)Cargo.lock;$(RustEngineDirectory)rust-toolchain.toml;$(RustEngineDirectory)src\**\*.rs" />
+  </ItemGroup>
+
+  <Target Name="BuildRustEngine" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'"
+          Inputs="@(RustEngineInput)" Outputs="$(RustEngineBinary)">
+    <Exec WorkingDirectory="$(RustEngineDirectory)" Command="cargo build --release --locked --target-dir target" />
+  </Target>
+</Project>

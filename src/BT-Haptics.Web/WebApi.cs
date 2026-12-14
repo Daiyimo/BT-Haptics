@@ -1,0 +1,242 @@
+using System.Text;
+using System.Text.Json;
+using KP70Studio.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace KP70Studio.Web;
+
+public static class WebApi
+{
+    internal const int MaxPresetBytes = 2 * 1024 * 1024;
+
+    public static void Configure(WebApplication app, int port)
+    {
+        app.Use(async (context, next) =>
+        {
+            if (!AllowedHost(context, port) || !AllowedMutation(context))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                context.Response.ContentType = "application/json; charset=utf-8";
+                await context.Response.WriteAsync("{\"error\":\"请求来源不受支持\"}");
+                return;
+            }
+            try
+            {
+                await next();
+            }
+            catch (Exception error) when (!context.Response.HasStarted && context.Request.Path.StartsWithSegments("/api")
+                && ApiErrorHandling.ShouldHandle(error))
+            {
+                context.Response.StatusCode = ApiErrorHandling.StatusCode(error);
+                await context.Response.WriteAsJsonAsync(new { error = ApiErrorHandling.Message(error) });
+            }
+        });
+
+        app.MapGet("/", ServeIndex);
+        app.MapGet("/release/", ServeIndex);
+        app.MapGet("/styles.css", ServeStyles);
+        app.MapGet("/app.js", ServeScript);
+        app.MapGet("/gamepad-model.js", (HttpContext context) => WriteResource(context, "gamepad-model.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/gamepad-monitor.js", (HttpContext context) => WriteResource(context, "gamepad-monitor.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/trigger-tuning.js", (HttpContext context) => WriteResource(context, "trigger-tuning.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/game-levels.js", (HttpContext context) => WriteResource(context, "game-levels.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/game-presets.js", (HttpContext context) => WriteResource(context, "game-presets.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/six-channel-preview.js", (HttpContext context) => WriteResource(context, "six-channel-preview.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/favicon.svg", ServeFavicon);
+        app.MapGet("/controller-kp70c.png", (HttpContext context) => WriteResource(context, "controller-kp70c.png", "image/png"));
+        app.MapGet("/controller-dualsense.png", (HttpContext context) => WriteResource(context, "controller-dualsense.png", "image/png"));
+        app.MapGet("/device-{name}.jpg", (HttpContext context, string name) =>
+            WriteResource(context, $"device-{name}.jpg", "image/jpeg"));
+
+        app.MapGet("/api/health", () => Results.Ok(new { ok = true }));
+        app.MapGet("/api/status", (StudioService studio) => Results.Ok(studio.GetRuntimeStatus(port, LauncherIdentity.Version, LauncherIdentity.Build)));
+        app.MapGet("/api/audio/default-playback", async (StudioService studio, CancellationToken token) =>
+            Results.Ok(new { name = await studio.GetDefaultPlaybackNameAsync(token) }));
+        app.MapGet("/api/audio/processes", async (StudioService studio, CancellationToken token) =>
+            Results.Ok(await studio.GetAudioProcessesAsync(token)));
+        app.MapGet("/api/audio/render-formats", async (StudioService studio, CancellationToken token) =>
+            Results.Ok(await studio.GetRenderFormatsAsync(token)));
+        app.MapGet("/api/devices", async (StudioService studio, CancellationToken cancellationToken) =>
+            Results.Ok(await studio.ScanDevicesAsync(cancellationToken)));
+        app.MapGet("/api/devices/{pid}/profile", (StudioService studio, string pid, HttpContext context) =>
+            VersionedResponse(context, studio.GetProfile(pid)));
+        app.MapGet("/api/devices/{pid}/defaults", (StudioService studio, string pid) =>
+            Results.Ok(new { profile = ProfileStore.DefaultProfile(studio.RequireDevice(pid)), dualSense = ProfileStore.DefaultDualSense() }));
+        app.MapPut("/api/devices/{pid}/profile", (StudioService studio, string pid, Profile profile, HttpContext context) =>
+        {
+            string expectedTag = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
+            return VersionedResponse(context, studio.SaveProfile(pid, profile, expectedTag));
+        });
+
+        app.MapGet("/api/devices/{pid}/presets", (StudioService studio, string pid, HttpContext context) =>
+            VersionedResponse(context, studio.GetPresets(pid)));
+        app.MapPut("/api/devices/{pid}/presets", (StudioService studio, string pid, List<NamedPreset> presets, HttpContext context) =>
+        {
+            string expectedTag = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(expectedTag))
+                return Results.Json(new { error = "请先读取最新的预设列表再修改。" }, statusCode: StatusCodes.Status428PreconditionRequired);
+            List<NamedPreset>? saved = studio.SavePresets(pid, presets, expectedTag);
+            return saved is null
+                ? Results.Json(new { error = "预设已在其他窗口更新，请核对最新列表后重试。" }, statusCode: StatusCodes.Status412PreconditionFailed)
+                : VersionedResponse(context, saved);
+        });
+        app.MapPost("/api/devices/{pid}/presets/import", async (StudioService studio, string pid, HttpContext context) =>
+        {
+            string json = await ReadPresetFileAsync(context.Request, context.RequestAborted);
+            PresetImportResult imported = studio.ImportPresets(pid, json);
+            return VersionedResponse(context, imported.Presets, imported);
+        });
+        app.MapGet("/api/devices/{pid}/presets/export", (StudioService studio, string pid) =>
+        {
+            DeviceInfo device = studio.RequireDevice(pid);
+            PresetPack pack = new(1, device.Name, device.ModelCode, device.Pid, studio.GetPresets(pid));
+            byte[] payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(pack));
+            return Results.File(payload, "application/json", $"{device.ModelCode ?? device.Pid}-{device.Pid}-预设.json");
+        });
+
+        app.MapGet("/api/devices/{pid}/dualsense", (StudioService studio, string pid, HttpContext context) =>
+            VersionedResponse(context, studio.GetDualSense(pid)));
+        app.MapPut("/api/devices/{pid}/dualsense", (StudioService studio, string pid, DualSenseProfile profile, HttpContext context) =>
+        {
+            string expectedTag = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
+            return VersionedResponse(context, studio.SaveDualSense(pid, profile, expectedTag));
+        });
+
+        app.MapGet("/api/session", (StudioService studio) => Results.Ok(studio.Session.GetStatus()));
+        app.MapPost("/api/test/motor", async (StudioService studio, MotorTestRequest request) =>
+        {
+            await studio.TestMotorAsync(request.Pid, request.DeviceId, request.Channel);
+            return Results.Ok(new { ok = true, message = "测试指令已完成，请以实际手感确认通道。" });
+        });
+        app.MapPost("/api/session/start", async (StudioService studio, StartSessionRequest request, HttpContext context) =>
+        {
+            if (request.Mode == "dualsense")
+            {
+                DriverStatus drivers = studio.Drivers.GetStatus();
+                if (!drivers.HidHideInstalled || !drivers.UsbReady)
+                    return Results.BadRequest(new { error = drivers.Message });
+            }
+            string? expectedTag = context.Request.Headers.IfMatch.FirstOrDefault();
+            await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId, request.AudioProcessId, expectedTag);
+            return Results.Ok(studio.Session.GetStatus());
+        });
+        app.MapPost("/api/session/stop", async (StudioService studio, StopSessionRequest request) =>
+        {
+            if (request.SessionId is not Guid sessionId || sessionId == Guid.Empty)
+                return Results.BadRequest(new { error = "请刷新会话状态后再停止。" });
+            await studio.StopSessionAsync(sessionId);
+            return Results.Ok(studio.Session.GetStatus());
+        });
+        app.MapPut("/api/session/playback-gain", (StudioService studio, PlaybackGainRequest request) =>
+        {
+            if (request.PlaybackRevision is null || request.PlaybackRevision == Guid.Empty)
+                throw new ArgumentException("请刷新配置页面后再调节播放增益。");
+            studio.SetPlaybackGain(request.Gain, request.PlaybackRevision);
+            return Results.Ok(studio.Session.GetStatus());
+        });
+
+        app.MapGet("/api/drivers", (StudioService studio) => Results.Ok(studio.Drivers.GetStatus()));
+        app.MapGet("/api/test/buttons/{pid}", async (StudioService studio, string pid, string deviceId, CancellationToken token) =>
+            Results.Ok(await studio.ReadNativeButtonsAsync(pid, deviceId, token)));
+        app.MapPost("/api/drivers/manage", async (StudioService studio, DriverActionRequest request) =>
+            Results.Ok(new { message = await studio.Drivers.ManageAsync(request.Driver, request.Action, request.Confirm) }));
+
+        app.MapGet("/api/options", (StudioService studio) => Results.Ok(studio.GetOptions()));
+        app.MapPut("/api/options", (StudioService studio, AppOptions options) =>
+        {
+            studio.SaveOptions(options);
+            return Results.Ok(studio.GetOptions());
+        });
+    }
+
+    internal static async Task<string> ReadPresetFileAsync(HttpRequest request, CancellationToken token)
+    {
+        // Count bytes on the stream even when the browser supplies no Content-Length.
+        if (request.ContentLength > MaxPresetBytes) throw new InvalidDataException("预设文件不能超过 2 MB。");
+        using var content = new MemoryStream();
+        byte[] buffer = new byte[16384];
+        while (true)
+        {
+            int remaining = MaxPresetBytes - (int)content.Length;
+            int read = await request.Body.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining + 1)), token);
+            if (read == 0) break;
+            if (read > remaining) throw new InvalidDataException("预设文件不能超过 2 MB。");
+            content.Write(buffer, 0, read);
+        }
+        content.Position = 0;
+        using var reader = new StreamReader(content, Encoding.UTF8);
+        return await reader.ReadToEndAsync(token);
+    }
+
+    private static IResult MissingProfileVersion() =>
+        Results.Json(new { error = "请先读取最新配置再保存。" }, statusCode: StatusCodes.Status428PreconditionRequired);
+
+    private static IResult VersionedResponse<T>(HttpContext context, T value, object? body = null)
+    {
+        context.Response.Headers.ETag = ProfileStore.GetETag(value);
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(body ?? (object?)value);
+    }
+
+    private static bool AllowedHost(HttpContext context, int port)
+    {
+        HostString host = context.Request.Host;
+        bool hostAllowed = string.Equals(host.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(host.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+        bool portAllowed = host.Port is null || host.Port == port;
+        if (!hostAllowed || !portAllowed) return false;
+        if (context.Request.Headers.TryGetValue("Origin", out var origin))
+        {
+            string value = origin.ToString();
+            bool originAllowed = value == $"http://127.0.0.1:{port}" || value == $"http://localhost:{port}";
+            if (!originAllowed) return false;
+        }
+        return true;
+    }
+
+    private static bool AllowedMutation(HttpContext context)
+    {
+        if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)
+            || HttpMethods.IsOptions(context.Request.Method))
+        {
+            return true;
+        }
+        if (context.Request.Headers["X-BT-Haptics-Request"] != "1") return false;
+        return context.Request.ContentType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) == true;
+    }
+
+    private static async Task ServeIndex(HttpContext context) =>
+        await WriteResource(context, "index.html", "text/html; charset=utf-8");
+
+    private static async Task ServeStyles(HttpContext context) =>
+        await WriteResource(context, "styles.css", "text/css; charset=utf-8");
+
+    private static async Task ServeScript(HttpContext context) =>
+        await WriteResource(context, "app.js", "text/javascript; charset=utf-8");
+
+    private static async Task ServeFavicon(HttpContext context) =>
+        await WriteResource(context, "favicon.svg", "image/svg+xml");
+
+    private static async Task WriteResource(HttpContext context, string name, string contentType)
+    {
+        using Stream? resource = typeof(WebApi).Assembly.GetManifestResourceStream($"BT-Haptics.Web.wwwroot.{name}");
+        if (resource is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await context.Response.WriteAsync("Not found");
+            return;
+        }
+        context.Response.ContentType = contentType;
+        context.Response.Headers.CacheControl = "no-store";
+        await resource.CopyToAsync(context.Response.Body);
+    }
+}
+
+public sealed record PlaybackGainRequest(int Gain, Guid? PlaybackRevision);
+public sealed record StopSessionRequest(Guid? SessionId);
+public sealed record DriverActionRequest(string Driver, string Action, bool Confirm);
