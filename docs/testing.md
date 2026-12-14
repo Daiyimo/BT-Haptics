@@ -22,7 +22,7 @@ cargo clippy --locked -- -D warnings
 cargo test --locked
 ```
 
-覆盖设置布局解码、曲线点校验、播放增益代际、静音门、DSP 释放与自适应路由。
+覆盖设置布局解码、曲线点校验、播放增益代际、静音门、DSP 释放与自适应路由，以及 rhythm 输出、Timing 分位数、writable ack 偏移、HID 64 字节边界与 bridge decode 的 trigger 边界（23 tests）。
 
 ### 前端
 
@@ -31,6 +31,14 @@ node --test "tests/web/*.test.mjs"
 ```
 
 覆盖请求标记/错误、桥接就绪判断、配置深拷贝、通道分组与预设命名/锁定。Node 测试只运行纯逻辑，不启动浏览器。
+
+### 桥接输出
+
+```powershell
+./tools/test-bridge-output.ps1 -Preview src/KunpengBridge.Preview/bin/Release/net8.0/KunpengBridge.Preview.exe -Engine engine/target/release/bt-haptics-engine.exe
+```
+
+运行 `--test-output` 的 ack/挂起/终止自测，并解析 `--bench-feedback` 的 request-id 回显分位数。输出为软件 dry-run，不是真机 HID 延迟。
 
 ## CI
 

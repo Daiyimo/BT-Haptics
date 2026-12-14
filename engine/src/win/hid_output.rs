@@ -112,3 +112,18 @@ fn exact_report(written: u32) -> Result<()> {
         Ok(())
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_exact_64_byte_reports_are_accepted() {
+        assert!(exact_report(64).is_ok());
+        for written in [0u32, 1, 63, 65, u32::MAX] {
+            assert_eq!(
+                exact_report(written).unwrap_err().to_string(),
+                "NATIVE_HID_SHORT_REPORT"
+            );
+        }
+    }
+}

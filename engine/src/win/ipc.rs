@@ -59,6 +59,12 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
 }
 
+fn writable_u64_offset(offset: usize) -> bool {
+    offset
+        .checked_add(8)
+        .is_some_and(|end| end <= SETTINGS_SIZE)
+}
+
 impl Session {
     pub fn open(name: &str, parent: u32) -> Result<Self> {
         Self::open_with_access(name, parent, false)
@@ -154,7 +160,7 @@ impl Session {
     }
 
     pub(super) fn write_u64(&self, offset: usize, value: u64) -> Result<()> {
-        if !self.writable || offset + 8 > SETTINGS_SIZE {
+        if !self.writable || !writable_u64_offset(offset) {
             return Err("Invalid writable feedback session".into());
         }
         unsafe {
@@ -189,5 +195,22 @@ impl Session {
             _ if ready.is_some() && result.0 == WAIT_OBJECT_0.0 + 2 => Ok(false),
             _ => Err(io::Error::last_os_error().into()),
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writable_u64_offsets_are_bounded() {
+        assert!(writable_u64_offset(0));
+        assert!(writable_u64_offset(SETTINGS_SIZE - 8));
+        assert!(!writable_u64_offset(SETTINGS_SIZE - 7));
+        assert!(!writable_u64_offset(usize::MAX));
+    }
+
+    #[test]
+    fn wide_is_nul_terminated_utf16() {
+        assert_eq!(wide("A😀"), vec![0x41, 0xD83D, 0xDE00, 0]);
     }
 }

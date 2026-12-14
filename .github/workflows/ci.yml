@@ -38,7 +38,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet run --project src/KunpengBridge.Preview -c Release -- --self-test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet run --project src/KunpengBridge.Preview -c Release --no-build -- --test-output "$PWD/engine/target/release/bt-haptics-engine.exe"
+          & ./tools/test-bridge-output.ps1 -Preview "$PWD/src/KunpengBridge.Preview/bin/Release/net8.0/KunpengBridge.Preview.exe" -Engine "$PWD/engine/target/release/bt-haptics-engine.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Frontend tests
         run: node --test "tests/web/*.test.mjs"
       - name: Source packaging tests

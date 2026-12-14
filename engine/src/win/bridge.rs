@@ -155,4 +155,39 @@ mod tests {
         assert!(decode(frame, 199).is_err());
         assert!(decode(frame, 320).is_err());
     }
+
+    #[test]
+    fn feedback_neutral_is_valid_and_bad_trigger_commands_are_rejected() {
+        let now = 1000u64;
+        let mut frame = [0u8; 25];
+        frame[..8].copy_from_slice(&now.to_le_bytes());
+        frame[22..24].copy_from_slice(b"B2");
+        let neutral = decode(frame, now).unwrap();
+        assert_eq!(neutral.levels, [0; 6]);
+        assert_eq!(neutral.trigger, [[0; 3]; 2]);
+        assert!(!neutral.motion);
+
+        frame[8..14].copy_from_slice(&[0, 0, 0, 0, 5, 0]);
+        frame[14] = 1;
+        frame[16] = 1;
+        assert!(decode(frame, now).is_ok());
+        for (index, value) in [(14, 3), (15, 41), (16, 13), (17, 64)] {
+            let original = frame[index];
+            frame[index] = value;
+            assert!(decode(frame, now).is_err(), "index {index} value {value}");
+            frame[index] = original;
+        }
+        frame[16] = 0;
+        assert!(decode(frame, now).is_err());
+        frame[16] = 1;
+        frame[14] = 2;
+        frame[17] = 0;
+        assert!(decode(frame, now).is_err());
+        frame[14] = 0;
+        assert!(decode(frame, now).is_err());
+        frame[8..14].fill(0);
+        assert!(decode(frame, now).is_ok());
+        frame[24] = 1;
+        assert!(decode(frame, now).unwrap().motion);
+    }
 }

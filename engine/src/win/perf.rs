@@ -65,3 +65,31 @@ impl Timing {
         *self = Self::default();
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_buckets_use_upper_bounds_and_reset() {
+        let mut timing = Timing::default();
+        timing.add(Duration::from_micros(49));
+        assert_eq!(timing.quantile(50), 49);
+        timing.add(Duration::from_micros(51));
+        assert_eq!(timing.quantile(50), 50);
+        assert_eq!(timing.quantile(95), 51);
+        assert_eq!(timing.max_us, 51);
+        timing.add(Duration::from_micros(50_000));
+        assert_eq!(timing.quantile(99), 50_000);
+        assert_eq!(timing.quantile(100), 50_000);
+        timing.emit("unit");
+        assert_eq!(timing.count, 0);
+        assert_eq!(timing.max_us, 0);
+    }
+
+    #[test]
+    fn timing_saturates_large_durations() {
+        let mut timing = Timing::default();
+        timing.add(Duration::from_secs(60));
+        assert_eq!(timing.quantile(50), 60_000_000);
+    }
+}

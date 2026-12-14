@@ -101,3 +101,47 @@ impl RhythmDsp {
         crate::dsp::percent(self.input.max(0.).sqrt())
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_channels_emit_no_output_even_for_loud_input() {
+        let mut dsp = RhythmDsp::new(48_000);
+        for i in 0..2_000 {
+            let x = if i % 2 == 0 { 1.0 } else { -1.0 };
+            dsp.push([x, x], 1.0);
+        }
+        assert_eq!(dsp.output(), [0; 6]);
+    }
+
+    #[test]
+    fn loud_left_100hz_onset_emits_a_bounded_left_only_pulse() {
+        let mut dsp = RhythmDsp::new(48_000);
+        dsp.enabled[0] = true;
+        let mut saw_onset = false;
+        for i in 0..4_800 {
+            let x = (std::f32::consts::TAU * 100.0 * i as f32 / 48_000.0).sin();
+            dsp.push([x, 0.0], 1.0);
+            let out = dsp.output();
+            assert!(out[1..].iter().all(|&value| value == 0));
+            if out[0] > 0 {
+                saw_onset = true;
+                break;
+            }
+        }
+        assert!(saw_onset);
+        assert!(dsp.level() <= 100);
+    }
+
+    #[test]
+    fn non_finite_input_is_silent_and_stays_bounded() {
+        let mut dsp = RhythmDsp::new(48_000);
+        dsp.enabled[0] = true;
+        for _ in 0..1_000 {
+            dsp.push([f32::NAN, f32::INFINITY], 1.0);
+        }
+        assert_eq!(dsp.output(), [0; 6]);
+        assert_eq!(dsp.level(), 0);
+    }
+}
