@@ -204,6 +204,12 @@ internal sealed class NativeOutput : IDisposable
             Resume(suspended);
             if (!disposed) { try { hung.Dispose(); } catch (IOException) { /* stale frame after resume */ } }
         }
+        try { ManagedLoopback.ReportCleanup(true, [new IOException("cleanup")], new IOException("neutral")); }
+        catch { throw new InvalidDataException("Cleanup after failure replaced the primary error."); }
+        bool cleanupReported = false;
+        try { ManagedLoopback.ReportCleanup(false, [new IOException("cleanup")], new IOException("neutral")); }
+        catch (IOException error) when (error.Message == "cleanup") { cleanupReported = true; }
+        if (!cleanupReported) throw new InvalidDataException("Cleanup error was not reported on success.");
         Console.WriteLine("PASS: native IPC dry run, channel order, close and expiry, stalled worker acknowledgement");
     }
 

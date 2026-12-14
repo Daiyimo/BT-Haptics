@@ -50,7 +50,7 @@ internal sealed class Isolation : IDisposable
         }
     }
 
-    private record Delta(string Pid, string[] Devices, string[] Apps, bool Enable);
+    private record Delta(string Pid, string[] Devices, string[] Apps, bool Enable, string? PreviewHash = null);
     private record State(bool On, HashSet<string> Devices, HashSet<string> Apps);
     private record Node(bool present, bool gamingDevice, string deviceInstancePath,
         string baseContainerDeviceInstancePath, string? xusbDeviceInstancePath, string? symbolicLink);
@@ -103,7 +103,7 @@ internal sealed class Isolation : IDisposable
     {
         if (!before.On && before.Devices.Count > 0 || before.Devices.Overlaps(devices))
             throw new InvalidDataException("Conflicting hidden devices. Review HidHide settings first.");
-        return new(pid, devices, apps.Except(before.Apps, Eq).ToArray(), !before.On);
+        return new(pid, devices, apps.Except(before.Apps, Eq).ToArray(), !before.On, CurrentPreviewHash());
     }
 
     private static string[] Changes(Delta d, State current, bool restore)
@@ -169,13 +169,23 @@ internal sealed class Isolation : IDisposable
     // A saved journal names the executable that made the change. Recovery must
     // still work after that directory was moved or renamed, so only starting a
     // new guard session requires the current process path.
-    private static bool RecoverableApp(string app)
+    private static string CurrentPreviewHash() =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Environment.ProcessPath!)));
+
+    private static bool RecoverableApp(string app, string? previewHash)
     {
         if (AllowedApp(app)) return true;
         if (!Path.IsPathFullyQualified(app) || app.StartsWith(@"\\", StringComparison.Ordinal)
             || !Eq.Equals(Path.GetFileName(app), "KunpengBridge.Preview.exe")) return false;
-        try { return Path.GetFullPath(app) == app; }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException) { return false; }
+        try
+        {
+            if (Path.GetFullPath(app) != app) return false;
+            // Legacy journals carry no exe identity. New journals accept the old path
+            // only when the running Preview binary is the one that wrote the journal.
+            return previewHash is null || Eq.Equals(CurrentPreviewHash(), previewHash);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
+        { return false; }
     }
 
     public static int RunGuard(string[] args)
@@ -187,7 +197,7 @@ internal sealed class Isolation : IDisposable
             if (!File.Exists(Journal)) { Console.WriteLine("No pending isolation."); return 0; }
             var saved = JsonSerializer.Deserialize<Delta>(File.ReadAllText(Journal))!;
             if (saved.Devices.Length == 0 || !saved.Devices.All(id => ValidId(id, saved.Pid))
-                || !saved.Apps.All(RecoverableApp)) throw new InvalidDataException("Invalid isolation journal.");
+                || !saved.Apps.All(app => RecoverableApp(app, saved.PreviewHash))) throw new InvalidDataException("Invalid isolation journal.");
             Restore(saved, Snapshot, flags => Invoke(flags));
             File.Delete(Journal);
             Console.WriteLine("HidHide changes reverted.");
@@ -255,11 +265,17 @@ internal sealed class Isolation : IDisposable
         Reject(() => Select(json, "5173", "missing"));
         Reject(() => Select(json.Replace("other", "target"), "5173", "target"));
         Reject(() => Plan(foreign with { On = false }, "5173", ids, []));
-        if (!RecoverableApp(@"C:\moved\KunpengBridge.Preview.exe")
-            || RecoverableApp(@"relative\KunpengBridge.Preview.exe")
-            || RecoverableApp(@"C:\moved\notepad.exe")
-            || RecoverableApp(@"\\server\share\KunpengBridge.Preview.exe")
-            || RecoverableApp(@"C:\moved\..\KunpengBridge.Preview.exe"))
-            throw new InvalidDataException("Moved program path was not recoverable.");
+        string previewHash = CurrentPreviewHash();
+        if (!RecoverableApp(@"C:\moved\KunpengBridge.Preview.exe", null)
+            || !RecoverableApp(@"C:\moved\KunpengBridge.Preview.exe", previewHash)
+            || RecoverableApp(@"C:\moved\KunpengBridge.Preview.exe", new string('0', 64))
+            || RecoverableApp(@"relative\KunpengBridge.Preview.exe", previewHash)
+            || RecoverableApp(@"C:\moved\notepad.exe", previewHash)
+            || RecoverableApp(@"\\server\share\KunpengBridge.Preview.exe", previewHash)
+            || RecoverableApp(@"C:\moved\..\KunpengBridge.Preview.exe", previewHash))
+            throw new InvalidDataException("Moved program path identity was not enforced.");
+        var legacy = JsonSerializer.Deserialize<Delta>("{\"Pid\":\"5173\",\"Devices\":[\"x\"],\"Apps\":[],\"Enable\":false}")!;
+        if (legacy.PreviewHash is not null || d.PreviewHash != previewHash)
+            throw new InvalidDataException("Legacy journal identity compatibility mismatch.");
     }
 }

@@ -125,17 +125,10 @@ internal static class ManagedLoopback
             }
             finally
             {
-                try
-                {
-                    List<Exception> cleanupErrors = DisposeAll(motion, output);
-                    if (cleanupErrors.Count > 0)
-                    {
-                        if (!failed) throw cleanupErrors[0];
-                        foreach (Exception error in cleanupErrors)
-                            Console.Error.WriteLine("Bridge cleanup after failure: " + error.Message);
-                    }
-                }
-                finally { bridge.Send(neutral); }
+                List<Exception> cleanupErrors = DisposeAll(motion, output);
+                Exception? neutralError = null;
+                try { bridge.Send(neutral); } catch (Exception error) { neutralError = error; }
+                ReportCleanup(failed, cleanupErrors, neutralError);
             }
         }
         catch
@@ -180,6 +173,20 @@ internal static class ManagedLoopback
         try { motion?.Dispose(); } catch (Exception error) { errors.Add(error); }
         try { output?.Dispose(); } catch (Exception error) { errors.Add(error); }
         return errors;
+    }
+
+    internal static void ReportCleanup(bool failed, List<Exception> cleanupErrors, Exception? neutralError)
+    {
+        if (failed)
+        {
+            foreach (Exception error in cleanupErrors)
+                Console.Error.WriteLine("Bridge cleanup after failure: " + error.Message);
+            if (neutralError is not null)
+                Console.Error.WriteLine("Bridge neutral send after failure: " + neutralError.Message);
+            return;
+        }
+        if (cleanupErrors.Count > 0) throw cleanupErrors[0];
+        if (neutralError is not null) throw neutralError;
     }
 
     private static string? ExitReason(Process host, MemoryMappedViewAccessor settings)

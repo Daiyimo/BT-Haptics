@@ -163,6 +163,17 @@ public sealed partial class HapticSession
         return Path.GetFullPath(path);
     }
 
+    internal static async Task WaitForExitAfterKillAsync(Task exit, TimeSpan grace, Action onUnconfirmed)
+    {
+        try { await exit.WaitAsync(grace); }
+        catch (TimeoutException)
+        {
+            onUnconfirmed();
+            // Do not release the session lock until the killed worker is confirmed gone.
+            await exit;
+        }
+    }
+
     private async Task MonitorBridgeLabAsync(Process process, bool software, string label, bool isolated)
     {
         // Avoid process waits while the caller holds the session lock.
@@ -196,7 +207,19 @@ public sealed partial class HapticSession
                 catch (InvalidOperationException) when (process.HasExited) { }
                 break;
             }
-            await exit.WaitAsync(TimeSpan.FromSeconds(3));
+            await WaitForExitAfterKillAsync(exit, TimeSpan.FromSeconds(3), () =>
+            {
+                monitorError ??= "桥接进程在强制结束后仍未退出；保留会话锁，等待其退出。";
+                lock (gate)
+                {
+                    if (ReferenceEquals(worker, process))
+                    {
+                        state = "error";
+                        dsStage = (software ? "loopback-" : "native-") + "failed";
+                        message = monitorError;
+                    }
+                }
+            });
             stderr = (await errors.WaitAsync(TimeSpan.FromSeconds(1))).Trim();
             clean = process.ExitCode == 0 && monitorError is null;
         }
