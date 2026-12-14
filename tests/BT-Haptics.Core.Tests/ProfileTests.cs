@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+using KP70Studio.Core;
+
+namespace BT_Haptics.Core.Tests;
+
+public sealed class ProfileTests
+{
+    private static DeviceInfo Device(string pid = "5173") => new(pid, "usb", "ready", true, @"\\?\USB#VID_20BC", true);
+
+    [Fact]
+    public void Normalized_ClampsGainsAndEnforcesForceTriggerLimits()
+    {
+        Profile profile = new Profile() { ShoulderGain = 900, GripGain = -5, Sensitivity = 9000, Base = 100, Frequency = 100 }
+            .Normalized(Device());
+
+        Assert.Equal(100, profile.ShoulderGain);
+        Assert.Equal(0, profile.GripGain);
+        Assert.Equal(250, profile.Sensitivity);
+        Assert.Equal(36, profile.Base);
+        Assert.Equal(63, profile.Frequency);
+    }
+
+    [Fact]
+    public void Normalized_FallsBackToContinuousForUnknownResponse()
+    {
+        Assert.Equal("continuous", new Profile { AudioResponse = "unknown" }.Normalized().AudioResponse);
+        Assert.Equal("rhythm", new Profile { AudioResponse = "rhythm" }.Normalized().AudioResponse);
+    }
+
+    [Fact]
+    public void Normalized_RejectsUnsafeGamePresetNames()
+    {
+        Assert.Null(new Profile { GamePreset = "../escape" }.Normalized().GamePreset);
+        Assert.Null(new Profile { GamePreset = "bad name" }.Normalized().GamePreset);
+        Assert.Equal("pbz-exe", new Profile { GamePreset = "pbz-exe" }.Normalized().GamePreset);
+    }
+
+    [Fact]
+    public void FrequencyCurve_RejectsNonMonotonicAndOutOfRangePoints()
+    {
+        Assert.True(FrequencyCurve.ValidPoints([[0, 0], [0.5, 1], [1, 0]]));
+        Assert.False(FrequencyCurve.ValidPoints([[0, 0], [0.004, 1], [1, 0]]));
+        Assert.False(FrequencyCurve.ValidPoints([[0, 0], [0.5, 2], [1, 0]]));
+        Assert.False(FrequencyCurve.ValidPoints([[0, 0], [0.5, 1]]));
+    }
+
+    [Fact]
+    public void FrequencyCurve_ResamplesSevenBandsWithinRange()
+    {
+        int[] bands = FrequencyCurve.Resample([[0, 0], [0.5, 1], [1, 0]]);
+
+        Assert.Equal(7, bands.Length);
+        Assert.Equal(0, bands[0]);
+        Assert.Equal(100, bands[3]);
+        Assert.Equal(0, bands[6]);
+        Assert.All(bands, value => Assert.InRange(value, 0, 100));
+    }
+
+    [Fact]
+    public void EffectiveSuppression_UsesExplicitBgmValueOverLegacyFlags()
+    {
+        Assert.False(new Profile { GripBgm = true, Bgm = false }.EffectiveBgm());
+        Assert.True(new Profile { ShoulderBgm = true }.EffectiveBgm());
+        Assert.Equal(60, new Profile { Dialogue = true }.EffectiveDialogueStrength());
+        Assert.Equal(0, new Profile { Dialogue = true, DialogueStrength = 0 }.EffectiveDialogueStrength());
+    }
+}

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 use crate::{dsp::Band, protocol::GripChannel};
 
 // Fast envelope minus a slow local baseline detects new energy, rather than

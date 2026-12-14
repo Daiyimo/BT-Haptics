@@ -1,6 +1,8 @@
 <Project>
   <PropertyGroup>
     <Version>1.0.0</Version>
+    <IncludeLegacyPayloads Condition="'$(IncludeLegacyPayloads)' == ''">false</IncludeLegacyPayloads>
+    <DefineConstants Condition="'$(IncludeLegacyPayloads)' == 'true'">$(DefineConstants);INCLUDE_LEGACY_PAYLOADS</DefineConstants>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
   </PropertyGroup>

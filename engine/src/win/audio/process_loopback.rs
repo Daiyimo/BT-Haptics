@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 use std::{collections::BTreeSet, mem::ManuallyDrop, path::Path, sync::mpsc, time::Duration};
 
 use windows::Win32::{

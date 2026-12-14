@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security;
@@ -50,6 +52,9 @@ public sealed class DriverManager(EngineResources resources)
 
     private DriverStatus ProbeStatus()
     {
+        if (EngineResources.PublicBuild)
+            return new DriverStatus(false, null, false, null, null, false, false, false,
+                "公开版未提供 DualSense 桥接，不需要安装驱动。", null, "未随公开版提供");
         HidHideInstallation? hidHide = InstalledHidHide();
         UsbInstallation? usb = InstalledUsb();
         int? controllerCount = UsbControllerProbe.ActiveCount();
@@ -75,6 +80,7 @@ public sealed class DriverManager(EngineResources resources)
 
     public async Task<string> ManageAsync(string driver, string action, bool confirm)
     {
+        if (EngineResources.PublicBuild) throw new InvalidOperationException("公开版不安装或管理 DualSense 驱动。");
         if (!confirm) throw new InvalidOperationException("驱动操作需要明确确认。");
         if (driver is not ("usb" or "hidhide")) throw new ArgumentException("未知驱动。", nameof(driver));
         if (action is not ("install" or "uninstall" or "upgrade")) throw new ArgumentException("未知操作。", nameof(action));

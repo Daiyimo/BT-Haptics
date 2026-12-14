@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 use super::{Result, hid_output::BoundedHid, perf::Timing};
 use std::{
     fs::OpenOptions,

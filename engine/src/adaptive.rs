@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 use crate::dsp::{SilenceGate, percent};
 
 // 2.5 ms decisions. Audio frames, not wall-clock polling, drive every envelope.
@@ -260,5 +262,78 @@ impl AdaptiveDsp {
     // independent of the grip enable switch and the shoulder fallback path.
     pub fn resistance(&self) -> [f32; 2] {
         self.damping
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_blocks(dsp: &mut AdaptiveDsp, count: usize, sample: f32) {
+        for _ in 0..count {
+            for _ in 0..dsp.block_frames {
+                dsp.push([sample; 2], 1.0);
+            }
+        }
+    }
+
+    fn push_tone(dsp: &mut AdaptiveDsp, blocks: usize, amplitude: f32) {
+        let rate = dsp.block_frames as f64 * 400.0;
+        for block in 0..blocks {
+            for frame in 0..dsp.block_frames as usize {
+                let phase = (block * dsp.block_frames as usize + frame) as f64 / rate;
+                let sample = (std::f64::consts::TAU * 40.0 * phase).sin() as f32 * amplitude;
+                dsp.push([sample; 2], 1.0);
+            }
+            assert!(
+                !dsp.silence.both_silent(),
+                "unexpected silence at block {block}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_finite_samples_are_silent_and_outputs_stay_bounded() {
+        let mut dsp = AdaptiveDsp::new(48_000);
+        dsp.push([f32::NAN, f32::INFINITY], 1.0);
+        assert_eq!(dsp.level(), 0);
+        assert_eq!(dsp.output([true, true]), [0.0; 6]);
+
+        push_blocks(&mut dsp, 60, 4.0);
+        assert!(
+            dsp.output([true, true])
+                .iter()
+                .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+        );
+    }
+
+    #[test]
+    fn silence_releases_attack_recoil_and_bass_tail() {
+        let mut dsp = AdaptiveDsp::new(48_000);
+        push_blocks(&mut dsp, 60, 0.0);
+        push_tone(&mut dsp, 55, 0.8);
+        assert!(dsp.level() > 0, "level {}", dsp.level());
+        assert!(
+            dsp.output([true, true]).iter().any(|value| *value > 0.0),
+            "event {} tail {} attack {:?}",
+            dsp.event_age,
+            dsp.tail_left,
+            dsp.attack
+        );
+
+        push_blocks(&mut dsp, 600, 0.0);
+        assert_eq!(dsp.output([true, true]), [0.0; 6]);
+        assert_eq!(dsp.resistance(), [0.0; 2]);
+    }
+
+    #[test]
+    fn disabled_shoulders_route_energy_to_grip_without_trigger_recoil_from_grip() {
+        let mut dsp = AdaptiveDsp::new(48_000);
+        push_blocks(&mut dsp, 60, 0.0);
+        push_tone(&mut dsp, 55, 0.6);
+        let output = dsp.output([false, false]);
+
+        assert_eq!(*output.first().unwrap(), 0.0);
+        assert!(output[2] > 0.0);
     }
 }

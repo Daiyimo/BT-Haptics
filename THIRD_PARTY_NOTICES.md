@@ -1,0 +1,61 @@
+# 第三方组件声明
+
+BT-Haptics 的整体源码按 [GPL-3.0](LICENSE) 发布。以下随包组件保留各自的版权与许可；仓库根目录的 GPL 许可证不会覆盖第三方权利人的专有权利。
+
+## 已识别组件
+
+| 组件 | 随包版本 | 许可 | 来源 / 说明 |
+|---|---|---|---|
+| libVIIPER | v0.7.0-asb14 | GPL-3.0 | [上游源码、ASB 补丁与可复现构建](third_party/libviiper/README.md)；保留 GPL 和第三方版权声明 |
+| KunpengBridge.exe | 未标注 | 原始源码缺失 | 与 KunpengHaptics 2.8.6 参考包内嵌资源逐字节一致；参见二进制库存。重建预览不替代旧二进制的对应源码 |
+| KP70HapticsEngine.exe | 未标注 | 原始源码缺失 | 与 KunpengHaptics 2.8.6 参考包内嵌资源逐字节一致；公开发布前单独解决源码与分发依据 |
+| HidHideSetup.exe | 1.5.230 | MIT | [nefarius/HidHide](https://github.com/nefarius/HidHide) |
+| UsbIpSetup.exe | 0.9.8.1 | BSD-2-Clause | [vadimgrn/usbip-win2](https://github.com/vadimgrn/usbip-win2) |
+| onnxruntime.dll | 1.30.0 | MIT | Microsoft ONNX Runtime；许可文本见 `src/BT-Haptics.Core/Native/ONNX-Runtime-LICENSE.txt` |
+| silero_vad.onnx | 未标注 | MIT | Silero Team；许可文本见 `src/BT-Haptics.Core/Native/Silero-VAD-LICENSE.txt` |
+
+## GPL 组件义务
+
+仓库包含 GPL-3.0 的 `libVIIPER.dll`，并会分发使用它的 `KunpengBridge.exe` 与完整程序。分发这些二进制时，必须：
+
+1. 随包提供 GPL-3.0 完整许可证文本（本仓库 `LICENSE` 已包含）。
+2. 提供对应组件的确切版本、构建脚本与完整源码，或通过 GitHub Releases 提供明确的源码获取方式。
+3. 标明修改过的文件与修改日期。
+4. 不附加额外限制或数字版权管理措施阻止用户行使 GPL 权利。
+
+**发布前待办**：libVIIPER 的对应源码和构建方式见上方链接，正式发布时仍需随二进制提供源码获取入口。旧 KunpengBridge 与 KP70HapticsEngine 仍缺对应源码；新增 KunpengBridge 预览为独立重建，不替代旧二进制的对应源码。完整哈希与依赖关系见 [二进制库存](docs/binary-inventory.md)。未完成这些确认前，不应把当前玩家包描述为“已完成开源合规发布”。
+
+## BSD-2-Clause（usbip-win2）
+
+```text
+BSD 2-Clause License
+
+Copyright (c) 2021-2026, Vadym Hrynchyshyn <vadimgrn@gmail.com>
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## 其他依赖
+
+- .NET、Rust 标准库及其 crates 使用各自包内许可证；Rust crates 常见为 MIT OR Apache-2.0。
+- 产品名称、手柄图片与游戏方案素材的权利归各自权利人，仅用于识别兼容设备。
+- 《影之刃零》音频调校借鉴 Fusion-XHaptics；北通 PC 方案使用部分既有震动档位。

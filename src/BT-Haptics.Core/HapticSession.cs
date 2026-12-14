@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
 using System.Text;
@@ -78,7 +80,7 @@ public sealed partial class HapticSession
 
     public DeviceInfo? ActiveDevice
     {
-        get { lock (gate) return worker is not null ? device : null; }
+        get { lock (gate) return worker is not null && !dsLoopback ? device : null; }
     }
 
     public SessionStatus GetStatus()
@@ -122,6 +124,8 @@ public sealed partial class HapticSession
         DualSenseProfile? selectedDualSense, Dictionary<string, int>? gains = null, string? audioProcessId = null,
         string? expectedTag = null)
     {
+        if (EngineResources.PublicBuild && mode == "dualsense")
+            throw new InvalidOperationException("公开版尚未提供 DualSense 桥接。");
         await operation.WaitAsync();
         try
         {
@@ -257,7 +261,7 @@ public sealed partial class HapticSession
             persist?.Invoke();
             if (device is null || !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase)) return;
             dualSense = ProfileStore.NormalizeDualSense(updated);
-            if (!dsSession || settings is null) return;
+            if (!dsSession || dsLoopback || settings is null) return;
             int[] output = new int[4];
             for (int index = 0; index < output.Length; index++)
             {
@@ -318,6 +322,16 @@ public sealed partial class HapticSession
             {
                 if (settings is null) throw new InvalidOperationException("无法发送 DualSense 恢复指令。");
                 settings.Write(0, 1);
+                if (dsLoopback)
+                {
+                    dsLoopbackStopAt = Stopwatch.GetTimestamp();
+                    stopping = true;
+                    running = false;
+                    state = "stopping";
+                    dsStage = "loopback-stopping";
+                    message = "等待软件桥接确认已清理。";
+                    return;
+                }
                 stopping = true;
                 running = false;
                 state = "restoring";
@@ -381,6 +395,8 @@ public sealed partial class HapticSession
         running = false;
         stopping = false;
         dsSession = false;
+        dsLoopback = dsLoopbackClosed = false;
+        dsLoopbackStopAt = dsLoopbackPulseAt = 0;
         padBound = false;
         dialogueUnavailable = false;
         error = null;

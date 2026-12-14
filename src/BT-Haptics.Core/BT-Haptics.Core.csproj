@@ -11,7 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Native\*" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Condition="'$(IncludeLegacyPayloads)' == 'true'" Include="Native\*" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(RustEngineBinary)" LogicalName="bt-haptics-engine.exe" />
     <RustEngineInput Include="$(RustEngineDirectory)Cargo.toml;$(RustEngineDirectory)Cargo.lock;$(RustEngineDirectory)rust-toolchain.toml;$(RustEngineDirectory)src\**\*.rs" />
   </ItemGroup>
@@ -20,4 +20,12 @@
           Inputs="@(RustEngineInput)" Outputs="$(RustEngineBinary)">
     <Exec WorkingDirectory="$(RustEngineDirectory)" Command="cargo build --release --locked --target-dir target" />
   </Target>
+  <ItemGroup>
+    <Compile Include="..\Shared\LoopbackContract.cs" Link="LoopbackContract.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>BT-Haptics.Core.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
 </Project>

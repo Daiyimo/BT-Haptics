@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.Text;
 using System.Text.Json;
 
@@ -7,7 +9,7 @@ public static class AppPaths
 {
     public static string ProfileDirectory { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "BT-Haptics");
+        EngineResources.PublicBuild ? "BT-Haptics-Public" : "BT-Haptics");
 
     public static string LogDirectory => Path.Combine(ProfileDirectory, "logs");
 

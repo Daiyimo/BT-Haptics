@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 // Only the hardware vibration levels are imported. Mixes are community
 // tunings for KP70C, independent of the source controller's firmware layout.
 const gameMixes = [
@@ -173,7 +175,8 @@ function bindGameLibrary() {
     }
     const footer = add("footer", "");
     const source = document.createElement("small");
-    source.textContent = (game.levels ? "Fusion-XHaptics" : game.source.split("/")[0]) + " · 6D 适配";
+    source.textContent = document.documentElement.classList.contains("public-release")
+      ? "社区调校 · 统一基线" : (game.levels ? "Fusion-XHaptics" : game.source.split("/")[0]) + " · 6D 适配";
     source.title = game.levels ? game.source : game.source + ".cfg";
     const apply = document.createElement("button");
     apply.className = "secondary-button";

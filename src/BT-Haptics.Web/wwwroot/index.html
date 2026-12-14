@@ -285,7 +285,7 @@
             </div>
           </section>
 
-          <section class="panel" id="audioPanel">
+          <section class="panel legacy-driver" id="audioPanel">
             <header class="panel-head"><div><h3>音频处理</h3><span>Audio processing</span></div></header>
             <div class="panel-body">
               <div class="control-grid">
@@ -377,7 +377,7 @@
           <div class="panel-body">
             <p class="game-help" id="gameHelp"></p>
             <div class="game-library" id="gameCards"></div>
-            <p class="panel-hint">北通方案的档位来自其他型号的 PC 配置；《影之刃零》采用基于 Fusion-XHaptics 音频方案的社区调校。肩键、扳机脉冲、临时阻力与低频曲线由本项目为 6D 调校。导入只读取震动档位，不导入宏、按键或固件设置。</p>
+            <p class="panel-hint public-only">社区预设使用统一档位基线，不提供厂商预设。也可从本机 .cfg 导入震动档位。</p><p class="panel-hint legacy-driver">北通方案的档位来自其他型号的 PC 配置；《影之刃零》采用基于 Fusion-XHaptics 音频方案的社区调校。肩键、扳机脉冲、临时阻力与低频曲线由本项目为 6D 调校。导入只读取震动档位，不导入宏、按键或固件设置。</p>
           </div>
         </section>
         <div class="panel">
@@ -453,12 +453,13 @@
       <section id="drivers" data-page aria-labelledby="driversTitle" hidden>
         <header class="page-heading">
           <h1 id="driversTitle" tabindex="-1">驱动与设置</h1>
-          <p>管理 DualSense 兼容驱动和本地服务。</p>
+          <p class="legacy-driver">管理 DualSense 兼容驱动和本地服务。</p>
+          <p class="public-only">公开预发行版仅提供鲲鹏 70 6D 的原生音频触觉，不安装驱动，也不提供 DualSense 兼容。</p>
         </header>
         <div class="panel">
           <div class="panel-body"><div class="settings-grid">
-            <div class="setting-block"><div class="setting-title"><span>HidHide</span><span class="chip" id="hidHideChip">检测中</span></div><p>隐藏实体手柄，供虚拟 DualSense 使用。</p><button class="secondary-button" id="hidHideButton" type="button">安装</button></div>
-            <div class="setting-block"><div class="setting-title"><span>USB/IP</span><span class="chip" id="usbChip">检测中</span></div><p id="usbVersion">创建虚拟 USB 手柄。</p><div class="panel-actions"><button class="secondary-button" id="usbButton" type="button">安装</button><button class="secondary-button" id="usbUpgradeButton" type="button" hidden>升级 USB/IP</button></div></div>
+            <div class="setting-block legacy-driver"><div class="setting-title"><span>HidHide</span><span class="chip" id="hidHideChip">检测中</span></div><p>隐藏实体手柄，供虚拟 DualSense 使用。</p><button class="secondary-button" id="hidHideButton" type="button">安装</button></div>
+            <div class="setting-block legacy-driver"><div class="setting-title"><span>USB/IP</span><span class="chip" id="usbChip">检测中</span></div><p id="usbVersion">创建虚拟 USB 手柄。</p><div class="panel-actions"><button class="secondary-button" id="usbButton" type="button">安装</button><button class="secondary-button" id="usbUpgradeButton" type="button" hidden>升级 USB/IP</button></div></div>
             <div class="setting-block"><div class="setting-title"><span>随 Windows 启动</span><label class="switch"><input type="checkbox" id="startAtLogin" aria-label="随 Windows 启动"><span class="track"></span></label></div><p>登录后驻留托盘，不自动打开浏览器。</p></div>
             <div class="setting-block path-block"><div class="setting-title"><span>本机数据</span></div><p id="profilePath">—</p><p id="logPath">—</p></div>
           </div></div>
@@ -471,6 +472,7 @@
         </section></details>
       </section>
 
+      <p class="public-only panel-hint">公开测试版 · 鲲鹏 70 6D · 推荐节奏脉冲或自适应；连续模式仅支持纯握把设置。旧兼容引擎、虚拟 DualSense 与驱动安装不随包提供。</p>
       <footer class="page-footer">BT-Haptics Community · 非官方开源社区项目 · 关闭页面不会停止触觉会话，请从托盘退出。</footer>
     </main>
   </div>
@@ -482,6 +484,6 @@
   <script src="/gamepad-model.js"></script>
   <script src="/gamepad-monitor.js"></script>
   <script src="/six-channel-preview.js"></script>
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

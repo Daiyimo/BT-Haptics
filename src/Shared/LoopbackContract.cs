@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+namespace BTHaptics.BridgeProtocol;
+
+internal static class LoopbackContract
+{
+    public const string MapPrefix = @"Local\BTHaptics.DsLoopback.v1.";
+    public const int Size = 32;
+    public const int StopOffset = 0;
+    // Reused only in the explicitly selected loopback protocol, not the legacy bridge.
+    public const int LeaseOffset = 24;
+    public const uint LeaseMs = 1500;
+    public const string Ready = "BTH_LOOPBACK_READY v1";
+    public const string Pulse = "BTH_LOOPBACK_PULSE v1";
+    public const string Closed = "BTH_LOOPBACK_CLOSED v1";
+
+    public static bool ValidMapName(string name) => name.StartsWith(MapPrefix, StringComparison.Ordinal)
+        && Guid.TryParseExact(name.AsSpan(MapPrefix.Length), "N", out _);
+    public static bool HasLease(int now, int renew) => unchecked((uint)(now - renew)) < LeaseMs;
+}

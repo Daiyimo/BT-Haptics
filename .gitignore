@@ -36,6 +36,6 @@ node_modules/
 
 # Development directories
 /.tools/
-/tests/
-/docs/
 /reference/
+
+nul

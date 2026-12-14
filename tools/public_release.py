@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Audit a public launcher and build separate player/source archives."""
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import struct
+from zipfile import ZipFile, ZIP_DEFLATED
+import zlib
+
+MARK = bytes.fromhex("8b1202b96a612038727b930214d7a03213f5b9e6efae3318ee3b2dce24b36aae")
+FORBIDDEN = {
+    "kp70hapticsengine.exe", "kunpengbridge.exe", "libviiper.dll",
+    "hidhidesetup.exe", "usbipsetup.exe", "onnxruntime.dll", "silero_vad.onnx",
+}
+PREFIXES = ("kunpengbridge.preview",)
+OWN_DLLS = {"BT-Haptics.Core.dll", "BT-Haptics.dll"}
+
+
+def read_string(stream):
+    length = 0
+    for shift in range(0, 35, 7):
+        (part,) = struct.unpack("B", stream.read(1))
+        length |= (part & 127) << shift
+        if not part & 128:
+            return stream.read(length).decode("utf-8")
+    raise ValueError("invalid bundle name")
+
+
+def audit_bundle(path, extracted):
+    blob = path.read_bytes()
+    marker = blob.find(MARK)
+    if marker < 8 or not blob.startswith(b"MZ"):
+        raise SystemExit("not a .NET apphost")
+    (head,) = struct.unpack_from("<q", blob, marker - 8)
+    assert marker < head < len(blob)
+    stream = io.BytesIO(blob)
+    stream.seek(head)
+    major, minor, count = struct.unpack("<III", stream.read(12))
+    assert major == 6 and 0 < count < 10000
+    read_string(stream)
+    stream.seek(40, 1)
+    entries = []
+    found = set()
+    extracted.mkdir(parents=True, exist_ok=True)
+    for _ in range(count):
+        offset, size, packed, kind = struct.unpack("<qqqB", stream.read(25))
+        name = read_string(stream)
+        key = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if key in FORBIDDEN or key.startswith(PREFIXES) or key.endswith((".png", ".jpg", ".onnx")):
+            raise SystemExit(f"forbidden payload: {name}")
+        if name in OWN_DLLS:
+            assert 0 < offset < head and offset + (packed or size) <= head
+            raw = blob[offset:offset + (packed or size)]
+            plain = zlib.decompress(raw, wbits=-15) if packed else raw
+            assert len(plain) == size and name not in found
+            (extracted / name).write_bytes(plain)
+            found.add(name)
+        entries.append({"name": name, "type": kind, "size": size})
+    assert found == OWN_DLLS
+    return entries
+
+
+def source_files(root):
+    exact = ("LICENSE", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
+             "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml",
+             "docs/public-release.md", "tools/publish.ps1", "tools/public_release.py",
+             "tools/test-public-release.ps1")
+    for name in exact:
+        yield root / name
+    allowed = {".cs", ".csproj", ".js", ".mjs", ".json", ".html", ".css", ".rs", ".svg"}
+    groups = ("engine/src", "src/BT-Haptics.Core", "src/BT-Haptics.Web",
+              "src/Shared", "tests", "tools/PublicBundleAudit")
+    for group in groups:
+        for path in sorted((root / group).rglob("*")):
+            relative = path.relative_to(root)
+            if (path.is_file() and path.suffix in allowed
+                    and not {"bin", "obj", "Native", "target", "node_modules"}.intersection(relative.parts)
+                    and path.name not in {"favicon.svg", "game-levels.js"}):
+                yield path
+
+
+def pack(args):
+    root, player, vendor, output = map(Path, (args.root, args.player, args.vendor, args.output))
+    source_out = output / f"BT-Haptics-{args.version}-source.zip"
+    player_out = output / f"BT-Haptics-{args.version}-win-x64.zip"
+    with ZipFile(source_out, "w", ZIP_DEFLATED) as archive:
+        for file in source_files(root):
+            archive.write(file, file.relative_to(root).as_posix())
+        for f in sorted(vendor.rglob("*")):
+            if f.is_file():
+                archive.write(f, "engine/vendor/" + f.relative_to(vendor).as_posix())
+        archive.writestr("engine/.cargo/config.toml",
+            '[source.crates-io]\nreplace-with = "vendored-sources"\n'
+            '[source.vendored-sources]\ndirectory = "vendor"\n')
+        archive.writestr("README.md", (root / "docs/public-release.md").read_text(encoding="utf-8-sig"))
+    with ZipFile(player_out, "w", ZIP_DEFLATED) as archive:
+        for file in sorted(player.rglob("*")):
+            if file.is_file():
+                if file.name.lower() in FORBIDDEN or file.suffix.lower() in (".dll", ".jpg", ".png", ".onnx"):
+                    raise SystemExit(f"unexpected player file: {file.name}")
+                archive.write(file, file.relative_to(player).as_posix())
+    with ZipFile(source_out) as archive:
+        bad = [n for n in archive.namelist() if n.lower().endswith((".exe", ".dll", ".onnx"))
+               or Path(n).name.lower() in FORBIDDEN]
+        if bad or archive.testzip():
+            raise SystemExit(f"unexpected source payload or CRC failure: {bad}")
+    with ZipFile(player_out) as archive:
+        if archive.testzip() or "BT-Haptics.exe" not in archive.namelist():
+            raise SystemExit("incomplete player archive")
+    (output / "SHA256SUMS.txt").write_text(
+        "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (player_out, source_out)),
+        encoding="ascii")
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    subs = cli.add_subparsers(dest="mode", required=True)
+    audit = subs.add_parser("audit")
+    audit.add_argument("exe", type=Path)
+    audit.add_argument("extract", type=Path)
+    make = subs.add_parser("pack")
+    for key in ("root", "player", "vendor", "output", "version"):
+        make.add_argument(key)
+    args = cli.parse_args()
+    if args.mode == "audit":
+        entries = audit_bundle(args.exe, args.extract)
+        (args.extract / "bundle-inventory.json").write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+        print(f"PASS: outer bundle checked ({len(entries)} entries)")
+    else:
+        pack(args)
+
+
+if __name__ == "__main__":
+    main()

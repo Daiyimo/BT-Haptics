@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+import { $ } from "./state.js";
+import { refreshSetupAudio } from "./workspace.js";
+
+const routes = {
+  workspace: { page: "workspace", focus: "deviceTitle" },
+  tuning: { page: "workspace", focus: "tuning" },
+  presets: { page: "presets", focus: "presetsTitle" },
+  "gamepad-test": { page: "gamepad-test", focus: "gamepadTestTitle" },
+  drivers: { page: "drivers", focus: "driversTitle" }
+};
+
+function renderRoute(moveFocus = false) {
+  const hash = window.location.hash.slice(1);
+  const route = Object.hasOwn(routes, hash) ? routes[hash] : routes.workspace;
+  for (const page of document.querySelectorAll("[data-page]")) page.hidden = page.id !== route.page;
+  for (const link of document.querySelectorAll("[data-nav]")) {
+    if (link.dataset.route === route.page) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  document.dispatchEvent(new CustomEvent("bth:route", { detail: route.page }));
+  if (route.page === "workspace") refreshSetupAudio();
+  if (!moveFocus && !hash) return;
+  const target = $(route.focus);
+  if (moveFocus) target.focus({ preventScroll: true });
+  requestAnimationFrame(() => {
+    if (window.location.hash.slice(1) !== hash) return;
+    if (route.focus === "tuning") target.scrollIntoView({ block: "start", behavior: "instant" });
+    else window.scrollTo({ top: 0, behavior: "instant" });
+  });
+}
+
+function navigateTo(route) {
+  const hash = `#${route}`;
+  if (window.location.hash !== hash) window.history.pushState(null, "", hash);
+  renderRoute(true);
+}
+
+export { renderRoute };
+export { navigateTo };

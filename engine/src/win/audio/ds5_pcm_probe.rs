@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 use std::time::{Duration, Instant};
 use windows::Win32::{
     Media::Audio::{DEVICE_STATE_ACTIVE, IAudioClient, IMMDevice, WAVEFORMATEXTENSIBLE, eRender},

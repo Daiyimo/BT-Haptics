@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 use std::f32::consts::TAU;
 
 use crate::protocol::{BAND_COUNT, GripChannel};
@@ -131,4 +133,57 @@ impl GripDsp {
 
 pub fn percent(level: f32) -> u8 {
     (level.clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_clamps_and_rounds() {
+        assert_eq!(percent(-1.0), 0);
+        assert_eq!(percent(0.255), 26);
+        assert_eq!(percent(2.0), 100);
+    }
+
+    #[test]
+    fn silence_gate_survives_zero_crossings_until_consecutive_silence() {
+        let mut gate = SilenceGate::new(48_000);
+        for frame in 1..=960 {
+            assert_eq!(gate.released(0, 0.0), frame == 960, "frame {frame}");
+        }
+        assert_eq!(gate.frames[0], 960);
+        assert!(!gate.released(0, 0.0));
+        assert!(!gate.both_silent());
+    }
+
+    #[test]
+    fn grip_dsp_releases_after_silence_and_ignores_non_finite_input() {
+        let mut dsp = GripDsp::new(48_000);
+        let tuning = [GripChannel::default(); 2];
+        for _ in 0..480 {
+            dsp.push([0.5, -0.5], 1.0);
+        }
+        assert!(dsp.output(tuning)[0] > 0);
+        for _ in 0..48_000 {
+            dsp.push([0.0; 2], 1.0);
+        }
+        assert_eq!(dsp.output(tuning), [0, 0]);
+
+        dsp.push([f32::NAN, f32::INFINITY], 1.0);
+        assert_eq!(dsp.level(), 0);
+    }
+
+    #[test]
+    fn playback_gain_scales_output_and_stays_bounded() {
+        let mut quiet = GripDsp::new(48_000);
+        let mut loud = GripDsp::new(48_000);
+        let tuning = [GripChannel::default(); 2];
+        for _ in 0..480 {
+            quiet.push([0.2, 0.2], 0.5);
+            loud.push([0.2, 0.2], 2.0);
+        }
+        assert!(loud.output(tuning)[0] > quiet.output(tuning)[0]);
+        assert!(loud.output(tuning)[0] <= u16::MAX);
+    }
 }

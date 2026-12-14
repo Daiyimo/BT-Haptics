@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.Security.Cryptography;
 
 namespace KP70Studio.Core;
@@ -6,6 +8,11 @@ public sealed class EngineResources
 {
     private readonly Dictionary<string, string> extracted = new(StringComparer.OrdinalIgnoreCase);
 
+#if INCLUDE_LEGACY_PAYLOADS
+    public static bool PublicBuild => false;
+#else
+    public static bool PublicBuild => true;
+#endif
     public string EnginePath { get; private set; } = "";
     public string RustEnginePath { get; private set; } = "";
     public string BridgePath { get; private set; } = "";
@@ -13,8 +20,10 @@ public sealed class EngineResources
     public static EngineResources Initialize()
     {
         EngineResources resources = new();
-        resources.EnginePath = resources.Ensure("KP70HapticsEngine.exe", "engines");
         resources.RustEnginePath = resources.Ensure("bt-haptics-engine.exe", "rust-engine");
+        if (PublicBuild) return resources;
+        resources.EnginePath = resources.Ensure("KP70HapticsEngine.exe", "engines");
+
         resources.BridgePath = resources.Ensure("KunpengBridge.exe", "bridges");
         string engineDirectory = Path.GetDirectoryName(resources.EnginePath)!;
         string bridgeDirectory = Path.GetDirectoryName(resources.BridgePath)!;
@@ -28,6 +37,7 @@ public sealed class EngineResources
 
     public string EnsureInstaller(bool usb)
     {
+        if (PublicBuild) throw new InvalidOperationException("公开版不安装或管理 DualSense 驱动。");
         return Ensure(usb ? "UsbIpSetup.exe" : "HidHideSetup.exe", "drivers");
     }
 

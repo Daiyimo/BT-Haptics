@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Reflection;
@@ -15,11 +17,19 @@ internal static class LauncherIdentity
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     private static readonly Assembly WebAssembly = typeof(LauncherIdentity).Assembly;
-    internal static string Version { get; } = WebAssembly.GetName().Version?.ToString(3) ?? "0.0.0";
+    private static readonly string NumericVersion = WebAssembly.GetName().Version?.ToString(3) ?? "0.0.0";
     // Local builds can share a version. The web module also
     // embeds the UI, and the Core module embeds the native engines.
     private static readonly string Revision = WebAssembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-        ?.InformationalVersion ?? Version;
+        ?.InformationalVersion ?? NumericVersion;
+    internal static string Version { get; } = DisplayVersion(Revision, NumericVersion);
+
+    internal static string DisplayVersion(string revision, string numeric)
+    {
+        string tag = revision.Split('+', 2)[0];
+        return IsTag(tag) && (tag == numeric || tag.StartsWith(numeric + "-", StringComparison.Ordinal))
+            ? tag : numeric;
+    }
     internal static string Build { get; } =
         $"{Revision}.{WebAssembly.ManifestModule.ModuleVersionId:N}.{typeof(KP70Studio.Core.HapticSession).Module.ModuleVersionId:N}";
 

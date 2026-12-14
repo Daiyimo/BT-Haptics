@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.Globalization;
 using System.Runtime.InteropServices;
 
@@ -30,6 +32,14 @@ public static class XInputInterop
 
     [DllImport("xinput1_4.dll")]
     private static extern uint XInputSetState(uint slot, ref uint vibration);
+
+    internal static bool HasUniqueDevice(string pid)
+    {
+        if (!ushort.TryParse(pid, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort product)) return false;
+        try { return Enumerable.Range(0, 4).Count(slot => MatchesPad((uint)slot, product)) == 1; }
+        catch (EntryPointNotFoundException) { return false; }
+        catch (DllNotFoundException) { return false; }
+    }
 
     public static bool CanUseRustGrip(DeviceInfo device, Profile profile)
     {

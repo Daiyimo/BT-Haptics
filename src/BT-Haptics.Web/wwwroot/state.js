@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+export const $ = (id) => document.getElementById(id);
+export const defaultBands = [65, 90, 55, 10, 0, 0, 0];
+export const state = {
+  devices: [],
+  selectedId: "",
+  demo: false,
+  loading: false,
+  saving: false,
+  resetting: false,
+  loadRevision: 0,
+  editRevision: 0,
+  profile: null,
+  profileTags: {},
+  presets: [],
+  presetTag: null,
+  presetsBusy: false,
+  gainSaving: false,
+  gainEditRevision: null,
+  dualSense: null,
+  options: null,
+  session: null,
+  serviceDisconnected: false,
+  activeDevice: null,
+  inputRates: [],
+  drivers: null,
+  defaultPlayback: undefined,
+  audioProcessId: "",
+  suggestGame: false,
+  audioProcessesLoading: false,
+  audioProcessHint: "播放游戏声音后刷新并选择进程。",
+  mode: "audio",
+  dirty: new Set(),
+  channelIndex: 0,
+  busy: false,
+  motorTesting: false
+};
+
+export const demoDevice = {
+  linear: true, linearEffects: true, direct: true, shoulders: true, forceTriggers: true, details: "演示"
+};
+export const demoProfile = {
+  shoulder: true, shoulderGain: 65, grip: true, audioGrip: true, gripGain: 50, trigger: true,
+  base: 9, kick: 30, start: 12, frequency: 20, sensitivity: 100, shoulderThreshold: 2,
+  gripThreshold: 5, triggerThreshold: 20
+};
+
+export function activeSession() {
+  return state.session && !["stopped", "error"].includes(state.session.state);
+}

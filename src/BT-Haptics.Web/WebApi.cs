@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.Text;
 using System.Text.Json;
 using KP70Studio.Core;
@@ -12,7 +14,7 @@ public static class WebApi
 {
     internal const int MaxPresetBytes = 2 * 1024 * 1024;
 
-    public static void Configure(WebApplication app, int port)
+    public static void Configure(WebApplication app, int port, string? loopbackTool = null)
     {
         app.Use(async (context, next) =>
         {
@@ -35,10 +37,22 @@ public static class WebApi
             }
         });
 
+        if (loopbackTool is not null && EngineResources.PublicBuild)
+            throw new ArgumentException("公开版不含实验桥接入口。");
+        if (loopbackTool is not null) BridgeLab.Map(app, HapticSession.ValidateBridgeLoopbackPath(loopbackTool));
         app.MapGet("/", ServeIndex);
         app.MapGet("/release/", ServeIndex);
         app.MapGet("/styles.css", ServeStyles);
         app.MapGet("/app.js", ServeScript);
+        app.MapGet("/state.js", (HttpContext context) => WriteResource(context, "state.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/api.js", (HttpContext context) => WriteResource(context, "api.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/routing.js", (HttpContext context) => WriteResource(context, "routing.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/workspace.js", (HttpContext context) => WriteResource(context, "workspace.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/profile.js", (HttpContext context) => WriteResource(context, "profile.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/presets.js", (HttpContext context) => WriteResource(context, "presets.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/dualsense.js", (HttpContext context) => WriteResource(context, "dualsense.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/drivers.js", (HttpContext context) => WriteResource(context, "drivers.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/events.js", (HttpContext context) => WriteResource(context, "events.js", "text/javascript; charset=utf-8"));
         app.MapGet("/gamepad-model.js", (HttpContext context) => WriteResource(context, "gamepad-model.js", "text/javascript; charset=utf-8"));
         app.MapGet("/gamepad-monitor.js", (HttpContext context) => WriteResource(context, "gamepad-monitor.js", "text/javascript; charset=utf-8"));
         app.MapGet("/trigger-tuning.js", (HttpContext context) => WriteResource(context, "trigger-tuning.js", "text/javascript; charset=utf-8"));
@@ -115,6 +129,8 @@ public static class WebApi
         });
         app.MapPost("/api/session/start", async (StudioService studio, StartSessionRequest request, HttpContext context) =>
         {
+            if (request.Mode == "dualsense" && EngineResources.PublicBuild)
+                return Results.BadRequest(new { error = "公开版尚未提供 DualSense 桥接。" });
             if (request.Mode == "dualsense")
             {
                 DriverStatus drivers = studio.Drivers.GetStatus();
@@ -183,7 +199,7 @@ public static class WebApi
         return Results.Ok(body ?? (object?)value);
     }
 
-    private static bool AllowedHost(HttpContext context, int port)
+    internal static bool AllowedHost(HttpContext context, int port)
     {
         HostString host = context.Request.Host;
         bool hostAllowed = string.Equals(host.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
@@ -199,7 +215,7 @@ public static class WebApi
         return true;
     }
 
-    private static bool AllowedMutation(HttpContext context)
+    internal static bool AllowedMutation(HttpContext context)
     {
         if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)
             || HttpMethods.IsOptions(context.Request.Method))
@@ -210,8 +226,21 @@ public static class WebApi
         return context.Request.ContentType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) == true;
     }
 
-    private static async Task ServeIndex(HttpContext context) =>
-        await WriteResource(context, "index.html", "text/html; charset=utf-8");
+    private static async Task ServeIndex(HttpContext context)
+    {
+        if (!EngineResources.PublicBuild)
+        {
+            await WriteResource(context, "index.html", "text/html; charset=utf-8");
+            return;
+        }
+        using Stream resource = typeof(WebApi).Assembly.GetManifestResourceStream("BT-Haptics.Web.wwwroot.index.html")!;
+        using var reader = new StreamReader(resource, Encoding.UTF8);
+        string html = (await reader.ReadToEndAsync()).Replace("<html lang=\"zh-CN\">",
+            "<html lang=\"zh-CN\" class=\"public-release\">", StringComparison.Ordinal);
+        context.Response.ContentType = "text/html; charset=utf-8";
+        context.Response.Headers.CacheControl = "no-store";
+        await context.Response.WriteAsync(html);
+    }
 
     private static async Task ServeStyles(HttpContext context) =>
         await WriteResource(context, "styles.css", "text/css; charset=utf-8");
@@ -224,6 +253,13 @@ public static class WebApi
 
     private static async Task WriteResource(HttpContext context, string name, string contentType)
     {
+        if (EngineResources.PublicBuild && name == "game-levels.js") name = "public-game-levels.js";
+        if (EngineResources.PublicBuild && (name is "favicon.svg" or "controller-kp70c.png" or "controller-dualsense.png"
+            || (name.StartsWith("device-", StringComparison.Ordinal) && name.EndsWith(".jpg", StringComparison.Ordinal))))
+        {
+            name = "public-pad.svg";
+            contentType = "image/svg+xml";
+        }
         using Stream? resource = typeof(WebApi).Assembly.GetManifestResourceStream($"BT-Haptics.Web.wwwroot.{name}");
         if (resource is null)
         {

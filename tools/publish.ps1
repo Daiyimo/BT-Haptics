@@ -1,26 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-only
 [CmdletBinding()]
-param([string] $DotNet = 'dotnet')
-
-$ErrorActionPreference = 'Stop'
+param(
+    [string]$DotNet = 'dotnet',
+    [string]$Python = 'python',
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$')]
+    [string]$Version = '1.3.0-rc.2',
+    [ValidatePattern('^8\.0\.[0-9]+$')]
+    [string]$RuntimeVersion = '8.0.34'
+)
+$ErrorActionPreference='Stop'
+function Run-Checked([string]$cmd, [string[]]$argsList) {
+    & $cmd @argsList
+    if ($LASTEXITCODE -ne 0) { throw "$cmd failed with code $LASTEXITCODE." }
+}
 $root = Split-Path -Parent $PSScriptRoot
-$web = Join-Path $root 'src/BT-Haptics.Web'
-$project = Join-Path $web 'BT-Haptics.Web.csproj'
-$stage = Join-Path $web 'obj/publish-root'
-
-& $DotNet publish $project -c Release -o $stage
-if ($LASTEXITCODE -ne 0) {
-    throw "dotnet publish failed with exit code $LASTEXITCODE."
-}
-
-$published = Join-Path $stage 'BT-Haptics.exe'
-$launcher = Join-Path $root 'BT-Haptics.exe'
-if (!(Test-Path -LiteralPath $published -PathType Leaf)) {
-    throw "The publish output does not contain $published."
-}
-
-if (Test-Path -LiteralPath $launcher -PathType Leaf) {
-    [IO.File]::Replace($published, $launcher, [NullString]::Value)
-} else {
-    [IO.File]::Move($published, $launcher)
-}
-Write-Output $launcher
+$dest = Join-Path $root "artifacts/public-$Version"
+if (Test-Path -LiteralPath $dest) { throw "Release output already exists. Use a new version or move the prior artifact: $dest" }
+$player = Join-Path $dest 'player'
+$audit = Join-Path $dest 'verification'
+$vendor = Join-Path $audit 'rust-vendor'
+New-Item -ItemType Directory -Path $player,$audit | Out-Null
+Push-Location -LiteralPath $root
+try {
+    Push-Location -LiteralPath engine
+    try {
+        Run-Checked 'cargo' @('build','--release','--locked')
+        Run-Checked 'cargo' @('vendor','--locked',$vendor)
+    } finally { Pop-Location }
+    Run-Checked $DotNet @('publish','src/BT-Haptics.Web','-c','Release','-o',$player,
+        '-p:IncludeLegacyPayloads=false',"-p:Version=$Version","-p:RuntimeFrameworkVersion=$RuntimeVersion",'-p:NuGetAudit=false')
+    # Verify the shipped single file, not the intermediate bin/obj DLLs.
+    Run-Checked $Python @('tools/public_release.py','audit',"$player/BT-Haptics.exe",$audit)
+    Run-Checked $DotNet @('run','--project','tools/PublicBundleAudit','-c','Release','--',$audit,'engine/target/release/bt-haptics-engine.exe')
+    Copy-Item -LiteralPath 'LICENSE' -Destination $player
+    Copy-Item -LiteralPath 'docs/public-release.md' -Destination "$player/README.md"
+    $legal = Join-Path $player 'licenses'
+    New-Item -ItemType Directory -Path $legal | Out-Null
+    $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
+    foreach ($id in @('microsoft.netcore.app.runtime.win-x64','microsoft.aspnetcore.app.runtime.win-x64','microsoft.windowsdesktop.app.runtime.win-x64')) {
+        $runtime = Join-Path (Join-Path $packages $id) $RuntimeVersion
+        $target = Join-Path $legal $id
+        New-Item -ItemType Directory -Path $target | Out-Null
+        if (!(Test-Path -LiteralPath "$runtime/$id.nuspec")) { throw "Runtime package not found: $runtime" }
+        Get-ChildItem -LiteralPath $runtime -File | Where-Object Name -Match '^(LICENSE|THIRD-PARTY-NOTICES)|\.nuspec$' | Copy-Item -Destination $target
+    }
+    $mit = Join-Path $legal 'microsoft.netcore.app.runtime.win-x64/LICENSE.TXT'
+    $asp = Join-Path $legal 'microsoft.aspnetcore.app.runtime.win-x64/LICENSE.TXT'
+    if (!(Test-Path -LiteralPath $asp)) { Copy-Item -LiteralPath $mit -Destination $asp }
+    foreach ($crate in Get-ChildItem -LiteralPath $vendor -Directory) {
+        $notices = @(Get-ChildItem -LiteralPath $crate.FullName -File | Where-Object Name -Match '^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT)')
+        if ($notices.Count -eq 0) { throw "Missing licence file: $($crate.Name)" }
+        $target = Join-Path $legal "rust-$($crate.Name)"
+        New-Item -ItemType Directory -Path $target | Out-Null
+        $notices | Copy-Item -Destination $target
+    }
+    Run-Checked $Python @('tools/public_release.py','pack',$root,$player,$vendor,$dest,$Version)
+    Get-Content -LiteralPath "$dest/SHA256SUMS.txt"
+} finally { Pop-Location }

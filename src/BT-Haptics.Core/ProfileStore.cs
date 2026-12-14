@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -13,7 +15,9 @@ public sealed class ProfileStore
     private static readonly JsonSerializerOptions ImportOptions = new() { PropertyNameCaseInsensitive = true };
     private readonly object presetsGate = new();
     public static Profile DefaultProfile(DeviceInfo device) =>
-        new Profile(Shoulder: true, ShoulderGain: 65, Grip: !device.Direct).Normalized(device);
+        (EngineResources.PublicBuild && device.NativeRhythm
+            ? new Profile(Shoulder: true, ShoulderGain: 65, Grip: true, AudioGrip: true, AudioResponse: "rhythm")
+            : new Profile(Shoulder: true, ShoulderGain: 65, Grip: !device.Direct)).Normalized(device);
     public static DualSenseProfile DefaultDualSense() => new([65, 65, 65, 65], [true, true, true, true]);
 
     public Profile LoadProfile(DeviceInfo device)

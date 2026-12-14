@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+using KP70Studio.Core;
+
+namespace BT_Haptics.Core.Tests;
+
+public sealed class ProfileStoreTests : IDisposable
+{
+    private readonly string directory = Path.Combine(Path.GetTempPath(), "bt-haptics-tests", Guid.NewGuid().ToString("N"));
+    private readonly DeviceInfo device = new("5177", "usb", "ready", true, @"\\?\USB#VID_20BC", true);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+    }
+
+    [Fact]
+    public void SaveAndLoad_RoundTripsProfileAndPresets()
+    {
+        ProfileStore store = new(directory);
+        Profile profile = new() { ShoulderGain = 72, AudioResponse = "adaptive", GamePreset = "pbz-exe" };
+
+        store.SaveProfile(device, profile);
+        store.SavePresets(device, [new NamedPreset(" cinematic ", profile)]);
+
+        Assert.Equal(72, store.LoadProfile(device).ShoulderGain);
+        var preset = Assert.Single(store.LoadPresets(device));
+        Assert.Equal("cinematic", preset.Name);
+        Assert.Equal("pbz-exe", preset.Settings.GamePreset);
+    }
+
+    [Fact]
+    public void LoadProfile_MissingOrCorruptFileReturnsDefaults()
+    {
+        ProfileStore store = new(directory);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, device.Pid + ".json"), "{ broken");
+
+        Assert.Equal(65, store.LoadProfile(device).ShoulderGain);
+    }
+
+    [Fact]
+    public void SavePresets_ConcurrentEditReturnsNullOnVersionMismatch()
+    {
+        ProfileStore store = new(directory);
+        store.SavePresets(device, [new NamedPreset("first", new Profile())]);
+        string tag = ProfileStore.GetETag(store.LoadPresets(device));
+        store.SavePresets(device, [new NamedPreset("second", new Profile())]);
+
+        Assert.Null(store.SavePresets(device, [new NamedPreset("third", new Profile())], tag));
+        Assert.Equal("second", Assert.Single(store.LoadPresets(device)).Name);
+    }
+
+    [Fact]
+    public void ImportPresets_MergesWithoutDuplicatesAndAcceptsLegacyArrays()
+    {
+        ProfileStore store = new(directory);
+        store.SavePresets(device, [new NamedPreset("keep", new Profile())]);
+        string json = """[{"name":"KEEP","settings":{"shoulderGain":10}},{"name":"new","settings":{"shoulderGain":90}}]""";
+
+        PresetImportResult result = store.ImportPresets(device, json);
+
+        Assert.Equal(1, result.Imported);
+        var presets = store.LoadPresets(device);
+        Assert.Equal(2, presets.Count);
+        Assert.Equal(90, presets.Single(preset => preset.Name == "new").Settings.ShoulderGain);
+    }
+
+    [Fact]
+    public void ImportPresets_RejectsInvalidVersionAndDeduplicatesNames()
+    {
+        ProfileStore store = new(directory);
+
+        Assert.Throws<InvalidDataException>(() => store.ImportPresets(device, """{"version":2,"presets":[]}"""));
+        string duplicates = """[{"name":"same","settings":{}},{"name":"SAME","settings":{}}]""";
+        PresetImportResult result = store.ImportPresets(device, duplicates);
+
+        Assert.Equal(1, result.Imported);
+        Assert.Equal("same", Assert.Single(result.Presets).Name);
+    }
+
+    [Fact]
+    public void ImportPresets_CapsPresetCount()
+    {
+        ProfileStore store = new(directory);
+        List<NamedPreset> presets = Enumerable.Range(0, 200)
+            .Select(index => new NamedPreset($"preset-{index}", new Profile())).ToList();
+        store.SavePresets(device, presets);
+
+        Assert.Throws<InvalidDataException>(() => store.ImportPresets(device,
+            """[{"name":"overflow","settings":{}}]"""));
+    }
+
+    [Fact]
+    public void NormalizeDualSense_ClampsGainsAndDefaultsMissingEnabledFlags()
+    {
+        DualSenseProfile input = new DualSenseProfile([500, -10, 300, 0], [true]);
+        Assert.Equal(500, input.Gains[0]);
+        DualSenseProfile profile = ProfileStore.NormalizeDualSense(input);
+
+        Assert.Equal(new[] { 100, 0, 200, 0 }, profile.Gains);
+        Assert.Equal(new[] { true, true, true, true }, profile.Enabled);
+    }
+
+    [Fact]
+    public void NormalizePlaybackGains_RemovesZeroAndClampsToDecibelRange()
+    {
+        Dictionary<string, int> gains = ProfileStore.NormalizePlaybackGains(new Dictionary<string, int>
+        {
+            ["game"] = 99, ["silent"] = 0
+        });
+
+        Assert.Equal(24, gains["game"]);
+        Assert.False(gains.ContainsKey("silent"));
+    }
+}

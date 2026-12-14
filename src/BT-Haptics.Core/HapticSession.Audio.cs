@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.MemoryMappedFiles;
@@ -33,6 +35,8 @@ public sealed partial class HapticSession
                 if (!ValidAudioProcessId(audioProcessId)) throw new ArgumentException("请先选择正在播放声音的游戏进程。");
             }
             useRust = !forceCompatibility && (nativeRhythm || XInputInterop.CanUseRustGrip(selected, profile));
+            if (EngineResources.PublicBuild && !useRust)
+                throw new InvalidOperationException("公开版不含旧引擎。请选择节奏脉冲或自适应游戏触觉；连续模式只支持匹配唯一 XInput 手柄的纯握把设置。");
             rustAudioSession = useRust;
             WriteLog(adaptive ? "BACKEND Rust/adaptive" : nativeRhythm ? "BACKEND Rust/rhythm"
                 : useRust ? "BACKEND Rust/XInput" : "BACKEND compatibility");
@@ -95,7 +99,7 @@ public sealed partial class HapticSession
         catch (Exception ex)
         {
             string failure = ex.Message;
-            bool retry = useRust && !forceCompatibility && device is not null && !nativeRhythm && !shuttingDown;
+            bool retry = !EngineResources.PublicBuild && useRust && !forceCompatibility && device is not null && !nativeRhythm && !shuttingDown;
             WriteLog(failure);
             stop?.Set();
             ReleaseSession();
@@ -121,7 +125,7 @@ public sealed partial class HapticSession
             lock (gate)
             {
                 if (!ReferenceEquals(worker, process)) return;
-                bool retry = process.ExitCode != 0 && !releaseUnconfirmed && rustAudioSession && !nativeRhythm
+                bool retry = !EngineResources.PublicBuild && process.ExitCode != 0 && !releaseUnconfirmed && rustAudioSession && !nativeRhythm
                     && !stopping && !shuttingDown && device is not null && profile.AudioResponse == "continuous";
                 FinishAudio(process);
                 // Keep the session reserved between the two backends. A motor

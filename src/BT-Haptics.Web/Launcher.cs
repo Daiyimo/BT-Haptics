@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -21,7 +23,13 @@ public static class Launcher
     public static async Task<int> Run(string[] args)
     {
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
-        LauncherOptions options = LauncherOptions.Parse(args);
+        LauncherOptions options;
+        try { options = LauncherOptions.Parse(args); }
+        catch (ArgumentException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 2;
+        }
         if (options.ShowHelp)
         {
             MessageBox.Show(
@@ -92,9 +100,9 @@ public static class Launcher
                 json.SerializerOptions.PropertyNameCaseInsensitive = true;
             });
             app = builder.Build();
-            WebApi.Configure(app, options.Port);
+            WebApi.Configure(app, options.Port, options.LoopbackTool);
             await app.StartAsync();
-            string url = $"http://127.0.0.1:{options.Port}/release/";
+            string url = $"http://127.0.0.1:{options.Port}/" + (options.LoopbackTool is null ? "release/" : "bridge-lab/");
 
             showRegistration = ThreadPool.RegisterWaitForSingleObject(show, static (state, _) =>
             {
@@ -161,9 +169,8 @@ public static class Launcher
 
     private static NotifyIcon CreateTray(string url, StudioService studio)
     {
-        using Stream stream = typeof(Launcher).Assembly.GetManifestResourceStream("BT-Haptics.Web.tray.ico")
-            ?? throw new IOException("程序包缺少托盘图标。");
-        Icon icon = new(stream);
+        using Stream? stream = typeof(Launcher).Assembly.GetManifestResourceStream("BT-Haptics.Web.tray.ico");
+        Icon icon = stream is null ? (Icon)SystemIcons.Application.Clone() : new Icon(stream);
         TrayMenu menu = new(icon, () => OpenBrowser(url), () =>
         {
             if (studio.TryBeginShutdown()) Application.ExitThread();
@@ -198,7 +205,7 @@ public static class Launcher
     }
 }
 
-public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, bool ShowHelp)
+public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, bool ShowHelp, string? LoopbackTool = null)
 {
     public static LauncherOptions Parse(string[] args)
     {
@@ -207,12 +214,18 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
         bool noBrowser = false;
         bool startup = false;
         bool help = false;
+        string? loopbackTool = null;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--port" when i + 1 < args.Length && int.TryParse(args[++i], out int parsed) && parsed is >= 1024 and <= 65535:
                     port = parsed;
+                    break;
+                case "--ds-loopback-preview":
+                    if (EngineResources.PublicBuild) throw new ArgumentException("公开版不含实验桥接入口。");
+                    if (++i >= args.Length) throw new ArgumentException("--ds-loopback-preview 需要桥接 EXE 的绝对路径。");
+                    loopbackTool = HapticSession.ValidateBridgeLoopbackPath(args[i]);
                     break;
                 case "--no-browser":
                     noBrowser = true;
@@ -225,6 +238,7 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
                     break;
             }
         }
-        return new LauncherOptions(port, noBrowser, startup, help);
+        if (startup && loopbackTool is not null) throw new ArgumentException("软件桥接实验不能设置为开机启动。");
+        return new LauncherOptions(port, noBrowser, startup, help, loopbackTool);
     }
 }

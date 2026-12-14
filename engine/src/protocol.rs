@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 pub const SETTINGS_SIZE: usize = 1552;
 pub const BAND_COUNT: usize = 7;
 const GRIP_CHANNELS: [usize; 2] = [2, 3];
@@ -122,6 +124,98 @@ impl Settings {
         } else {
             1.0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(bytes: &mut [u8; SETTINGS_SIZE], offset: usize, value: i32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    #[test]
+    fn zeroed_settings_keep_documented_layout_defaults() {
+        let settings = Settings::decode(&[0; SETTINGS_SIZE]);
+
+        assert!(!settings.grip_enabled);
+        assert!(!settings.needs_compatibility_worker);
+        assert!(settings.enabled.iter().all(|enabled| !enabled));
+        assert_eq!(settings.channels[0].gain, 0.0);
+        assert_eq!(settings.channels[0].bands, DEFAULT_GRIP_BANDS);
+        assert_eq!(settings.trigger, [[0, 0, 1], [0, 0, 1]]);
+        assert_eq!(settings.playback_gain(settings.playback_generation), 1.0);
+    }
+
+    #[test]
+    fn decodes_channels_flags_and_generation() {
+        let mut bytes = [0u8; SETTINGS_SIZE];
+        put(&mut bytes, 0, 1);
+        put(&mut bytes, 4, 1);
+        put(&mut bytes, 36, 80);
+        put(&mut bytes, 40, 180);
+        put(&mut bytes, 44, 25);
+        put(&mut bytes, 60, 1);
+        put(&mut bytes, 64, 200);
+        put(&mut bytes, 24, 12);
+        put(&mut bytes, 1544, 7);
+        put(&mut bytes, 1548, -6);
+
+        let settings = Settings::decode(&bytes);
+        let channel = settings.channels[0];
+        assert_eq!(
+            (channel.gain, channel.sensitivity, channel.threshold),
+            (0.8, 1.8, 0.25)
+        );
+        assert!(settings.grip_enabled);
+        assert!(settings.shoulder_echo);
+        assert_eq!(settings.resistance, [0, 0]);
+        assert_eq!(settings.enabled, [true, true, true, true, false, false]);
+        assert!((settings.playback_gain(7) - 10.0_f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(settings.playback_gain(8), 1.0);
+    }
+
+    #[test]
+    fn clamps_invalid_values_and_ignores_invalid_curve_points() {
+        let mut bytes = [0u8; SETTINGS_SIZE];
+        put(&mut bytes, 36, 900);
+        put(&mut bytes, 40, -10);
+        put(&mut bytes, 44, 900);
+        put(&mut bytes, 48, 50);
+        let block = CURVE_BASE;
+        put(&mut bytes, block, 3);
+        put(&mut bytes, block + 4, 0);
+        put(&mut bytes, block + 8, 0);
+        put(&mut bytes, block + 12, 5000);
+        put(&mut bytes, block + 16, 10_000);
+        put(&mut bytes, block + 20, 20_000);
+
+        let channel = Settings::decode(&bytes).channels[0];
+        assert_eq!(
+            (channel.gain, channel.sensitivity, channel.threshold),
+            (1.0, 0.1, 1.0)
+        );
+        assert_eq!(channel.bands, [0.0; BAND_COUNT]);
+    }
+
+    #[test]
+    fn decodes_valid_curve_points_and_clamps_point_count() {
+        let mut bytes = [0u8; SETTINGS_SIZE];
+        put(&mut bytes, 48, 1);
+        let block = CURVE_BASE;
+        put(&mut bytes, block, 3);
+        put(&mut bytes, block + 4, 0);
+        put(&mut bytes, block + 8, 0);
+        put(&mut bytes, block + 12, 5000);
+        put(&mut bytes, block + 16, 5000);
+        put(&mut bytes, block + 20, 10_000);
+        put(&mut bytes, block + 24, 10_000);
+
+        let settings = Settings::decode(&bytes);
+        assert_eq!(settings.channels[0].bands[0], 0.0);
+        assert_eq!(settings.channels[0].bands[3], 0.5);
+        assert_eq!(settings.channels[0].bands[6], 1.0);
     }
 }
 

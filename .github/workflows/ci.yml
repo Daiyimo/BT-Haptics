@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          targets: x86_64-pc-windows-msvc
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - name: Restore
+        run: dotnet restore BT-Haptics.sln
+      - name: Rust tests and lint
+        run: |
+          cd engine
+          cargo fmt --all -- --check
+          cargo clippy --locked -- -D warnings
+          cargo test --locked
+      - name: .NET tests
+        run: dotnet test BT-Haptics.sln -c Release --no-restore
+      - name: Frontend tests
+        run: node --test "tests/web/*.test.mjs"
+      - name: Build
+        run: dotnet build BT-Haptics.sln -c Release --no-restore

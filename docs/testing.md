@@ -1,0 +1,52 @@
+# 测试指南
+
+## 自动化测试
+
+### .NET
+
+```powershell
+dotnet test BT-Haptics.sln -c Release
+```
+
+- `tests/BT-Haptics.Core.Tests`：配置规范化、频段曲线、配置读写、预设导入/冲突、DualSense 默认值与播放增益。
+- `tests/BT-Haptics.Web.Tests`：API 错误映射、Host/Origin 与修改请求边界。
+
+Core 测试会触发 Rust release 引擎构建，因此首次运行需要 Rust 与 C++ 构建工具。
+
+### Rust
+
+```powershell
+cd engine
+cargo fmt --all -- --check
+cargo clippy --locked -- -D warnings
+cargo test --locked
+```
+
+覆盖设置布局解码、曲线点校验、播放增益代际、静音门、DSP 释放与自适应路由。
+
+### 前端
+
+```powershell
+node --test "tests/web/*.test.mjs"
+```
+
+覆盖请求标记/错误、桥接就绪判断、配置深拷贝、通道分组与预设命名/锁定。Node 测试只运行纯逻辑，不启动浏览器。
+
+## CI
+
+`.github/workflows/ci.yml` 在 Windows runner 上依次执行 Rust 格式/lint/测试、.NET 测试、前端测试与解决方案构建。
+
+## 手工验收清单
+
+发布前至少走一遍：
+
+- [ ] 无手柄启动：预览模式可切换六通道与 DS5 模拟反馈，不驱动真实设备。
+- [ ] 有手柄启动：设备识别、通道调节、保存后重开程序仍保留。
+- [ ] 音频触觉：启动、停止、播放增益、默认播放设备变化、进程退出与重连。
+- [ ] 六通道节奏/自适应：左右肩键、握把、扳机输出与按住才输出。
+- [ ] 马达测试与物理按键读取，且与北通智控互斥。
+- [ ] 预设新增、重命名、删除、导入、导出与多窗口版本冲突。
+- [ ] DualSense：驱动就绪、桥接启动、停止后实体手柄恢复；恢复未确认时保持锁。
+- [ ] 浏览器控制台无未捕获异常，主要页面在 1440px 与较小窗口可用。
+
+自动化测试不能替代真实手柄、驱动与游戏兼容性验收。未执行的手工项应在 PR 或发布说明中明确写出。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 using System.Diagnostics;
 using System.Globalization;
 
@@ -50,6 +52,8 @@ public sealed class DeviceScanner(string enginePath)
 
     private async Task<IReadOnlyList<DeviceInfo>> ReadScanAsync(CancellationToken cancellationToken)
     {
+        if (EngineResources.PublicBuild)
+            return await Task.Run(() => NativeDeviceDiscovery.Scan(cancellationToken), cancellationToken);
         ProcessStartInfo start = new(enginePath)
         {
             UseShellExecute = false,

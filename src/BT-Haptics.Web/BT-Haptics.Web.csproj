@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BT-Haptics</AssemblyName>
     <RootNamespace>KP70Studio.Web</RootNamespace>
-    <ApplicationIcon>tray.ico</ApplicationIcon>
+    <ApplicationIcon Condition="'$(IncludeLegacyPayloads)' == 'true'">tray.ico</ApplicationIcon>
     <Description>北通手柄本地 WebUI 触觉控制台</Description>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
@@ -21,8 +21,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\BT-Haptics.Core\BT-Haptics.Core.csproj" />
-    <EmbeddedResource Include="wwwroot\*" LogicalName="BT-Haptics.Web.wwwroot.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="tray.ico" LogicalName="BT-Haptics.Web.tray.ico" />
+    <EmbeddedResource Condition="'$(IncludeLegacyPayloads)' == 'true'" Include="wwwroot\*" LogicalName="BT-Haptics.Web.wwwroot.%(Filename)%(Extension)" />
+    <EmbeddedResource Condition="'$(IncludeLegacyPayloads)' != 'true'" Include="wwwroot\index.html;wwwroot\styles.css;wwwroot\*.js;wwwroot\public-pad.svg" Exclude="wwwroot\game-levels.js" LogicalName="BT-Haptics.Web.wwwroot.%(Filename)%(Extension)" />
+    <Content Condition="'$(IncludeLegacyPayloads)' != 'true'" Remove="wwwroot\*.jpg;wwwroot\*.png;wwwroot\favicon.svg" />
+    <EmbeddedResource Condition="'$(IncludeLegacyPayloads)' == 'true'" Include="tray.ico" LogicalName="BT-Haptics.Web.tray.ico" />
     <Content Update="wwwroot\**" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>BT-Haptics.Web.Tests</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 </Project>

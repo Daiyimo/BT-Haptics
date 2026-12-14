@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 const triggerSides = ["left", "right"];
 function buildMusicRhythmProfile(settings, device) {
   const next = buildRhythmTriggerProfile(settings, device);

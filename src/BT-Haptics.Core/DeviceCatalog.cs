@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
 namespace KP70Studio.Core;
 
 internal sealed record DeviceModel(string? Code, string Name, string? Art, IReadOnlyList<string> ProductIds);
