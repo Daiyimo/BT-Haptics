@@ -57,13 +57,16 @@ internal static class ManagedLoopback
             if (reason is not null) throw new IOException("Bridge startup cancelled: " + reason);
             bridge.Start(autoAttach: native);
             bridge.Send(neutral);
+            NativeOutput? output = null;
+            Motion? motion = null;
+            bool failed = false;
             try
             {
-                using var output = native ? new NativeOutput() : null;
+                output = native ? new NativeOutput() : null;
                 reason = ExitReason(host, settings);
                 if (output is not null && reason is null)
                     output.Start(args[7], product, args[6]);
-                using var motion = native ? new Motion(args[6]) : null;
+                motion = native ? new Motion(args[6]) : null;
                 bool motionLive = false;
                 reason ??= ExitReason(host, settings);
                 if (reason is null) Console.WriteLine(LoopbackContract.Ready);
@@ -114,7 +117,25 @@ internal static class ManagedLoopback
                     reason = ExitReason(host, settings);
                 }
             }
-            finally { bridge.Send(neutral); }
+            catch
+            {
+                failed = true;
+                throw;
+            }
+            finally
+            {
+                try
+                {
+                    List<Exception> cleanupErrors = DisposeAll(motion, output);
+                    if (cleanupErrors.Count > 0)
+                    {
+                        if (!failed) throw cleanupErrors[0];
+                        foreach (Exception error in cleanupErrors)
+                            Console.Error.WriteLine("Bridge cleanup after failure: " + error.Message);
+                    }
+                }
+                finally { bridge.Send(neutral); }
+            }
         }
         finally
         {
@@ -140,13 +161,21 @@ internal static class ManagedLoopback
         return uint.MaxValue;
     }
 
+    [SupportedOSPlatform("windows")]
+    internal static List<Exception> DisposeAll(Motion? motion, NativeOutput? output)
+    {
+        List<Exception> errors = [];
+        try { motion?.Dispose(); } catch (Exception error) { errors.Add(error); }
+        try { output?.Dispose(); } catch (Exception error) { errors.Add(error); }
+        return errors;
+    }
+
     private static string? ExitReason(Process host, MemoryMappedViewAccessor settings)
     {
         if (host.HasExited) return "BTH_LOOPBACK_PARENT_LOST";
         if (settings.ReadInt32(LoopbackContract.StopOffset) != 0) return "stop";
-        return LoopbackContract.HasLiveLease(
-            () => settings.ReadInt32(LoopbackContract.LeaseOffset),
-            () => Environment.TickCount)
+        int lease = settings.ReadInt32(LoopbackContract.LeaseOffset);
+        return LoopbackContract.HasLiveLease(lease, Environment.TickCount)
             ? null : "BTH_LOOPBACK_LEASE_EXPIRED";
     }
 }

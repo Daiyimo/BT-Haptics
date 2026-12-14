@@ -42,7 +42,7 @@
 - 32 字节共享控制区按小端 int32 读写。偏移 0 停止，4、8、12、16 为左右肩部、左右握把增益，20 启用扳机，24 为 Web 心跳，28 的低两位分别代表触摸和体感。
 - ASB 14 的 30 字节 HID 负载提供双侧兼容震动和带更新标志的扳机状态。优先处理 1 或 2 kHz 双通道触觉波形的均方根和瞬态，过滤重复序号，忽略扬声器峰值，缺波形时使用音频能量与瞬态摘要。输出为强度映射，不保证逐样本回放。
 - 参考 [DualSense 扳机编码](https://github.com/MysteriousJ/Joystick-Input-Examples/blob/main/README.md) 处理 0x21、0x25、0x26 的区域、强度与频率，按当前位置转换为低力度阻力或脉冲。限制力度字段至 12、频率字段至 63。未知效果或 120 ms 没有同类更新时释放，长时间不重发的游戏效果会被截短。
-- 六路反馈写入单独的共享内存，容量 1552 字节，前 25 字节为 B2 格式。偏移 0 为 64 位毫秒计时，8 至 13 为左右肩、握把及扳机开度信号，14 至 21 为左右扳机模式、起点、力度和频率，22 至 23 为 B2，24 开启体感轮询。偏移 32 为 worker 的 64 位 `GetTickCount64` 回执，偏移 40 为递增序号；主循环每帧发送后核对回执，超过 1000ms 未刷新即失败退出，不再只凭进程是否已退出判断。feedback worker 活动时把 Windows 计时器粒度设为 1ms 并在退出时恢复，避免 4ms 轮询被默认 15.6ms tick 量化。Rust 校验帧和时效，超时或停止时尝试清零。拔线、进程强制结束或硬件写入超时后无法保证实体状态。
+- 六路反馈写入单独的共享内存，容量 1552 字节，前 25 字节为 B2 格式。偏移 0 为 64 位毫秒计时，8 至 13 为左右肩、握把及扳机开度信号，14 至 21 为左右扳机模式、起点、力度和频率，22 至 23 为 B2，24 开启体感轮询。偏移 32 为 worker 的 64 位 `GetTickCount64` 回执，偏移 40 为 worker 最近处理完成的请求序号回显，偏移 48 为主机每帧递增写入的请求序号；主循环每帧发送后核对回执时间，超过 1000ms 未刷新即失败退出，不再只凭进程是否已退出判断。feedback worker 活动时把 Windows 计时器粒度设为 1ms 并在退出时恢复，避免 4ms 轮询被默认 15.6ms tick 量化。Rust 校验帧和时效，超时或停止时尝试清零。拔线、进程强制结束或硬件写入超时后无法保证实体状态。
 - 连续音频握把模式另有居中人声频段与持续背景声衰减。属于启发式信号处理，可能连带削弱音乐和其他居中音效。没有复用旧模型或声称与旧效果完全一致。
 
 ## 构建与复验
@@ -59,7 +59,7 @@ dotnet run --project src/KunpengBridge.Preview -c Release -- --test-output "$PWD
 dotnet run --project src/KunpengBridge.Preview -c Release -- --bench-feedback "$PWD/engine/target/release/bt-haptics-engine.exe"
 ~~~
 
-最后两项故意让一次心跳过期，出现 Missing or stale bridge feedback 后应看到 PASS；`--test-output` 还会挂起所属 Rust worker 约 1.2 秒，只有回执超过 1000ms 未刷新并以 stopped responding 失败才算通过。`--bench-feedback` 以 250Hz 目标节拍、每帧等待回执的 dry-run 串行往返测量 3 秒，输出一行 `BRIDGE_BENCH ...`（`ack_roundtrip` 与 `send_period` 的 n、p50/p95/p99/max，单位微秒）。本机 2026-12-14 的首次测量（feedback worker 尚未提升计时器粒度）为 `frames=193 elapsed_ms=3008 ack_roundtrip_p50_us=11538 p95_us=12107 p99_us=12603 max_us=13982 send_period_p50_us=15537 p95_us=16111 p99_us=16606 max_us=17985`；worker 活动期间启用 1ms 计时器粒度（退出时恢复）后为 `frames=664 elapsed_ms=3004 ack_roundtrip_p50_us=2210 p95_us=4330 p99_us=4838 max_us=5224 send_period_p50_us=4000 p95_us=8332 p99_us=8840 max_us=9225`。这是未走 HID 的软件回执往返，不是实体手柄写延迟，也不能外推正式循环的吞吐。原生模式每秒的 `INPUT_RATE` 现在附带 `loop_period_*_us`；真实 HID 写入的 `PERF hid_write count=... p50_le_us=... p95_le_us=... p99_le_us=... max_us=...` 由 Rust 在 worker 退出时经 Preview 透传到宿主日志，仍需真机验收。使用新的空目标目录生成本机预览并测试。两个打包脚本都会调用 tools/build-engine.ps1，统一 Rust 源码路径并检查本机目录残留。
+最后两项会让心跳过期，出现 Missing or stale bridge feedback 后应看到 PASS。`--test-output` 还会挂起所属 Rust worker 约 1.2 秒，验证回执超过 1000ms 未刷新时以 stopped responding 失败、保持该主错误并终止卡住的 worker。`--bench-feedback` 以 250Hz 目标节拍发送，每帧等待“该次 Send 的请求序号被 worker 处理并回显”，做 3 秒 dry-run 串行往返测量，输出一行 `BRIDGE_BENCH ...`（`ack_roundtrip` 与 `send_period` 的 n、p50/p95/p99/max，单位微秒）。本机 2026-12-14 修正请求序号回执后的两次测量为 `frames=647 elapsed_ms=3001 ack_roundtrip_p50_us=2442 p95_us=4478 p99_us=4988 max_us=5067 send_period_p50_us=4000 p95_us=8479 p99_us=8989 max_us=9069` 和 `frames=658 elapsed_ms=3002 ack_roundtrip_p50_us=2344 p95_us=4492 p99_us=4994 max_us=5348 send_period_p50_us=4000 p95_us=8494 p99_us=8994 max_us=9348`；worker 活动时启用 1ms 计时器粒度（退出时恢复）。这是未走 HID 的软件回执往返，不是实体手柄写延迟，也不能外推正式循环的吞吐。此前把 worker 每轮自增序号当作请求回执得到的 `2210µs` 等数字无效，已废弃。原生模式每秒的 `INPUT_RATE` 现在附带 `loop_period_*_us`；真实 HID 写入的 `PERF hid_write count=... p50_le_us=... p95_le_us=... p99_le_us=... max_us=...` 由 Rust 在 worker 退出时经 Preview 透传到宿主日志，仍需真机验收。使用新的空目标目录生成本机预览并测试。两个打包脚本都会调用 tools/build-engine.ps1，统一 Rust 源码路径并检查本机目录残留。
 
 ~~~powershell
 ./third_party/libviiper/Build.ps1 -GoExe C:/toolchain/go/bin/go.exe -ClangExe C:/toolchain/llvm-mingw/bin/clang.exe
@@ -67,7 +67,7 @@ dotnet run --project src/KunpengBridge.Preview -c Release -- --bench-feedback "$
 ./tools/test-ds-loopback.ps1 -Candidate artifacts/bridge-web-lab-v2 -TestWorkerStall
 ~~~
 
-开发源码包用 python tools/bridge_source.py artifacts/open-bridge-v2-source.zip 生成。需要在 Git 工作树中运行：源码清单来自 `git ls-files --cached`，本地未跟踪文件不会进入包中。省略历史二进制与 Go 原始模块缓存，自带 VIIPER 上游源码、补丁和编译 DLL 及测试所需的依赖源码。首次恢复 .NET 与 Rust 依赖仍需网络或本地缓存。公开音频包由 tools/publish.ps1 独立生成。开发构建仅供本机测试。
+开发源码包用 python tools/bridge_source.py artifacts/open-bridge-v2-source.zip 生成。在 Git 工作树中运行时，源码清单来自 `git ls-files --cached`；打包会写入包内的 `SOURCE-MANIFEST.txt`，所以解压后没有 `.git` 的源码目录也能按该清单重建（桥接源码包与公开版源码包都支持）。本地未跟踪文件不会进入包中。省略历史二进制与 Go 原始模块缓存，自带 VIIPER 上游源码、补丁和编译 DLL 及测试所需的依赖源码。首次恢复 .NET 与 Rust 依赖仍需网络或本地缓存。公开音频包由 tools/publish.ps1 独立生成。开发构建仅供本机测试。
 
 ## 真机验收顺序
 

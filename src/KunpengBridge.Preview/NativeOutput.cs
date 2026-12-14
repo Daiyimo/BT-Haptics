@@ -11,6 +11,7 @@ internal sealed class NativeOutput : IDisposable
 {
     private const int AckOffset = 32;
     private const int AckSequenceOffset = 40;
+    private const int RequestSequenceOffset = 48;
     internal const long AckTimeoutMs = 1000;
     private readonly string name = @"Local\BTHaptics.Feedback.v2." + Guid.NewGuid().ToString("N");
     private readonly MemoryMappedFile map;
@@ -19,6 +20,7 @@ internal sealed class NativeOutput : IDisposable
     private readonly Mutex gate;
     private readonly byte[] frame = new byte[25];
     private Process? worker;
+    private long requestSequence;
 
     public NativeOutput()
     {
@@ -53,11 +55,13 @@ internal sealed class NativeOutput : IDisposable
         if (ready.Result != "FEEDBACK_READY v1") throw new IOException("Native feedback unavailable.");
     }
 
-    public void Send(Feedback feedback, ReadOnlySpan<int> gains, bool triggers, byte lt = 0, byte rt = 0, bool motion = false)
+    public long Send(Feedback feedback, ReadOnlySpan<int> gains, bool triggers, byte lt = 0, byte rt = 0, bool motion = false)
     {
         frame[24] = motion ? (byte)1 : (byte)0;
         feedback.WriteLevels(frame.AsSpan(8, 14), gains, triggers, Stopwatch.GetTimestamp(), lt, rt);
+        requestSequence++;
         Publish();
+        return requestSequence;
     }
 
     public void CheckAlive()
@@ -72,6 +76,15 @@ internal sealed class NativeOutput : IDisposable
     }
 
     private long ReadAckSequence() => view.ReadInt64(AckSequenceOffset);
+    private static void WaitForAck(NativeOutput output, long request)
+    {
+        long until = Environment.TickCount64 + 1000;
+        while (output.ReadAckSequence() != request)
+        {
+            if (Environment.TickCount64 >= until) throw new InvalidDataException("Feedback acknowledgement timed out.");
+            Thread.Sleep(1);
+        }
+    }
 
     public string Telemetry(bool motion) =>
         $"BRIDGE_LEVELS {frame[8]} {frame[9]} {frame[10]} {frame[11]} {frame[16]} {frame[20]} {(motion ? 1 : 0)}";
@@ -84,6 +97,7 @@ internal sealed class NativeOutput : IDisposable
         {
             BinaryPrimitives.WriteInt64LittleEndian(frame, Environment.TickCount64);
             view.WriteArray(0, frame, 0, frame.Length);
+            view.Write(RequestSequenceOffset, requestSequence);
         }
         finally { gate.ReleaseMutex(); }
     }
@@ -94,7 +108,12 @@ internal sealed class NativeOutput : IDisposable
         {
             stop.Set();
             if (worker is null) return;
-            if (!worker.WaitForExit(1500)) throw new IOException("Native feedback cleanup unconfirmed.");
+            if (!worker.WaitForExit(1500))
+            {
+                try { worker.Kill(entireProcessTree: true); } catch (InvalidOperationException) when (worker.HasExited) { }
+                worker.WaitForExit(1000);
+                throw new IOException("Native feedback cleanup unconfirmed: worker killed after stop timeout.");
+            }
             string[] lines = worker.StandardOutput.ReadToEnd().Split('\n', StringSplitOptions.TrimEntries);
             foreach (string line in lines.Where(line => line.StartsWith("PERF ", StringComparison.Ordinal)))
                 Console.WriteLine(line);
@@ -120,9 +139,13 @@ internal sealed class NativeOutput : IDisposable
             byte[] frame = new byte[19];
             frame[0] = 2; frame[1] = 16; frame[7] = frame[8] = 255;
             feedback.Accept(frame, Stopwatch.GetTimestamp());
-            output.Send(feedback, [100, 100, 100, 100], false);
+            long request = output.Send(feedback, [100, 100, 100, 100], false);
             if (output.worker!.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult()
                 != "SAMPLE [0, 0, 255, 0, 0, 0]") throw new InvalidDataException("Feedback sample mismatch.");
+            WaitForAck(output, request);
+            Thread.Sleep(60);
+            if (output.ReadAckSequence() != request)
+                throw new InvalidDataException("Feedback acknowledgement advanced without a new request.");
         }
         using (var output = new NativeOutput())
         {
@@ -152,6 +175,7 @@ internal sealed class NativeOutput : IDisposable
 
         var hung = new NativeOutput();
         List<IntPtr> suspended = [];
+        bool disposed = false;
         try
         {
             hung.Start(engine, 0, "-");
@@ -160,16 +184,25 @@ internal sealed class NativeOutput : IDisposable
             if (suspended.Count == 0 || hung.worker!.HasExited)
                 throw new InvalidDataException("Could not suspend the owned feedback worker.");
             Thread.Sleep((int)AckTimeoutMs + 200);
-            bool detected = false;
+            IOException? primary = null;
             try { hung.CheckAlive(); }
-            catch (IOException error) when (error.Message.Contains("stopped responding")) { detected = true; }
-            if (!detected) throw new InvalidDataException("A suspended feedback worker was not detected.");
+            catch (IOException error) when (error.Message.Contains("stopped responding")) { primary = error; }
+            if (primary is null) throw new InvalidDataException("A suspended feedback worker was not detected.");
+            int workerId = hung.worker!.Id;
+            List<Exception> cleanup = ManagedLoopback.DisposeAll(null, hung);
+            disposed = true;
+            if (cleanup.Count == 0) throw new InvalidDataException("Suspended worker cleanup unexpectedly confirmed.");
+            bool alive = true;
+            try { using var leftover = Process.GetProcessById(workerId); alive = !leftover.HasExited; }
+            catch (ArgumentException) { alive = false; }
+            if (alive) throw new InvalidDataException("A stopped feedback worker was not killed.");
+            if (!primary.Message.Contains("stopped responding"))
+                throw new InvalidDataException("The acknowledgement failure was not preserved.");
         }
         finally
         {
             Resume(suspended);
-            try { hung.Dispose(); }
-            catch (IOException) { /* a resumed worker may observe a frame older than 120 ms */ }
+            if (!disposed) { try { hung.Dispose(); } catch (IOException) { /* stale frame after resume */ } }
         }
         Console.WriteLine("PASS: native IPC dry run, channel order, close and expiry, stalled worker acknowledgement");
     }
@@ -189,11 +222,10 @@ internal sealed class NativeOutput : IDisposable
         while (Stopwatch.GetElapsedTime(started).TotalSeconds < 3)
         {
             while (Stopwatch.GetTimestamp() < next) Thread.SpinWait(64);
-            long before = output.ReadAckSequence();
             long sent = Stopwatch.GetTimestamp();
-            output.Send(feedback, gains, false);
+            long request = output.Send(feedback, gains, false);
             long limit = sent + Stopwatch.Frequency;
-            while (output.ReadAckSequence() == before)
+            while (output.ReadAckSequence() != request)
             {
                 if (Stopwatch.GetTimestamp() > limit) throw new IOException("Feedback acknowledgement timeout.");
                 Thread.SpinWait(64);
@@ -241,7 +273,9 @@ internal sealed class NativeOutput : IDisposable
     {
         foreach (IntPtr handle in suspended)
         {
-            while (ResumeThread(handle) > 0) { }
+            uint remaining = ResumeThread(handle);
+            while (remaining > 0 && remaining != uint.MaxValue) remaining = ResumeThread(handle);
+            if (remaining == uint.MaxValue) Console.Error.WriteLine("ResumeThread failed for a suspended feedback worker thread.");
             CloseHandle(handle);
         }
         suspended.Clear();

@@ -169,10 +169,14 @@ internal sealed class Isolation : IDisposable
     // A saved journal names the executable that made the change. Recovery must
     // still work after that directory was moved or renamed, so only starting a
     // new guard session requires the current process path.
-    private static bool RecoverableApp(string app) =>
-        AllowedApp(app) ||
-        Path.IsPathFullyQualified(app)
-        && Eq.Equals(Path.GetFileName(app), "KunpengBridge.Preview.exe");
+    private static bool RecoverableApp(string app)
+    {
+        if (AllowedApp(app)) return true;
+        if (!Path.IsPathFullyQualified(app) || app.StartsWith(@"\\", StringComparison.Ordinal)
+            || !Eq.Equals(Path.GetFileName(app), "KunpengBridge.Preview.exe")) return false;
+        try { return Path.GetFullPath(app) == app; }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException) { return false; }
+    }
 
     public static int RunGuard(string[] args)
     {
@@ -253,7 +257,9 @@ internal sealed class Isolation : IDisposable
         Reject(() => Plan(foreign with { On = false }, "5173", ids, []));
         if (!RecoverableApp(@"C:\moved\KunpengBridge.Preview.exe")
             || RecoverableApp(@"relative\KunpengBridge.Preview.exe")
-            || RecoverableApp(@"C:\moved\notepad.exe"))
+            || RecoverableApp(@"C:\moved\notepad.exe")
+            || RecoverableApp(@"\\server\share\KunpengBridge.Preview.exe")
+            || RecoverableApp(@"C:\moved\..\KunpengBridge.Preview.exe"))
             throw new InvalidDataException("Moved program path was not recoverable.");
     }
 }

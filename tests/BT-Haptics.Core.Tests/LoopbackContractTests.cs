@@ -71,13 +71,11 @@ public sealed class LoopbackContractTests
     }
 
     [Fact]
-    public void LeaseIsReadBeforeTheTickThatMayPostdateAConcurrentRenewal()
+    public void LiveLeaseUsesCallerOrderedValuesWithoutAConcurrentRenewalFalseNegative()
     {
-        var calls = new List<string>();
-        bool live = LoopbackContract.HasLiveLease(
-            () => { calls.Add("lease"); return 1000; },
-            () => { calls.Add("now"); return 1000; });
-        Assert.True(live);
-        Assert.Equal(new[] { "lease", "now" }, calls);
+        Assert.True(LoopbackContract.HasLiveLease(1000, 1000));
+        Assert.True(LoopbackContract.HasLiveLease(1000, 2499));
+        Assert.False(LoopbackContract.HasLiveLease(1000, 2500));
+        Assert.False(LoopbackContract.HasLiveLease(1001, 1000));
     }
 }

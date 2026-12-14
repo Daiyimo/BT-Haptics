@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from public_release import source_files, tracked_paths
+from public_release import SOURCE_MANIFEST, manifest_text, source_files, tracked_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTRA = (
@@ -28,6 +28,14 @@ def preview_sources(root, tracked):
                   if path.relative_to(root).as_posix() in tracked)
 
 
+def bridge_files(root):
+    tracked = tracked_paths(root)
+    missing = [name for name in EXTRA if name not in tracked]
+    if missing:
+        raise SystemExit("required bridge source file is not tracked: " + ", ".join(missing))
+    return [*source_files(root), *(root / name for name in EXTRA), *preview_sources(root, tracked)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -40,17 +48,17 @@ def main():
             if archive.testzip() or any(n.lower().endswith((".exe", ".dll", ".zip")) or
                                         archive.read(n).startswith(b"MZ") for n in archive.namelist()):
                 raise SystemExit(f"Unexpected {name} archive")
-    tracked = tracked_paths(ROOT)
-    files = [*source_files(ROOT), *(ROOT / name for name in EXTRA), *preview_sources(ROOT, tracked)]
+    files = bridge_files(ROOT)
     output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(output, "x", ZIP_DEFLATED) as archive:
         for path in sorted(files):
             if path.is_symlink() or path.read_bytes().startswith(b"MZ"):
                 raise SystemExit(f"Unexpected payload: {path}")
             archive.write(path, path.relative_to(ROOT).as_posix())
+        archive.writestr(SOURCE_MANIFEST, manifest_text(ROOT, files))
         archive.writestr("README.md", "# BT-Haptics\n\n[桥接开发说明](docs/open-bridge.md) · [公开版](docs/public-release.md)\n")
     with ZipFile(output) as archive:
-        if archive.testzip() or len(set(archive.namelist())) != len(files) + 1:
+        if archive.testzip() or len(set(archive.namelist())) != len(files) + 2:
             raise SystemExit("Bad source archive")
     print(f"{sha256(output.read_bytes()).hexdigest()}  {output.name}")
 

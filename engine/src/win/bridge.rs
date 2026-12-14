@@ -7,6 +7,7 @@ use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 const PREFIX: &str = r"Local\BTHaptics.Feedback.v2.";
 const ACK_OFFSET: usize = 32;
 const ACK_SEQUENCE_OFFSET: usize = 40;
+const REQUEST_SEQUENCE_OFFSET: usize = 48;
 
 // wait_for_stop(4) would otherwise round to the default 15.6 ms timer tick.
 struct TimerResolution;
@@ -94,12 +95,17 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
     session.write_u64(ACK_SEQUENCE_OFFSET, 0)?;
     println!("FEEDBACK_READY v1");
     let mut next_motion = 0;
-    let mut ack_sequence = 0u64;
     let result = (|| -> Result<()> {
         while !session.wait_for_stop(4)? {
-            let frame = session
-                .read_locked(20)?
+            let packet = session
+                .read_locked::<56>(20)?
                 .ok_or("Bridge feedback lock timed out")?;
+            let frame: [u8; 25] = packet[..25].try_into().unwrap();
+            let request = u64::from_le_bytes(
+                packet[REQUEST_SEQUENCE_OFFSET..REQUEST_SEQUENCE_OFFSET + 8]
+                    .try_into()
+                    .unwrap(),
+            );
             let out = decode(frame, unsafe { GetTickCount64() })?;
             if session.wait_for_stop(0)? {
                 break;
@@ -115,8 +121,7 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
                 println!("SAMPLE {:?}", out.levels);
             }
             session.write_u64(ACK_OFFSET, unsafe { GetTickCount64() })?;
-            ack_sequence = ack_sequence.wrapping_add(1);
-            session.write_u64(ACK_SEQUENCE_OFFSET, ack_sequence)?;
+            session.write_u64(ACK_SEQUENCE_OFFSET, request)?;
         }
         Ok(())
     })();

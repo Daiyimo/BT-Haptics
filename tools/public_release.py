@@ -17,6 +17,8 @@ FORBIDDEN = {
 }
 PREFIXES = ("kunpengbridge.preview",)
 OWN_DLLS = {"BT-Haptics.Core.dll", "BT-Haptics.dll"}
+SOURCE_MANIFEST = "SOURCE-MANIFEST.txt"
+SOURCE_MANIFEST_HEADER = "# BT-Haptics source manifest v1"
 
 
 def read_string(stream):
@@ -87,22 +89,35 @@ def source_files(root):
 
 
 def tracked_paths(root):
-    """Return Git-tracked paths only; local untracked files must never enter a source archive."""
+    """Read Git's index, or the manifest carried inside an extracted source archive."""
     result = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "-z"],
                             capture_output=True)
-    if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", errors="replace").strip()
-        raise SystemExit("source packing requires a Git work tree: " + detail)
-    return {entry.decode("utf-8") for entry in result.stdout.split(b"\0") if entry}
+    if result.returncode == 0:
+        return {entry.decode("utf-8") for entry in result.stdout.split(b"\0") if entry}
+    manifest = root / SOURCE_MANIFEST
+    if manifest.is_file():
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+        if lines and lines[0] == SOURCE_MANIFEST_HEADER:
+            entries = {line for line in lines[1:] if line}
+            if entries and not any(Path(line).is_absolute() or ".." in Path(line).parts for line in entries):
+                return entries
+    detail = result.stderr.decode("utf-8", errors="replace").strip()
+    raise SystemExit("source packing requires a Git work tree or the SOURCE-MANIFEST.txt from a source archive: " + detail)
+
+
+def manifest_text(root, files):
+    return SOURCE_MANIFEST_HEADER + "\n" + "".join(file.relative_to(root).as_posix() + "\n" for file in files)
 
 
 def pack(args):
     root, player, vendor, output = map(Path, (args.root, args.player, args.vendor, args.output))
     source_out = output / f"BT-Haptics-{args.version}-source.zip"
     player_out = output / f"BT-Haptics-{args.version}-win-x64.zip"
+    sources = list(source_files(root))
     with ZipFile(source_out, "w", ZIP_DEFLATED) as archive:
-        for file in source_files(root):
+        for file in sources:
             archive.write(file, file.relative_to(root).as_posix())
+        archive.writestr(SOURCE_MANIFEST, manifest_text(root, sources))
         for f in sorted(vendor.rglob("*")):
             if f.is_file():
                 archive.write(f, "engine/vendor/" + f.relative_to(vendor).as_posix())

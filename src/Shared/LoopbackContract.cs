@@ -22,11 +22,7 @@ internal static class LoopbackContract
             && Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
     }
     public static bool HasLease(int now, int renew) => unchecked((uint)(now - renew)) < LeaseMs;
-    // A concurrent renewal can make the lease newer than a tick sampled just before.
-    // Read the lease first so a fresh renewal is never mistaken for a huge age.
-    public static bool HasLiveLease(Func<int> readLease, Func<int> readNow)
-    {
-        int lease = readLease();
-        return HasLease(readNow(), lease);
-    }
+    // Read the lease before now at the call site so a concurrent renewal can never
+    // be sampled as a future timestamp. No closure is allocated on the hot path.
+    public static bool HasLiveLease(int lease, int now) => HasLease(now, lease);
 }

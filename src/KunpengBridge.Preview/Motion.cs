@@ -12,6 +12,7 @@ internal sealed class Motion : IDisposable
     private readonly string? path;
     private long retryAfter;
     private volatile bool disposed;
+    private int unavailableLogged;
 
     internal Motion(string? path)
     {
@@ -35,7 +36,7 @@ internal sealed class Motion : IDisposable
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            Console.WriteLine("MOTION_UNAVAILABLE");
+            if (Interlocked.Exchange(ref unavailableLogged, 1) == 0) Console.WriteLine("MOTION_UNAVAILABLE");
         }
     }
 
@@ -46,6 +47,7 @@ internal sealed class Motion : IDisposable
         {
             report[2..14].CopyTo(sample);
             stamp = sample.AsSpan().IndexOfAnyExcept((byte)0) < 0 ? 0 : now;
+            if (stamp != 0) Volatile.Write(ref unavailableLogged, 0);
         }
     }
 
@@ -67,9 +69,9 @@ internal sealed class Motion : IDisposable
     private void EnsureReader(long now)
     {
         if (reader is { IsCompleted: false } || now < retryAfter) return;
+        lock (sample) stamp = 0;
         retryAfter = now + Stopwatch.Frequency / 4;
         reader = Task.Run(() => ReadAsync(path!, stop.Token));
-        lock (sample) stamp = 0;
     }
 
     public void Dispose()

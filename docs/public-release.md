@@ -20,7 +20,7 @@ BT-Haptics 是面向北通鲲鹏 70 6D/联名 6D 系列的非官方、本机运�
 
 项目代码 GPL-3.0，Windows 运行时及 Rust 第三方组件的版权与许可见玩家包 licenses/。同时向下载者提供同版本 source.zip、SHA256SUMS.txt 及源码获取入口。主仓历史是否包含无权再分发的旧资源须单独审查；不能把历史原样视为这次发行的源码包。
 
-需要 Windows x64、.NET 8 SDK、Rust 1.95.0 MSVC、C++ Build Tools 和 Windows SDK。源码 ZIP 含此版本对应 C#/JS/Rust 源码和 Rust 依赖；不用把旧程序放回源码树。可在源码根目录运行：
+需要 Windows x64、.NET 8 SDK、Rust 1.95.0 MSVC、C++ Build Tools 和 Windows SDK。源码 ZIP 含此版本对应 C#/JS/Rust 源码和 Rust 依赖；不用把旧程序放回源码树。源码 ZIP 内的 `SOURCE-MANIFEST.txt` 记录包内源码清单，解压目录没有 `.git` 时也按该清单重建；可在源码根目录运行：
 
 ```powershell
 .\tools\publish.ps1 -Version 1.3.0-rc.2 -RuntimeVersion 8.0.34
