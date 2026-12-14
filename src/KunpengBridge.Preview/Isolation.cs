@@ -166,6 +166,14 @@ internal sealed class Isolation : IDisposable
         Path.GetFileName(Path.GetDirectoryName(app)) is string hash &&
         Regex.IsMatch(hash, @"\A[0-9A-F]{64}\z") && Eq.Equals(app, EnginePath(hash));
 
+    // A saved journal names the executable that made the change. Recovery must
+    // still work after that directory was moved or renamed, so only starting a
+    // new guard session requires the current process path.
+    private static bool RecoverableApp(string app) =>
+        AllowedApp(app) ||
+        Path.IsPathFullyQualified(app)
+        && Eq.Equals(Path.GetFileName(app), "KunpengBridge.Preview.exe");
+
     public static int RunGuard(string[] args)
     {
         using var singleton = new Mutex(false, @"Global\BT-Haptics.Isolation", out bool first);
@@ -175,7 +183,7 @@ internal sealed class Isolation : IDisposable
             if (!File.Exists(Journal)) { Console.WriteLine("No pending isolation."); return 0; }
             var saved = JsonSerializer.Deserialize<Delta>(File.ReadAllText(Journal))!;
             if (saved.Devices.Length == 0 || !saved.Devices.All(id => ValidId(id, saved.Pid))
-                || !saved.Apps.All(AllowedApp)) throw new InvalidDataException("Invalid isolation journal.");
+                || !saved.Apps.All(RecoverableApp)) throw new InvalidDataException("Invalid isolation journal.");
             Restore(saved, Snapshot, flags => Invoke(flags));
             File.Delete(Journal);
             Console.WriteLine("HidHide changes reverted.");
@@ -243,5 +251,9 @@ internal sealed class Isolation : IDisposable
         Reject(() => Select(json, "5173", "missing"));
         Reject(() => Select(json.Replace("other", "target"), "5173", "target"));
         Reject(() => Plan(foreign with { On = false }, "5173", ids, []));
+        if (!RecoverableApp(@"C:\moved\KunpengBridge.Preview.exe")
+            || RecoverableApp(@"relative\KunpengBridge.Preview.exe")
+            || RecoverableApp(@"C:\moved\notepad.exe"))
+            throw new InvalidDataException("Moved program path was not recoverable.");
     }
 }

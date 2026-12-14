@@ -6,8 +6,8 @@ use windows::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
         Memory::{
-            FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW,
-            UnmapViewOfFile,
+            FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+            OpenFileMappingW, UnmapViewOfFile,
         },
         Threading::{
             MUTEX_MODIFY_STATE, OpenEventW, OpenMutexW, OpenProcess, PROCESS_SYNCHRONIZE,
@@ -52,6 +52,7 @@ pub struct Session {
     parent: Handle,
     lock: Handle,
     previous: Option<([u8; SETTINGS_SIZE], Settings)>,
+    writable: bool,
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -60,10 +61,19 @@ fn wide(value: &str) -> Vec<u16> {
 
 impl Session {
     pub fn open(name: &str, parent: u32) -> Result<Self> {
+        Self::open_with_access(name, parent, false)
+    }
+
+    pub fn open_for_feedback(name: &str, parent: u32) -> Result<Self> {
+        Self::open_with_access(name, parent, true)
+    }
+
+    fn open_with_access(name: &str, parent: u32, writable: bool) -> Result<Self> {
         let map_name = wide(name);
         let lock_name = wide(&format!("{name}_lock"));
         let stop_name = wide(&format!("{name}_stop"));
-        // The worker reads the settings only and opens synchronization handles without write access.
+        // Audio and rhythm workers open the mapping read-only. The feedback worker
+        // opts into a writable view for its acknowledgements; sync handles stay without write access.
         unsafe {
             let lock = Handle(OpenMutexW(
                 SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE,
@@ -77,11 +87,25 @@ impl Session {
             )?);
             let parent = Handle(OpenProcess(PROCESS_SYNCHRONIZE, false, parent)?);
             let mapping = Handle(OpenFileMappingW(
-                FILE_MAP_READ.0,
+                if writable {
+                    FILE_MAP_WRITE.0
+                } else {
+                    FILE_MAP_READ.0
+                },
                 false,
                 PCWSTR(map_name.as_ptr()),
             )?);
-            let view = MapViewOfFile(mapping.0, FILE_MAP_READ, 0, 0, SETTINGS_SIZE);
+            let view = MapViewOfFile(
+                mapping.0,
+                if writable {
+                    FILE_MAP_WRITE
+                } else {
+                    FILE_MAP_READ
+                },
+                0,
+                0,
+                SETTINGS_SIZE,
+            );
             if view.Value.is_null() {
                 return Err(io::Error::last_os_error().into());
             }
@@ -91,6 +115,7 @@ impl Session {
                 parent,
                 lock,
                 previous: None,
+                writable,
             })
         }
     }
@@ -126,6 +151,22 @@ impl Session {
             WAIT_TIMEOUT => Ok(None),
             _ => Err(io::Error::last_os_error().into()),
         }
+    }
+
+    pub(super) fn write_u64(&self, offset: usize, value: u64) -> Result<()> {
+        if !self.writable || offset + 8 > SETTINGS_SIZE {
+            return Err("Invalid writable feedback session".into());
+        }
+        unsafe {
+            self.view
+                .0
+                .Value
+                .cast::<u8>()
+                .add(offset)
+                .cast::<u64>()
+                .write_unaligned(value);
+        }
+        Ok(())
     }
 
     pub fn wait_for_stop(&self, timeout_ms: u32) -> Result<bool> {

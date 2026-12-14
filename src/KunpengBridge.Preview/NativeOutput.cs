@@ -3,11 +3,15 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
 [SupportedOSPlatform("windows")]
 internal sealed class NativeOutput : IDisposable
 {
+    private const int AckOffset = 32;
+    private const int AckSequenceOffset = 40;
+    internal const long AckTimeoutMs = 1000;
     private readonly string name = @"Local\BTHaptics.Feedback.v2." + Guid.NewGuid().ToString("N");
     private readonly MemoryMappedFile map;
     private readonly MemoryMappedViewAccessor view;
@@ -56,6 +60,19 @@ internal sealed class NativeOutput : IDisposable
         Publish();
     }
 
+    public void CheckAlive()
+    {
+        if (worker?.HasExited == true) throw new IOException("Native feedback stopped unexpectedly.");
+        // Read the acknowledgement before now so a concurrent worker update is
+        // always newer than the sampled tick instead of yielding a negative age.
+        long acknowledged = view.ReadInt64(AckOffset);
+        long now = Environment.TickCount64;
+        if (acknowledged <= 0 || now - acknowledged >= AckTimeoutMs)
+            throw new IOException("Native feedback worker stopped responding.");
+    }
+
+    private long ReadAckSequence() => view.ReadInt64(AckSequenceOffset);
+
     public string Telemetry(bool motion) =>
         $"BRIDGE_LEVELS {frame[8]} {frame[9]} {frame[10]} {frame[11]} {frame[16]} {frame[20]} {(motion ? 1 : 0)}";
 
@@ -77,8 +94,11 @@ internal sealed class NativeOutput : IDisposable
         {
             stop.Set();
             if (worker is null) return;
-            if (!worker.WaitForExit(1500) || worker.ExitCode != 0 ||
-                !worker.StandardOutput.ReadToEnd().Split('\n', StringSplitOptions.TrimEntries).Contains("FEEDBACK_CLOSED v1"))
+            if (!worker.WaitForExit(1500)) throw new IOException("Native feedback cleanup unconfirmed.");
+            string[] lines = worker.StandardOutput.ReadToEnd().Split('\n', StringSplitOptions.TrimEntries);
+            foreach (string line in lines.Where(line => line.StartsWith("PERF ", StringComparison.Ordinal)))
+                Console.WriteLine(line);
+            if (worker.ExitCode != 0 || !lines.Contains("FEEDBACK_CLOSED v1"))
                 throw new IOException("Native feedback cleanup unconfirmed.");
         }
         finally
@@ -129,6 +149,101 @@ internal sealed class NativeOutput : IDisposable
             try { stalled.Dispose(); }
             catch (IOException) when (stalled.worker is not null) { /* expected failure after lease expiry */ }
         }
-        Console.WriteLine("PASS: native IPC dry run, channel order, close and expiry");
+
+        var hung = new NativeOutput();
+        List<IntPtr> suspended = [];
+        try
+        {
+            hung.Start(engine, 0, "-");
+            hung.Send(new Feedback(), [0, 0, 0, 0], false);
+            suspended = Suspend(hung.worker!);
+            if (suspended.Count == 0 || hung.worker!.HasExited)
+                throw new InvalidDataException("Could not suspend the owned feedback worker.");
+            Thread.Sleep((int)AckTimeoutMs + 200);
+            bool detected = false;
+            try { hung.CheckAlive(); }
+            catch (IOException error) when (error.Message.Contains("stopped responding")) { detected = true; }
+            if (!detected) throw new InvalidDataException("A suspended feedback worker was not detected.");
+        }
+        finally
+        {
+            Resume(suspended);
+            try { hung.Dispose(); }
+            catch (IOException) { /* a resumed worker may observe a frame older than 120 ms */ }
+        }
+        Console.WriteLine("PASS: native IPC dry run, channel order, close and expiry, stalled worker acknowledgement");
+    }
+
+    public static void Benchmark(string engine)
+    {
+        const int targetHz = 250;
+        using var output = new NativeOutput();
+        output.Start(engine, 0, "-");
+        var feedback = new Feedback();
+        int[] gains = [100, 100, 100, 100];
+        var ack = new TimingWindow();
+        var period = new TimingWindow();
+        long periodTicks = Stopwatch.Frequency / targetHz;
+        long started = Stopwatch.GetTimestamp(), next = started + periodTicks, previous = 0;
+        int frames = 0;
+        while (Stopwatch.GetElapsedTime(started).TotalSeconds < 3)
+        {
+            while (Stopwatch.GetTimestamp() < next) Thread.SpinWait(64);
+            long before = output.ReadAckSequence();
+            long sent = Stopwatch.GetTimestamp();
+            output.Send(feedback, gains, false);
+            long limit = sent + Stopwatch.Frequency;
+            while (output.ReadAckSequence() == before)
+            {
+                if (Stopwatch.GetTimestamp() > limit) throw new IOException("Feedback acknowledgement timeout.");
+                Thread.SpinWait(64);
+            }
+            long done = Stopwatch.GetTimestamp();
+            ack.AddMicroseconds(Stopwatch.GetElapsedTime(sent, done).TotalMicroseconds);
+            if (previous != 0) period.AddMicroseconds(Stopwatch.GetElapsedTime(previous, sent).TotalMicroseconds);
+            previous = sent;
+            frames++;
+            output.CheckAlive();
+            next += periodTicks;
+            if (next < done) next = done + periodTicks;
+        }
+        Console.WriteLine(FormattableString.Invariant(
+            $"BRIDGE_BENCH mode=feedback-dry-run frames={frames} elapsed_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} target_period_us={1000000 / targetHz} {ack.Fields("ack_roundtrip")} {period.Fields("send_period")}"));
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenThread(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint id);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint SuspendThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    private static List<IntPtr> Suspend(Process worker)
+    {
+        List<IntPtr> suspended = [];
+        foreach (ProcessThread thread in worker.Threads)
+        {
+            IntPtr handle = OpenThread(0x0002, false, (uint)thread.Id);
+            if (handle == IntPtr.Zero) continue;
+            if (SuspendThread(handle) == uint.MaxValue)
+            {
+                CloseHandle(handle);
+                continue;
+            }
+            suspended.Add(handle);
+        }
+        return suspended;
+    }
+
+    private static void Resume(List<IntPtr> suspended)
+    {
+        foreach (IntPtr handle in suspended)
+        {
+            while (ResumeThread(handle) > 0) { }
+            CloseHandle(handle);
+        }
+        suspended.Clear();
     }
 }

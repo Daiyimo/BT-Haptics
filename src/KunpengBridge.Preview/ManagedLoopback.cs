@@ -71,8 +71,16 @@ internal static class ManagedLoopback
                 long started = Environment.TickCount64, sent = 0;
                 Span<byte> input = stackalloc byte[33];
                 Span<int> gains = stackalloc int[4];
+                var loopPeriod = new TimingWindow();
+                long previousLoop = 0;
                 while (reason is null)
                 {
+                    long loopStarted = Stopwatch.GetTimestamp();
+                    if (native)
+                    {
+                        if (previousLoop != 0) loopPeriod.AddMicroseconds(Stopwatch.GetElapsedTime(previousLoop, loopStarted).TotalMicroseconds);
+                        previousLoop = loopStarted;
+                    }
                     if (output is not null)
                     {
                         if (Pad.FindUnique(product) != slot || Pad.GetState(slot, out var state) != 0)
@@ -85,6 +93,7 @@ internal static class ManagedLoopback
                         sent++;
                         for (int i = 0; i < 4; i++) gains[i] = settings.ReadInt32(4 + i * 4);
                         output.Send(bridge.Feedback, gains, settings.ReadInt32(20) == 1, state.Gamepad.Lt, state.Gamepad.Rt, (flags & 2) != 0);
+                        output.CheckAlive();
                     }
                     long now = Environment.TickCount64;
                     if (now >= nextPulse)
@@ -95,7 +104,8 @@ internal static class ManagedLoopback
                         nextPulse = now + 300;
                         if (native && now - started >= 1000)
                         {
-                            Console.WriteLine($"INPUT_RATE elapsed_ms={now - started} ds_writes={sent}");
+                            Console.WriteLine($"INPUT_RATE elapsed_ms={now - started} ds_writes={sent} {loopPeriod.Fields("loop_period")}");
+                            loopPeriod.Reset();
                             started = now;
                             sent = 0;
                         }
@@ -134,7 +144,9 @@ internal static class ManagedLoopback
     {
         if (host.HasExited) return "BTH_LOOPBACK_PARENT_LOST";
         if (settings.ReadInt32(LoopbackContract.StopOffset) != 0) return "stop";
-        return LoopbackContract.HasLease(Environment.TickCount, settings.ReadInt32(LoopbackContract.LeaseOffset))
+        return LoopbackContract.HasLiveLease(
+            () => settings.ReadInt32(LoopbackContract.LeaseOffset),
+            () => Environment.TickCount)
             ? null : "BTH_LOOPBACK_LEASE_EXPIRED";
     }
 }

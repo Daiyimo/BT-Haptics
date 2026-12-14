@@ -33,7 +33,7 @@
 
 - 按 [HidHide CLI 文档](https://docs.nefarius.at/projects/HidHide/CLI-Usage/) 读取当前名单和设备树。只认所选 HID 路径对应的 USB 容器及游戏控制器接口。反向模式、已有冲突、意外输出或不唯一时拒绝应用。
 - 只添加缺少的桥接和 Rust 进程例外，以及目标设备的隐藏项。启用前将差异写入 %LOCALAPPDATA%/BT-Haptics-Public/isolation.json。独立进程持有管道，进程退出或连接丢失后尝试撤销并回读。若后来出现别的隐藏项，保留全局启用状态，避免影响其他设备。会话期间请勿同时用另一工具编辑名单。
-- 退出时先在页面停止，等程序报告已清理再退出托盘。若崩溃后遗留日志，用原目录的 Recover-Isolation.cmd 重试。没有待恢复记录时该命令不会调用 HidHide。名单回读成功只说明规则已经撤销，仍要确认游戏中的手柄可用。
+- 退出时先在页面停止，等程序报告已清理再退出托盘。若崩溃后遗留日志，在新（或原）目录运行 Recover-Isolation.cmd 重试；恢复不要求程序仍在记录时的路径。没有待恢复记录时该命令不会调用 HidHide。名单回读成功只说明规则已经撤销，仍要确认游戏中的手柄可用。
 - 不自动提权或强制重启 USB 设备。启动过程短暂掉线会等待重新枚举，运行时断连即停止。若游戏仍持有原有设备句柄，请关闭游戏并在退出桥接后重新插拔。尚未实测此机器上的驱动、设备树字段和实际可见性。
 
 ## 输入、输出与限制
@@ -42,7 +42,7 @@
 - 32 字节共享控制区按小端 int32 读写。偏移 0 停止，4、8、12、16 为左右肩部、左右握把增益，20 启用扳机，24 为 Web 心跳，28 的低两位分别代表触摸和体感。
 - ASB 14 的 30 字节 HID 负载提供双侧兼容震动和带更新标志的扳机状态。优先处理 1 或 2 kHz 双通道触觉波形的均方根和瞬态，过滤重复序号，忽略扬声器峰值，缺波形时使用音频能量与瞬态摘要。输出为强度映射，不保证逐样本回放。
 - 参考 [DualSense 扳机编码](https://github.com/MysteriousJ/Joystick-Input-Examples/blob/main/README.md) 处理 0x21、0x25、0x26 的区域、强度与频率，按当前位置转换为低力度阻力或脉冲。限制力度字段至 12、频率字段至 63。未知效果或 120 ms 没有同类更新时释放，长时间不重发的游戏效果会被截短。
-- 六路反馈写入单独的共享内存，容量 1552 字节，前 25 字节为 B2 格式。偏移 0 为 64 位毫秒计时，8 至 13 为左右肩、握把及扳机开度信号，14 至 21 为左右扳机模式、起点、力度和频率，22 至 23 为 B2，24 开启体感轮询。Rust 校验帧和时效，超时或停止时尝试清零。拔线、进程强制结束或硬件写入超时后无法保证实体状态。
+- 六路反馈写入单独的共享内存，容量 1552 字节，前 25 字节为 B2 格式。偏移 0 为 64 位毫秒计时，8 至 13 为左右肩、握把及扳机开度信号，14 至 21 为左右扳机模式、起点、力度和频率，22 至 23 为 B2，24 开启体感轮询。偏移 32 为 worker 的 64 位 `GetTickCount64` 回执，偏移 40 为递增序号；主循环每帧发送后核对回执，超过 1000ms 未刷新即失败退出，不再只凭进程是否已退出判断。feedback worker 活动时把 Windows 计时器粒度设为 1ms 并在退出时恢复，避免 4ms 轮询被默认 15.6ms tick 量化。Rust 校验帧和时效，超时或停止时尝试清零。拔线、进程强制结束或硬件写入超时后无法保证实体状态。
 - 连续音频握把模式另有居中人声频段与持续背景声衰减。属于启发式信号处理，可能连带削弱音乐和其他居中音效。没有复用旧模型或声称与旧效果完全一致。
 
 ## 构建与复验
@@ -56,9 +56,10 @@ cargo test --locked --manifest-path engine/Cargo.toml
 node --test "tests/web/*.test.mjs"
 dotnet run --project src/KunpengBridge.Preview -c Release -- --self-test
 dotnet run --project src/KunpengBridge.Preview -c Release -- --test-output "$PWD/engine/target/release/bt-haptics-engine.exe"
+dotnet run --project src/KunpengBridge.Preview -c Release -- --bench-feedback "$PWD/engine/target/release/bt-haptics-engine.exe"
 ~~~
 
-最后一项故意让一次心跳过期，出现 Missing or stale bridge feedback 后应看到 PASS。使用新的空目标目录生成本机预览并测试。两个打包脚本都会调用 tools/build-engine.ps1，统一 Rust 源码路径并检查本机目录残留。
+最后两项故意让一次心跳过期，出现 Missing or stale bridge feedback 后应看到 PASS；`--test-output` 还会挂起所属 Rust worker 约 1.2 秒，只有回执超过 1000ms 未刷新并以 stopped responding 失败才算通过。`--bench-feedback` 以 250Hz 目标节拍、每帧等待回执的 dry-run 串行往返测量 3 秒，输出一行 `BRIDGE_BENCH ...`（`ack_roundtrip` 与 `send_period` 的 n、p50/p95/p99/max，单位微秒）。本机 2026-12-14 的首次测量（feedback worker 尚未提升计时器粒度）为 `frames=193 elapsed_ms=3008 ack_roundtrip_p50_us=11538 p95_us=12107 p99_us=12603 max_us=13982 send_period_p50_us=15537 p95_us=16111 p99_us=16606 max_us=17985`；worker 活动期间启用 1ms 计时器粒度（退出时恢复）后为 `frames=664 elapsed_ms=3004 ack_roundtrip_p50_us=2210 p95_us=4330 p99_us=4838 max_us=5224 send_period_p50_us=4000 p95_us=8332 p99_us=8840 max_us=9225`。这是未走 HID 的软件回执往返，不是实体手柄写延迟，也不能外推正式循环的吞吐。原生模式每秒的 `INPUT_RATE` 现在附带 `loop_period_*_us`；真实 HID 写入的 `PERF hid_write count=... p50_le_us=... p95_le_us=... p99_le_us=... max_us=...` 由 Rust 在 worker 退出时经 Preview 透传到宿主日志，仍需真机验收。使用新的空目标目录生成本机预览并测试。两个打包脚本都会调用 tools/build-engine.ps1，统一 Rust 源码路径并检查本机目录残留。
 
 ~~~powershell
 ./third_party/libviiper/Build.ps1 -GoExe C:/toolchain/go/bin/go.exe -ClangExe C:/toolchain/llvm-mingw/bin/clang.exe
@@ -66,7 +67,7 @@ dotnet run --project src/KunpengBridge.Preview -c Release -- --test-output "$PWD
 ./tools/test-ds-loopback.ps1 -Candidate artifacts/bridge-web-lab-v2 -TestWorkerStall
 ~~~
 
-开发源码包用 python tools/bridge_source.py artifacts/open-bridge-v2-source.zip 生成。省略历史二进制与 Go 原始模块缓存，自带 VIIPER 上游源码、补丁和编译 DLL 及测试所需的依赖源码。首次恢复 .NET 与 Rust 依赖仍需网络或本地缓存。公开音频包由 tools/publish.ps1 独立生成。开发构建仅供本机测试。
+开发源码包用 python tools/bridge_source.py artifacts/open-bridge-v2-source.zip 生成。需要在 Git 工作树中运行：源码清单来自 `git ls-files --cached`，本地未跟踪文件不会进入包中。省略历史二进制与 Go 原始模块缓存，自带 VIIPER 上游源码、补丁和编译 DLL 及测试所需的依赖源码。首次恢复 .NET 与 Rust 依赖仍需网络或本地缓存。公开音频包由 tools/publish.ps1 独立生成。开发构建仅供本机测试。
 
 ## 真机验收顺序
 
@@ -74,3 +75,11 @@ dotnet run --project src/KunpengBridge.Preview -c Release -- --test-output "$PWD
 2. 低强度逐侧核对肩、握把和扳机，停止后确认归零。用游戏声音比较连续模式过滤开关、节奏与自适应模式，检查拔线后的错误提示。
 3. 已有可用 UDE 时再进行原生桥接。逐项核对虚拟按键、双摇杆、触摸、体感六轴、游戏波形、左右阻力和停止释放。保留原始数据与对应动作，校准符号和比例。
 4. 最后单独验证隔离、正常停止、进程意外退出、名单恢复及实体手柄重新可用。改用接收器后重复前述操作。干净 Windows 验收另行记录。
+
+## 发布阻断（未闭环）
+
+以下事项不因本次代码修复而改变，也不能由本机测试证明：
+
+- Git 历史、标签和远端包仍保留旧二进制；当前分支只把 7 个运行文件移出索引。是否及如何清理历史由维护者决定，不能直接把当前分支当作已完成合规清理的稳定发布。
+- 旧 EXE 没有取得新的授权，源码归属也未证明（见[二进制库存](binary-inventory.md)）。公开分发前必须解决，不能用本文件的独立实现替代授权或归属判断。
+- 隔离、体感轴序/比例/采样率、实体 HID 写入延迟等仍需真机验收；`--bench-feedback`、`INPUT_RATE` 的循环分位数和 `PERF hid_write` 只提供可复跑的测量入口，不等于真机通过。

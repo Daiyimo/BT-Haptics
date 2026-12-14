@@ -30,6 +30,11 @@ internal static class Bridge
                 NativeOutput.SelfTest(engine);
                 return 0;
             }
+            if (args is ["--bench-feedback", var benchEngine])
+            {
+                NativeOutput.Benchmark(benchEngine);
+                return 0;
+            }
             if (args is ["--web-loopback-v1" or "--web-native-v1", ..])
                 return ManagedLoopback.Run(args);
             if (args is ["--loopback-test", var testDll])

@@ -10,6 +10,8 @@
 dotnet run --project src/KunpengBridge.Preview -- --self-test
 dotnet run --project src/KunpengBridge.Preview -- --probe-library C:/build/bth-libviiper/libVIIPER.dll
 dotnet run --project src/KunpengBridge.Preview -- --loopback-test C:/build/bth-libviiper/libVIIPER.dll
+dotnet run --project src/KunpengBridge.Preview -- --test-output C:/build/bt-haptics-engine.exe
+dotnet run --project src/KunpengBridge.Preview -- --bench-feedback C:/build/bt-haptics-engine.exe
 ```
 
-`--self-test` 不连接设备；`--probe-library` 只加载 DLL、检查 ABI 版本及导出，不附加虚拟设备。`--loopback-test` 在禁用 USB 自动附加的情况下创建测试虚拟设备、写入中立输入并清理。三项均不证明真机可替换。只有显式指定 `--preview --pid <十六进制 PID> --library <本地 DLL 绝对路径>` 才尝试在已安装并可用的 usbip-win2 UDE 上建立本机回环虚拟设备。请先退出其它桥接，避免重复输入；用 Ctrl+C 退出并检查物理控制器。此项目不加入主程序的默认构建和打包。
+`--self-test` 不连接设备；`--probe-library` 只加载 DLL、检查 ABI 版本及导出，不附加虚拟设备。`--loopback-test` 在禁用 USB 自动附加的情况下创建测试虚拟设备、写入中立输入并清理。`--test-output` 用 dry-run Rust worker 验证 IPC、挂起 worker 的 ack 超时与清理；`--bench-feedback` 打印 3 秒串行 ack 往返与节拍分位数（不含 HID）。这些均不证明真机可替换。只有显式指定 `--preview --pid <十六进制 PID> --library <本地 DLL 绝对路径>` 才尝试在已安装并可用的 usbip-win2 UDE 上建立本机回环虚拟设备。请先退出其它桥接，避免重复输入；用 Ctrl+C 退出并检查物理控制器。此项目不加入主程序的默认构建和打包。

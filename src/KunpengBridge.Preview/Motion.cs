@@ -10,6 +10,8 @@ internal sealed class Motion : IDisposable
     private long stamp;
     private Task? reader;
     private readonly string? path;
+    private long retryAfter;
+    private volatile bool disposed;
 
     internal Motion(string? path)
     {
@@ -49,7 +51,7 @@ internal sealed class Motion : IDisposable
 
     internal bool Apply(Span<byte> input, long now)
     {
-        if (path is not null) reader ??= Task.Run(() => ReadAsync(path, stop.Token));
+        if (path is not null && !disposed) EnsureReader(now);
         lock (sample)
         {
             var axes = input[19..31];
@@ -62,8 +64,17 @@ internal sealed class Motion : IDisposable
         }
     }
 
+    private void EnsureReader(long now)
+    {
+        if (reader is { IsCompleted: false } || now < retryAfter) return;
+        retryAfter = now + Stopwatch.Frequency / 4;
+        reader = Task.Run(() => ReadAsync(path!, stop.Token));
+        lock (sample) stamp = 0;
+    }
+
     public void Dispose()
     {
+        disposed = true;
         stop.Cancel();
         if (reader is not null && !reader.Wait(500)) throw new IOException("Motion reader did not stop.");
         stop.Dispose();
@@ -82,5 +93,22 @@ internal sealed class Motion : IDisposable
         if (!stream.Apply(input, 1) || !input.AsSpan(19,12).SequenceEqual(report.AsSpan(2,12))
             || stream.Apply(input, Stopwatch.Frequency) || input.Any(b => b != 0))
             throw new InvalidDataException("Motion sample order/expiry mismatch.");
+
+        string missing = Path.Combine(Path.GetTempPath(), "bth-motion-" + Guid.NewGuid().ToString("N") + ".bin");
+        try
+        {
+            using var restarted = new Motion(missing);
+            Array.Clear(input);
+            restarted.Apply(input, Stopwatch.GetTimestamp()); // open fails, reader ends
+            if (restarted.reader is null || !restarted.reader.Wait(1000) || !restarted.reader.IsCompleted)
+                throw new InvalidDataException("Motion reader did not finish its failed open.");
+            File.WriteAllBytes(missing, report);
+            long until = Environment.TickCount64 + 2000;
+            while (!restarted.Apply(input, Stopwatch.GetTimestamp()) && Environment.TickCount64 < until)
+                Thread.Sleep(20);
+            if (!input.AsSpan(19,12).SequenceEqual(report.AsSpan(2,12)))
+                throw new InvalidDataException("Motion reader did not restart after a failed open.");
+        }
+        finally { File.Delete(missing); }
     }
 }

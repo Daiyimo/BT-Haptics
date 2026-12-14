@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import struct
+import subprocess
 from zipfile import ZipFile, ZIP_DEFLATED
 import zlib
 
@@ -63,13 +64,16 @@ def audit_bundle(path, extracted):
 
 
 def source_files(root):
+    tracked = tracked_paths(root)
     exact = ("LICENSE", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
              "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml",
              "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/public_release.py",
              "tools/test-public-release.ps1")
     for name in exact:
+        if name not in tracked:
+            raise SystemExit(f"required source file is not tracked: {name}")
         yield root / name
-    allowed = {".cs", ".csproj", ".js", ".mjs", ".json", ".html", ".css", ".rs", ".svg"}
+    allowed = {".cs", ".csproj", ".js", ".mjs", ".json", ".html", ".css", ".rs", ".svg", ".py"}
     groups = ("engine/src", "src/BT-Haptics.Core", "src/BT-Haptics.Web",
               "src/Shared", "tests", "tools/PublicBundleAudit")
     for group in groups:
@@ -77,8 +81,19 @@ def source_files(root):
             relative = path.relative_to(root)
             if (path.is_file() and path.suffix in allowed
                     and not {"bin", "obj", "Native", "target", "node_modules"}.intersection(relative.parts)
-                    and path.name not in {"favicon.svg", "game-levels.js"}):
+                    and path.name not in {"favicon.svg", "game-levels.js"}
+                    and relative.as_posix() in tracked):
                 yield path
+
+
+def tracked_paths(root):
+    """Return Git-tracked paths only; local untracked files must never enter a source archive."""
+    result = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "-z"],
+                            capture_output=True)
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise SystemExit("source packing requires a Git work tree: " + detail)
+    return {entry.decode("utf-8") for entry in result.stdout.split(b"\0") if entry}
 
 
 def pack(args):

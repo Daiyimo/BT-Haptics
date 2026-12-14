@@ -1,9 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::{Result, ipc::Session, native::NativeMotors};
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
 // Reuse the audio worker's map capacity and synchronization objects, but a
 // distinct namespace and frame. The producer publishes only the latest sample.
 const PREFIX: &str = r"Local\BTHaptics.Feedback.v2.";
+const ACK_OFFSET: usize = 32;
+const ACK_SEQUENCE_OFFSET: usize = 40;
+
+// wait_for_stop(4) would otherwise round to the default 15.6 ms timer tick.
+struct TimerResolution;
+impl TimerResolution {
+    fn begin() -> Option<Self> {
+        (unsafe { timeBeginPeriod(1) } == 0).then_some(Self)
+    }
+}
+impl Drop for TimerResolution {
+    fn drop(&mut self) {
+        let _ = unsafe { timeEndPeriod(1) };
+    }
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -61,7 +77,8 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
     {
         return Err("Invalid native bridge target".into());
     }
-    let session = Session::open(name, parent)?;
+    let _timer = TimerResolution::begin();
+    let session = Session::open_for_feedback(name, parent)?;
     if session.wait_for_stop(0)? {
         return Ok(());
     }
@@ -73,8 +90,11 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
     if let Some(m) = &mut motors {
         m.silence()?;
     }
+    session.write_u64(ACK_OFFSET, unsafe { GetTickCount64() })?;
+    session.write_u64(ACK_SEQUENCE_OFFSET, 0)?;
     println!("FEEDBACK_READY v1");
     let mut next_motion = 0;
+    let mut ack_sequence = 0u64;
     let result = (|| -> Result<()> {
         while !session.wait_for_stop(4)? {
             let frame = session
@@ -94,6 +114,9 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
             } else if out.levels != [0; 6] {
                 println!("SAMPLE {:?}", out.levels);
             }
+            session.write_u64(ACK_OFFSET, unsafe { GetTickCount64() })?;
+            ack_sequence = ack_sequence.wrapping_add(1);
+            session.write_u64(ACK_SEQUENCE_OFFSET, ack_sequence)?;
         }
         Ok(())
     })();

@@ -38,5 +38,7 @@ jobs:
           dotnet run --project src/KunpengBridge.Preview -c Release --no-build -- --test-output "$PWD/engine/target/release/bt-haptics-engine.exe"
       - name: Frontend tests
         run: node --test "tests/web/*.test.mjs"
+      - name: Source packaging tests
+        run: python tests/test_source_pack.py
       - name: Build
         run: dotnet build BT-Haptics.sln -c Release --no-restore

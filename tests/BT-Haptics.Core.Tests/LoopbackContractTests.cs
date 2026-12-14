@@ -69,4 +69,15 @@ public sealed class LoopbackContractTests
         const int previous = int.MaxValue - 400;
         Assert.Equal(expected, LoopbackContract.HasLease(unchecked(previous + elapsed), previous));
     }
+
+    [Fact]
+    public void LeaseIsReadBeforeTheTickThatMayPostdateAConcurrentRenewal()
+    {
+        var calls = new List<string>();
+        bool live = LoopbackContract.HasLiveLease(
+            () => { calls.Add("lease"); return 1000; },
+            () => { calls.Add("now"); return 1000; });
+        Assert.True(live);
+        Assert.Equal(new[] { "lease", "now" }, calls);
+    }
 }

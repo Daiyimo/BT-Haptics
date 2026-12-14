@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from public_release import source_files
+from public_release import source_files, tracked_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTRA = (
@@ -23,6 +23,11 @@ EXTRA = (
 )
 
 
+def preview_sources(root, tracked):
+    return sorted(path for path in (root / "src/KunpengBridge.Preview").glob("*.cs")
+                  if path.relative_to(root).as_posix() in tracked)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -35,8 +40,8 @@ def main():
             if archive.testzip() or any(n.lower().endswith((".exe", ".dll", ".zip")) or
                                         archive.read(n).startswith(b"MZ") for n in archive.namelist()):
                 raise SystemExit(f"Unexpected {name} archive")
-    files = [*source_files(ROOT), *(ROOT / name for name in EXTRA),
-             *(ROOT / "src/KunpengBridge.Preview").glob("*.cs")]
+    tracked = tracked_paths(ROOT)
+    files = [*source_files(ROOT), *(ROOT / name for name in EXTRA), *preview_sources(ROOT, tracked)]
     output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(output, "x", ZIP_DEFLATED) as archive:
         for path in sorted(files):
