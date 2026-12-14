@@ -56,6 +56,10 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## 产品图片与 favicon
+
+设备图（`device-*.jpg`）、原生测试图 `controller-kp70c.png`、DualSense 图 `controller-dualsense.png` 与 `favicon.svg` 于 2026-12-15 按维护者要求从 `main` 恢复。本仓库未记录其原始授权依据，不能把恢复视为已完成授权确认；公开分发前需单独核对。
+
 ## 其他依赖
 
 - .NET、Rust 标准库及其 crates 使用各自包内许可证；Rust crates 常见为 MIT OR Apache-2.0。

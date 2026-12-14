@@ -255,12 +255,6 @@ public static class WebApi
     private static async Task WriteResource(HttpContext context, string name, string contentType)
     {
         if (EngineResources.PublicBuild && name == "game-levels.js") name = "public-game-levels.js";
-        if (EngineResources.PublicBuild && (name is "favicon.svg" or "controller-kp70c.png" or "controller-dualsense.png"
-            || (name.StartsWith("device-", StringComparison.Ordinal) && name.EndsWith(".jpg", StringComparison.Ordinal))))
-        {
-            name = "public-pad.svg";
-            contentType = "image/svg+xml";
-        }
         using Stream? resource = typeof(WebApi).Assembly.GetManifestResourceStream($"BT-Haptics.Web.wwwroot.{name}");
         if (resource is null)
         {

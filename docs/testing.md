@@ -40,6 +40,14 @@ node --test "tests/web/*.test.mjs"
 
 运行 `--test-output` 的 ack/挂起/终止自测，并解析 `--bench-feedback` 的 request-id 回显分位数。输出为软件 dry-run，不是真机 HID 延迟。
 
+### 真实浏览器 E2E
+
+```powershell
+python tests/e2e/webui_e2e.py --candidate artifacts/bridge-web-lab-v8 --out artifacts/e2e-2026-12-15
+```
+
+需要 Python Playwright 1.58 + Chromium。它验证 `/release/` 无手柄加载、预览、滑杆、404 边界与 `/bridge-lab/` 的软件回环启动/停止；不会进入真实 HID。
+
 ## CI
 
 `.github/workflows/ci.yml` 在 Windows runner 上依次执行 Rust 格式/lint/测试、.NET 测试、前端测试与解决方案构建。

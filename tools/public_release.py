@@ -51,7 +51,7 @@ def audit_bundle(path, extracted):
         offset, size, packed, kind = struct.unpack("<qqqB", stream.read(25))
         name = read_string(stream)
         key = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
-        if key in FORBIDDEN or key.startswith(PREFIXES) or key.endswith((".png", ".jpg", ".onnx")):
+        if key in FORBIDDEN or key.startswith(PREFIXES) or key.endswith(".onnx"):
             raise SystemExit(f"forbidden payload: {name}")
         if name in OWN_DLLS:
             assert 0 < offset < head and offset + (packed or size) <= head
@@ -75,7 +75,7 @@ def source_files(root):
         if name not in tracked:
             raise SystemExit(f"required source file is not tracked: {name}")
         yield root / name
-    allowed = {".cs", ".csproj", ".js", ".mjs", ".json", ".html", ".css", ".rs", ".svg", ".py"}
+    allowed = {".cs", ".csproj", ".js", ".mjs", ".json", ".html", ".css", ".rs", ".svg", ".png", ".jpg", ".py"}
     groups = ("engine/src", "src/BT-Haptics.Core", "src/BT-Haptics.Web",
               "src/Shared", "tests", "tools/PublicBundleAudit")
     for group in groups:
@@ -83,7 +83,7 @@ def source_files(root):
             relative = path.relative_to(root)
             if (path.is_file() and path.suffix in allowed
                     and not {"bin", "obj", "Native", "target", "node_modules"}.intersection(relative.parts)
-                    and path.name not in {"favicon.svg", "game-levels.js"}
+                    and path.name not in {"game-levels.js"}
                     and relative.as_posix() in tracked):
                 yield path
 
@@ -138,7 +138,7 @@ def pack(args):
     with ZipFile(player_out, "w", ZIP_DEFLATED) as archive:
         for file in sorted(player.rglob("*")):
             if file.is_file():
-                if file.name.lower() in FORBIDDEN or file.suffix.lower() in (".dll", ".jpg", ".png", ".onnx"):
+                if file.name.lower() in FORBIDDEN or file.suffix.lower() in (".dll", ".onnx"):
                     raise SystemExit(f"unexpected player file: {file.name}")
                 archive.write(file, file.relative_to(player).as_posix())
     with ZipFile(source_out) as archive:

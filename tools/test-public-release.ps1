@@ -47,7 +47,10 @@ try{
     $drivers=ConvertFrom-Json (Request 'api/drivers').Body
     Assert (!$drivers.hidHideInstalled -and !$drivers.usbReady) 'Public driver availability was misreported.'
     Assert ((Request 'api/drivers/manage' '{"driver":"usb","action":"install","confirm":true}').Code -eq 409) 'Driver installer was not blocked.'
-    Assert ((Request 'controller-kp70c.png').Type -like 'image/svg+xml*') 'Original image was unexpectedly served.'
+    Assert ((Request 'controller-kp70c.png').Type -like 'image/png*') 'Restored native controller image missing.'
+    Assert ((Request 'controller-dualsense.png').Type -like 'image/png*') 'Restored DualSense image missing.'
+    Assert ((Request 'device-kp70c.jpg').Type -like 'image/jpeg*') 'Restored device image missing.'
+    Assert ((Request 'favicon.svg').Type -like 'image/svg+xml*') 'Restored favicon missing.'
     Assert ((Request 'game-levels.js').Body.Contains('Public community baseline')) 'Imported preset levels were unexpectedly served.'
     Assert ((Request 'api/devices').Code -eq 200) 'Native scanner failed.'
     Assert ((Request 'api/audio/render-formats').Code -eq 200) 'Bundled Rust audio probe failed.'
