@@ -125,7 +125,7 @@ async function importPresets(file) {
   if (file.size > 2 * 1024 * 1024) return toast("预设文件不能超过 2 MB。", true);
   await persistPresets(async (path) => {
     const text = await file.text();
-    const { data, tag } = await request(`${path}/import`, { method: "POST", body: text }, true);
+    const { data, tag } = await request(`${path}/import`, { method: "POST", headers: { "If-Match": state.presetTag }, body: text }, true);
     return { presets: data.presets, tag, message: `已导入 ${data.imported} 个预设。` };
   });
 }

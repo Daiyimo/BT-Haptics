@@ -233,18 +233,28 @@ function readDualSenseFromForm() {
   };
 }
 
-async function resetProfile() {
+async function resetProfile(backup = false) {
   if ($("resetProfile").disabled) return;
   const selection = state.loadRevision, edit = state.editRevision, mode = state.mode;
   state.resetting = true; renderSaveState();
   try {
-    const defaults = state.demo ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true]}}
+    if (backup && state.dirty.has(mode) && !confirm("载入上一版会替换当前尚未保存的修改，继续？")) return;
+    const defaults = backup
+      ? { [mode === "audio" ? "profile" : "dualSense"]: await request('/api/devices/' + selectedDevice().pid + '/backup/' + mode, {cache:"no-store"}) }
+      : state.demo ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true]}}
       : await request(`/api/devices/${selectedDevice().pid}/defaults`);
     if (selection !== state.loadRevision || edit !== state.editRevision || mode !== state.mode || activeSession()) return;
-    if (mode === "audio") { state.profile = defaults.profile; applyProfileToForm(); }
+    if (mode === "audio") {
+      state.audioProcessId = "";
+      state.profile = defaults.profile;
+      state.suggestGame = !!state.profile.gamePreset;
+      applyProfileToForm();
+      refreshSetupAudio();
+    }
     else { state.dualSense = defaults.dualSense; applyDualSenseToForm(); }
     markDirty(mode);
-    toast(state.demo ? "演示参数已恢复默认。" : "当前模式已恢复默认，点击保存配置后生效。");
+    renderSession(state.session);
+    toast(backup ? "已载入上一版，保存配置后生效。" : state.demo ? "演示参数已恢复默认。" : "当前模式已恢复默认，点击保存配置后生效。");
   } catch(error) { toast(error.message,true); }
   finally { state.resetting = false; renderSaveState(); }
 }

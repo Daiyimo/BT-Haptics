@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { $, state, defaultBands, activeSession } from "./state.js";
 import { toast, request } from "./api.js";
-import { selectDevice, commitPlaybackGain, selectedDevice, editableDevice, usesGameAudio, markDirty, renderSaveState, syncGroupChannelField, refreshDevices, refreshSetupAudio, refreshAudioProcesses, renderSession, pollStatus, setRange, updateGripControls, updateModeAvailability, updateResistanceControls } from "./workspace.js";
+import { loadOptions, selectDevice, commitPlaybackGain, selectedDevice, editableDevice, usesGameAudio, markDirty, renderSaveState, syncGroupChannelField, refreshDevices, refreshSetupAudio, refreshAudioProcesses, renderSession, pollStatus, setRange, updateGripControls, updateModeAvailability, updateResistanceControls } from "./workspace.js";
 import { changeResponse, commonChannel, saveProfile, applySavedProfile, resetProfile, applyProfileToForm, readProfileFromForm, readDualSenseFromForm, setMode, loadChannel, updateChannelFromForm } from "./profile.js";
 import { manageDriver } from "./drivers.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
@@ -123,7 +123,17 @@ function bindEvents() {
     document.querySelector(`[data-test-mode="${mode}"]`).click();
   });
   $("saveProfile").addEventListener("click", saveProfile);
-  $("resetProfile").addEventListener("click", resetProfile);
+  $("resetProfile").addEventListener("click", () => resetProfile());
+  $("restoreProfile").addEventListener("click", () => resetProfile(true));
+  $("restorePresets").addEventListener("click", async () => {
+    const device = selectedDevice(), revision = state.loadRevision, tag = state.presetTag;
+    if (!device || !tag || state.presetsBusy) return;
+    try {
+      const presets = await request('/api/devices/' + device.pid + '/backup/presets', {cache:"no-store"});
+      if (revision !== state.loadRevision || state.presetsBusy || tag !== state.presetTag) return;
+      if (confirm("将当前预设列表替换为上一版（" + presets.length + " 个预设）？")) await savePresetList(presets);
+    } catch (error) { toast(error.message, true); }
+  });
   $("sessionButton").addEventListener("click", toggleSession);
   $("topbarStop").addEventListener("click", toggleSession);
   for (const link of document.querySelectorAll("a[data-route]")) {
@@ -268,16 +278,22 @@ function bindEvents() {
   $("usbButton").addEventListener("click", () => manageDriver("usb"));
   $("usbUpgradeButton").addEventListener("click", () => manageDriver("usb", "upgrade"));
   $("startAtLogin").addEventListener("change", async () => {
+    $("startAtLogin").disabled = true;
     try {
-      state.options = await request("/api/options", {
-        method: "PUT",
+      const saved = await request("/api/options", {
+        method: "PUT", headers: { "If-Match": state.optionsTag },
         body: JSON.stringify({ ...state.options, startAtLogin: $("startAtLogin").checked })
-      });
+      }, true);
+      state.options = saved.data;
+      state.optionsTag = saved.tag;
       $("startAtLogin").checked = !!state.options.startAtLogin;
       toast("启动设置已保存。");
     } catch (error) {
-      $("startAtLogin").checked = !$("startAtLogin").checked;
+      $("startAtLogin").checked = !!state.options?.startAtLogin;
+      try { await loadOptions(); } catch { /* keep the last confirmed value */ }
       toast(error.message, true);
+    } finally {
+      $("startAtLogin").disabled = !state.optionsTag;
     }
   });
 

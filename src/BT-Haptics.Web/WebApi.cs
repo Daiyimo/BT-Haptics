@@ -85,6 +85,8 @@ public static class WebApi
         });
         app.MapGet("/api/devices/{pid}/profile", (StudioService studio, string pid, HttpContext context) =>
             VersionedResponse(context, studio.GetProfile(pid)));
+        app.MapGet("/api/devices/{pid}/backup/{mode}", (StudioService studio, string pid, string mode) =>
+            Results.Ok(studio.GetBackup(pid, mode)));
         app.MapGet("/api/devices/{pid}/defaults", (StudioService studio, string pid) =>
             Results.Ok(new { profile = ProfileStore.DefaultProfile(studio.RequireDevice(pid)), dualSense = ProfileStore.DefaultDualSense() }));
         app.MapPut("/api/devices/{pid}/profile", (StudioService studio, string pid, Profile profile, HttpContext context) =>
@@ -108,8 +110,10 @@ public static class WebApi
         });
         app.MapPost("/api/devices/{pid}/presets/import", async (StudioService studio, string pid, HttpContext context) =>
         {
+            string expectedTag = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
             string json = await ReadPresetFileAsync(context.Request, context.RequestAborted);
-            PresetImportResult imported = studio.ImportPresets(pid, json);
+            PresetImportResult imported = studio.ImportPresets(pid, json, expectedTag);
             return VersionedResponse(context, imported.Presets, imported);
         });
         app.MapGet("/api/devices/{pid}/presets/export", (StudioService studio, string pid) =>
@@ -170,11 +174,12 @@ public static class WebApi
         app.MapPost("/api/drivers/manage", async (StudioService studio, DriverActionRequest request) =>
             Results.Ok(new { message = await studio.Drivers.ManageAsync(request.Driver, request.Action, request.Confirm) }));
 
-        app.MapGet("/api/options", (StudioService studio) => Results.Ok(studio.GetOptions()));
-        app.MapPut("/api/options", (StudioService studio, AppOptions options) =>
+        app.MapGet("/api/options", (StudioService studio, HttpContext context) => VersionedResponse(context, studio.GetOptions()));
+        app.MapPut("/api/options", (StudioService studio, AppOptions options, HttpContext context) =>
         {
-            studio.SaveOptions(options);
-            return Results.Ok(studio.GetOptions());
+            string expectedTag = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
+            return VersionedResponse(context, studio.SaveOptions(options, expectedTag));
         });
     }
 

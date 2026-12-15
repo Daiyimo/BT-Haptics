@@ -223,7 +223,9 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
         {
             switch (args[i])
             {
-                case "--port" when i + 1 < args.Length && int.TryParse(args[++i], out int parsed) && parsed is >= 1024 and <= 65535:
+                case "--port":
+                    if (++i >= args.Length || !int.TryParse(args[i], out int parsed) || parsed is < 1024 or > 65535)
+                        throw new ArgumentException("--port 需要 1024 至 65535 之间的整数。");
                     port = parsed;
                     break;
                 case "--ds-loopback-preview":
@@ -245,6 +247,8 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
                 case "--help" or "-h":
                     help = true;
                     break;
+                default:
+                    throw new ArgumentException($"未知启动参数 {args[i]}，请使用 --help 查看可用参数。");
             }
         }
         if (startup && loopbackTool is not null) throw new ArgumentException("桥接实验不能设置为开机启动。");

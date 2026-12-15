@@ -65,19 +65,82 @@ public static class JsonStore
         WriteIndented = true
     };
 
-    public static T? Read<T>(string path)
+    // Only configuration I/O takes this lock. No audio or HID loop reads files.
+    private static readonly object Gate = new();
+    private static volatile string? warning;
+    public static string? LastWarning => warning;
+
+    private static void Warn(string path, string message)
     {
+        warning = $"{Path.GetFileName(path)}：{message}";
         try
         {
-            return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options);
+            File.AppendAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "configuration.log"),
+                $"{DateTimeOffset.Now:O} {warning}{Environment.NewLine}");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static T? Load<T>(string path)
+    {
+        for (int attempt = 0; ; attempt++)
         {
-            return default;
+            try
+            {
+                return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options)
+                    ?? throw new JsonException("Empty configuration");
+            }
+            catch (FileNotFoundException) { return default; }
+            catch (DirectoryNotFoundException) { return default; }
+            catch (IOException) when (attempt < 2) { Thread.Sleep(40); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Warn(path, "暂时无法读取，已保留原文件。请检查占用和访问权限后重试。");
+                throw new IOException(warning, e);
+            }
+        }
+    }
+
+    public static T? Read<T>(string path)
+    {
+        lock (Gate)
+        {
+            try { return Load<T>(path); }
+            catch (JsonException)
+            {
+                // A failed read of the backup must leave the original untouched.
+                T? backup = ReadBackup<T>(path);
+                string bad = path + $".{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}.corrupt";
+                if (backup is null) File.Move(path, bad);
+                else Replace(path, backup, bad);
+                Warn(path, $"损坏文件已保存在 {Path.GetFileName(bad)}。" +
+                    (backup is null ? "没有可用备份，已载入默认值。" : "已自动恢复上一次保存的配置。"));
+                return backup;
+            }
+        }
+    }
+
+    internal static T? ReadBackup<T>(string path)
+    {
+        lock (Gate)
+        {
+            try { return Load<T>(path + ".bak"); }
+            catch (JsonException) { return default; }
         }
     }
 
     public static void Write<T>(string path, T value)
+    {
+        lock (Gate)
+        {
+            // Refuse to overwrite unreadable files, including direct writes without a prior GET.
+            try { _ = Load<T>(path); }
+            catch (JsonException e) { throw new InvalidDataException("原配置损坏，请先重新加载并核对恢复结果。", e); }
+            Replace(path, value, path + ".bak");
+        }
+    }
+
+    private static void Replace<T>(string path, T value, string backup)
     {
         string fullPath = Path.GetFullPath(path);
         string directory = Path.GetDirectoryName(fullPath)!;
@@ -86,11 +149,9 @@ public static class JsonStore
         try
         {
             File.WriteAllText(temporary, JsonSerializer.Serialize(value, Options), new UTF8Encoding(false));
-            File.Move(temporary, fullPath, overwrite: true);
+            if (File.Exists(fullPath)) File.Replace(temporary, fullPath, backup);
+            else File.Move(temporary, fullPath);
         }
-        finally
-        {
-            File.Delete(temporary);
-        }
+        finally { File.Delete(temporary); }
     }
 }

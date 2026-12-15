@@ -21,6 +21,7 @@ export const state = {
   gainEditRevision: null,
   dualSense: null,
   options: null,
+  optionsTag: null,
   session: null,
   serviceDisconnected: false,
   activeDevice: null,

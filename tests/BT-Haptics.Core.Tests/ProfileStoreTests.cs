@@ -55,6 +55,50 @@ public sealed class ProfileStoreTests : IDisposable
     }
 
     [Fact]
+    public void DamagedProfilePreservesOriginalAndRecoversLastGoodVersion()
+    {
+        var store = new ProfileStore(directory);
+        var pad = device with { Pid = "5173" };
+        var profile = ProfileStore.DefaultProfile(pad);
+        store.SaveProfile(pad, profile);
+        store.SaveProfile(pad, profile with { GripGain = 12 });
+        Assert.Equal(profile, store.LoadBackup(pad, "audio"));
+        var path = Path.Combine(directory, "5173.json");
+        File.WriteAllText(path, "{ bad");
+        Assert.Throws<InvalidDataException>(() => store.SaveProfile(pad, profile));
+        Assert.Equal(profile, store.LoadProfile(pad));
+        Assert.Equal("{ bad", File.ReadAllText(Assert.Single(Directory.GetFiles(directory, "*.corrupt"))));
+        Assert.Equal(profile, JsonStore.Read<Profile>(path));
+        Assert.True(File.Exists(Path.Combine(directory, "configuration.log")));
+    }
+
+    [Fact]
+    public void LockedOptionsAreNeverReplacedByDefaults()
+    {
+        var store = new ProfileStore(directory);
+        store.SaveOptions(new AppOptions(Theme: "dark"));
+        using (File.Open(Path.Combine(directory, "app-options.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.Throws<IOException>(() => store.LoadOptions());
+            Assert.Throws<IOException>(() => store.SaveOptions(new()));
+        }
+        Assert.Equal("dark", store.LoadOptions().Theme);
+    }
+
+    [Fact]
+    public void PresetImportChecksTheTagBeforeMerging()
+    {
+        var store = new ProfileStore(directory);
+        var tag = ProfileStore.GetETag(store.LoadPresets(device));
+        store.ImportPresets(device, """[{"name":"one","settings":{}}]""", tag);
+        Assert.Throws<ConfigurationConflictException>(() =>
+            store.ImportPresets(device, """[{"name":"two","settings":{}}]""", tag));
+        Assert.Equal("one", Assert.Single(store.LoadPresets(device)).Name);
+        store.SaveProfile(device, ProfileStore.DefaultProfile(device));
+        Assert.True(store.LoadProfile(device).GripOnly);
+    }
+
+    [Fact]
     public void SaveAndLoad_RoundTripsProfileAndPresets()
     {
         ProfileStore store = new(directory);

@@ -122,6 +122,7 @@
             </div>
             <div id="demoActions" class="setup-demo" hidden><a href="#tuning" data-route="tuning">离线试调<svg aria-hidden="true"><use href="#i-arrow"></use></svg></a><small>仅供预览，修改不会应用到手柄。</small></div>
             <p class="setup-feedback" id="setupFeedback" role="status" hidden></p>
+            <p class="session-target-notice" id="configurationWarning" role="alert" hidden></p>
             <p class="session-target-notice" id="sessionTargetNotice" hidden></p>
           </div>
           <div class="hero-product" id="liveProduct">
@@ -197,7 +198,7 @@
 
         <div class="mode-bar" id="tuning" tabindex="-1" role="region" aria-label="触觉参数">
           <h2>触觉参数</h2>
-          <div class="save-bar"><span id="saveState" role="status">正在读取配置</span><button class="secondary-button compact-button" id="resetProfile" type="button" disabled><svg aria-hidden="true"><use href="#i-refresh"></use></svg>恢复默认</button><button class="secondary-button compact-button" id="saveProfile" type="button" disabled><svg><use href="#i-save"></use></svg>保存配置</button></div>
+          <div class="save-bar"><span id="saveState" role="status">正在读取配置</span><button class="secondary-button compact-button" id="restoreProfile" type="button" disabled>恢复备份</button><button class="secondary-button compact-button" id="resetProfile" type="button" disabled><svg aria-hidden="true"><use href="#i-refresh"></use></svg>恢复默认</button><button class="secondary-button compact-button" id="saveProfile" type="button" disabled><svg><use href="#i-save"></use></svg>保存配置</button></div>
         </div>
 
         <div id="audioPanels">
@@ -389,6 +390,7 @@
             <h2>设备预设</h2>
             <div class="panel-actions">
               <button class="secondary-button" id="addPreset" type="button" disabled>另存为</button>
+              <button class="secondary-button" id="restorePresets" type="button" disabled>恢复备份</button>
               <button class="secondary-button" id="importPresets" type="button" disabled><svg aria-hidden="true"><use href="#i-upload"></use></svg>导入</button>
               <button class="secondary-button" id="exportPresets" type="button" disabled><svg aria-hidden="true"><use href="#i-download"></use></svg>导出</button>
             </div>
@@ -464,7 +466,7 @@
           <div class="panel-body"><div class="settings-grid">
             <div class="setting-block legacy-driver"><div class="setting-title"><span>HidHide</span><span class="chip" id="hidHideChip">检测中</span></div><p>隐藏实体手柄，供虚拟 DualSense 使用。</p><button class="secondary-button" id="hidHideButton" type="button">安装</button></div>
             <div class="setting-block legacy-driver"><div class="setting-title"><span>USB/IP</span><span class="chip" id="usbChip">检测中</span></div><p id="usbVersion">创建虚拟 USB 手柄。</p><div class="panel-actions"><button class="secondary-button" id="usbButton" type="button">安装</button><button class="secondary-button" id="usbUpgradeButton" type="button" hidden>升级 USB/IP</button></div></div>
-            <div class="setting-block"><div class="setting-title"><span>随 Windows 启动</span><label class="switch"><input type="checkbox" id="startAtLogin" aria-label="随 Windows 启动"><span class="track"></span></label></div><p>登录后驻留托盘，不自动打开浏览器。</p></div>
+            <div class="setting-block"><div class="setting-title"><span>随 Windows 启动</span><label class="switch"><input type="checkbox" id="startAtLogin" disabled aria-label="随 Windows 启动"><span class="track"></span></label></div><p>登录后驻留托盘，不自动打开浏览器。</p></div>
             <div class="setting-block path-block"><div class="setting-title"><span>本机数据</span></div><p id="profilePath">—</p><p id="logPath">—</p></div>
           </div></div>
         </div>

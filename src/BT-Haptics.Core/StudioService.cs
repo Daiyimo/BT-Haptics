@@ -169,7 +169,10 @@ public sealed class StudioService : IAsyncDisposable
     public List<NamedPreset>? SavePresets(string pid, List<NamedPreset> presets, string expectedTag) =>
         profiles.SavePresets(RequireDevice(pid), presets, expectedTag);
 
-    public PresetImportResult ImportPresets(string pid, string json) => profiles.ImportPresets(RequireDevice(pid), json);
+    public PresetImportResult ImportPresets(string pid, string json, string expectedTag) =>
+        profiles.ImportPresets(RequireDevice(pid), json, expectedTag);
+
+    public object GetBackup(string pid, string mode) => profiles.LoadBackup(RequireDevice(pid), mode);
 
     public DualSenseProfile GetDualSense(string pid) => profiles.LoadDualSense(RequireDevice(pid));
 
@@ -306,7 +309,7 @@ public sealed class StudioService : IAsyncDisposable
             drivers.GetPollingStatus(),
             session.ActiveDevice,
             inputReports.Snapshot(),
-            build);
+            build, JsonStore.LastWarning);
     }
 
     public AppOptions GetOptions()
@@ -314,22 +317,25 @@ public sealed class StudioService : IAsyncDisposable
         lock (optionsGate)
         {
             AppOptions options = profiles.LoadOptions();
-            return options with { StartAtLogin = GetStartAtLogin(), PlaybackGains = session.GetPlaybackGains() };
+            return options with { StartAtLogin = GetStartAtLogin() };
         }
     }
 
-    public void SaveOptions(AppOptions options)
+    public AppOptions SaveOptions(AppOptions options, string expectedTag)
     {
         lock (optionsGate)
         {
+            var current = GetOptions();
+            RequireCurrentVersion(expectedTag, current);
             options = options with
             {
                 Theme = options.Theme is "dark" or "light" ? options.Theme : "red",
                 CloseAction = options.CloseAction is "tray" or "exit" ? options.CloseAction : "ask",
-                PlaybackGains = session.GetPlaybackGains()
+                PlaybackGains = current.PlaybackGains
             };
             profiles.SaveOptions(options);
-            SetStartAtLogin(options.StartAtLogin);
+            if (options.StartAtLogin != current.StartAtLogin) SetStartAtLogin(options.StartAtLogin);
+            return GetOptions();
         }
     }
 

@@ -378,7 +378,8 @@ public sealed record RuntimeStatus(
     DriverStatus Drivers,
     DeviceInfo? ActiveDevice = null,
     IReadOnlyList<DeviceInputRate>? InputRates = null,
-    string Build = "");
+    string Build = "",
+    string? ConfigurationWarning = null);
 
 public sealed record AudioProcess(string Id, uint Pid, string Name);
 public sealed record RenderFormat(string Name, int? Channels, int? RateHz);

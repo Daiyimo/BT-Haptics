@@ -68,7 +68,6 @@ public sealed partial class HapticSession
     {
         this.resources = resources;
         this.profiles = profiles;
-        playbackGains = ProfileStore.NormalizePlaybackGains(profiles.LoadOptions().PlaybackGains);
     }
 
     public string SelectedDevicePid

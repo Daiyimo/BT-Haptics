@@ -4,6 +4,18 @@ namespace BT_Haptics.Web.Tests;
 
 public sealed class BridgeLabOptionsTests
 {
+    [Theory]
+    [InlineData("--prot", "18821")]
+    [InlineData("--port", "0")]
+    [InlineData("--port", "65536")]
+    [InlineData("--port", "--no-browser")]
+    [InlineData("--ds-native", "abc")]
+    public void InvalidArgumentsFailInsteadOfChangingMode(string option, string value)
+    {
+        Assert.Throws<ArgumentException>(() => LauncherOptions.Parse([option, value]));
+        Assert.Throws<ArgumentException>(() => LauncherOptions.Parse(["--port"]));
+    }
+
     [Fact]
     public void OnlyIdenticalLaunchModesReuseATrayInstance()
     {

@@ -48,7 +48,8 @@ function renderSaveState() {
   status.classList.toggle("dirty", dirty);
   $("saveProfile").disabled = state.demo || !state.profile || state.loading || state.saving || !dirty;
   $("resetProfile").disabled = !state.profile || state.loading || state.saving || state.resetting || activeSession() || state.motorTesting;
-  for (const id of ["addPreset", "importPresets", "exportPresets"]) {
+  $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
+  for (const id of ["addPreset", "importPresets", "exportPresets", "restorePresets"]) {
     $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.presetsBusy;
   }
   renderChannelOverrides();
@@ -330,7 +331,10 @@ async function loadDeviceData(device) {
 }
 
 async function loadOptions() {
-  state.options = await request("/api/options");
+  const result = await request("/api/options", {}, true);
+  state.options = result.data;
+  state.optionsTag = result.tag;
+  $("startAtLogin").disabled = false;
   $("startAtLogin").checked = !!state.options.startAtLogin;
 }
 
@@ -370,6 +374,11 @@ async function pollStatus() {
     state.inputRates = status.inputRates ?? [];
     renderInputRates();
     state.drivers = status.drivers;
+    const warning = $("configurationWarning");
+    if (warning.textContent !== (status.configurationWarning || "")) {
+      warning.textContent = status.configurationWarning || "";
+      warning.hidden = !status.configurationWarning;
+    }
     document.dispatchEvent(new CustomEvent("bth:session", { detail: status.session }));
     $("versionChip").textContent = status.version;
     $("versionChip").title = status.build || status.version;
@@ -534,6 +543,7 @@ function renderSession(session) {
   });
   $("audioResponse").disabled = running || state.loading;
   $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !state.profile;
+  $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   $("applyMusicRhythm").disabled = running || state.loading || (!state.demo && !device?.nativeRhythm);
 }
 

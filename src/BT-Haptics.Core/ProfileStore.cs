@@ -17,7 +17,7 @@ public sealed class ProfileStore
     public static Profile DefaultProfile(DeviceInfo device) =>
         (EngineResources.PublicBuild && device.NativeRhythm
             ? new Profile(Shoulder: true, ShoulderGain: 65, Grip: true, AudioGrip: true, AudioResponse: "rhythm")
-            : new Profile(Shoulder: true, ShoulderGain: 65, Grip: !device.Direct)).Normalized(device);
+            : new Profile(Shoulder: false, Grip: true, AudioGrip: true)).Normalized(device);
     public static DualSenseProfile DefaultDualSense() => new([65, 65, 65, 65], [true, true, true, true]);
 
     public Profile LoadProfile(DeviceInfo device)
@@ -26,6 +26,21 @@ public sealed class ProfileStore
         string path = TransportProfilePath(device, DataDirectory, ".json");
         if (device.Direct && !File.Exists(path)) path = Path.Combine(DataDirectory, "profile.json");
         return RestoreSettings(device, JsonStore.Read<Profile>(path) ?? fallback);
+    }
+
+    public object LoadBackup(DeviceInfo device, string mode)
+    {
+        const string missing = "当前连接暂无可恢复的备份。完成两次保存后可恢复上一版。";
+        return mode switch
+        {
+            "audio" => RestoreSettings(device, JsonStore.ReadBackup<Profile>(DataPath(device.Pid, ".json"))
+                ?? throw new KeyNotFoundException(missing)),
+            "dualsense" => NormalizeDualSense(JsonStore.ReadBackup<DualSenseProfile>(DataPath(device.Pid, ".dualsense.json"))
+                ?? throw new KeyNotFoundException(missing)),
+            "presets" => NormalizePresets(device, JsonStore.ReadBackup<List<NamedPreset>>(DataPath(device.Pid, ".presets.json"))
+                ?? throw new KeyNotFoundException(missing)),
+            _ => throw new ArgumentException("未知配置类型。")
+        };
     }
 
     private static Profile RestoreSettings(DeviceInfo device, Profile settings)
@@ -78,7 +93,7 @@ public sealed class ProfileStore
         }
     }
 
-    public PresetImportResult ImportPresets(DeviceInfo device, string json)
+    public PresetImportResult ImportPresets(DeviceInfo device, string json, string? expectedTag = null)
     {
         using JsonDocument document = JsonDocument.Parse(json);
         JsonElement root = document.RootElement;
@@ -103,6 +118,7 @@ public sealed class ProfileStore
         {
             // Allow imports across device models.
             List<NamedPreset> current = LoadPresets(device);
+            if (expectedTag is not null && expectedTag != GetETag(current)) throw new ConfigurationConflictException();
             List<NamedPreset> merged = [..current];
             var names = current.Select(preset => preset.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             int added = 0;
