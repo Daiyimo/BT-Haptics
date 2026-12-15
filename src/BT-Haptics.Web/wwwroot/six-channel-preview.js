@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-/* Illustrative envelopes only. This module never starts a worker or writes a profile. */
+import { readProfileFromForm } from "./channels.js";
+import { buildGameProfile, gameLevels, gameMixes } from "./game-presets.js";
+import { readDualSenseFromForm } from "./profile.js";
+import { $, activeSession, state } from "./state.js";
+
+// Illustrative envelopes only. No worker or profile writes.
 const previewDuration = 2200;
+
 const previewBound = (n, max = 100) => Number.isFinite(n) ? Math.round(Math.min(max, Math.max(0, n))) : 0;
 
-function previewLevels(profile, signal, ds = false) {
+export function previewLevels(profile, signal, ds = false) {
   if (ds) return [0,1,2,3].map(i => profile.enabled?.[i] === false ? 0 :
     previewBound(profile.gains?.[i] ?? 65, i < 2 ? 100 : 200));
   const adaptive = profile.audioResponse === "adaptive";
@@ -25,7 +31,7 @@ function previewLevels(profile, signal, ds = false) {
   return [level(0),level(1),level(2),level(3),force("left"),force("right")];
 }
 
-function previewSample(gains, signal, ms, echo = false) {
+export function previewSample(gains, signal, ms, echo = false) {
   const output = gains.map(() => 0);
   if (!(ms >= 0 && ms < previewDuration)) return output;
   if (signal === "sweep") {
@@ -48,11 +54,11 @@ function previewSample(gains, signal, ms, echo = false) {
   return output;
 }
 
-function previewFrame(profile, signal, ms) {
+export function previewFrame(profile, signal, ms) {
   return previewSample(previewLevels(profile,signal), signal, ms, profile.adaptiveShoulderEcho);
 }
 
-function bindSixChannelPreview() {
+export function bindSixChannelPreview() {
   const dialog = $("offlinePreview"), game = $("previewGame"), signal = $("previewSignal");
   const play = $("previewPlay"), pause = $("previewPause"), stop = $("previewStop");
   const motion = $("previewMotion"), progress = $("previewProgress"), status = $("previewStatus");
@@ -184,4 +190,3 @@ function bindSixChannelPreview() {
   document.addEventListener("visibilitychange",() => { if (document.hidden && dialog.open) halt("预览已停止"); });
   window.addEventListener("pagehide",close);
 }
-if (typeof module !== "undefined") module.exports = {previewFrame, previewLevels, previewSample};

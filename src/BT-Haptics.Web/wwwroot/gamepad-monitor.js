@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-(() => {
+import { request } from "./api.js";
+import { runMotorTest } from "./events.js";
+import * as M from "./gamepad-model.js";
+
+export function bindGamepadMonitor() {
   "use strict";
-  const M = window.GamepadTestModel;
   const el = id => document.getElementById(id);
   const page = el("gamepad-test");
   let mode = "native", selected = "", signature = "", layout = "", frame = 0;
@@ -366,4 +369,4 @@
     if (event.gamepad && M.key(event.gamepad) === selected) { selected = ""; reset(); }
   });
   diagram(); render(null);
-})();
+}

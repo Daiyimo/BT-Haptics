@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-import { $, state, activeSession } from "./state.js";
 import { request } from "./api.js";
-import { renderSession } from "./workspace.js";
+import { $, state } from "./state.js";
+
 let formatScan;
-function resetFormatScan() {
+
+export function resetFormatScan() {
   formatScan?.abort();
   formatScan = null;
   $("dsFormats").replaceChildren();
   $("dsFormatSummary").textContent = "只读取 Windows 播放设备的声道数和采样率，不录音、不切换设备。";
 }
 
-async function checkRenderFormats() {
+export async function checkRenderFormats() {
   if (state.serviceDisconnected || formatScan) return;
   const scan = formatScan = new AbortController();
   $("dsCheckFormats").disabled = true;
@@ -40,12 +41,12 @@ async function checkRenderFormats() {
   }
 }
 
-function bridgeReady(session) {
+export function bridgeReady(session) {
   return !state.serviceDisconnected && session?.state === "running" && session.running &&
     session.dualSenseStage === "native-ready";
 }
 
-function renderDsChecks(session, drivers) {
+export function renderDsChecks(session, drivers) {
   $("dsCheckFormats").disabled = state.serviceDisconnected || !!formatScan;
   if (state.serviceDisconnected) {
     for (const id of ["dsDriverCheck","dsBridgeCheck","dsInputCheck","dsFeedbackCheck","dsLiveState"])
@@ -68,9 +69,3 @@ function renderDsChecks(session, drivers) {
         return label + " " + session[k+"Left"] + "/" + session[k+"Right"] + "%";
       }).join(" · ") + " · " + session.triggerState : "等待桥接";
 }
-
-export { bridgeReady };
-export { resetFormatScan };
-export { checkRenderFormats };
-
-export { renderDsChecks };

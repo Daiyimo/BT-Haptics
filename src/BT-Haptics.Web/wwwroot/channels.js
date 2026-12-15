@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+import { $, defaultBands, state } from "./state.js";
+import { editableDevice, markDirty, setRange } from "./ui.js";
+
+export function cloneProfile(profile) {
+  return {
+    ...profile,
+    triggers: profile.triggers ? {
+      left: profile.triggers.left ? { ...profile.triggers.left } : null,
+      right: profile.triggers.right ? { ...profile.triggers.right } : null
+    } : null,
+    channels: profile.channels
+      ? profile.channels.map((channel) => channel ? {
+        ...channel,
+        curve: channel.curve ? [...channel.curve] : null,
+        points: channel.points ? channel.points.map((point) => [...point]) : null
+      } : null)
+      : null
+  };
+}
+
+export function commonChannel(profile, index) {
+  if (index < 2) {
+    return {
+      gain: profile.shoulderGain,
+      sensitivity: profile.shoulderSensitivity ?? profile.sensitivity,
+      threshold: profile.shoulderThreshold,
+      curve: null,
+      base: profile.base,
+      kick: profile.kick,
+      start: profile.start,
+      frequency: profile.frequency,
+      points: null,
+      travel: 9
+    };
+  }
+  if (index < 4) {
+    return {
+      gain: profile.gripGain,
+      sensitivity: profile.gripSensitivity ?? profile.sensitivity,
+      threshold: profile.gripThreshold,
+      curve: null,
+      base: profile.base,
+      kick: profile.kick,
+      start: profile.start,
+      frequency: profile.frequency,
+      points: null,
+      travel: 9
+    };
+  }
+  return {
+    gain: profile.kick,
+    sensitivity: profile.triggerSensitivity ?? profile.sensitivity,
+    threshold: profile.triggerThreshold,
+    curve: null,
+    base: profile.base,
+    kick: profile.kick,
+    start: profile.start,
+    frequency: profile.frequency,
+    points: null,
+    travel: 9
+  };
+}
+
+export function readProfileFromForm() {
+  const profile = cloneProfile(state.profile);
+  profile.audioResponse = $("audioResponse").value;
+  profile.adaptiveGripCurve = $("adaptiveGripCurve").value;
+  profile.adaptiveShoulderEcho = $("adaptiveShoulderEcho").checked;
+  profile.adaptiveResistance = $("adaptiveResistance").checked;
+  profile.shoulder = $("shoulderEnabled").checked;
+  profile.shoulderGain = Number($("shoulderGain").value);
+  profile.shoulderPress = $("shoulderPress").checked;
+  profile.shoulderSensitivity = Number($("shoulderSensitivity").value);
+  profile.shoulderThreshold = Number($("shoulderThreshold").value);
+  profile.grip = $("gripEnabled").checked;
+  profile.audioGrip = $("gripSource").value === "audio";
+  profile.gripGain = Number($("gripGain").value);
+  profile.gripSensitivity = Number($("gripSensitivity").value);
+  profile.gripThreshold = Number($("gripThreshold").value);
+  const device = editableDevice();
+  profile.triggerPress = !$("triggerPressRow").hidden && $("triggerPress").checked;
+  if (device?.direct) {
+    if (profile.audioResponse === "adaptive") profile.adaptiveTriggers = $("triggerEnabled").checked;
+    else profile.trigger = $("triggerEnabled").checked;
+    profile.kick = Number($("triggerKick").value);
+    profile.triggerSensitivity = Number($("triggerSensitivity").value);
+    profile.triggerThreshold = Number($("triggerThreshold").value);
+    for (const index of [4, 5]) {
+      const channel = profile.channels?.[index];
+      if (!channel?.followTriggerResponse) continue;
+      channel.sensitivity = profile.triggerSensitivity;
+      channel.threshold = profile.triggerThreshold;
+    }
+    if (!device.linear) {
+      profile.base = Number($("triggerBase").value);
+      profile.start = Number($("triggerStart").value);
+      profile.frequency = Number($("triggerFrequency").value);
+    }
+  }
+  profile.dialogueStrength = Number($("dialogueStrength").value);
+  profile.dialogue = profile.dialogueStrength > 0;
+  profile.bgm = $("bgmSuppression").checked;
+  profile.gripBgm = false;
+  profile.shoulderBgm = false;
+  profile.lowLatencyDialogue = $("dialogueLowLatency").checked;
+  profile.sensitivity = 100;
+  return profile;
+}
+
+export function loadChannel() {
+  if (!state.profile) return;
+  const index = Number($("channelSelect").value);
+  state.channelIndex = index;
+  const override = state.profile.channels?.[index] || null;
+  const common = commonChannel(readProfileFromForm(), index);
+  const channel = override?.followTriggerResponse && index >= 4
+    ? { ...override, sensitivity: common.sensitivity, threshold: common.threshold }
+    : override || common;
+  $("channelOverride").checked = !!override;
+  $("channelGain").closest(".range-field").hidden = index >= 4;
+  for (const input of [$("channelGain"), $("channelSensitivity"), $("channelThreshold"), ...document.querySelectorAll("#bandGrid input")]) {
+    input.disabled = !override;
+  }
+  setRange("channelGain", channel.gain, "channelGainValue");
+  setRange("channelSensitivity", channel.sensitivity, "channelSensitivityValue");
+  setRange("channelThreshold", channel.threshold, "channelThresholdValue");
+  const bands = channel.curve || defaultBands;
+  document.querySelectorAll("#bandGrid input").forEach((input, band) => {
+    input.value = bands[band];
+    input.parentElement.querySelector("output").textContent = `${bands[band]}%`;
+  });
+}
+
+export function updateChannelFromForm(editCurve = false) {
+  if (!state.profile) return;
+  const channels = state.profile.channels ? [...state.profile.channels] : new Array(6).fill(null);
+  const index = state.channelIndex;
+  if (!$("channelOverride").checked) {
+    channels[index] = null;
+  } else {
+    const existing = channels[index] || commonChannel(readProfileFromForm(), index);
+    const curve = [...document.querySelectorAll("#bandGrid input")].map((input) => Number(input.value));
+    channels[index] = {
+      ...existing,
+      followTriggerResponse: index >= 4 && editCurve && !!existing.followTriggerResponse,
+      gain: Number($("channelGain").value),
+      sensitivity: Number($("channelSensitivity").value),
+      threshold: Number($("channelThreshold").value),
+      curve: editCurve ? curve : existing.curve,
+      points: editCurve ? null : existing.points
+    };
+  }
+  state.profile.channels = channels;
+  markDirty();
+}
+
+export function syncGroupChannelField(id) {
+  const fields = {shoulderGain:[0,"gain"],shoulderSensitivity:[0,"sensitivity"],shoulderThreshold:[0,"threshold"],
+    gripGain:[2,"gain"],gripSensitivity:[2,"sensitivity"],gripThreshold:[2,"threshold"]};
+  const field = fields[id];
+  if (!field || !state.profile?.channels) return;
+  for (const i of [field[0],field[0]+1]) {
+    if (state.profile.channels[i]) state.profile.channels[i] = {...state.profile.channels[i],[field[1]]:Number($(id).value)};
+  }
+  loadChannel();
+}

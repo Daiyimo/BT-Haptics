@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Daiyimo
 import test from "node:test";
 import assert from "node:assert/strict";
-import { changeResponse, cloneProfile, commonChannel } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
-import { presetNameError, savedMixLocked } from "../../src/BT-Haptics.Web/wwwroot/presets.js";
+import { changeResponse } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
+import { cloneProfile, commonChannel } from "../../src/BT-Haptics.Web/wwwroot/channels.js";
+import { savedMixLocked } from "../../src/BT-Haptics.Web/wwwroot/ui.js";
+import { presetNameError } from "../../src/BT-Haptics.Web/wwwroot/presets.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 
 test("grip-only mode is reversible even across a profile save", () => {

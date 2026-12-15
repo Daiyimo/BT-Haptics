@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+import { request } from "./api.js";
+import { updateModeAvailability } from "./audio-controls.js";
+import { bridgeReady, renderDsChecks } from "./dualsense.js";
+import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
+import { $, activeSession, state } from "./state.js";
+import { renderTriggerOutput } from "./trigger-tuning.js";
+import { editableDevice, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
+
+let playbackPolling = false;
+
+async function refreshDefaultPlayback() {
+  if (playbackPolling || $("workspace").hidden || document.hidden) return;
+  playbackPolling = true;
+  try {
+    const playback = await request("/api/audio/default-playback", { cache: "no-store" });
+    state.defaultPlayback = playback?.name || "";
+  } catch {
+    state.defaultPlayback = "";
+  } finally {
+    playbackPolling = false;
+    renderSetupPlayback();
+  }
+}
+
+export function usesGameAudio() {
+  return state.mode === "audio" && !!state.profile && $("audioResponse").value === "adaptive";
+}
+
+export function refreshSetupAudio() {
+  if (usesGameAudio()) refreshAudioProcesses();
+  else refreshDefaultPlayback();
+}
+
+export async function refreshAudioProcesses() {
+  if (state.audioProcessesLoading || activeSession() || !usesGameAudio() || $("workspace").hidden || document.hidden) return;
+  state.audioProcessesLoading = true;
+  renderSession(state.session);
+  const select = $("setupAudioProcess");
+  try {
+    const sources = await request("/api/audio/processes", { cache: "no-store" });
+    const previous = state.audioProcessId;
+    const keepSelection = sources.some(process => process.id === previous);
+    const game = gameMixes.find(item => item.id === state.profile?.gamePreset);
+    const suggested = state.suggestGame && usesGameAudio() && !previous ? suggestedProcess(game, sources) : "";
+    state.suggestGame = false;
+    state.audioProcessId = keepSelection ? previous : suggested;
+    select.replaceChildren(new Option(sources.length ? "请选择游戏进程" : "没有可选的音频进程", ""));
+    for (const process of sources) select.add(new Option(`${process.name} · PID ${process.pid}`, process.id));
+    select.value = state.audioProcessId;
+    state.audioProcessHint = sources.length ? "播放游戏声音后可在列表中找到它。" : "请先让游戏播放声音，再刷新进程。";
+    if (previous && !keepSelection) state.audioProcessHint = "之前选择的进程已离开列表，请重新选择。";
+    if (suggested) state.audioProcessHint = "已匹配游戏进程，请核对后启动。";
+  } catch (error) {
+    state.audioProcessId = "";
+    select.replaceChildren(new Option("音频进程不可用", ""));
+    state.audioProcessHint = error.message;
+  } finally {
+    state.audioProcessesLoading = false;
+    renderSession(state.session);
+  }
+}
+
+function renderSetupPlayback() {
+  const running = activeSession();
+  const adaptive = running ? state.session.engine === "Rust · 自适应游戏触觉" : usesGameAudio();
+  const picking = adaptive && !running && !state.demo;
+  const current = running && state.session.playbackEndpointName;
+  $("setupProcessRow").hidden = !picking;
+  $("setupPlaybackRow").hidden = picking;
+  $("setupSoundSettings").hidden = adaptive && running;
+  $("setupAudioProcess").disabled = state.audioProcessesLoading || state.busy;
+  $("setupProcessRefresh").disabled = state.audioProcessesLoading || state.busy;
+  if (picking) {
+    $("setupPlaybackHint").textContent = state.audioProcessesLoading ? "正在读取 Windows 音频进程…" : state.audioProcessHint;
+    return;
+  }
+  const source = current || state.defaultPlayback || (state.defaultPlayback === undefined
+    ? "正在识别播放设备…" : "暂未识别到播放设备");
+  const output = $("setupPlayback");
+  const label = adaptive && running && !current ? "正在打开游戏进程…" : source;
+  if (output.value !== label) output.value = label;
+  output.title = label;
+  $("setupPlaybackHint").textContent = adaptive && running ? "播放增益按游戏进程名和方案保存" : current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
+}
+
+export function renderSession(session) {
+  if (!session) return;
+  const otherTarget = activeSession() && state.activeDevice && state.activeDevice.id !== state.selectedId;
+  $("sessionTargetNotice").hidden = !otherTarget;
+  $("sessionTargetNotice").textContent = otherTarget
+    ? `当前会话使用 ${state.activeDevice.name}。此页未保存的修改已保留；停止按钮控制正在运行的会话。`
+    : "";
+  const rate = $("outputRefreshRate");
+  const sessionActive = !["stopped", "error"].includes(session.state);
+  const runningMode = session.engine === "DualSense 桥接" ? "dualsense" : "audio";
+  if (sessionActive && state.mode !== runningMode) {
+    state.mode = runningMode;
+    updateModeAvailability();
+    renderSaveState();
+  }
+  const virtual = session.engine === "DualSense 桥接" || (!sessionActive && state.mode === "dualsense");
+  const nativeRhythm = ["Rust · 六通道节奏", "Rust · 自适应游戏触觉"].includes(session.engine);
+  $("refreshRateLabel").textContent = virtual ? "虚拟手柄刷新率" : nativeRhythm ? "触觉指令发送率" : "触觉输出刷新率";
+  const hz = virtual ? session.virtualReportRateHz : session.outputRefreshRateHz;
+  const dsReady = virtual && bridgeReady(session);
+  const reporting = !state.serviceDisconnected && (virtual ? dsReady : session.running) && Number.isFinite(hz);
+  const rateUnsupported = session.running && !virtual && session.engine === "兼容音频引擎" && !reporting;
+  rate.textContent = reporting ? `${hz.toFixed(1)} Hz`
+    : rateUnsupported ? "不支持测量" : session.running ? "等待数据" : session.state === "starting" ? "测量中…" : "— Hz";
+  $("refreshRateNote").hidden = !rateUnsupported;
+  $("refreshRateNote").textContent = rateUnsupported ? "兼容音频引擎未提供实际输出次数，不代表震动异常。" : "";
+  rate.title = reporting ? virtual ? "由桥接报告的 ds_writes 与实际测量时长计算，表示虚拟 DualSense 输入报告的写入频率。"
+    : nativeRhythm ? "约一秒内各原生通道成功发送的指令总数；同一轮可能发送多条，不代表马达或输入刷新率。"
+    : "最近一秒成功提交到手柄的触觉输出次数；输出不变时会减少发送，不代表 USB 硬件回报率。"
+    : rateUnsupported ? "当前扳机使用兼容音频引擎，它未提供实际输出次数，不能测量输出刷新率。" : session.running ? "等待引擎上报刷新率；过期数据不继续显示。" : "启动触觉会话后测量。";
+  const chip = $("sessionChip");
+  const label = chip.querySelector("span:last-child");
+  const dot = chip.querySelector(".status-dot");
+  const labels = {
+    stopped: "未启动",
+    starting: "启动中",
+    running: "运行中",
+    waiting: "等待绑定",
+    reconnecting: "重连音频",
+    stopping: "停止中",
+    restoring: "恢复设备",
+    error: "异常"
+  };
+  label.textContent = state.serviceDisconnected ? "连接中断" : labels[session.state] || session.state;
+  chip.className = `state-chip ${session.state}`;
+  dot.className = `status-dot ${session.state === "running" ? "on" : session.state === "error" ? "error" : session.state === "stopped" ? "" : "warn"}`;
+  $("liveTitle").textContent = virtual ? "DualSense 兼容状态" : "实时触觉状态";
+  $("liveAudioGrid").hidden = virtual;
+  $("liveAudioFooter").hidden = virtual;
+  $("liveDualSense").hidden = !virtual;
+  $("dsLiveState").textContent = dsReady ? "桥接已就绪" : label.textContent;
+  renderDsChecks(session, state.drivers);
+  $("dsLiveRate").textContent = virtual && reporting ? `${hz.toFixed(1)} Hz` : "— Hz";
+  $("liveMessage").textContent = state.serviceDisconnected ? "服务连接中断，无法确认当前会话状态。" : session.message || (virtual
+    ? dsReady ? "桥接报告已就绪。请在手柄测试确认游戏输入，并在游戏内分别测试触觉和扳机。" : "启动兼容后可检查虚拟手柄连接和报告刷新率。"
+    : session.running ? "音频触觉输出正在运行。" : "启动后可查看音频输入与六通道输出。");
+  $("engineLabel").textContent = session.engine;
+  renderSetupPlayback();
+  const gain = $("playbackGain");
+  gain.disabled = !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
+  $("audioGainWarning").hidden = virtual || !session.running || session.playbackGain <= 6;
+  $("resetPlaybackGain").disabled = gain.disabled;
+  if (state.gainEditRevision === null || state.gainEditRevision !== session.playbackRevision) {
+    gain.value = session.playbackGain;
+    $("playbackGainValue").textContent = session.playbackGainPending ? "正在恢复增益…" : `${session.playbackGain} dB`;
+  }
+
+  const values = {
+    shoulderLeft: session.shoulderLeft,
+    shoulderRight: session.shoulderRight,
+    gripLeft: session.gripLeft,
+    gripRight: session.gripRight,
+    triggerLeft: session.triggerLeft,
+    triggerRight: session.triggerRight
+  };
+  for (const [name, value] of Object.entries(values)) {
+    $(`meter${name[0].toUpperCase()}${name.slice(1)}`).style.width = `${Math.max(0, Math.min(100, value))}%`;
+    $(`value${name[0].toUpperCase()}${name.slice(1)}`).textContent = `${value}%`;
+  }
+  if (!virtual) drawWaveform(session.history || []);
+  const historySeconds = Number.isFinite(session.historyDurationSeconds) ? Math.max(0, session.historyDurationSeconds) : 0;
+  $("waveHistoryStart").textContent = historySeconds ? `−${historySeconds.toFixed(1)} 秒` : "—";
+  $("waveHistoryMiddle").textContent = historySeconds ? `−${(historySeconds / 2).toFixed(1)} 秒` : "—";
+  renderTriggerOutput(session);
+
+  const button = $("sessionButton");
+  const running = activeSession();
+  const stopUnavailable = state.busy || state.motorTesting || ["stopping", "restoring"].includes(session.state);
+  $("previewOpen").disabled = !!running || state.busy || state.loading || state.motorTesting;
+  $("previewOpen").title = running ? "请先停止当前会话，再进入离线预览" : "无需连接手柄，单独试调各通道";
+  $("livePanel").hidden = state.demo && !running;
+  const target = selectedDevice();
+  updateGameAvailability();
+  const presetLocked = savedMixLocked();
+  for (const apply of $("presetList").querySelectorAll("[data-apply-mix]")) {
+    if (apply.disabled !== presetLocked) apply.disabled = presetLocked;
+  }
+  const quickMotor = !!target?.nativeRhythm && target.access === "ready" && !target.sessionAttached && target.input && !running;
+  $("setupDevice").disabled = !state.devices.length || running || state.loading || stopUnavailable || state.saving || state.presetsBusy;
+  $("setupMotorTest").hidden = !!target && !quickMotor;
+  $("setupMotorTest").disabled = !quickMotor || stopUnavailable || state.loading;
+  $("setupMotorTest").querySelector("span").textContent = state.motorTesting ? "测试中…" : "测试震动";
+  $("setupGamepadTest").hidden = !target || quickMotor;
+  const stop = $("topbarStop");
+  stop.hidden = !running;
+  stop.disabled = stopUnavailable;
+  $("topbarStopLabel").textContent = virtual ? "停止 DS 兼容" : "停止音频震动";
+  const bridgeBlocked = state.mode === "dualsense" && !state.drivers?.previewReady;
+  button.title = !running && bridgeBlocked ? state.drivers?.message || "正在检查桥接环境…" : "";
+  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !state.profile || state.loading || state.saving || bridgeBlocked
+    || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
+  button.classList.toggle("stop", running);
+  button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
+  button.querySelector("span").textContent = running
+    ? session.state === "restoring" ? "正在恢复实体手柄…" : session.state === "stopping" ? "正在停止…" : virtual ? "停止 DualSense 兼容" : "停止音频震动"
+    : state.mode === "dualsense" ? "启动 DualSense 兼容" : "启动音频震动";
+  const device = editableDevice();
+  document.querySelectorAll(".segmented button[data-mode]").forEach((item) => {
+    const unsupported = item.dataset.mode === "dualsense" &&
+      (!document.documentElement.classList.contains("bridge-native") || !device?.forceTriggers);
+    item.disabled = unsupported || running || ["starting", "stopping"].includes(session.state);
+  });
+  $("audioResponse").disabled = running || state.loading;
+  $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !state.profile;
+  $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
+  $("applyMusicRhythm").disabled = running || state.loading || (!state.demo && !device?.nativeRhythm);
+}
+
+function drawWaveform(history) {
+  const canvas = $("waveform");
+  const context = canvas.getContext("2d");
+  const width = canvas.width;
+  const height = canvas.height;
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = "#fcfcfd";
+  context.fillRect(0, 0, width, height);
+  context.strokeStyle = "#ececf1";
+  context.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const y = (height / 4) * i;
+    context.beginPath();
+    context.moveTo(0, y);
+    context.lineTo(width, y);
+    context.stroke();
+  }
+  for (let i = 1; i < 8; i++) {
+    const x = (width / 8) * i;
+    context.beginPath();
+    context.moveTo(x, 0);
+    context.lineTo(x, height);
+    context.stroke();
+  }
+  if (!history.length) {
+    context.fillStyle = "#7c7f89";
+    context.font = "14px 'Microsoft YaHei', 'Segoe UI', sans-serif";
+    context.fillText("等待音频输入", 18, height / 2 + 5);
+    return;
+  }
+  context.strokeStyle = "#ce3d3e";
+  context.lineWidth = 2;
+  context.beginPath();
+  history.forEach((value, index) => {
+    const x = (index / Math.max(1, history.length - 1)) * width;
+    const y = height - 8 - (Math.max(0, Math.min(100, value)) / 100) * (height - 16);
+    if (index === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  });
+  context.stroke();
+}

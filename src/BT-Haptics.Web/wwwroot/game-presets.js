@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-// Only the hardware vibration levels are imported. Mixes are community
-// tunings for KP70C, independent of the source controller's firmware layout.
-const gameMixes = [
+import { betopLevels } from "./public-game-levels.js";
+import { $, activeSession, state } from "./state.js";
+import { selectedDevice } from "./ui.js";
+
+// Community tunings for KP70C. Import only the vibration levels.
+export const gameMixes = [
   {id:"wukong", name:"黑神话：悟空", source:"KP20D/黑神话悟空", exe:["b1-Win64-Shipping.exe"],
     note:"重击有回弹，持续低频带出握把余震", shoulder:54, grip:58, kick:[16,22], frequency:24, curve:"strong", echo:true},
   {id:"horizon", name:"极限竞速：地平线 5", source:"PG01A/地平线5-XBOX蓝牙", exe:["ForzaHorizon5.exe"],
@@ -29,11 +32,11 @@ const gameMixes = [
     kick:[15,20], frequency:27, curve:"soft", echo:true}
 ];
 
-function gameLevels(game) {
+export function gameLevels(game) {
   return game.levels ?? betopLevels[game.id];
 }
 
-function readBetopLevels(text) {
+export function readBetopLevels(text) {
   const cfg = JSON.parse(text.replace(/^\uFEFF/, "").replace(/\0+$/, ""));
   const base = cfg?.data?.base;
   if (cfg?.header?.type !== "cfg" || !base?.config_base_index1)
@@ -50,7 +53,7 @@ function readBetopLevels(text) {
   return levels;
 }
 
-function buildGameProfile(game, levels, current = {}) {
+export function buildGameProfile(game, levels, current = {}) {
   // Built-ins are 6D mixes. For a local file, never invent output for
   // a shoulder channel that is absent from the source controller.
   const fallback = game.id ? 2 : 0;
@@ -82,7 +85,7 @@ function buildGameProfile(game, levels, current = {}) {
   };
 }
 
-function suggestedProcess(game, sources) {
+export function suggestedProcess(game, sources) {
   if (!game) return "";
   // A generic UE executable is not a unique game identity.
   const choices = sources.filter(item => game.exe.some(name =>
@@ -90,12 +93,12 @@ function suggestedProcess(game, sources) {
   return choices.length === 1 ? choices[0].id : "";
 }
 
-function gameBusy() {
+export function gameBusy() {
   return !state.profile || state.loading || state.saving || state.presetsBusy || state.motorTesting ||
     state.busy || state.resetting || activeSession();
 }
 
-function updateGameAvailability() {
+export function updateGameAvailability() {
   const supported = !!selectedDevice()?.nativeRhythm;
   const busy = gameBusy();
   $("gameQuick").hidden = !supported || state.mode !== "audio";
@@ -111,99 +114,3 @@ function updateGameAvailability() {
   $("copyGameMixes").disabled = !!busy || !supported || !state.presetTag;
   $("importBetop").disabled = !!busy || !supported || !state.presetTag;
 }
-
-function useGameMix(game) {
-  if (!game || gameBusy() || !(state.demo || selectedDevice()?.nativeRhythm)) return;
-  if (state.dirty.has("audio") && !confirm("套用游戏方案会替换未保存的音频参数。继续吗？")) return;
-  if (state.mode !== "audio") setMode("audio");
-  state.profile = buildGameProfile(game, gameLevels(game), state.profile);
-  state.audioProcessId = "";
-  state.suggestGame = !state.demo;
-  applyProfileToForm();
-  markDirty();
-  renderSession(state.session);
-  navigateTo(state.demo ? "tuning" : "workspace");
-  toast(state.demo ? "已载入离线演示。" : "已套用「" + game.name + "」，请选择游戏进程后启动。");
-}
-
-async function importBetopFile(file) {
-  if (!file || gameBusy() || !selectedDevice()?.nativeRhythm || !state.presetTag) return;
-  const revision = state.loadRevision;
-  try {
-    if (file.size > 524288) throw new Error("北通 .cfg 文件不能超过 512 KiB。");
-    const levels = readBetopLevels(await file.text());
-    if (revision !== state.loadRevision || gameBusy()) return;
-    const name = ("6D · " + file.name.replace(/\.cfg$/i, "")).slice(0,40).trim();
-    const error = presetNameError(name);
-    if (error) throw new Error(error);
-    const neutral = {id:null, shoulder:45, grip:50, kick:[16,16], frequency:20, curve:"linear"};
-    const settings = buildGameProfile(neutral, levels, state.profile);
-    if (!settings.grip && !settings.shoulder && !settings.adaptiveTriggers)
-      throw new Error("这份配置已关闭全部震动通道。");
-    await savePresetList([...state.presets, {name, settings}]);
-  } catch (error) { toast(error.message, true); }
-}
-
-function bindGameLibrary() {
-  const quick = $("quickMix");
-  quick.add(new Option("选择 6D 游戏方案", ""));
-  for (const game of gameMixes) {
-    quick.add(new Option(game.name, game.id));
-    const mix = buildGameProfile(game, gameLevels(game));
-    const card = document.createElement("article");
-    card.className = "game-card";
-    const add = (tag, text) => {
-      const element = document.createElement(tag);
-      element.textContent = text;
-      card.append(element);
-      return element;
-    };
-    add("h3", game.name);
-    add("p", game.note);
-    const values = add("p", "");
-    values.className = "game-mix";
-    for (const label of ["肩键 " + mix.shoulderGain + "%", "握把 " + mix.gripGain + "%",
-      mix.adaptiveTriggers ? "LT " + mix.triggers.left.strength + " / RT " + mix.triggers.right.strength : "扳机关闭"]) {
-      const value = document.createElement("span");
-      value.textContent = label;
-      values.append(value);
-    }
-    if (mix.adaptiveResistance) {
-      const value = document.createElement("span");
-      value.textContent = "阻力 " + mix.triggers.left.base + " / " + mix.triggers.right.base;
-      values.append(value);
-    }
-    const footer = add("footer", "");
-    const source = document.createElement("small");
-    source.textContent = document.documentElement.classList.contains("public-release")
-      ? "社区调校 · 统一基线" : (game.levels ? "Fusion-XHaptics" : game.source.split("/")[0]) + " · 6D 适配";
-    source.title = game.levels ? game.source : game.source + ".cfg";
-    const apply = document.createElement("button");
-    apply.className = "secondary-button";
-    apply.type = "button";
-    apply.textContent = "套用";
-    apply.dataset.game = game.id;
-    apply.setAttribute("aria-label", "套用" + game.name);
-    apply.addEventListener("click", () => useGameMix(game));
-    footer.append(source, apply);
-    $("gameCards").append(card);
-  }
-  quick.addEventListener("change", updateGameAvailability);
-  $("applyQuickMix").addEventListener("click", () => useGameMix(gameMixes.find(g => g.id === quick.value)));
-  $("copyGameMixes").addEventListener("click", async () => {
-    if (gameBusy() || !selectedDevice()?.nativeRhythm || !state.presetTag) return;
-    const additions = gameMixes.map(game => ({
-      name:"6D · " + game.name, settings:buildGameProfile(game, gameLevels(game), state.profile)
-    })).filter(item => !presetNameError(item.name));
-    if (!additions.length) return toast("所有方案均已加入设备预设。");
-    await savePresetList([...state.presets, ...additions]);
-  });
-  $("importBetop").addEventListener("click", () => $("betopFile").click());
-  $("betopFile").addEventListener("change", event => {
-    const file = event.target.files[0];
-    event.target.value = "";
-    importBetopFile(file);
-  });
-}
-
-if (typeof module !== "undefined") module.exports = { gameMixes, readBetopLevels, buildGameProfile, suggestedProcess };

@@ -62,6 +62,12 @@ public static class WebApi
         app.MapGet("/gamepad-monitor.js", (HttpContext context) => WriteResource(context, "gamepad-monitor.js", "text/javascript; charset=utf-8"));
         app.MapGet("/trigger-tuning.js", (HttpContext context) => WriteResource(context, "trigger-tuning.js", "text/javascript; charset=utf-8"));
         app.MapGet("/game-levels.js", (HttpContext context) => WriteResource(context, "game-levels.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/public-game-levels.js", (HttpContext context) => WriteResource(context, "public-game-levels.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/game-library.js", (HttpContext context) => WriteResource(context, "game-library.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/ui.js", (HttpContext context) => WriteResource(context, "ui.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/channels.js", (HttpContext context) => WriteResource(context, "channels.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/audio-controls.js", (HttpContext context) => WriteResource(context, "audio-controls.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/session-view.js", (HttpContext context) => WriteResource(context, "session-view.js", "text/javascript; charset=utf-8"));
         app.MapGet("/game-presets.js", (HttpContext context) => WriteResource(context, "game-presets.js", "text/javascript; charset=utf-8"));
         app.MapGet("/six-channel-preview.js", (HttpContext context) => WriteResource(context, "six-channel-preview.js", "text/javascript; charset=utf-8"));
         app.MapGet("/favicon.svg", ServeFavicon);

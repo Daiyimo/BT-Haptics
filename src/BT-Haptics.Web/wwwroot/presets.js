@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-import { $, state, activeSession } from "./state.js";
 import { request, toast } from "./api.js";
-import { cloneProfile, applyProfileToForm } from "./profile.js";
-import { markDirty, renderSaveState, renderSession, selectedDevice } from "./workspace.js";
-import { readProfileFromForm, setMode } from "./profile.js";
+import { cloneProfile, readProfileFromForm } from "./channels.js";
+import { updateGameAvailability } from "./game-presets.js";
+import { applyProfileToForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";
+import { $, activeSession, state } from "./state.js";
+import { refreshTriggerPresets } from "./trigger-tuning.js";
+import { markDirty, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
 
-function savedMixLocked() {
-  return !!(state.presetsBusy || state.busy || state.saving || state.motorTesting || state.resetting ||
-    (activeSession() && (state.mode !== "audio" || state.profile?.audioResponse === "adaptive" ||
-      state.session.engine === "Rust · 自适应游戏触觉")));
-}
-
-function renderPresets() {
+export function renderPresets() {
   updateGameAvailability();
   refreshTriggerPresets();
   const list = $("presetList");
@@ -75,7 +71,7 @@ function renderPresets() {
   });
 }
 
-function presetNameError(name, current = null) {
+export function presetNameError(name, current = null) {
   if (!name) return "请输入预设名称。";
   if (name.length > 40) return "预设名称不能超过 40 个字符。";
   if (state.presets.some((preset) => preset !== current && preset.name.toLowerCase() === name.toLowerCase()))
@@ -83,7 +79,7 @@ function presetNameError(name, current = null) {
   return null;
 }
 
-async function addPreset() {
+export async function addPreset() {
   if (!selectedDevice() || !state.profile || state.presetsBusy) return;
   const name = prompt("预设名称", "");
   if (name === null) return;
@@ -109,7 +105,7 @@ async function deletePreset(preset) {
   await savePresetList(state.presets.filter((item) => item !== preset));
 }
 
-async function savePresetList(presets) {
+export async function savePresetList(presets) {
   await persistPresets(async (path) => {
     const saved = await request(path, {
       method: "PUT",
@@ -120,7 +116,7 @@ async function savePresetList(presets) {
   });
 }
 
-async function importPresets(file) {
+export async function importPresets(file) {
   if (!file) return;
   if (file.size > 2 * 1024 * 1024) return toast("预设文件不能超过 2 MB。", true);
   await persistPresets(async (path) => {
@@ -165,14 +161,3 @@ async function persistPresets(send) {
     renderSaveState();
   }
 }
-
-export { state, activeSession };
-export { savedMixLocked };
-export { renderPresets };
-export { presetNameError };
-export { addPreset };
-export { renamePreset };
-export { deletePreset };
-export { savePresetList };
-export { importPresets };
-export { persistPresets };

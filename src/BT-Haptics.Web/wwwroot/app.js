@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-import { $, state } from "./state.js";
 import { toast } from "./api.js";
-import { bindEvents, runMotorTest } from "./events.js";
-import { refreshDevices, loadOptions, pollStatus, updateResistanceControls, activeSession, selectedDevice, editableDevice,
-  usesGameAudio, markDirty, renderSession, setRange } from "./workspace.js";
-import { applyProfileToForm, readProfileFromForm, readDualSenseFromForm, loadChannel, setMode } from "./profile.js";
-import { savePresetList, presetNameError } from "./presets.js";
-import { navigateTo } from "./routing.js";
+import { bindEvents } from "./events.js";
+import { bindGamepadMonitor } from "./gamepad-monitor.js";
+import { $ } from "./state.js";
+import { loadOptions, pollStatus, refreshDevices } from "./workspace.js";
 
 async function init() {
   try {
@@ -23,14 +20,6 @@ async function init() {
   }
 }
 
-// Compatibility surface for the classic game/trigger widgets, which communicate
-// through these helpers and the existing bth:* custom events.
-Object.assign(window, {
-  $, state, toast, activeSession, selectedDevice, editableDevice, usesGameAudio,
-  markDirty, renderSession, setRange, applyProfileToForm, readProfileFromForm,
-  readDualSenseFromForm, loadChannel, setMode, savePresetList, navigateTo,
-  updateResistanceControls, runMotorTest, presetNameError
-});
-
+bindGamepadMonitor();
 bindEvents();
 init();

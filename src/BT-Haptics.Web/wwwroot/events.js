@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-import { $, state, defaultBands, activeSession } from "./state.js";
-import { toast, request } from "./api.js";
-import { loadOptions, selectDevice, commitPlaybackGain, selectedDevice, editableDevice, usesGameAudio, markDirty, renderSaveState, syncGroupChannelField, refreshDevices, refreshSetupAudio, refreshAudioProcesses, renderSession, pollStatus, setRange, updateGripControls, updateModeAvailability, updateResistanceControls } from "./workspace.js";
-import { changeResponse, commonChannel, saveProfile, applySavedProfile, resetProfile, applyProfileToForm, readProfileFromForm, readDualSenseFromForm, setMode, loadChannel, updateChannelFromForm } from "./profile.js";
-import { manageDriver } from "./drivers.js";
+import { request, toast } from "./api.js";
+import { updateGripControls, updateResistanceControls } from "./audio-controls.js";
+import { commonChannel, loadChannel, readProfileFromForm, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
+import { checkRenderFormats } from "./dualsense.js";
+import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
+import { applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
 import { navigateTo, renderRoute } from "./routing.js";
-import { checkRenderFormats, resetFormatScan } from "./dualsense.js";
+import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
+import { bindSixChannelPreview } from "./six-channel-preview.js";
+import { $, activeSession, state } from "./state.js";
+import { buildMusicRhythmProfile, buildRhythmTriggerProfile, refreshTriggerPresets, renderTriggerTuning, setSharedTriggerFields, setSideTrigger, sharedTrigger, sideTrigger, triggerSharedFields, triggerSides, triggerStarts } from "./trigger-tuning.js";
+import { editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
+import { commitPlaybackGain, loadOptions, pollStatus, refreshDevices, selectDevice } from "./workspace.js";
 
 async function toggleSession() {
   const device = selectedDevice();
@@ -60,7 +66,8 @@ async function toggleSession() {
     renderSession(state.session);
   }
 }
-async function runMotorTest(device, channel) {
+
+export async function runMotorTest(device, channel) {
   if (state.busy || state.motorTesting || activeSession() || state.selectedId !== device.id)
     throw new Error("请等待当前设备操作结束再测试震动。");
   state.motorTesting = true;
@@ -100,7 +107,7 @@ function bindRange(id, outputId, suffix = "%") {
   });
 }
 
-function bindEvents() {
+export function bindEvents() {
   bindGameLibrary();
   bindSixChannelPreview();
   bindTriggerTuning();
@@ -274,9 +281,6 @@ function bindEvents() {
     if (device) window.location.href = `/api/devices/${device.pid}/presets/export`;
   });
 
-  $("hidHideButton").addEventListener("click", () => manageDriver("hidhide"));
-  $("usbButton").addEventListener("click", () => manageDriver("usb"));
-  $("usbUpgradeButton").addEventListener("click", () => manageDriver("usb", "upgrade"));
   $("startAtLogin").addEventListener("change", async () => {
     $("startAtLogin").disabled = true;
     try {
@@ -313,8 +317,75 @@ function bindEvents() {
   window.addEventListener("gamepaddisconnected", refreshIdleDevices);
 }
 
-export { runMotorTest };
-export { testSetupMotor };
-export { bindRange };
-export { bindEvents };
-export { toggleSession };
+function applyTriggerPreset() {
+  const device = editableDevice();
+  if (!device?.direct || !state.profile || state.loading) return;
+  const choice = $("triggerPreset").value;
+  const builtIn = triggerStarts[choice];
+  if (choice === "rhythm") {
+    state.profile = buildRhythmTriggerProfile(readProfileFromForm(), device);
+    if (state.profile.audioResponse === "adaptive") state.profile.adaptiveTriggers = true;
+    applyProfileToForm();
+  } else if (builtIn) {
+    const strength = builtIn[1];
+    const current = sharedTrigger();
+    setRange("triggerKick", strength, "triggerKickValue", device.linear ? "%" : "");
+    state.profile.triggers = Object.fromEntries(triggerSides.map(side => [side,
+      { ...sideTrigger(state.profile, side, device, current), strength, followShared: false }
+    ]));
+  } else {
+    const preset = state.presets[Number(choice.slice("preset-".length))]?.settings;
+    if (!preset) return;
+    setSharedTriggerFields(preset, device);
+    $("triggerEnabled").checked = preset.audioResponse === "adaptive" ? !!preset.adaptiveTriggers : !!preset.trigger;
+    $("triggerPress").checked = !!preset.triggerPress;
+    if ($("audioResponse").value === "adaptive") {
+      $("adaptiveResistance").checked = preset.audioResponse === "adaptive" && !!preset.adaptiveResistance;
+      updateResistanceControls();
+    }
+    const channels = state.profile.channels ? [...state.profile.channels] : new Array(6).fill(null);
+    channels[4] = preset.channels?.[4] ?? null;
+    channels[5] = preset.channels?.[5] ?? null;
+    state.profile.channels = channels;
+    state.profile.triggers = preset.triggers ?? null;
+    loadChannel();
+  }
+  markDirty();
+  renderTriggerTuning();
+  toast(state.demo ? "已套用到演示参数。" : "已套用扳机方案，保存配置后生效。");
+}
+
+function bindTriggerTuning() {
+  const container = $("triggerSides");
+  const names = ["左扳机 LT", "右扳机 RT"];
+  for (const [index, side] of triggerSides.entries()) {
+    const otherSide = triggerSides[1 - index];
+    const card = $("triggerSideTemplate").content.firstElementChild.cloneNode(true);
+    card.querySelector("h4").textContent = names[index];
+    const toggle = card.querySelector("[data-independent]");
+    toggle.setAttribute("aria-label", `${names[index]}独立调节`);
+    toggle.addEventListener("change", () => {
+      const device = editableDevice();
+      if (!device || !state.profile) return;
+      const value = toggle.checked ? sideTrigger(state.profile, side, device, sharedTrigger()) : { strength: 0, followShared: true };
+      setSideTrigger(side, value);
+    });
+    for (const input of card.querySelectorAll("[data-field]")) {
+      input.addEventListener("input", () => {
+        const device = editableDevice();
+        if (!device || !state.profile || input.disabled) return;
+        const values = sideTrigger(state.profile, side, device, sharedTrigger());
+        setSideTrigger(side, { ...values, [input.dataset.field]: +input.value });
+      });
+    }
+    const copy = card.querySelector("[data-copy]");
+    copy.textContent = index === 0 ? "复制到右扳机" : "复制到左扳机";
+    copy.addEventListener("click", () => {
+      const device = editableDevice();
+      if (device && state.profile) setSideTrigger(otherSide, sideTrigger(state.profile, side, device, sharedTrigger()));
+    });
+    container.append(card);
+  }
+  $("applyTriggerPreset").addEventListener("click", applyTriggerPreset);
+  refreshTriggerPresets();
+}

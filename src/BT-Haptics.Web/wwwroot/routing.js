@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+import { refreshSetupAudio } from "./session-view.js";
 import { $ } from "./state.js";
-import { refreshSetupAudio } from "./workspace.js";
 
 const routes = {
   workspace: { page: "workspace", focus: "deviceTitle" },
@@ -11,7 +11,7 @@ const routes = {
   drivers: { page: "drivers", focus: "driversTitle" }
 };
 
-function renderRoute(moveFocus = false) {
+export function renderRoute(moveFocus = false) {
   const hash = window.location.hash.slice(1);
   const route = Object.hasOwn(routes, hash) ? routes[hash] : routes.workspace;
   for (const page of document.querySelectorAll("[data-page]")) page.hidden = page.id !== route.page;
@@ -31,11 +31,8 @@ function renderRoute(moveFocus = false) {
   });
 }
 
-function navigateTo(route) {
+export function navigateTo(route) {
   const hash = `#${route}`;
   if (window.location.hash !== hash) window.history.pushState(null, "", hash);
   renderRoute(true);
 }
-
-export { renderRoute };
-export { navigateTo };

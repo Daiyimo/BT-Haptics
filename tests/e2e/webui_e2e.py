@@ -76,18 +76,18 @@ def check_706d_ui(page, base, check):
           and page.locator('#deviceCount').inner_text().strip() == '0 台')
     scan.update(devices=[device], issue=None)
     page.locator('#setupRefresh').click()
-    page.wait_for_function("window.state?.profile && !state.demo && !state.loading")
+    page.wait_for_function("!document.querySelector('#restoreProfile').disabled")
     page.locator('[data-mode=dualsense]').click()
     page.wait_for_function("document.querySelector('#dsDriverCheck').textContent.includes('原生预览')")
     check('driver status agrees with native preview', '原生预览' in page.locator('#dualSenseState').inner_text())
     check('bridge launch reflects controller probe', page.locator('#sessionButton').is_enabled()
-          == page.evaluate('state.drivers.usbControllerCount === 1'))
+          == page.evaluate("async () => (await import('/state.js')).state.drivers.usbControllerCount === 1"))
     page.locator('[data-mode=audio]').click()
     page.locator('#audioResponse').select_option('continuous')
     check('continuous mode locks audio grips and hides other channels',
           page.locator('#gripEnabled').is_disabled() and page.locator('#gripSource').is_disabled()
           and page.locator('#shoulderPanel').is_hidden() and page.locator('#triggerPanel').is_hidden()
-          and page.evaluate('() => {const p=readProfileFromForm(); return p.grip && p.audioGrip && !p.shoulder && !p.trigger}'))
+          and page.evaluate('async () => {const p=(await import("/channels.js")).readProfileFromForm(); return p.grip && p.audioGrip && !p.shoulder && !p.trigger}'))
     page.locator('#audioResponse').select_option('rhythm')
     check('switching back restores native outputs', page.locator('#shoulderEnabled').is_checked()
           and page.locator('#triggerEnabled').is_checked() and page.locator('#gripSource').is_enabled())
@@ -102,7 +102,7 @@ def check_706d_ui(page, base, check):
     check('independent response indicates affected side', '只影响右' in page.locator('#triggerResponseScope').inner_text())
     page.locator('#followTriggerResponse').click()
     check('relink preserves curves', page.locator('#channelSensitivity').input_value() == '150'
-          and page.evaluate('readProfileFromForm().channels.slice(4).every(c=>c.followTriggerResponse && c.curve[0]===85)'))
+          and page.evaluate('async () => (await import("/channels.js")).readProfileFromForm().channels.slice(4).every(c=>c.followTriggerResponse && c.curve[0]===85)'))
 
 def run(app_dir: Path, out: Path):
     app = app_dir / 'BT-Haptics.exe'
@@ -124,6 +124,9 @@ def run(app_dir: Path, out: Path):
             title = page.title()
             page.wait_for_function("document.querySelector('#deviceCount') && document.querySelector('#deviceCount').textContent.trim() === '0 台'")
             check('release page loads (HTTP 200)', resp is not None and resp.status == 200, f'{title}')
+            check('one module entry, no global helpers', page.evaluate(
+                "() => document.scripts.length === 1 && document.scripts[0].type === 'module' "
+                "&& !window.state && !window.gameMixes && !window.readProfileFromForm && !window.GamepadTestModel"))
             check('no controller: device count is 0', page.locator('#deviceCount').inner_text().strip() == '0 台')
             check('demo state disables profile save', page.locator('#saveProfile').is_disabled() and '仅供演示' in page.locator('#saveState').inner_text(), page.locator('#saveState').inner_text())
             check('DualSense mode is disabled without device', page.locator('button[data-mode="dualsense"]').is_disabled())
