@@ -31,7 +31,7 @@
       <a href="#workspace" data-route="workspace" data-nav aria-current="page">触觉调节</a>
       <a href="#presets" data-route="presets" data-nav>预设管理</a>
       <a href="#gamepad-test" data-route="gamepad-test" data-nav>手柄测试</a>
-      <a href="#drivers" data-route="drivers" data-nav>驱动与设置</a>
+      <a href="#drivers" data-route="drivers" data-nav>环境与设置</a>
     </nav>
     <div class="topbar-status">
       <button class="topbar-stop" id="topbarStop" type="button" hidden><svg aria-hidden="true"><use href="#i-stop"></use></svg><span id="topbarStopLabel">停止音频震动</span></button>
@@ -54,7 +54,7 @@
           <span class="nav-icon"><svg aria-hidden="true"><use href="#i-controller"></use></svg></span><span>手柄测试</span>
         </a>
         <a href="#drivers" data-route="drivers" data-nav>
-          <span class="nav-icon"><svg aria-hidden="true"><use href="#i-settings"></use></svg></span><span>驱动与设置</span>
+          <span class="nav-icon"><svg aria-hidden="true"><use href="#i-settings"></use></svg></span><span>环境与设置</span>
         </a>
       </nav>
 
@@ -351,7 +351,7 @@
             <label class="check-row"><input type="checkbox" id="dsEffects"><span>启用低力度自适应扳机（实验）</span></label>
             <p class="panel-hint">体感轴向与比例尚待实测。手柄无响应时会自动停止转发过期数据。</p>
             <section class="ds-checklist" aria-label="DualSense 检查">
-              <p><strong>驱动：</strong><span id="dsDriverCheck">等待检查</span> · <a href="#drivers" data-route="drivers">驱动与设置</a></p>
+<p><strong>环境：</strong><span id="dsDriverCheck">等待检查</span> · <a href="#drivers" data-route="drivers">环境与设置</a></p>
               <p><strong>桥接：</strong><span id="dsBridgeCheck">未启动</span></p>
               <p><strong>游戏输入：</strong><span id="dsInputCheck">尚无报告</span> · 在「手柄测试 → DualSense」按键确认。</p>
               <p><strong>音频与扳机：</strong><span id="dsFeedbackCheck">未验证</span> · 输入报告不代表触觉或专用音频可用。</p>
@@ -458,7 +458,7 @@
 
       <section id="drivers" data-page aria-labelledby="driversTitle" hidden>
         <header class="page-heading">
-          <h1 id="driversTitle" tabindex="-1">驱动与设置</h1>
+          <h1 id="driversTitle" tabindex="-1">环境与设置</h1>
           <p class="public-only">本程序不会安装驱动。虚拟手柄实验需要单独启动，并使用已安装的 usbip-win2 UDE。</p>
         </header>
         <div class="panel">
