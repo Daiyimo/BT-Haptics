@@ -25,6 +25,23 @@ export function buildMusicRhythmProfile(settings, device) {
 
 export const triggerStarts = { soft: ["轻柔", 15], balanced: ["均衡", 30], strong: ["强反馈", 50], rhythm: ["节奏跟随", 30] };
 
+const audioResponseNames = { continuous: "连续", rhythm: "节奏", adaptive: "自适应" };
+
+// Trigger presets only make sense in a mode that actually drives the triggers.
+// A saved audio preset may also carry trigger channels, so it must match the
+// active audio response before its trigger fields are copied in.
+export function triggerPresetModeError(choice, profile, presets = []) {
+  const response = profile?.audioResponse || "continuous";
+  if (response === "continuous") return "连续模式不使用独立扳机方案，请先切换到节奏或自适应模式。";
+  if (!choice.startsWith("preset-")) return null;
+  const preset = presets[Number(choice.slice("preset-".length))];
+  if (!preset) return "找不到该扳机预设，请刷新预设列表。";
+  const presetResponse = preset.settings?.audioResponse || "continuous";
+  if (presetResponse !== response)
+    return `此预设属于${audioResponseNames[presetResponse] || presetResponse}模式，请先切换到对应音频模式再套用扳机设置。`;
+  return null;
+}
+
 export function buildRhythmTriggerProfile(settings, device) {
   const next = structuredClone(settings);
   next.trigger = true;
@@ -40,11 +57,12 @@ export function buildRhythmTriggerProfile(settings, device) {
   next.shoulderBgm = false;
   next.channels = Array.from({ length: 6 }, (_, index) => next.channels?.[index] ?? null);
   next.triggers ??= {};
+  const shared = { strength: next.kick ?? 30, frequency: next.frequency ?? 20, travel: 9 };
   for (const [index, side] of [[4, "left"], [5, "right"]]) {
     const previous = next.channels[index] || {};
-    const trigger = next.triggers[side] || {};
-    const strength = Math.max(0, Math.min(device.linear ? 50 : 30, trigger.followShared ? next.kick ?? 30 : trigger.strength ?? next.kick ?? 30));
-    const frequency = trigger.frequency ?? next.frequency ?? 20;
+    const trigger = sideTrigger(next, side, device, shared);
+    const strength = Math.max(0, Math.min(device.linear ? 50 : 30, trigger.strength ?? shared.strength));
+    const frequency = trigger.frequency ?? shared.frequency;
     next.channels[index] = {
       ...previous, gain: 100, sensitivity: 70, followTriggerResponse:true,
       threshold: 12, curve: [90, 75, 20, 0, 0, 0, 0], points: null,

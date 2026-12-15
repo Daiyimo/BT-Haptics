@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -30,7 +31,17 @@ internal sealed class Isolation : IDisposable
             if (guard.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult() != "ISOLATED")
                 throw new IOException("HidHide isolation unavailable.");
         }
-        catch { Dispose(); throw; }
+        catch (Exception error)
+        {
+            try { Dispose(); }
+            catch (Exception cleanup)
+            {
+                // Keep the setup failure visible when cleanup also fails.
+                throw new IOException($"{error.Message} Cleanup failed: {cleanup.Message}",
+                    new AggregateException(error, cleanup));
+            }
+            throw;
+        }
     }
 
     public void Check()
@@ -43,11 +54,40 @@ internal sealed class Isolation : IDisposable
         if (disposed) return;
         disposed = true;
         using (guard)
+            WaitForGuardExit(guard, 18000, 3000);
+    }
+
+    // Closing stdin asks the guard to restore HidHide state and exit. If it hangs,
+    // terminate it so the global guard mutex is released and recovery can take over.
+    internal static void WaitForGuardExit(Process guard, int exitTimeoutMilliseconds, int killTimeoutMilliseconds)
+    {
+        try { guard.StandardInput.Close(); }
+        catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException) { }
+        if (guard.WaitForExit(exitTimeoutMilliseconds))
         {
-            guard.StandardInput.Close();
-            if (!guard.WaitForExit(18000) || guard.ExitCode != 0)
+            if (guard.ExitCode != 0)
                 throw new IOException("Isolation not confirmed. Check isolation.json and Recover-Isolation.cmd.");
+            return;
         }
+        bool exited = TerminateGuard(guard, killTimeoutMilliseconds);
+        throw new IOException(exited
+            ? "Isolation guard did not exit after stdin closed and was terminated. Isolation not confirmed. Check isolation.json and run Recover-Isolation.cmd."
+            : "Isolation guard did not exit after stdin closed and could not be terminated. Isolation not confirmed. Check isolation.json and run Recover-Isolation.cmd.");
+    }
+
+    private static bool TerminateGuard(Process guard, int waitMilliseconds)
+    {
+        try
+        {
+            if (!guard.HasExited) guard.Kill(entireProcessTree: true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException) { }
+        try
+        {
+            if (guard.WaitForExit(waitMilliseconds)) return true;
+            return guard.HasExited;
+        }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception) { return false; }
     }
 
     private record Delta(string Pid, string[] Devices, string[] Apps, bool Enable, string? PreviewHash = null);
@@ -277,5 +317,63 @@ internal sealed class Isolation : IDisposable
         var legacy = JsonSerializer.Deserialize<Delta>("{\"Pid\":\"5173\",\"Devices\":[\"x\"],\"Apps\":[],\"Enable\":false}")!;
         if (legacy.PreviewHash is not null || d.PreviewHash != previewHash)
             throw new InvalidDataException("Legacy journal identity compatibility mismatch.");
+
+        // A hanging guard must be terminated so its named mutex is released for recovery.
+        string selfTestMutex = @"Local\BT-Haptics.Isolation.SelfTest." + Guid.NewGuid().ToString("N");
+        using (var probe = new Mutex(false, selfTestMutex))
+        {
+            var guardStart = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true
+            };
+            guardStart.ArgumentList.Add("--self-test-isolation-guard");
+            guardStart.ArgumentList.Add(selfTestMutex);
+            using var hangingGuard = Process.Start(guardStart)
+                ?? throw new IOException("Cannot start isolation self-test guard.");
+            try
+            {
+                string? ready = hangingGuard.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20))
+                    .GetAwaiter().GetResult();
+                if (ready != "ISOLATED")
+                    throw new InvalidDataException("Isolation self-test guard did not acquire the mutex.");
+                if (probe.WaitOne(0))
+                {
+                    probe.ReleaseMutex();
+                    throw new InvalidDataException("Isolation self-test guard did not hold the mutex.");
+                }
+                bool rejected = false;
+                try { WaitForGuardExit(hangingGuard, 400, 3000); }
+                catch (IOException error) when (error.Message.Contains("Isolation not confirmed", StringComparison.Ordinal))
+                { rejected = true; }
+                if (!rejected) throw new InvalidDataException("Unresponsive isolation guard was not reported as unconfirmed.");
+                if (!hangingGuard.HasExited) throw new InvalidDataException("Unresponsive isolation guard was not terminated.");
+                bool reacquired = false;
+                try { reacquired = probe.WaitOne(TimeSpan.FromSeconds(3)); }
+                catch (AbandonedMutexException) { reacquired = true; }
+                if (!reacquired) throw new InvalidDataException("Isolation mutex was not released after its guard was terminated.");
+                probe.ReleaseMutex();
+            }
+            finally
+            {
+                if (!hangingGuard.HasExited)
+                {
+                    try { hangingGuard.Kill(entireProcessTree: true); } catch (Exception) { }
+                }
+                try { hangingGuard.WaitForExit(3000); } catch (Exception) { }
+            }
+        }
+    }
+
+    // Self-test-only helper process: owns the named mutex and ignores stdin close until killed.
+    internal static int RunSelfTestGuard(string mutexName)
+    {
+        using var mutex = new Mutex(false, mutexName);
+        if (!mutex.WaitOne(TimeSpan.FromSeconds(10))) return 3;
+        Console.WriteLine("ISOLATED");
+        Console.Out.Flush();
+        Console.ReadLine();
+        Thread.Sleep(Timeout.Infinite);
+        return 0;
     }
 }

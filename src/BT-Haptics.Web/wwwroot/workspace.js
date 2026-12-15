@@ -10,6 +10,9 @@ import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio 
 import { $, activeSession, demoProfile, state } from "./state.js";
 import { renderSaveState, selectedDevice } from "./ui.js";
 
+function productImage() {
+  return document.documentElement.classList.contains("local-art") ? "/device-kp70c.jpg" : "/kunpeng706d.png";
+}
 let statusRequest = 0;
 
 let statusApplied = 0;
@@ -18,7 +21,7 @@ let statusPolling = false;
 
 export async function refreshDevices(event) {
   const buttons = [$("refreshDevices"), $("setupRefresh")];
-  if (buttons[0].disabled || state.presetsBusy || state.motorTesting) return;
+  if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting) return;
   for (const button of buttons) button.disabled = true;
   if (event) refreshSetupAudio();
   try {
@@ -82,7 +85,7 @@ function renderDevices() {
     const icon = document.createElement("span");
     icon.className = "device-icon";
     const image = document.createElement("img");
-    image.src = "/kunpeng706d.png";
+    image.src = productImage();
     image.alt = "";
     icon.append(image);
     const copy = document.createElement("span");
@@ -140,7 +143,7 @@ function renderInputRates(disconnected = false) {
 
 export async function selectDevice(device) {
   if (state.selectedId === device.id) return;
-  if (activeSession() || state.busy || state.motorTesting || state.saving || state.presetsBusy) {
+  if (activeSession() || state.busy || state.motorTesting || state.saving || state.presetsBusy || state.resetting) {
     toast("请等待当前操作结束再切换设备。", true);
     return;
   }
@@ -155,11 +158,11 @@ function renderDevicePresentation(device) {
   $("demoProduct").hidden = !!device;
   $("liveProduct").hidden = !device;
   $("livePanel").hidden = !device && !activeSession();
-  if (!device && !$("demoProductImage").hasAttribute("src")) $("demoProductImage").src = "/kunpeng706d.png";
+  if (!device && !$("demoProductImage").hasAttribute("src")) $("demoProductImage").src = productImage();
   $("deviceImage").hidden = !device;
   $("deviceImagePlaceholder").hidden = !!device;
   if (device) {
-    $("deviceImage").src = "/kunpeng706d.png";
+    $("deviceImage").src = productImage();
     $("deviceImage").alt = device.name;
   }
   updateModeAvailability();
@@ -185,29 +188,41 @@ async function loadDeviceData(device) {
   renderSaveState();
   renderSession(state.session);
   try {
-    const [profile, presetList, dualSense] = device ? await Promise.all([
+    const results = device ? await Promise.allSettled([
       request(`/api/devices/${device.pid}/profile`, {}, true),
       request(`/api/devices/${device.pid}/presets`, {}, true),
       request(`/api/devices/${device.pid}/dualsense`, {}, true)
     ]) : [
-      { data: cloneProfile(demoProfile), tag: null },
-      { data: [], tag: null },
-      { data: { gains: [65, 65, 65, 65], enabled: [true, true, true, true] }, tag: null }
+      { status: "fulfilled", value: { data: cloneProfile(demoProfile), tag: null } },
+      { status: "fulfilled", value: { data: [], tag: null } },
+      { status: "fulfilled", value: { data: { gains: [65, 65, 65, 65], enabled: [true, true, true, true] }, tag: null } }
     ];
     if (revision !== state.loadRevision) return;
-    state.profile = profile.data;
-    state.presets = presetList.data;
-    state.presetTag = presetList.tag;
-    state.dualSense = dualSense.data;
-    state.profileTags = { audio: profile.tag, dualsense: dualSense.tag };
+    const [profile, presetList, dualSense] = results;
+    if (profile.status === "fulfilled") {
+      state.profile = profile.value.data;
+      state.profileTags.audio = profile.value.tag;
+    }
+    if (presetList.status === "fulfilled") {
+      state.presets = presetList.value.data;
+      state.presetTag = presetList.value.tag;
+    }
+    if (dualSense.status === "fulfilled") {
+      state.dualSense = dualSense.value.data;
+      state.profileTags.dualsense = dualSense.value.tag;
+    }
     state.loading = false;
-    applyProfileToForm();
-    applyDualSenseToForm();
+    if (state.profile) applyProfileToForm();
+    if (state.dualSense) applyDualSenseToForm();
     renderPresets();
     if (usesGameAudio()) {
       state.suggestGame = !!state.profile.gamePreset;
       refreshAudioProcesses();
     }
+    const names = ["配置", "预设列表", "DualSense 配置"];
+    const failures = results.map((result, index) => result.status === "rejected"
+      ? `${names[index]}（${result.reason?.message || "请求失败"}）` : "").filter(Boolean);
+    if (failures.length) toast(`部分配置读取失败，已载入其余数据：${failures.join("；")}`, true);
   } catch (error) {
     if (revision === state.loadRevision) toast(error.message, true);
   } finally {
@@ -250,8 +265,9 @@ export async function pollStatus() {
   if (statusPolling) return;
   statusPolling = true;
   const revision = ++statusRequest;
+  let loadOwner = null;
   try {
-    const status = await request("/api/status", {signal: AbortSignal.timeout(3000)});
+    const status = await request("/api/status", {timeoutMs: 3000});
     if (revision < statusApplied) return;
     statusApplied = revision;
     const wasActive = activeSession();
@@ -280,12 +296,7 @@ export async function pollStatus() {
     $("profilePath").textContent = status.profileDirectory;
     $("logPath").textContent = status.logDirectory;
     renderSession(status.session);
-    const owner = state.activeDevice;
-    if (activeSession() && owner && owner.id !== state.selectedId && !state.dirty.size
-        && !state.loading && !state.saving && !state.presetsBusy && !state.motorTesting) {
-      if (!state.devices.some(device => device.id === owner.id)) state.devices.push(owner);
-      await loadDeviceData(owner);
-    }
+    loadOwner = ownerWithoutLoadedProfile();
   } catch (error) {
     if (revision < statusApplied) return;
     statusApplied = revision;
@@ -305,4 +316,17 @@ export async function pollStatus() {
   } finally {
     statusPolling = false;
   }
+  // Loading a device is a full page operation; never hold the status poll lock
+  // while it runs. Recheck freshness and locks after releasing the poll.
+  if (loadOwner && revision === statusApplied && ownerWithoutLoadedProfile()?.id === loadOwner.id) {
+    if (!state.devices.some(device => device.id === loadOwner.id)) state.devices.push(loadOwner);
+    await loadDeviceData(loadOwner);
+  }
+}
+
+function ownerWithoutLoadedProfile() {
+  const owner = state.activeDevice;
+  return activeSession() && owner && owner.id !== state.selectedId && !state.dirty.size
+    && !state.loading && !state.saving && !state.presetsBusy && !state.motorTesting && !state.busy && !state.resetting
+    ? owner : null;
 }

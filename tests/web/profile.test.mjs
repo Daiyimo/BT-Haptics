@@ -7,6 +7,17 @@ import { cloneProfile, commonChannel } from "../../src/BT-Haptics.Web/wwwroot/ch
 import { renderSaveState, savedMixLocked } from "../../src/BT-Haptics.Web/wwwroot/ui.js";
 import { presetNameError } from "../../src/BT-Haptics.Web/wwwroot/presets.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
+import { buildRhythmTriggerProfile } from "../../src/BT-Haptics.Web/wwwroot/trigger-tuning.js";
+
+test("rhythm trigger preset respects muted legacy sides and explicit shared settings", () => {
+  const profile = { kick: 24, frequency: 18, channels: [null, null, null, null,
+    { kick: 0, frequency: 12 }, { kick: 9, frequency: 14 }],
+    triggers: { right: { strength: 0, frequency: 20, followShared: true } } };
+  const { triggers } = buildRhythmTriggerProfile(profile, { linear: false });
+  assert.deepEqual([triggers.left.strength, triggers.left.frequency], [0, 12]);
+  assert.deepEqual([triggers.right.strength, triggers.right.frequency], [24, 18]);
+  assert.equal(profile.triggers.left, undefined);
+});
 
 test("grip-only mode is reversible even across a profile save", () => {
   const base = { audioResponse:"rhythm", shoulder:true, grip:false, audioGrip:false,

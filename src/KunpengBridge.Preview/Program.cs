@@ -22,6 +22,7 @@ internal static class Bridge
                 Console.WriteLine("PASS: ASB input/feedback, motion, scaling, expiry and simulated isolation recovery");
                 return 0;
             }
+            if (args is ["--self-test-isolation-guard", var selfTestMutex]) return Isolation.RunSelfTestGuard(selfTestMutex);
             if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
                 throw new PlatformNotSupportedException("Windows x64 required.");
             if (args is ["--isolation-guard" or "--recover-isolation", ..]) return Isolation.RunGuard(args);

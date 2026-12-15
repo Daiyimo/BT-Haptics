@@ -28,7 +28,7 @@ internal static class BridgeLab
         });
     }
 
-    private const string Page = """
+    internal const string Page = """
         <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>BT-Haptics 桥接实验</title><style nonce="{{nonce}}">
         body{font:16px system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1rem;color:#1d2734}
@@ -42,6 +42,34 @@ internal static class BridgeLab
         <script nonce="{{nonce}}">
         const start = document.getElementById("start"), stop = document.getElementById("stop");
         const status = document.getElementById("state");
+        const tokenKey = "bth-api-token", tokenHint = "请从托盘菜单重新打开配置页面";
+        function readToken() {
+          let token = "";
+          try { token = sessionStorage.getItem(tokenKey) || ""; } catch {}
+          const hash = location.hash;
+          if (hash.length > 1) {
+            const marker = "bth-token=", kept = [];
+            let fromHash = "";
+            for (const part of hash.slice(1).split("&")) {
+              if (part.startsWith(marker)) {
+                if (!fromHash) {
+                  const raw = part.slice(marker.length);
+                  try { fromHash = decodeURIComponent(raw); } catch { fromHash = raw; }
+                }
+              } else if (part) kept.push(part);
+            }
+            if (fromHash) {
+              token = fromHash;
+              try { sessionStorage.setItem(tokenKey, fromHash); } catch {}
+            }
+            if (hash.includes(marker)) {
+              try { history.replaceState(null, "", location.pathname + location.search + (kept.length ? "#" + kept.join("&") : "")); } catch {}
+            }
+          }
+          return token;
+        }
+        const token = readToken();
+        const authHeaders = token ? {"X-BT-Haptics-Token": token} : {};
         let current, busy = false, revision = 0, lastError = "";
         const isLab = s => s?.engine === "DualSense 桥接实验 · {{mode}}";
         const canStart = s => !!s && ["stopped", "error"].includes(s.state);
@@ -53,11 +81,15 @@ internal static class BridgeLab
           status.textContent = [lastError, current && labels[current.state], current?.message].filter(Boolean).join("\n") || "正在读取会话…";
         }
         async function poll() {
-          if (busy) return;
+          if (!token || busy) return;
           const seen = revision;
           try {
-            const response = await fetch("/api/session", {cache:"no-store"});
-            if (!response.ok) throw Error("无法读取本地会话");
+            const response = await fetch("/api/session", {cache:"no-store", headers:authHeaders});
+            if (!response.ok) {
+              let message = "";
+              try { message = (await response.json()).error || ""; } catch {}
+              throw Error(message || "无法读取本地会话");
+            }
             const value = await response.json();
             if (seen === revision && !busy) { current = value; show(); }
           } catch(e) {
@@ -65,11 +97,11 @@ internal static class BridgeLab
           }
         }
         async function command(path, body) {
-          if (busy) return;
+          if (busy || !token) return;
           ++revision;
           busy = true; lastError = ""; show();
           try {
-            const response = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json","X-BT-Haptics-Request":"1"}, body:JSON.stringify(body)});
+            const response = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json","X-BT-Haptics-Request":"1", ...authHeaders}, body:JSON.stringify(body)});
             const value = await response.json();
             if (!response.ok) throw Error(value.error || "请求未完成");
             current = value;
@@ -78,7 +110,8 @@ internal static class BridgeLab
         }
         start.onclick = () => { if(canStart(current)) void command("{{route}}", {}); };
         stop.onclick = () => { if(canStop(current)) void command("/api/session/stop", {sessionId:current.sessionId}); };
-        void poll(); setInterval(poll, 500);
+        if (!token) { start.disabled = true; stop.disabled = true; status.textContent = tokenHint; }
+        else { void poll(); setInterval(poll, 500); }
         </script></html>
         """;
 }

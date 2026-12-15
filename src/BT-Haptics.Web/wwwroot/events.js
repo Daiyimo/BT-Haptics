@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-import { request, toast } from "./api.js";
+import { download, request, toast } from "./api.js";
 import { updateGripControls, updateResistanceControls } from "./audio-controls.js";
 import { commonChannel, loadChannel, readProfileFromForm, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
 import { checkRenderFormats } from "./dualsense.js";
@@ -11,8 +11,8 @@ import { navigateTo, renderRoute } from "./routing.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { bindSixChannelPreview } from "./six-channel-preview.js";
 import { $, activeSession, state } from "./state.js";
-import { buildMusicRhythmProfile, buildRhythmTriggerProfile, refreshTriggerPresets, renderTriggerTuning, setSharedTriggerFields, setSideTrigger, sharedTrigger, sideTrigger, triggerSharedFields, triggerSides, triggerStarts } from "./trigger-tuning.js";
-import { editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
+import { buildMusicRhythmProfile, buildRhythmTriggerProfile, refreshTriggerPresets, renderTriggerTuning, setSharedTriggerFields, setSideTrigger, sharedTrigger, sideTrigger, triggerPresetModeError, triggerSharedFields, triggerSides, triggerStarts } from "./trigger-tuning.js";
+import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
 import { commitPlaybackGain, loadOptions, pollStatus, refreshDevices, selectDevice } from "./workspace.js";
 
 async function toggleSession() {
@@ -20,7 +20,7 @@ async function toggleSession() {
   const mode = state.mode;
   const selection = state.loadRevision, edit = state.editRevision;
   const audioProcessId = usesGameAudio() ? state.audioProcessId : "";
-  if (state.busy || state.motorTesting || (!activeSession() && (!device || !state.profile || state.loading || state.saving
+  if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !state.profile || state.loading || state.saving
       || (usesGameAudio() && (!audioProcessId || state.audioProcessesLoading))))) return;
   state.busy = true;
   $("setupFeedback").hidden = true;
@@ -134,7 +134,7 @@ export function bindEvents() {
   $("restoreProfile").addEventListener("click", () => resetProfile(true));
   $("restorePresets").addEventListener("click", async () => {
     const device = selectedDevice(), revision = state.loadRevision, tag = state.presetTag;
-    if (!device || !tag || state.presetsBusy) return;
+    if (!device || !tag || state.presetsBusy || state.resetting) return;
     try {
       const presets = await request('/api/devices/' + device.pid + '/backup/presets', {cache:"no-store"});
       if (revision !== state.loadRevision || state.presetsBusy || tag !== state.presetTag) return;
@@ -198,7 +198,8 @@ export function bindEvents() {
     refreshSetupAudio();
   });
   $("applyMusicRhythm").addEventListener("click", () => {
-    if (activeSession() || state.loading || !state.profile) return;
+    if (activeSession() || state.loading || !state.profile || state.resetting) return;
+    if (!confirmDiscardUnsaved("套用音乐节奏方案会替换未保存的音频参数。继续吗？", "audio")) return;
     state.profile = buildMusicRhythmProfile(readProfileFromForm(), editableDevice());
     state.audioProcessId = "";
     state.suggestGame = false;
@@ -276,9 +277,11 @@ export function bindEvents() {
     event.target.value = "";
     importPresets(file);
   });
-  $("exportPresets").addEventListener("click", () => {
+  $("exportPresets").addEventListener("click", async () => {
     const device = selectedDevice();
-    if (device) window.location.href = `/api/devices/${device.pid}/presets/export`;
+    if (!device || state.resetting) return;
+    try { await download(`/api/devices/${device.pid}/presets/export`, "bt-haptics-presets.json"); }
+    catch (error) { toast(error.message, true); }
   });
 
   $("startAtLogin").addEventListener("change", async () => {
@@ -319,8 +322,11 @@ export function bindEvents() {
 
 function applyTriggerPreset() {
   const device = editableDevice();
-  if (!device?.direct || !state.profile || state.loading) return;
+  if (!device?.direct || !state.profile || state.loading || state.resetting) return;
   const choice = $("triggerPreset").value;
+  const modeError = triggerPresetModeError(choice, state.profile, state.presets);
+  if (modeError) return toast(modeError, true);
+  if (!confirmDiscardUnsaved("套用扳机方案会替换未保存的音频参数。继续吗？", "audio")) return;
   const builtIn = triggerStarts[choice];
   if (choice === "rhythm") {
     state.profile = buildRhythmTriggerProfile(readProfileFromForm(), device);
@@ -339,10 +345,8 @@ function applyTriggerPreset() {
     setSharedTriggerFields(preset, device);
     $("triggerEnabled").checked = preset.audioResponse === "adaptive" ? !!preset.adaptiveTriggers : !!preset.trigger;
     $("triggerPress").checked = !!preset.triggerPress;
-    if ($("audioResponse").value === "adaptive") {
-      $("adaptiveResistance").checked = preset.audioResponse === "adaptive" && !!preset.adaptiveResistance;
-      updateResistanceControls();
-    }
+    $("adaptiveResistance").checked = preset.audioResponse === "adaptive" && !!preset.adaptiveResistance;
+    updateResistanceControls();
     const channels = state.profile.channels ? [...state.profile.channels] : new Array(6).fill(null);
     channels[4] = preset.channels?.[4] ?? null;
     channels[5] = preset.channels?.[5] ?? null;

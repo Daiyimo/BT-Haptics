@@ -7,11 +7,11 @@ import { applyProfileToForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";
 import { renderSession } from "./session-view.js";
 import { $, state } from "./state.js";
-import { markDirty, selectedDevice } from "./ui.js";
+import { confirmDiscardUnsaved, markDirty, selectedDevice } from "./ui.js";
 
 function useGameMix(game) {
   if (!game || gameBusy() || !(state.demo || selectedDevice()?.nativeRhythm)) return;
-  if (state.dirty.has("audio") && !confirm("套用游戏方案会替换未保存的音频参数。继续吗？")) return;
+  if (!confirmDiscardUnsaved("套用游戏方案会替换未保存的音频参数。继续吗？", "audio")) return;
   if (state.mode !== "audio") setMode("audio");
   state.profile = buildGameProfile(game, gameLevels(game), state.profile);
   state.audioProcessId = "";

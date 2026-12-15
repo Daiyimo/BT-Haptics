@@ -16,6 +16,15 @@ export function editableDevice() {
   return state.demo ? demoDevice : selectedDevice();
 }
 
+function defaultConfirm(message) {
+  return typeof globalThis.confirm === "function" ? globalThis.confirm(message) : false;
+}
+
+// Actions that replace a mode must not silently discard edits that were not saved yet.
+export function confirmDiscardUnsaved(message, mode = state.mode, ask = defaultConfirm) {
+  return !state.dirty.has(mode) || !!ask(message);
+}
+
 function renderChannelOverrides() {
   const fixed = [4, 5].filter(i => state.profile?.channels?.[i] && !state.profile.channels[i].followTriggerResponse);
   $("followTriggerResponse").hidden = !fixed.length;
@@ -32,6 +41,7 @@ function renderChannelOverrides() {
 
 export function markDirty(mode = "audio") {
   if (!state.profile || state.loading) return;
+  if (mode === "dualsense" && !state.dualSense) return;
   if (state.demo) return renderChannelOverrides();
   state.dirty.add(mode);
   state.editRevision++;
@@ -40,18 +50,19 @@ export function markDirty(mode = "audio") {
 
 export function renderSaveState() {
   const dirty = state.dirty.has(state.mode);
+  const ready = !!state.profile && (state.mode === "audio" || !!state.dualSense);
   const status = $("saveState");
   status.textContent = state.demo ? "仅供演示" : state.loading ? "正在读取配置" : !state.profile ? "配置未加载"
     : state.saving ? "正在保存" : dirty ? "有未保存修改" : "配置已保存";
   status.classList.toggle("dirty", dirty);
-  $("saveProfile").disabled = state.demo || !state.profile || state.loading || state.saving || !dirty;
-  $("resetProfile").disabled = !state.profile || state.loading || state.saving || state.resetting || activeSession() || state.motorTesting;
+  $("saveProfile").disabled = state.demo || !ready || state.loading || state.saving || state.resetting || !dirty;
+  $("resetProfile").disabled = !ready || state.loading || state.saving || state.resetting || activeSession() || state.motorTesting;
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   for (const id of ["addPreset", "importPresets"]) {
-    $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.presetsBusy || !state.presetTag;
+    $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.resetting || state.presetsBusy || !state.presetTag;
   }
   for (const id of ["exportPresets", "restorePresets"]) {
-    $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.presetsBusy;
+    $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.resetting || state.presetsBusy;
   }
   renderChannelOverrides();
 }

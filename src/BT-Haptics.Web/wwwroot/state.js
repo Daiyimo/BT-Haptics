@@ -50,5 +50,5 @@ export const demoProfile = {
 };
 
 export function activeSession() {
-  return state.session && !["stopped", "error"].includes(state.session.state);
+  return !!state.session && (!["stopped", "error"].includes(state.session.state) || !!state.session.workerActive);
 }

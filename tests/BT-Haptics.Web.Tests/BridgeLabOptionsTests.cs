@@ -4,6 +4,19 @@ namespace BT_Haptics.Web.Tests;
 
 public sealed class BridgeLabOptionsTests
 {
+    [Fact]
+    public void DefaultLaunchRequestsBrowserAndIncludesTrayIcon()
+    {
+        var launch = LauncherOptions.Parse([]);
+        Assert.False(launch.Startup || launch.NoBrowser);
+        Assert.True(LauncherOptions.Parse(["--startup"]).Startup);
+        Assert.True(LauncherOptions.Parse(["--no-browser"]).NoBrowser);
+        using var stream = Launcher.OpenIconStream();
+        using var icon = new System.Drawing.Icon(stream, 32, 32);
+        Assert.Equal(32, icon.Width);
+        Assert.Equal(32, icon.Height);
+    }
+
     [Theory]
     [InlineData("--prot", "18821")]
     [InlineData("--port", "0")]

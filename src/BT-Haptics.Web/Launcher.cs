@@ -27,7 +27,12 @@ public static class Launcher
         try { options = LauncherOptions.Parse(args); }
         catch (ArgumentException ex)
         {
-            Console.Error.WriteLine(ex.Message);
+            WriteError(ex.Message);
+            return 2;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ReportStartupError(ex.Message, args.Contains("--no-browser") || args.Contains("--startup"));
             return 2;
         }
         if (options.ShowHelp)
@@ -41,6 +46,12 @@ public static class Launcher
             return 0;
         }
 
+#if LOCAL_BRIDGE
+        // The local single-file build defaults to the non-isolating bridge.
+        // Starting the launcher never starts a virtual controller.
+        if (options.LoopbackTool is null)
+            options = options with { NativePreview = true };
+#endif
         using Mutex instance = new(false, InstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
@@ -56,13 +67,7 @@ public static class Launcher
             }
 
             string conflict = LauncherIdentity.ConflictMessage(running, options.Port, options.Mode);
-            try
-            {
-                using var stderr = new StreamWriter(Console.OpenStandardError(),
-                    new System.Text.UTF8Encoding(false), leaveOpen: true);
-                stderr.WriteLine(conflict);
-            }
-            catch (IOException) { /* A closed redirected stream must not suppress the GUI warning. */ }
+            WriteError(conflict);
             if (!options.Startup && !options.NoBrowser)
                 MessageBox.Show(conflict, "BT-Haptics · 已有实例", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 2;
@@ -72,20 +77,34 @@ public static class Launcher
         StudioService studio;
         try
         {
+            if (options.NativePreview && options.LoopbackTool is null)
+                options = options with { LoopbackTool = EngineResources.ExtractBundledBridge() };
             studio = new StudioService(options.Mode);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(ex.Message, "BT Haptics", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ReportStartupError(ex.Message, options.NoBrowser || options.Startup);
             return 1;
         }
 
+        string apiToken = ApiToken.Create();
+        string tokenPath = ApiToken.FilePath;
         WebApplication? app = null;
-        NotifyIcon? tray = null;
-        RegisteredWaitHandle? showRegistration = null;
+
         MemoryMappedFile? identity = null;
         try
         {
+            try
+            {
+                ApiToken.Write(tokenPath, apiToken);
+            }
+            catch (Exception ex)
+            {
+                ReportStartupError(
+                    $"无法写入本地访问令牌。\n\n{ex.Message}\n\n请检查配置目录 {AppPaths.ProfileDirectory} 的写入权限后重试。",
+                    options.NoBrowser || options.Startup);
+                return 1;
+            }
             WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
                 Args = [],
@@ -100,48 +119,73 @@ public static class Launcher
                 json.SerializerOptions.PropertyNameCaseInsensitive = true;
             });
             app = builder.Build();
-            WebApi.Configure(app, options.Port, options.LoopbackTool, options.NativePreview, options.Isolated);
-            await app.StartAsync();
+            WebApi.Configure(app, options.Port, apiToken, options.LoopbackTool, options.NativePreview, options.Isolated);
+            // Keep the tray and its message pump on the entry STA, even when
+            // Kestrel starts asynchronously.
+            app.StartAsync().GetAwaiter().GetResult();
             string url = $"http://127.0.0.1:{options.Port}/" + (options.LoopbackTool is null || options.NativePreview ? "release/" : "bridge-lab/");
+            // The token travels only in the opened URL fragment; the address box and logs show the clean URL.
+            string openUrl = ApiToken.OpenUrl(url, apiToken);
 
-            showRegistration = ThreadPool.RegisterWaitForSingleObject(show, static (state, _) =>
+            using var desktop = new DesktopLauncher(url, openUrl, studio, options.NoBrowser || options.Startup);
+            var registration = ThreadPool.RegisterWaitForSingleObject(show, (_, _) => desktop.RequestOpen(), null, -1, false);
+            try
             {
-                OpenBrowser((string)state!);
-            }, url, -1, executeOnlyOnce: false);
-
-            tray = CreateTray(url, studio);
-            identity = LauncherIdentity.Publish(options.Port, options.Mode);
-            ApplicationContext context = new();
-            context.ThreadExit += (_, _) =>
-            {
-                showRegistration?.Unregister(null);
-                tray?.Dispose();
-                tray = null;
-            };
-            if (!options.Startup && !options.NoBrowser) OpenBrowser(url);
-            Application.Run(context);
+                identity = LauncherIdentity.Publish(options.Port, options.Mode);
+                if (!options.Startup && !options.NoBrowser) desktop.RequestOpen();
+                Application.Run();
+            }
+            finally { registration.Unregister(null); }
             return 0;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            MessageBox.Show(
+            ReportStartupError(
                 $"无法启动本地配置服务。\n\n{ex.Message}\n\n可尝试用 --port 指定其他端口。",
-                "BT Haptics", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                options.NoBrowser || options.Startup);
             return 1;
         }
         finally
         {
-            identity?.Dispose();
-            if (app is not null)
-            {
-                await studio.Session.StopAsync();
-                await app.StopAsync();
-                await app.DisposeAsync();
-            }
-            tray?.Dispose();
-            showRegistration?.Unregister(null);
-            await studio.DisposeAsync();
+            await RunCleanupAsync([
+                ("停止活动会话", async () => { if (app is not null) await studio.Session.StopAsync().ConfigureAwait(false); }),
+                ("停止本地配置服务", async () => { if (app is not null) await app.StopAsync().ConfigureAwait(false); }),
+                ("释放本地配置服务", async () => { if (app is not null) await app.DisposeAsync().ConfigureAwait(false); }),
+                ("释放会话资源", async () => { await studio.DisposeAsync().ConfigureAwait(false); }),
+                ("释放实例标识", () => { identity?.Dispose(); return Task.CompletedTask; }),
+                ("删除本地访问令牌文件", () => { ApiToken.DeleteIfOwned(tokenPath, apiToken); return Task.CompletedTask; }),
+            ], WriteError).ConfigureAwait(false);
         }
+    }
+
+    // Shutdown must attempt every step even when an earlier one fails, and must never hide the original Run result.
+    internal static async Task RunCleanupAsync(IEnumerable<(string Step, Func<Task> Action)> steps, Action<string> report)
+    {
+        foreach (var (step, action) in steps)
+        {
+            try { await action().ConfigureAwait(false); }
+            catch (Exception error)
+            {
+                try { report($"清理失败（{step}）：{error.Message}"); }
+                catch (Exception) { }
+            }
+        }
+    }
+
+    private static void ReportStartupError(string message, bool unattended)
+    {
+        WriteError(message);
+        if (!unattended) MessageBox.Show(message, "BT Haptics", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    internal static void WriteError(string message)
+    {
+        try
+        {
+            using var stderr = new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false), leaveOpen: true);
+            stderr.WriteLine(message);
+        }
+        catch (IOException) { }
     }
 
     private static EventWaitHandle OpenShowEvent()
@@ -167,42 +211,9 @@ public static class Launcher
         return EventWaitHandle.OpenExisting(ShowEventName);
     }
 
-    private static NotifyIcon CreateTray(string url, StudioService studio)
-    {
-        using Stream? stream = typeof(Launcher).Assembly.GetManifestResourceStream("BT-Haptics.Web.tray.ico");
-        Icon icon = stream is null ? (Icon)SystemIcons.Application.Clone() : new Icon(stream);
-        TrayMenu menu = new(icon, () => OpenBrowser(url), () =>
-        {
-            if (studio.TryBeginShutdown()) Application.ExitThread();
-            else MessageBox.Show("请先在配置页停止 DualSense 会话，再等待实体手柄恢复。",
-                "BT Haptics", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        });
-        NotifyIcon tray = new()
-        {
-            Icon = icon,
-            ContextMenuStrip = menu,
-            Visible = true,
-            Text = $"BT-Haptics {LauncherIdentity.Version} · 本地配置服务"
-        };
-        tray.DoubleClick += (_, _) => OpenBrowser(url);
-        tray.Disposed += (_, _) =>
-        {
-            menu.Dispose();
-            icon.Dispose();
-        };
-        return tray;
-    }
-
-    private static void OpenBrowser(string url)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
-        }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-        {
-        }
-    }
+    internal static Stream OpenIconStream() =>
+        typeof(Launcher).Assembly.GetManifestResourceStream("BT-Haptics.Web.tray.ico")
+        ?? throw new IOException("程序包缺少托盘图标。");
 }
 
 public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, bool ShowHelp, string? LoopbackTool = null, bool NativePreview = false, bool Isolated = false)

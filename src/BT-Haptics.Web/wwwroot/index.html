@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BT-Haptics · 社区版</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/app-icon.ico" type="image/x-icon" sizes="any">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -249,7 +249,7 @@
                   <label class="range-field" data-force><span>阻力起点 <output id="triggerStartValue">12</output></span><input type="range" id="triggerStart" min="0" max="40" step="1" value="12"></label>
                   <label class="range-field" data-force><span>反冲频率 <output id="triggerFrequencyValue">20</output></span><input type="range" id="triggerFrequency" min="1" max="63" step="1" value="20"></label>
                   <label class="range-field"><span>灵敏度 <output id="triggerSensitivityValue">100%</output></span><input type="range" id="triggerSensitivity" min="10" max="250" step="1" value="100"></label>
-                  <label class="range-field"><span>触发门限 <output id="triggerThresholdValue">20%</output></span><input type="range" id="triggerThreshold" min="1" max="100" step="1" value="20"></label>
+                  <label class="range-field"><span>触发门限 <output id="triggerThresholdValue">20%</output></span><input type="range" id="triggerThreshold" min="0" max="100" step="1" value="20"></label>
                 </div>
                 <label class="check-row" id="triggerPressRow"><input type="checkbox" id="triggerPress"><span>按住扳机时才输出震动或阻力</span></label>
               </details>
@@ -467,6 +467,25 @@
             <div class="setting-block path-block"><div class="setting-title"><span>本机数据</span></div><p id="profilePath">—</p><p id="logPath">—</p></div>
           </div></div>
         </div>
+        <section class="panel bridge-only" id="dsDriverDownloads" aria-labelledby="dsDriverDownloadsTitle">
+          <header class="panel-head"><div><h3 id="dsDriverDownloadsTitle">DualSense 兼容 · 驱动下载</h3><span>点击下载 Windows x64 安装包。本程序不会自动安装或卸载驱动。</span></div></header>
+          <div class="panel-body"><div class="settings-grid">
+            <div class="setting-block"><div class="setting-title"><span>usbip-win2 (UDE)</span></div>
+              <p>虚拟 DualSense 必需，用于让 Windows 识别虚拟手柄。</p>
+              <div class="panel-actions">
+                <a class="secondary-button" href="https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe" download="USBip-0.9.8.1-x64.exe">下载 usbip-win2 0.9.8.1</a>
+                <a href="https://github.com/vadimgrn/usbip-win2/releases" target="_blank" rel="noopener noreferrer">查看 usbip-win2 发布页 ↗</a>
+              </div>
+            </div>
+            <div class="setting-block"><div class="setting-title"><span>HidHide</span></div>
+              <p>仅在隔离模式下需要，用于隐藏实体手柄，避免游戏收到双份输入。默认不会隐藏。</p>
+              <div class="panel-actions">
+                <a class="secondary-button" href="https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe" download="HidHide_1.5.230_x64.exe">下载 HidHide 1.5.230</a>
+                <a href="https://github.com/nefarius/HidHide/releases" target="_blank" rel="noopener noreferrer">查看 HidHide 发布页 ↗</a>
+              </div>
+            </div>
+          </div></div>
+        </section>
         <details class="panel runtime-diagnostics"><summary>运行诊断 · 版本、地址与触觉输出</summary><section class="service-card" aria-label="本地服务状态">
           <div class="service-card-head"><span>本地服务</span><span class="chip" id="versionChip">—</span></div>
           <div class="service-card-row"><span class="status-dot on" id="serviceCardDot"></span><div><strong id="serviceState">正在连接</strong><span id="serviceAddress">127.0.0.1:18821</span></div></div>

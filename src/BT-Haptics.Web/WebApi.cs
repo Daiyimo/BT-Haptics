@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 using System.Text;
 using System.Text.Json;
+using System.Security.Cryptography;
 using KP70Studio.Core;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -13,8 +14,11 @@ namespace KP70Studio.Web;
 public static class WebApi
 {
     internal const int MaxPresetBytes = 2 * 1024 * 1024;
+    internal const string InvalidTokenMessage = "缺少或无效的本地访问令牌，请从托盘菜单重新打开配置页面。";
+    private static int pageVisits;
+    internal static int PageVisits => Volatile.Read(ref pageVisits);
 
-    public static void Configure(WebApplication app, int port, string? loopbackTool = null, bool nativePreview = false, bool isolated = false)
+    public static void Configure(WebApplication app, int port, string apiToken, string? loopbackTool = null, bool nativePreview = false, bool isolated = false)
     {
         app.Use(async (context, next) =>
         {
@@ -32,9 +36,18 @@ public static class WebApi
                 await context.Response.WriteAsync("{\"error\":\"请求来源不受支持\"}");
                 return;
             }
+            if (RequiresToken(context) && !AllowedToken(context, apiToken))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.ContentType = "application/json; charset=utf-8";
+                await context.Response.WriteAsync("{\"error\":\"" + InvalidTokenMessage + "\"}");
+                return;
+            }
             try
             {
                 await next();
+                if (context.Response.StatusCode == 200 && context.Response.ContentType?.StartsWith("text/html", StringComparison.Ordinal) == true)
+                    Interlocked.Increment(ref pageVisits);
             }
             catch (Exception error) when (!context.Response.HasStarted && context.Request.Path.StartsWithSegments("/api")
                 && ApiErrorHandling.ShouldHandle(error))
@@ -56,6 +69,7 @@ public static class WebApi
         app.MapGet("/release/", (HttpContext ctx) => ServeIndex(ctx, nativePreview, isolated));
         app.MapGet("/styles.css", ServeStyles);
         app.MapGet("/app.js", ServeScript);
+        app.MapGet("/token.js", (HttpContext context) => WriteResource(context, "token.js", "text/javascript; charset=utf-8"));
         app.MapGet("/state.js", (HttpContext context) => WriteResource(context, "state.js", "text/javascript; charset=utf-8"));
         app.MapGet("/api.js", (HttpContext context) => WriteResource(context, "api.js", "text/javascript; charset=utf-8"));
         app.MapGet("/routing.js", (HttpContext context) => WriteResource(context, "routing.js", "text/javascript; charset=utf-8"));
@@ -77,8 +91,19 @@ public static class WebApi
         app.MapGet("/game-presets.js", (HttpContext context) => WriteResource(context, "game-presets.js", "text/javascript; charset=utf-8"));
         app.MapGet("/six-channel-preview.js", (HttpContext context) => WriteResource(context, "six-channel-preview.js", "text/javascript; charset=utf-8"));
         app.MapGet("/favicon.svg", ServeFavicon);
+        foreach (string path in new[] { "/app-icon.ico", "/favicon.ico" })
+            app.MapGet(path, (HttpContext context) =>
+            {
+                context.Response.Headers.CacheControl = "no-cache";
+                return Results.Stream(Launcher.OpenIconStream(), "image/x-icon");
+            });
+#if LOCAL_ART
+        app.MapGet("/device-kp70c.jpg", (HttpContext context) => WriteResource(context, "device-kp70c.jpg", "image/jpeg"));
+#endif
         app.MapGet("/kunpeng706d.png", (HttpContext context) => WriteResource(context, "kunpeng706d.png", "image/png"));
-        app.MapGet("/ds5.png", (HttpContext context) => WriteResource(context, "ds5.png", "image/png"));
+        // The original PS5 test page and older clients refer to this art by either name.
+        foreach (string path in new[] { "/ps5.png", "/ds5.png" })
+            app.MapGet(path, (HttpContext context) => WriteResource(context, "ds5.png", "image/png"));
 
         app.MapGet("/api/health", () => Results.Ok(new { ok = true }));
         app.MapGet("/api/status", (StudioService studio) => Results.Ok(studio.GetRuntimeStatus(port, LauncherIdentity.Version, LauncherIdentity.Build)));
@@ -99,11 +124,11 @@ public static class WebApi
             Results.Ok(studio.GetBackup(pid, mode)));
         app.MapGet("/api/devices/{pid}/defaults", (StudioService studio, string pid) =>
             Results.Ok(new { profile = ProfileStore.DefaultProfile(studio.RequireDevice(pid)), dualSense = ProfileStore.DefaultDualSense() }));
-        app.MapPut("/api/devices/{pid}/profile", (StudioService studio, string pid, Profile profile, HttpContext context) =>
+        app.MapPut("/api/devices/{pid}/profile", (StudioService studio, string pid, string? deviceId, Profile profile, HttpContext context) =>
         {
             string expectedTag = context.Request.Headers.IfMatch.ToString();
             if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
-            return VersionedResponse(context, studio.SaveProfile(pid, profile, expectedTag));
+            return VersionedResponse(context, studio.SaveProfile(pid, profile, expectedTag, deviceId));
         });
 
         app.MapGet("/api/devices/{pid}/presets", (StudioService studio, string pid, HttpContext context) =>
@@ -136,11 +161,11 @@ public static class WebApi
 
         app.MapGet("/api/devices/{pid}/dualsense", (StudioService studio, string pid, HttpContext context) =>
             VersionedResponse(context, studio.GetDualSense(pid)));
-        app.MapPut("/api/devices/{pid}/dualsense", (StudioService studio, string pid, DualSenseProfile profile, HttpContext context) =>
+        app.MapPut("/api/devices/{pid}/dualsense", (StudioService studio, string pid, string? deviceId, DualSenseProfile profile, HttpContext context) =>
         {
             string expectedTag = context.Request.Headers.IfMatch.ToString();
             if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
-            return VersionedResponse(context, studio.SaveDualSense(pid, profile, expectedTag));
+            return VersionedResponse(context, studio.SaveDualSense(pid, profile, expectedTag, deviceId));
         });
 
         app.MapGet("/api/session", (StudioService studio) => Results.Ok(studio.Session.GetStatus()));
@@ -151,13 +176,16 @@ public static class WebApi
         });
         app.MapPost("/api/session/start", async (StudioService studio, StartSessionRequest request, HttpContext context) =>
         {
-            string? expectedTag = context.Request.Headers.IfMatch.FirstOrDefault();
+            if (request.Mode is not ("audio" or "dualsense"))
+                return Results.BadRequest(new { error = "运行模式无效。" });
+            if (request.Mode == "dualsense" && !nativePreview)
+                return Results.BadRequest(new { error = "当前启动方式未开启 DualSense 桥接。" });
+            if (string.IsNullOrWhiteSpace(request.Pid) || string.IsNullOrWhiteSpace(request.DeviceId))
+                return Results.BadRequest(new { error = "请重新选择要启动的手柄。" });
+            string expectedTag = context.Request.Headers.IfMatch.ToString();
+            if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
             if (request.Mode == "dualsense")
             {
-                if (!nativePreview) return Results.BadRequest(new { error = "当前启动方式未开启 DualSense 桥接。" });
-                if (string.IsNullOrWhiteSpace(request.Pid) || string.IsNullOrWhiteSpace(request.DeviceId))
-                    return Results.BadRequest(new { error = "请选择桥接手柄。" });
-                if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
                 await studio.StartBridgeLabAsync(loopbackTool!, request.Pid, request.DeviceId, expectedTag, isolated);
             }
             else await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId, request.AudioProcessId, expectedTag);
@@ -243,6 +271,22 @@ public static class WebApi
         return true;
     }
 
+    // Static pages, scripts and images stay anonymous; every API route except the health probe needs the token.
+    internal static bool RequiresToken(HttpContext context)
+    {
+        PathString path = context.Request.Path;
+        if (!path.StartsWithSegments("/api")) return false;
+        return !string.Equals(path.Value, "/api/health", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool AllowedToken(HttpContext context, string expected)
+    {
+        if (string.IsNullOrEmpty(expected)) return false;
+        string supplied = context.Request.Headers[ApiToken.HeaderName].ToString();
+        if (supplied.Length != expected.Length) return false;
+        return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(supplied), Encoding.UTF8.GetBytes(expected));
+    }
+
     internal static bool AllowedMutation(HttpContext context)
     {
         if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)
@@ -260,8 +304,12 @@ public static class WebApi
         using Stream resource = typeof(WebApi).Assembly.GetManifestResourceStream("BT-Haptics.Web.wwwroot.index.html")!;
         using var reader = new StreamReader(resource, Encoding.UTF8);
         string mode = !native ? "" : isolated ? " bridge-native bridge-isolated" : " bridge-native";
+#if LOCAL_ART
+        mode += " local-art";
+#endif
         string html = (await reader.ReadToEndAsync()).Replace("<html lang=\"zh-CN\">",
             $"<html lang=\"zh-CN\" class=\"public-release{mode}\">", StringComparison.Ordinal);
+
         context.Response.ContentType = "text/html; charset=utf-8";
         context.Response.Headers.CacheControl = "no-store";
         await context.Response.WriteAsync(html);
@@ -274,7 +322,11 @@ public static class WebApi
         await WriteResource(context, "app.js", "text/javascript; charset=utf-8");
 
     private static async Task ServeFavicon(HttpContext context) =>
+#if LOCAL_ART
+        await WriteResource(context, "favicon.svg", "image/svg+xml");
+#else
         await WriteResource(context, "public-pad.svg", "image/svg+xml");
+#endif
 
     private static async Task WriteResource(HttpContext context, string name, string contentType)
     {

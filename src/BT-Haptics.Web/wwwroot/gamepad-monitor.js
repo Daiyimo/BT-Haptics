@@ -71,28 +71,30 @@ export function bindGamepadMonitor() {
   async function pollMultiKeys() {
     if (keyRequest || performance.now() < nativeKeyRetryAt || !canReadNativeKeys()) return;
     const target = nativeTarget;
-    const request = new AbortController();
-    keyRequest = request;
+    const controller = new AbortController();
+    keyRequest = controller;
     try {
-      const response = await fetch(`/api/test/buttons/${target.pid}?deviceId=${encodeURIComponent(target.id)}`, { cache: "no-store", signal: request.signal });
-      const input = await response.json();
-      if (request.signal.aborted) return;
+      const input = await request(`/api/test/buttons/${target.pid}?deviceId=${encodeURIComponent(target.id)}`,
+        { cache: "no-store", signal: controller.signal, timeoutMs: 3000 });
+      if (controller.signal.aborted) return;
       if (!currentPhysicalInput()) heldFaces = 0;
-      physicalInput = response.ok && input.available && input.deviceId === target.id && Number.isInteger(input.buttons) ? input : null;
+      physicalInput = input.available && input.deviceId === target.id && Number.isInteger(input.buttons) ? input : null;
       const faces = (physicalInput?.buttons ?? 0) & 0x0f;
       heldFaces = physicalInput?.mask ? heldFaces & faces : faces;
       physicalInputAt = performance.now();
-      nativeKeyMessage = response.ok && input.deviceId !== target.id ? "未收到当前手柄的物理按键。"
+      nativeKeyMessage = input.deviceId !== target.id ? "未收到当前手柄的物理按键。"
         : input.message || input.error || "物理按键接口不可用。";
       nativeKeyRetryAt = physicalInput ? 0 : physicalInputAt + 500;
       nativeSeen |= physicalInput?.mask ?? 0;
       physicalButtonsSeen |= nativeDiagramButtons(physicalInput);
       extraSeen |= physicalInput?.extraButtons ?? 0;
-    } catch {
-      if (request.signal.aborted) return;
+    } catch (error) {
+      if (controller.signal.aborted) return;
       physicalInput = null;
       nativeKeyRetryAt = performance.now() + 500;
-      nativeKeyMessage = "原生输入读取中断，请检查服务与手柄连接。";
+      nativeKeyMessage = error?.status ? (error.message || "物理按键接口不可用。")
+        : (error?.message?.includes("请求超时") || error?.message?.includes("访问令牌")) ? error.message
+        : "原生输入读取中断，请检查服务与手柄连接。";
     } finally { keyRequest = null; }
   }
 
@@ -134,12 +136,12 @@ export function bindGamepadMonitor() {
           ${round(12,362,315,"↑",19)}${round(13,362,391,"↓",19)}${round(14,325,354,"←",19)}${round(15,399,354,"→",19)}
         </g>
         <g class="test-native-shoulders">${rect(6,168,20,127,34,"LT")}${rect(7,606,20,127,34,"RT")}${rect(4,168,62,127,30,"LB")}${rect(5,606,62,127,30,"RB")}</g>
-        <g aria-label="背部多功能键状态">${mkey(0,334,514)}${mkey(1,394,514)}${mkey(2,454,514)}${mkey(3,514,514)}${mkey(4,394,552)}${mkey(5,454,552)}</g>
+        <g class="test-native-extra" aria-label="背部多功能键状态">${mkey(0,334,514)}${mkey(1,394,514)}${mkey(2,454,514)}${mkey(3,514,514)}${mkey(4,394,552)}${mkey(5,454,552)}</g>
       </svg>`;
       return;
     }
     el("testController").innerHTML = `<svg class="test-ds-photo" viewBox="170 90 860 620" role="img" aria-label="PlayStation 官网 DualSense 白色手柄正视图与实时按键高亮">
-      <image href="/ds5.png" x="0" y="0" width="1200" height="800"/>
+      <image href="/ps5.png" x="0" y="0" width="1200" height="800"/>
       <g class="test-native-overlay">
         ${stick(10,490,396,55)}${stick(11,712,396,55)}
         ${round(0,825,349,"×",25)}${round(1,878,295,"○",25)}${round(2,773,294,"□",25)}${round(3,825,244,"△",25)}

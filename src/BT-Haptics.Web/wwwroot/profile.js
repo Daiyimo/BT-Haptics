@@ -7,7 +7,7 @@ import { gameMixes } from "./game-presets.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { $, activeSession, demoProfile, state } from "./state.js";
 import { setSharedTriggerFields } from "./trigger-tuning.js";
-import { editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
+import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
 
 // Save six-channel switches across a continuous-mode save and reload.
 export function changeResponse(profile, response) {
@@ -87,9 +87,11 @@ export function readDualSenseFromForm() {
 export async function resetProfile(backup = false) {
   if ($("resetProfile").disabled) return;
   const selection = state.loadRevision, edit = state.editRevision, mode = state.mode;
+  if (!confirmDiscardUnsaved(backup
+    ? "载入上一版会替换当前尚未保存的修改，继续？"
+    : "恢复默认会替换当前尚未保存的修改，继续？", mode)) return;
   state.resetting = true; renderSaveState();
   try {
-    if (backup && state.dirty.has(mode) && !confirm("载入上一版会替换当前尚未保存的修改，继续？")) return;
     const defaults = backup
       ? { [mode === "audio" ? "profile" : "dualSense"]: await request('/api/devices/' + selectedDevice().pid + '/backup/' + mode, {cache:"no-store"}) }
       : state.demo ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true]}}
@@ -112,8 +114,9 @@ export async function resetProfile(backup = false) {
 
 export async function saveProfile() {
   const device = selectedDevice();
-  if (!state.profile || !device || state.loading || state.saving) return false;
   const mode = state.mode;
+  if (!state.profile || !device || state.loading || state.saving || state.resetting
+      || (mode === "dualsense" && !state.dualSense)) return false;
   const edit = state.editRevision;
   const selection = state.loadRevision;
   const path = `/api/devices/${device.pid}/${mode === "audio" ? "profile" : "dualsense"}`;
@@ -123,7 +126,7 @@ export async function saveProfile() {
   renderSaveState();
   renderSession(state.session);
   try {
-    const saved = await request(path, {
+    const saved = await request(`${path}?deviceId=${encodeURIComponent(device.id)}`, {
       method: "PUT",
       headers: tag ? { "If-Match": tag } : {},
       body: JSON.stringify(payload)
@@ -173,7 +176,7 @@ export function applySavedProfile(mode, saved) {
 }
 
 export function setMode(mode) {
-  if (activeSession() || state.busy || state.motorTesting || state.saving) return;
+  if (activeSession() || state.busy || state.motorTesting || state.saving || state.resetting) return;
   state.mode = mode;
   updateModeAvailability();
   renderSaveState();

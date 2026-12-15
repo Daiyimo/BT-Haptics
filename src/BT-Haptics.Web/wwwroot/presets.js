@@ -7,7 +7,7 @@ import { applyProfileToForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";
 import { $, activeSession, state } from "./state.js";
 import { refreshTriggerPresets } from "./trigger-tuning.js";
-import { markDirty, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
+import { confirmDiscardUnsaved, markDirty, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
 
 export function renderPresets() {
   updateGameAvailability();
@@ -44,8 +44,9 @@ export function renderPresets() {
         return toast("此预设需要支持六通道直驱的手柄，当前配置已保留。", true);
       if (activeSession() && (state.mode !== "audio" || response !== state.profile.audioResponse))
         return toast("请先停止当前会话，再应用此音频预设。", true);
+      if (!confirmDiscardUnsaved(`应用预设「${preset.name}」会替换未保存的音频参数。继续吗？`, "audio")) return;
       if (state.mode !== "audio") setMode("audio");
-      if (state.mode !== "audio" || state.saving || state.busy) return;
+      if (state.mode !== "audio" || state.saving || state.busy || state.resetting) return;
       state.profile = cloneProfile(preset.settings);
       state.audioProcessId = "";
       state.suggestGame = !!state.profile.gamePreset;
@@ -58,13 +59,13 @@ export function renderPresets() {
     rename.type = "button";
     rename.className = "secondary-button";
     rename.textContent = "重命名";
-    rename.disabled = state.presetsBusy;
+    rename.disabled = state.presetsBusy || state.resetting;
     rename.addEventListener("click", () => renamePreset(preset));
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "secondary-button danger";
     remove.textContent = "删除";
-    remove.disabled = state.presetsBusy;
+    remove.disabled = state.presetsBusy || state.resetting;
     remove.addEventListener("click", () => deletePreset(preset));
     row.append(name, apply, rename, remove);
     list.append(row);
@@ -80,7 +81,7 @@ export function presetNameError(name, current = null) {
 }
 
 export async function addPreset() {
-  if (!selectedDevice() || !state.profile || state.presetsBusy) return;
+  if (!selectedDevice() || !state.profile || state.presetsBusy || state.resetting) return;
   const name = prompt("预设名称", "");
   if (name === null) return;
   const trimmed = name.trim();
@@ -90,7 +91,7 @@ export async function addPreset() {
 }
 
 async function renamePreset(current) {
-  if (state.presetsBusy || !state.presets.includes(current)) return;
+  if (state.presetsBusy || state.resetting || !state.presets.includes(current)) return;
   const name = prompt("预设名称", current.name);
   if (name === null) return;
   const trimmed = name.trim();
@@ -100,7 +101,7 @@ async function renamePreset(current) {
 }
 
 async function deletePreset(preset) {
-  if (state.presetsBusy || !state.presets.includes(preset)) return;
+  if (state.presetsBusy || state.resetting || !state.presets.includes(preset)) return;
   if (!confirm(`删除预设「${preset.name}」？`)) return;
   await savePresetList(state.presets.filter((item) => item !== preset));
 }
@@ -128,7 +129,7 @@ export async function importPresets(file) {
 
 async function persistPresets(send) {
   const device = selectedDevice();
-  if (!device || state.loading || state.presetsBusy) return;
+  if (!device || state.loading || state.presetsBusy || state.resetting) return;
   if (!state.presetTag) return toast("请先重新读取最新预设后再修改。", true);
   const selection = state.loadRevision;
   const path = `/api/devices/${device.pid}/presets`;

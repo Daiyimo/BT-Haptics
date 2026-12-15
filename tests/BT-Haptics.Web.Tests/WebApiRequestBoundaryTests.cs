@@ -53,4 +53,56 @@ public sealed class WebApiRequestBoundaryTests
     {
         Assert.Equal(expected, WebApi.AllowedMutation(Context(method, requestMarker: marker, contentType: contentType)));
     }
+
+    private static HttpContext WithToken(string? token, string path = "/api/status")
+    {
+        HttpContext context = Context("GET");
+        context.Request.Path = path;
+        if (token is not null) context.Request.Headers[ApiToken.HeaderName] = token;
+        return context;
+    }
+
+    [Fact]
+    public void RequiresTheExactExpectedToken()
+    {
+        const string expected = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        Assert.True(WebApi.AllowedToken(WithToken(expected), expected));
+        Assert.False(WebApi.AllowedToken(WithToken(null), expected));
+        Assert.False(WebApi.AllowedToken(WithToken(""), expected));
+        Assert.False(WebApi.AllowedToken(WithToken(expected[..^1]), expected));
+        Assert.False(WebApi.AllowedToken(WithToken(expected + "0"), expected));
+        Assert.False(WebApi.AllowedToken(WithToken(expected.ToUpperInvariant()), expected));
+        Assert.False(WebApi.AllowedToken(WithToken(expected), ""));
+        Assert.False(WebApi.AllowedToken(WithToken(""), ""));
+    }
+
+    [Theory]
+    [InlineData("/api/status", true)]
+    [InlineData("/api/session", true)]
+    [InlineData("/api", true)]
+    [InlineData("/api/health", false)]
+    [InlineData("/API/HEALTH", false)]
+    [InlineData("/api/health/", true)]
+    [InlineData("/api/healthz", true)]
+    [InlineData("/release/", false)]
+    [InlineData("/styles.css", false)]
+    [InlineData("/bridge-lab/", false)]
+    public void RequiresTokenOnlyForApiExceptTheExactHealthProbe(string path, bool expected)
+    {
+        Assert.Equal(expected, WebApi.RequiresToken(WithToken(null, path)));
+    }
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("POST")]
+    [InlineData("PUT")]
+    [InlineData("HEAD")]
+    [InlineData("OPTIONS")]
+    public void RequiresTokenRegardlessOfMethod(string method)
+    {
+        HttpContext context = Context(method);
+        context.Request.Path = "/api/session";
+        Assert.True(WebApi.RequiresToken(context));
+    }
 }

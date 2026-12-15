@@ -345,7 +345,10 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .test-main-grid .panel-head { min-height: 68px; }
 .test-controller { padding: 18px 12px 0; }
 .test-controller svg { width: 100%; height: auto; stroke-width: 1.4; }
-.test-controller.unmapped { opacity: .25; }
+/* Keep both controller photos readable; fade only input indicators when unmapped. */
+.test-controller.unmapped .test-native-overlay,
+.test-controller.unmapped .test-native-shoulders,
+.test-controller.unmapped .test-native-extra { opacity: .25; }
 .test-controller .test-native-art, .test-controller .test-ds-photo { display: block; width: 100%; max-height: 490px; margin: auto; }
 .test-native-overlay .test-svg-button { fill: transparent; stroke: transparent; }
 .test-native-overlay .test-svg-button text { opacity: 0; }
@@ -522,5 +525,7 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
   .preview-actions label { gap: 3px; }
 }
 .public-only{display:none}
-.public-release .public-only{display:block}
+.public-release:not(.bridge-native) .public-only{display:block}
+.public-release:not(.bridge-native) .bridge-only{display:none}
+.local-art .community-mark{padding:0;background:transparent}
 .public-release:not(.bridge-native) [data-mode="dualsense"],.public-release:not(.bridge-native) [data-test-mode="dualsense"]{display:none!important}

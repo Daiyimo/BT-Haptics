@@ -9,6 +9,7 @@ import { renderTriggerOutput } from "./trigger-tuning.js";
 import { editableDevice, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
 
 let playbackPolling = false;
+let audioProcessRequest = 0;
 
 async function refreshDefaultPlayback() {
   if (playbackPolling || $("workspace").hidden || document.hidden) return;
@@ -34,12 +35,22 @@ export function refreshSetupAudio() {
 }
 
 export async function refreshAudioProcesses() {
-  if (state.audioProcessesLoading || activeSession() || !usesGameAudio() || $("workspace").hidden || document.hidden) return;
+  if (activeSession() || !usesGameAudio() || $("workspace").hidden || document.hidden) return;
+  const requestId = ++audioProcessRequest;
+  const revision = state.loadRevision;
+  const selectedId = state.selectedId;
+  const mode = state.mode;
+  const audioResponse = state.profile?.audioResponse;
+  const gamePreset = state.profile?.gamePreset;
+  const current = () => requestId === audioProcessRequest && revision === state.loadRevision
+    && selectedId === state.selectedId && mode === state.mode && audioResponse === state.profile?.audioResponse
+    && gamePreset === state.profile?.gamePreset && usesGameAudio();
   state.audioProcessesLoading = true;
   renderSession(state.session);
   const select = $("setupAudioProcess");
   try {
     const sources = await request("/api/audio/processes", { cache: "no-store" });
+    if (!current()) return;
     const previous = state.audioProcessId;
     const keepSelection = sources.some(process => process.id === previous);
     const game = gameMixes.find(item => item.id === state.profile?.gamePreset);
@@ -53,12 +64,15 @@ export async function refreshAudioProcesses() {
     if (previous && !keepSelection) state.audioProcessHint = "之前选择的进程已离开列表，请重新选择。";
     if (suggested) state.audioProcessHint = "已匹配游戏进程，请核对后启动。";
   } catch (error) {
+    if (!current()) return;
     state.audioProcessId = "";
     select.replaceChildren(new Option("音频进程不可用", ""));
     state.audioProcessHint = error.message + " 也可以切到节奏模式，采集系统播放声音。";
   } finally {
-    state.audioProcessesLoading = false;
-    renderSession(state.session);
+    if (requestId === audioProcessRequest) {
+      state.audioProcessesLoading = false;
+      renderSession(state.session);
+    }
   }
 }
 
