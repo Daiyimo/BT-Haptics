@@ -10,13 +10,14 @@ dotnet test BT-Haptics.sln -c Release
 .\tools\publish.ps1
 ```
 
-此前的本机开发包产物为源码根目录的 `BT-Haptics.exe` 单文件发布，嵌入网页、Rust worker 与 `Native` 运行组件。该文件被 `.gitignore` 排除；需要分发时使用 Release 附件或 Git LFS，不要把构建产物误提交到源码历史。
+历史本机开发包产物为源码根目录的 `BT-Haptics.exe` 单文件发布，嵌入网页、Rust worker 与 `Native` 运行组件。该文件被 `.gitignore` 排除；需要分发时使用 Release 附件或 Git LFS，不要把构建产物误提交到源码历史。
 
 ## 发布前检查
 
 - [ ] CI 全部通过。
 - [ ] `docs/testing.md` 的手工验收项有记录，未执行项已说明。
-- [ ] 更新版本号（`Directory.Build.props`、`engine/Cargo.toml`、`engine/Cargo.lock`）。
+- [ ] 产品版本以 Directory.Build.props 为准，普通版和桥接预览默认读取该值。Rust 组件在 engine/Cargo.toml 和 Cargo.lock 中独立维护。
+- [ ] 核对普通版两个 ZIP 中的 BUILD-INFO.json，确认 commit 与候选提交相同且 dirty 为 false。解压后运行 tools/test-public-release.ps1 和无设备浏览器检查。
 - [ ] 更新 `CHANGELOG.md` 与 README 的支持范围。
 - [ ] 检查 `THIRD_PARTY_NOTICES.md` 与实际随包组件一致，确认 GPL 组件源码获取方式与专有组件授权。
 - [ ] 在干净 Windows x64 环境解压玩家包，验证双击启动、本地页面、托盘退出与配置保存。

@@ -4,7 +4,7 @@ param(
     [string]$DotNet = 'dotnet',
     [string]$Python = 'python',
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$')]
-    [string]$Version = '1.3.0-rc.2',
+    [string]$Version,
     [ValidatePattern('^8\.0\.[0-9]+$')]
     [string]$RuntimeVersion = '8.0.34'
 )
@@ -14,6 +14,10 @@ function Run-Checked([string]$cmd, [string[]]$argsList) {
     if ($LASTEXITCODE -ne 0) { throw "$cmd failed with code $LASTEXITCODE." }
 }
 $root = Split-Path -Parent $PSScriptRoot
+if (!$Version) {
+    $Version = ([xml](Get-Content -LiteralPath "$root/Directory.Build.props" -Raw)).Project.PropertyGroup.Version
+    if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') { throw 'Invalid product version' }
+}
 $dest = Join-Path $root "artifacts/public-$Version"
 if (Test-Path -LiteralPath $dest) { throw "Release output already exists. Use a new version or move the prior artifact: $dest" }
 $player = Join-Path $dest 'player'
@@ -33,11 +37,11 @@ try {
         }
     } finally { Pop-Location }
     Run-Checked $DotNet @('publish','src/BT-Haptics.Web','-c','Release','-o',$player,
-        '-p:EnableBridgeLab=false',"-p:Version=$Version","-p:RuntimeFrameworkVersion=$RuntimeVersion",'-p:NuGetAudit=false')
+        '-p:EnableBridgeLab=false',"-p:Version=$Version","-p:RuntimeFrameworkVersion=$RuntimeVersion")
     # Verify the shipped single file, not the intermediate bin/obj DLLs.
     Run-Checked $Python @('tools/public_release.py','audit',"$player/BT-Haptics.exe",$audit)
     Run-Checked $DotNet @('run','--project','tools/PublicBundleAudit','-c','Release','--',$audit,'engine/target/release/bt-haptics-engine.exe')
-    Copy-Item -LiteralPath 'LICENSE' -Destination $player
+    Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md','CHANGELOG.md' -Destination $player
     Copy-Item -LiteralPath 'docs/public-release.md' -Destination "$player/README.md"
     $legal = Join-Path $player 'licenses'
     New-Item -ItemType Directory -Path $legal | Out-Null

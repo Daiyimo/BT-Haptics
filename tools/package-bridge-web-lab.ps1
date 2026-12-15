@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Daiyimo
 param(
     [Parameter(Mandatory)][string]$ViiperDll,
-    [string]$OutputName = 'bridge-web-lab-2026-12-14'
+    [string]$OutputName = 'bridge-web-lab-local'
 )
 $ErrorActionPreference = 'Stop'
 if ($OutputName -notmatch '^bridge-web-lab-[A-Za-z0-9-]+$') {
@@ -22,14 +22,14 @@ if (Test-Path -LiteralPath $dest) { throw "Use a new output directory: $dest" }
 Push-Location -LiteralPath $repo
 try {
     & ./tools/build-engine.ps1
-    dotnet publish src/BT-Haptics.Web -c Release -p:EnableBridgeLab=true -p:Version=1.0.0-bridge.lab.1 -p:NuGetAudit=false -o $dest
+    dotnet publish src/BT-Haptics.Web -c Release -p:EnableBridgeLab=true -o $dest
     if ($LASTEXITCODE) { throw 'Web package failed.' }
     $audit = "$dest-verification"
     python tools/public_release.py audit "$dest/BT-Haptics.exe" $audit
     if ($LASTEXITCODE) { throw 'Unexpected Web payload.' }
     dotnet run --project tools/PublicBundleAudit -c Release -- $audit engine/target/release/bt-haptics-engine.exe
     if ($LASTEXITCODE) { throw 'Unexpected embedded resource.' }
-    dotnet publish src/KunpengBridge.Preview -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:NuGetAudit=false -o $dest
+    dotnet publish src/KunpengBridge.Preview -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o $dest
     if ($LASTEXITCODE) { throw 'Preview package failed.' }
     & "$dest/KunpengBridge.Preview.exe" --self-test
     if ($LASTEXITCODE) { throw 'Feedback self-test failed.' }
@@ -58,6 +58,7 @@ start "" "%~dp0BT-Haptics.exe" --ds-loopback-preview "%~dp0KunpengBridge.Preview
         Set-Content -LiteralPath "$dest/Start-Isolated-Preview.cmd" -Encoding ascii
     @('@echo off','"%~dp0KunpengBridge.Preview.exe" --recover-isolation','pause') |
         Set-Content -LiteralPath "$dest/Recover-Isolation.cmd" -Encoding ascii
+    Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md','CHANGELOG.md' -Destination $dest
     Copy-Item -LiteralPath 'docs/open-bridge.md' -Destination (Join-Path $dest 'OPEN-BRIDGE.md')
     Get-ChildItem -LiteralPath $dest -File -Recurse | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object FullName |
         ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash, $_.FullName.Substring($dest.Length + 1) } |

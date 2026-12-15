@@ -1,6 +1,10 @@
 # 第三方组件声明
 
-BT-Haptics 的整体源码按 [GPL-3.0](LICENSE) 发布。以下历史组件保留各自的版权与许可；仓库根目录的 GPL 许可证不会覆盖第三方权利人的专有权利。
+BT-Haptics 的整体源码按 GPL-3.0（项目根目录 LICENSE，桥接实验包 BT-Haptics-LICENSE.txt） 发布。以下历史组件保留各自的版权与许可；仓库根目录的 GPL 许可证不会覆盖第三方权利人的专有权利。
+
+## 1.3.0-rc.3 随包范围
+
+普通玩家包包含 BT-Haptics、Rust 音频引擎和 .NET 8 运行时。项目许可证见 LICENSE，依赖许可见玩家包 licenses/ 和对应源码包 engine/vendor/。源码压缩包与玩家包的 BUILD-INFO.json 记录产品版本及可用的 Git 构建信息。桥接实验包单独提供，包含 libVIIPER 及其许可和 Go 依赖声明。以下历史记录中的仓库链接以项目源码仓库为准。
 
 ## 历史组件与当前使用范围
 
@@ -57,6 +61,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## 产品图片与 favicon
+
+RC.3 起，普通版与桥接预览的构建清单及源码包均排除下列 JPG 和原 favicon 文件。首页复用 kunpeng706d.png，图标路由改用仓库中的 public-pad.svg。
 
 设备图（`device-*.jpg`）与 `favicon.svg` 于 2026-12-15 按维护者要求从 `main` 恢复。本仓库未记录这两类素材的原始授权依据，不能把恢复视为已完成授权确认；公开分发前需单独核对。
 

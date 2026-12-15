@@ -16,7 +16,7 @@ try:
 except ModuleNotFoundError:
     bridge_source = None
 
-REQUIRED = ("LICENSE", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
+REQUIRED = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
             "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml",
             "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1",
             "tools/public_release.py", "tools/test-public-release.ps1")
@@ -48,6 +48,8 @@ class SourcePackTests(unittest.TestCase):
             self.assertIn(SOURCE, names)
             self.assertNotIn("src/BT-Haptics.Core/LocalOnly.cs", names)
             self.assertIn("LICENSE", names)
+            self.assertIn("THIRD_PARTY_NOTICES.md", names)
+            self.assertIn("CHANGELOG.md", names)
             if bridge_source is None:
                 return  # the public source archive intentionally omits the bridge dev tool
             preview = {path.name for path in bridge_source.preview_sources(root, public_release.tracked_paths(root))}
@@ -70,6 +72,8 @@ class SourcePackTests(unittest.TestCase):
             player = Path(temp) / "player"
             player.mkdir()
             (player / "BT-Haptics.exe").write_bytes(b"test fixture")
+            for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "README.md"):
+                (player / name).write_text("required", encoding="utf8")
             out = Path(temp) / "out"
             out.mkdir()
             public_release.pack(types.SimpleNamespace(root=str(root), player=str(player), vendor=str(vendor),
@@ -77,6 +81,9 @@ class SourcePackTests(unittest.TestCase):
             extracted = Path(temp) / "extracted"
             with zipfile.ZipFile(out / "BT-Haptics-test-source.zip") as archive:
                 archive.extractall(extracted)
+                with zipfile.ZipFile(out / "BT-Haptics-test-win-x64.zip") as player_zip:
+                    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "BUILD-INFO.json"):
+                        self.assertEqual(archive.read(name), player_zip.read(name))
             self.assertFalse((extracted / ".git").exists())
             self.assertTrue((extracted / public_release.SOURCE_MANIFEST).is_file())
             self.assertEqual(originals, {path.relative_to(extracted).as_posix()

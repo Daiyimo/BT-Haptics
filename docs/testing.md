@@ -18,11 +18,11 @@ Core 测试会触发 Rust release 引擎构建，因此首次运行需要 Rust �
 ```powershell
 cd engine
 cargo fmt --all -- --check
-cargo clippy --locked -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-覆盖设置布局解码、曲线点校验、播放增益代际、静音门、DSP 释放与自适应路由，以及 rhythm 输出、Timing 分位数、writable ack 偏移、HID 64 字节边界与 bridge decode 的 trigger 边界（23 tests）。
+覆盖设置布局解码、曲线点校验、播放增益代际、静音门、DSP 释放与自适应路由，以及 rhythm 输出、Timing 分位数、writable ack 偏移、HID 64 字节边界与 bridge decode 的 trigger 边界、快速换侧和 XInput 退振重试。
 
 ### 前端
 
@@ -43,14 +43,17 @@ node --test "tests/web/*.test.mjs"
 ### 真实浏览器 E2E
 
 ```powershell
-python tests/e2e/webui_e2e.py --candidate artifacts/bridge-web-lab-v8 --out artifacts/e2e-2026-12-15
+python -m pip install playwright==1.60.0
+python -m playwright install chromium --only-shell
+python tests/e2e/webui_e2e.py --public-only --candidate artifacts/public-1.3.0-rc.3/player --out artifacts/e2e-public
+python tests/e2e/webui_e2e.py --candidate artifacts/bridge-web-lab-local --out artifacts/e2e-bridge
 ```
 
 需要 Python Playwright 和 Chromium。可用环境变量 `BT_CHROME` 指定本机浏览器可执行文件。断开手柄后运行，脚本检查无设备页面、启动模式冲突和软件回环启停。模拟 706D 的用例拦截设备接口和写请求，验证接口占用提示、连续模式切换、扳机参数跟随和预览环境状态。
 
 ## CI
 
-`.github/workflows/ci.yml` 在 Windows runner 上依次执行 Rust 格式/lint/测试、.NET 测试、前端测试与解决方案构建。
+`.github/workflows/ci.yml` 在 Windows runner 上依次执行 Rust 格式/lint/测试、.NET 测试、前端测试、解决方案构建、发布包校验和解压后的普通版 Chromium 测试。完整桥接浏览器用例另在具有已核验 libVIIPER 的本地运行。
 
 ## 手工验收清单
 

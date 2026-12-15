@@ -67,7 +67,7 @@ def audit_bundle(path, extracted):
 
 def source_files(root):
     tracked = tracked_paths(root)
-    exact = ("LICENSE", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
+    exact = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
              "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml",
              "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/public_release.py",
              "tools/test-public-release.ps1")
@@ -126,7 +126,16 @@ def pack(args):
     source_out = output / f"BT-Haptics-{args.version}-source.zip"
     player_out = output / f"BT-Haptics-{args.version}-win-x64.zip"
     sources = list(source_files(root))
+    info = {"version": args.version, "commit": None, "dirty": None}
+    if (root / ".git").exists():
+        revision = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=root, capture_output=True, text=True)
+        if revision.returncode == 0:
+            info["commit"] = revision.stdout.strip()
+            info["dirty"] = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root))
+    build_info = json.dumps(info, indent=2) + "\n"
+    (player / "BUILD-INFO.json").write_text(build_info, encoding="utf8", newline="\n")
     with ZipFile(source_out, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("BUILD-INFO.json", build_info)
         for file in sources:
             archive.write(file, file.relative_to(root).as_posix())
         archive.writestr(SOURCE_MANIFEST, manifest_text(root, sources))
@@ -143,14 +152,20 @@ def pack(args):
                 if file.name.lower() in FORBIDDEN or file.suffix.lower() in (".dll", ".onnx"):
                     raise SystemExit(f"unexpected player file: {file.name}")
                 archive.write(file, file.relative_to(player).as_posix())
+    required = {"README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "BUILD-INFO.json"}
     with ZipFile(source_out) as archive:
+        if not required.issubset(archive.namelist()) or len(set(archive.namelist())) != len(archive.namelist()):
+            raise SystemExit("missing release documents or duplicate source entries")
         bad = [n for n in archive.namelist() if n.lower().endswith((".exe", ".dll", ".onnx"))
                or Path(n).name.lower() in FORBIDDEN]
         if bad or archive.testzip():
             raise SystemExit(f"unexpected source payload or CRC failure: {bad}")
     with ZipFile(player_out) as archive:
-        if archive.testzip() or "BT-Haptics.exe" not in archive.namelist():
+        if archive.testzip() or not (required | {"BT-Haptics.exe"}).issubset(archive.namelist()):
             raise SystemExit("incomplete player archive")
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"):
+            if archive.read(name) != (root / name).read_bytes():
+                raise SystemExit(f"stale player document: {name}")
     (output / "SHA256SUMS.txt").write_text(
         "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (player_out, source_out)),
         encoding="ascii")

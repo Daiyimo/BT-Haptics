@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
-param([Parameter(Mandatory)][string]$PlayerDirectory)
+param([Parameter(Mandatory)][string]$PlayerDirectory, [string]$ExpectedVersion)
+if (!$ExpectedVersion) {
+    $ExpectedVersion = ([xml](Get-Content -LiteralPath "$PSScriptRoot/../Directory.Build.props" -Raw)).Project.PropertyGroup.Version
+}
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Net.Http
 $root=(Resolve-Path -LiteralPath $PlayerDirectory).ProviderPath
@@ -38,7 +41,7 @@ try{
     }
     Assert $ready 'Candidate did not open its local Web service.'
     $status=ConvertFrom-Json (Request 'api/status').Body
-    Assert ($status.version -match '^1\.3\.0-rc') 'Not the intended public release candidate.'
+    Assert ($status.version -eq $ExpectedVersion) 'Not the intended public release candidate.'
     Assert ((Request 'release/').Body.Contains('class="public-release"')) 'Public UI marker missing.'
     Assert ((Request 'bridge-lab/').Code -eq 404) 'Local-only bridge lab is unexpectedly available.'
     Assert ((Request 'api/session/bridge-native' '{}').Code -eq 404) 'Native bridge API unexpectedly available.'

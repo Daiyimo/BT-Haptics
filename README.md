@@ -4,7 +4,7 @@
 
 > **公开候选请看 [公开版说明](docs/public-release.md)。** 默认构建不含旧兼容引擎、旧 DualSense 桥接或驱动。公开版与桥接预览分别构建。
 
-面向北通鲲鹏 70 6D 系列的 Windows 本地触觉控制台。通过浏览器调节左右肩部、握把和扳机，支持音频触觉、游戏方案、手柄检测与 DualSense 兼容模式。可用通道取决于手柄型号和连接方式。
+面向北通鲲鹏 70 6D 系列的 Windows 本地触觉控制台。通过浏览器调节左右肩部、握把和扳机，支持音频触觉、游戏方案和手柄检测。DualSense 兼容仅在独立桥接预览中开放。可用通道取决于手柄型号和连接方式。
 
 ![CI](https://github.com/Daiyimo/BT-Haptics/actions/workflows/ci.yml/badge.svg)
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue)
@@ -15,7 +15,8 @@
 
 1. 解压 Windows x64 玩家包，双击 BT-Haptics.exe，打开[本地控制台](http://127.0.0.1:18821/release/)。已有托盘实例时请先退出。
 2. 尚未连接手柄时可使用首页的预览模式。接入后选择设备和音源，优先使用节奏脉冲。自适应游戏触觉需要先选择有声音的游戏进程。
-3. 公开版使用 BT-Haptics-Public 配置目录。关闭网页后服务仍在托盘运行。实验版虚拟手柄入口、驱动前提和退出恢复见[桥接实验](docs/open-bridge.md)。
+3. 配置存放在 %LOCALAPPDATA%\BT-Haptics-Public。触觉参数的“恢复备份”只载入上一版，保存后生效。预设管理中的“恢复备份”会在确认后替换列表。
+4. 关闭网页后服务仍在托盘运行。实验版虚拟手柄入口、驱动前提和退出恢复见[桥接实验](docs/open-bridge.md)。
 
 ## 从源码构建
 
@@ -24,10 +25,10 @@
 ```powershell
 dotnet restore BT-Haptics.sln
 dotnet test BT-Haptics.sln -c Release
-.\tools\publish.ps1 -Version 1.3.0-rc.2 -RuntimeVersion 8.0.34
+.\tools\publish.ps1
 ```
 
-公开发布产物位于 `artifacts/public-1.3.0-rc.2/`：`player/BT-Haptics.exe` 是单文件玩家包，同目录还包含玩家 ZIP、源码 ZIP 和 `SHA256SUMS.txt`。构建会自动编译 `engine` 下的 Rust 引擎，并嵌入网页与运行组件。无需 Node.js；Node.js 24 仅用于前端测试。
+公开发布产物位于 `artifacts/public-1.3.0-rc.3/`：`player/BT-Haptics.exe` 是单文件玩家包，同目录还包含玩家 ZIP、源码 ZIP 和 `SHA256SUMS.txt`。构建会自动编译 `engine` 下的 Rust 引擎，并嵌入网页与运行组件。无需 Node.js；Node.js 24 仅用于前端测试。
 
 ## 项目文档
 
@@ -41,4 +42,4 @@ dotnet test BT-Haptics.sln -c Release
 
 ## 组件声明
 
-当前包使用社区预设基线和通用设备图。旧引擎、旧桥接、驱动安装程序、模型、厂商档位和产品图片已从当前索引移出；旧运行组件的历史副本已于 2026-12-15 清理。旧 EXE 的授权与源码归属仍未证明；外部旧副本仍需单独审查。详见[第三方声明](THIRD_PARTY_NOTICES.md)与[历史清理记录](docs/history-cleanup-2026-12-15.md)。
+候选包使用社区预设和维护者确认可分发的两张测试图。首页沿用 706D 测试图，图标使用仓库中的通用手柄 SVG。原有 JPG 和旧 favicon 未随包分发。普通版和桥接预览都不含旧引擎、驱动安装程序和厂商档位。范围见[第三方声明](THIRD_PARTY_NOTICES.md)。

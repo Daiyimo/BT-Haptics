@@ -9,7 +9,7 @@ from public_release import SOURCE_MANIFEST, manifest_text, source_files, tracked
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTRA = (
-    "docs/open-bridge.md", "docs/binary-inventory.md", "THIRD_PARTY_NOTICES.md",
+    "docs/open-bridge.md", "docs/binary-inventory.md",
     "docs/bridge-web-loopback-2026-12-14.md", "tools/package-bridge-web-lab.ps1",
     "tools/test-ds-loopback.ps1", "tools/bridge_source.py",
     "src/KunpengBridge.Preview/README.md", "src/KunpengBridge.Preview/KunpengBridge.Preview.csproj",

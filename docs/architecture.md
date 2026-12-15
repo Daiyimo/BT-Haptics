@@ -7,14 +7,14 @@
         ↓ 本机 HTTP JSON API（仅 127.0.0.1）
 BT-Haptics.Web（启动、托盘、路由、请求边界）
         ↓
-BT-Haptics.Core（设备扫描、配置、会话、驱动管理）
+BT-Haptics.Core（设备扫描、配置、会话、桥接环境检测）
         ↓ 内存映射 + 事件/互斥体
 Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 ```
 
 ### Web 层
 
-`src/BT-Haptics.Web` 负责单实例启动、托盘、端口解析和本地 API。静态资源从程序集读取，不依赖外部 Web 服务器。API 对 Host、Origin、修改方法、Content-Type 和自定义请求标记做校验；配置写入使用 `If-Match` / ETag 防止多窗口静默覆盖。
+`src/BT-Haptics.Web` 负责单实例启动、托盘、端口解析和本地 API。静态资源从程序集读取，不依赖外部 Web 服务器。API 对 Host、Origin、修改方法、Content-Type 和自定义请求标记做校验；手柄配置、预设替换与导入、DualSense 配置和应用选项写入使用 `If-Match` / ETag 防止多窗口静默覆盖。
 
 前端 `wwwroot/app.js` 是入口，模块划分为：
 
@@ -25,21 +25,23 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 - `profile.js`：参数表单与配置持久化
 - `presets.js`：预设管理
 - `dualsense.js`：桥接状态与播放格式检查
-- `drivers.js`：驱动管理
+- `ui.js`、`channels.js`、`audio-controls.js` 和 `session-view.js` 处理通道选择、表单、模式和会话显示
 - `events.js`：事件绑定、马达测试与会话启停
 
-`game-*.js`、`trigger-tuning.js`、`six-channel-preview.js` 等经典脚本仍通过 `bth:*` 自定义事件与入口暴露的兼容函数协作。新增跨模块行为优先使用模块导入，避免增加全局变量。
+游戏方案、扳机、六通道预览和手柄监测都由 ES 模块显式导入。页面只有 app.js 一个入口。模块图测试从入口遍历依赖并检查环路。设备、会话和路由更新仍通过 bth:* 事件通知手柄监测页。
+
+应用设置和设备配置覆盖写入时使用原子替换并保留上一版 .bak。损坏的 JSON 会保留为 .corrupt，优先恢复上一版，没有备份时才载入默认值。锁定或访问失败时拒绝覆盖。最近的提示随 /api/status 返回，持久记录见 configuration.log。
 
 ### Core 层
 
 - `StudioService` 组合扫描、配置、会话、驱动与输入监控。
 - `HapticSession` 通过 `SemaphoreSlim` 串行化启动/停止，通过内存映射共享设置；停止会等待 worker 退出，超时后强制终止并清理。
 - `ProfileStore` 负责配置规范化、原子写入、预设导入与 ETag。
-- `DriverManager` 负责 HidHide/USB-IP 状态、互斥与提权安装/卸载。
+- `DriverManager` 只读取 USB/IP 控制器数量，隔离预览额外检查 HidHide CLI。普通版与实验版都不安装驱动。
 
 ### Rust 层
 
-- `win.rs`：兼容音频 worker、重连与状态行协议。
+- `win.rs`：连续握把音频 worker、重连与状态行协议。
 - `win/rhythm_worker.rs`：六通道节奏/自适应 worker，5 ms 等待，30 ms 状态上报。
 - `adaptive.rs`、`rhythm.rs`、`dsp.rs`：无状态或有限状态的实时 DSP。
 - `protocol.rs`：与 C# 共享的内存映射设置布局。
@@ -49,7 +51,7 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 ## 关键不变量
 
 1. worker 只读设置映射，不持有写权限；停止与父进程退出优先于音频事件。
-2. 配置变更带版本标签；会话启动前重新扫描并校验设备 ID。
+2. 配置写入检查版本标签，播放增益独立检查当前会话的播放版本。会话启动前重新扫描并校验设备 ID。
 3. 静音、暂停、停止与桥接恢复都必须最终释放触觉输出；DualSense 恢复未确认时保留会话锁。
 4. 实时路径不读写文件、不等待网络，错误通过状态行交给 Core 处理。
 
@@ -57,4 +59,4 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 
 - 支持设备与能力取决于型号、PID 和连接方式，见 `compatibility.md`。
 - 游戏方案是音频调校，不代表游戏原生触觉协议适配。
-- `Native` 下二进制组件保留各自许可，整体分发须同时满足 GPL-3.0，见 `THIRD_PARTY_NOTICES.md`。
+- 旧 Native 组件不参与构建。随包许可见 `THIRD_PARTY_NOTICES.md`。
