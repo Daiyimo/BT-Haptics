@@ -326,7 +326,7 @@
         </div>
 
         <section class="panel" id="dualsensePanel" hidden>
-          <header class="panel-head"><div><h3>DualSense 兼容</h3><span>Virtual controller</span></div><span class="panel-note" id="dualSenseState">需要 HidHide + USB/IP</span></header>
+          <header class="panel-head"><div><h3>DualSense 兼容</h3><span>Virtual controller</span></div><span class="panel-note" id="dualSenseState">正在检查桥接环境</span></header>
           <div class="panel-body">
             <div class="control-grid" id="dualSenseMotors">
               <div class="ds-motor" id="dsMotor0">
@@ -382,7 +382,7 @@
           <div class="panel-body">
             <p class="game-help" id="gameHelp"></p>
             <div class="game-library" id="gameCards"></div>
-            <p class="panel-hint public-only">社区预设使用统一档位基线，不提供厂商预设。也可从本机 .cfg 导入震动档位。</p><p class="panel-hint legacy-driver">北通方案的档位来自其他型号的 PC 配置；《影之刃零》采用基于 Fusion-XHaptics 音频方案的社区调校。肩键、扳机脉冲、临时阻力与低频曲线由本项目为 6D 调校。导入只读取震动档位，不导入宏、按键或固件设置。</p>
+            <p class="panel-hint public-only">社区预设使用统一档位基线，不提供厂商预设。也可从本机 .cfg 导入震动档位。</p>
           </div>
         </section>
         <div class="panel">
@@ -459,13 +459,10 @@
       <section id="drivers" data-page aria-labelledby="driversTitle" hidden>
         <header class="page-heading">
           <h1 id="driversTitle" tabindex="-1">驱动与设置</h1>
-          <p class="legacy-driver">管理 DualSense 兼容驱动和本地服务。</p>
           <p class="public-only">本程序不会安装驱动。虚拟手柄实验需要单独启动，并使用已安装的 usbip-win2 UDE。</p>
         </header>
         <div class="panel">
           <div class="panel-body"><div class="settings-grid">
-            <div class="setting-block legacy-driver"><div class="setting-title"><span>HidHide</span><span class="chip" id="hidHideChip">检测中</span></div><p>隐藏实体手柄，供虚拟 DualSense 使用。</p><button class="secondary-button" id="hidHideButton" type="button">安装</button></div>
-            <div class="setting-block legacy-driver"><div class="setting-title"><span>USB/IP</span><span class="chip" id="usbChip">检测中</span></div><p id="usbVersion">创建虚拟 USB 手柄。</p><div class="panel-actions"><button class="secondary-button" id="usbButton" type="button">安装</button><button class="secondary-button" id="usbUpgradeButton" type="button" hidden>升级 USB/IP</button></div></div>
             <div class="setting-block"><div class="setting-title"><span>随 Windows 启动</span><label class="switch"><input type="checkbox" id="startAtLogin" disabled aria-label="随 Windows 启动"><span class="track"></span></label></div><p>登录后驻留托盘，不自动打开浏览器。</p></div>
             <div class="setting-block path-block"><div class="setting-title"><span>本机数据</span></div><p id="profilePath">—</p><p id="logPath">—</p></div>
           </div></div>
@@ -474,7 +471,7 @@
           <div class="service-card-head"><span>本地服务</span><span class="chip" id="versionChip">—</span></div>
           <div class="service-card-row"><span class="status-dot on" id="serviceCardDot"></span><div><strong id="serviceState">正在连接</strong><span id="serviceAddress">127.0.0.1:18821</span></div></div>
           <div class="service-refresh"><span id="refreshRateLabel">触觉输出刷新率</span><span id="outputRefreshRate" title="启动触觉会话后测量。">— Hz</span></div>
-          <p class="service-refresh-note" id="refreshRateNote" hidden></p><p class="panel-hint">输入回报率显示在设备卡片下方。这里统计触觉指令发送，不代表马达机械响应速度。</p>
+          <p class="panel-hint">输入回报率显示在设备卡片下方。这里统计触觉指令发送，不代表马达机械响应速度。</p>
         </section></details>
       </section>
 

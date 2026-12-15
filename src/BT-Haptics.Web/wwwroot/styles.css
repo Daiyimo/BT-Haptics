@@ -523,5 +523,4 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 }
 .public-only{display:none}
 .public-release .public-only{display:block}
-.public-release:not(.bridge-native) [data-mode="dualsense"],.public-release:not(.bridge-native) [data-test-mode="dualsense"],
-.public-release .legacy-driver{display:none!important}
+.public-release:not(.bridge-native) [data-mode="dualsense"],.public-release:not(.bridge-native) [data-test-mode="dualsense"]{display:none!important}

@@ -72,9 +72,7 @@ export function bindGameLibrary() {
     }
     const footer = add("footer", "");
     const source = document.createElement("small");
-    source.textContent = document.documentElement.classList.contains("public-release")
-      ? "社区调校 · 统一基线" : (game.levels ? "Fusion-XHaptics" : game.source.split("/")[0]) + " · 6D 适配";
-    source.title = game.levels ? game.source : game.source + ".cfg";
+    source.textContent = game.levels ? "社区调校 · Fusion-XHaptics" : "社区调校 · 统一基线";
     const apply = document.createElement("button");
     apply.className = "secondary-button";
     apply.type = "button";

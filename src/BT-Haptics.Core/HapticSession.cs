@@ -172,11 +172,11 @@ public sealed partial class HapticSession
         }
     }
 
-    internal bool TryBeginShutdown(Func<bool> beginDriverShutdown)
+    internal bool TryBeginShutdown()
     {
         lock (gate)
         {
-            if (dsSession || !beginDriverShutdown()) return false;
+            if (dsSession) return false;
             shuttingDown = true;
             return true;
         }

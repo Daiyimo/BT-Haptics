@@ -55,7 +55,7 @@ export async function refreshAudioProcesses() {
   } catch (error) {
     state.audioProcessId = "";
     select.replaceChildren(new Option("音频进程不可用", ""));
-    state.audioProcessHint = error.message;
+    state.audioProcessHint = error.message + " 也可以切到节奏模式，采集系统播放声音。";
   } finally {
     state.audioProcessesLoading = false;
     renderSession(state.session);
@@ -106,15 +106,12 @@ export function renderSession(session) {
   const hz = virtual ? session.virtualReportRateHz : session.outputRefreshRateHz;
   const dsReady = virtual && bridgeReady(session);
   const reporting = !state.serviceDisconnected && (virtual ? dsReady : session.running) && Number.isFinite(hz);
-  const rateUnsupported = session.running && !virtual && session.engine === "兼容音频引擎" && !reporting;
-  rate.textContent = reporting ? `${hz.toFixed(1)} Hz`
-    : rateUnsupported ? "不支持测量" : session.running ? "等待数据" : session.state === "starting" ? "测量中…" : "— Hz";
-  $("refreshRateNote").hidden = !rateUnsupported;
-  $("refreshRateNote").textContent = rateUnsupported ? "兼容音频引擎未提供实际输出次数，不代表震动异常。" : "";
+  rate.textContent = reporting ? hz.toFixed(1) + " Hz"
+    : session.running ? "等待数据" : session.state === "starting" ? "测量中…" : "— Hz";
   rate.title = reporting ? virtual ? "由桥接报告的 ds_writes 与实际测量时长计算，表示虚拟 DualSense 输入报告的写入频率。"
     : nativeRhythm ? "约一秒内各原生通道成功发送的指令总数；同一轮可能发送多条，不代表马达或输入刷新率。"
     : "最近一秒成功提交到手柄的触觉输出次数；输出不变时会减少发送，不代表 USB 硬件回报率。"
-    : rateUnsupported ? "当前扳机使用兼容音频引擎，它未提供实际输出次数，不能测量输出刷新率。" : session.running ? "等待引擎上报刷新率；过期数据不继续显示。" : "启动触觉会话后测量。";
+    : session.running ? "等待引擎上报刷新率；过期数据不继续显示。" : "启动触觉会话后测量。";
   const chip = $("sessionChip");
   const label = chip.querySelector("span:last-child");
   const dot = chip.querySelector(".status-dot");

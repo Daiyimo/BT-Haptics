@@ -6,7 +6,6 @@ namespace KP70Studio.Core;
 
 public sealed class EngineResources
 {
-    public static bool PublicBuild => true;
 #if ENABLE_BRIDGE_LAB
     public static bool BridgeLabEnabled => true;
 #else
@@ -15,8 +14,6 @@ public sealed class EngineResources
     public string RustEnginePath { get; private init; } = "";
 
     public static EngineResources Initialize() => new() { RustEnginePath = ExtractEngine() };
-
-    public string EnsureInstaller(bool usb) => throw new InvalidOperationException("本版本不含驱动安装程序。");
 
     private static string ExtractEngine()
     {

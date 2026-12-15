@@ -22,7 +22,7 @@ public sealed class StudioService : IAsyncDisposable
     public StudioService(LaunchMode mode = LaunchMode.Standard)
     {
         resources = EngineResources.Initialize();
-        drivers = new DriverManager(resources, mode);
+        drivers = new DriverManager(mode);
         session = new HapticSession(resources, profiles);
         inputReports = new InputReportMonitor();
     }
@@ -294,7 +294,7 @@ public sealed class StudioService : IAsyncDisposable
         finally { sessionStart.Release(); }
     }
 
-    public bool TryBeginShutdown() => session.TryBeginShutdown(drivers.TryBeginShutdown);
+    public bool TryBeginShutdown() => session.TryBeginShutdown();
 
     public RuntimeStatus GetRuntimeStatus(int port, string version, string build)
     {

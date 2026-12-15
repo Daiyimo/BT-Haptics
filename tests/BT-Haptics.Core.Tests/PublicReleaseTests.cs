@@ -8,7 +8,6 @@ public sealed class PublicReleaseTests
     [Fact]
     public void PublicCoreContainsOnlyTheOpenRustWorker()
     {
-        if (!EngineResources.PublicBuild) return;
         Assert.Equal(new[] { "bt-haptics-engine.exe" }, typeof(EngineResources).Assembly.GetManifestResourceNames());
     }
 

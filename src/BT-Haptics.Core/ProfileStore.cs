@@ -15,7 +15,7 @@ public sealed class ProfileStore
     private static readonly JsonSerializerOptions ImportOptions = new() { PropertyNameCaseInsensitive = true };
     private readonly object presetsGate = new();
     public static Profile DefaultProfile(DeviceInfo device) =>
-        (EngineResources.PublicBuild && device.NativeRhythm
+        (device.NativeRhythm
             ? new Profile(Shoulder: true, ShoulderGain: 65, Grip: true, AudioGrip: true, AudioResponse: "rhythm")
             : new Profile(Shoulder: false, Grip: true, AudioGrip: true)).Normalized(device);
     public static DualSenseProfile DefaultDualSense() => new([65, 65, 65, 65], [true, true, true, true]);

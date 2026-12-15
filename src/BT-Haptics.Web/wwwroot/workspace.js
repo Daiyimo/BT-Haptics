@@ -284,7 +284,6 @@ export async function pollStatus() {
     renderInputRates(true);
     $("outputRefreshRate").textContent = "— Hz";
     $("outputRefreshRate").title = "服务连接中断";
-    $("refreshRateNote").hidden = true;
     $("topbarServiceState").textContent = "连接中断";
     $("serviceDot").className = "status-dot error";
     $("serviceCardDot").className = "status-dot error";

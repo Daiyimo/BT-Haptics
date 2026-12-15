@@ -46,7 +46,7 @@ try{
     Assert ((Request 'api/session/start' '{"pid":"5173","mode":"dualsense"}').Code -eq 400) 'DualSense was not explicitly blocked.'
     $drivers=ConvertFrom-Json (Request 'api/drivers').Body
     Assert (!$drivers.hidHideInstalled -and !$drivers.usbReady) 'Public driver availability was misreported.'
-    Assert ((Request 'api/drivers/manage' '{"driver":"usb","action":"install","confirm":true}').Code -eq 409) 'Driver installer was not blocked.'
+    Assert ((Request 'api/drivers/manage' '{"driver":"usb","action":"install","confirm":true}').Code -eq 404) 'Driver management route should be absent.'
     Assert ((Request 'kunpeng706d.png').Type -like 'image/png*') 'Authorized native controller image missing.'
     Assert ((Request 'ds5.png').Type -like 'image/png*') 'Authorized DualSense image missing.'
     Assert ((Request 'device-kp70c.jpg').Type -like 'image/jpeg*') 'Restored device image missing.'

@@ -174,7 +174,7 @@ public static class Launcher
         TrayMenu menu = new(icon, () => OpenBrowser(url), () =>
         {
             if (studio.TryBeginShutdown()) Application.ExitThread();
-            else MessageBox.Show("请等待驱动操作完成。若 DualSense 兼容正在运行，请先在配置页停止会话，再等待实体手柄恢复。",
+            else MessageBox.Show("请先在配置页停止 DualSense 会话，再等待实体手柄恢复。",
                 "BT Haptics", MessageBoxButtons.OK, MessageBoxIcon.Information);
         });
         NotifyIcon tray = new()

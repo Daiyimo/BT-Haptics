@@ -9,7 +9,7 @@ public static class AppPaths
 {
     public static string ProfileDirectory { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        EngineResources.PublicBuild ? "BT-Haptics-Public" : "BT-Haptics");
+        "BT-Haptics-Public");
 
     public static string LogDirectory => Path.Combine(ProfileDirectory, "logs");
 

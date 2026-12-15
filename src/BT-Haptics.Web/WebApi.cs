@@ -56,7 +56,6 @@ public static class WebApi
         app.MapGet("/profile.js", (HttpContext context) => WriteResource(context, "profile.js", "text/javascript; charset=utf-8"));
         app.MapGet("/presets.js", (HttpContext context) => WriteResource(context, "presets.js", "text/javascript; charset=utf-8"));
         app.MapGet("/dualsense.js", (HttpContext context) => WriteResource(context, "dualsense.js", "text/javascript; charset=utf-8"));
-        app.MapGet("/drivers.js", (HttpContext context) => WriteResource(context, "drivers.js", "text/javascript; charset=utf-8"));
         app.MapGet("/events.js", (HttpContext context) => WriteResource(context, "events.js", "text/javascript; charset=utf-8"));
         app.MapGet("/gamepad-model.js", (HttpContext context) => WriteResource(context, "gamepad-model.js", "text/javascript; charset=utf-8"));
         app.MapGet("/gamepad-monitor.js", (HttpContext context) => WriteResource(context, "gamepad-monitor.js", "text/javascript; charset=utf-8"));
@@ -177,8 +176,6 @@ public static class WebApi
         app.MapGet("/api/drivers", (StudioService studio) => Results.Ok(studio.Drivers.GetStatus()));
         app.MapGet("/api/test/buttons/{pid}", async (StudioService studio, string pid, string deviceId, CancellationToken token) =>
             Results.Ok(await studio.ReadNativeButtonsAsync(pid, deviceId, token)));
-        app.MapPost("/api/drivers/manage", async (StudioService studio, DriverActionRequest request) =>
-            Results.Ok(new { message = await studio.Drivers.ManageAsync(request.Driver, request.Action, request.Confirm) }));
 
         app.MapGet("/api/options", (StudioService studio, HttpContext context) => VersionedResponse(context, studio.GetOptions()));
         app.MapPut("/api/options", (StudioService studio, AppOptions options, HttpContext context) =>
@@ -268,7 +265,7 @@ public static class WebApi
 
     private static async Task WriteResource(HttpContext context, string name, string contentType)
     {
-        if (EngineResources.PublicBuild && name == "game-levels.js") name = "public-game-levels.js";
+        if (name == "game-levels.js") name = "public-game-levels.js";
         using Stream? resource = typeof(WebApi).Assembly.GetManifestResourceStream($"BT-Haptics.Web.wwwroot.{name}");
         if (resource is null)
         {
@@ -284,4 +281,3 @@ public static class WebApi
 
 public sealed record PlaybackGainRequest(int Gain, Guid? PlaybackRevision);
 public sealed record StopSessionRequest(Guid? SessionId);
-public sealed record DriverActionRequest(string Driver, string Action, bool Confirm);
