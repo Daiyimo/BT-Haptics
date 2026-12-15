@@ -79,14 +79,19 @@ impl Motors {
     }
 
     pub fn silence(&mut self) -> Result<()> {
-        if let Some(slot) = self.active_slot.take()
-            && self.last != [0; 2]
-        {
-            if !try_clear(|| self.matches(slot), || write(slot, [0; 2])) {
-                println!("XINPUT_CLEAR_UNCONFIRMED");
-                return Err("XINPUT_CLEAR_UNCONFIRMED".into());
+        if let Some(slot) = self.active_slot {
+            if self.last != [0; 2] {
+                if !try_clear(|| self.matches(slot), || write(slot, [0; 2])) {
+                    println!("XINPUT_CLEAR_UNCONFIRMED");
+                    // Keep the slot while the device is still present so Drop can retry.
+                    // Only forget it after its identity disappears.
+                    let still_present = self.matches(slot);
+                    clear_unconfirmed(&mut self.active_slot, &mut self.last, still_present);
+                    return Err("XINPUT_CLEAR_UNCONFIRMED".into());
+                }
+                self.successful_writes = self.successful_writes.saturating_add(1);
             }
-            self.successful_writes = self.successful_writes.saturating_add(1);
+            self.active_slot = None;
         }
         self.last = [0; 2];
         Ok(())
@@ -138,9 +143,16 @@ fn try_clear(mut matches: impl FnMut() -> bool, mut clear: impl FnMut() -> bool)
     false
 }
 
+fn clear_unconfirmed(active_slot: &mut Option<u32>, last: &mut [u16; 2], still_present: bool) {
+    if !still_present {
+        *active_slot = None;
+        *last = [0; 2];
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::try_clear;
+    use super::{clear_unconfirmed, try_clear};
 
     #[test]
     fn retry_clear_with_identity_check_and_limit() {
@@ -171,5 +183,17 @@ mod tests {
             }
         ));
         assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn unconfirmed_clear_keeps_slot_until_identity_disappears() {
+        let mut slot = Some(2);
+        let mut last = [120, 0];
+        clear_unconfirmed(&mut slot, &mut last, true);
+        assert_eq!(slot, Some(2));
+        assert_eq!(last, [120, 0]);
+        clear_unconfirmed(&mut slot, &mut last, false);
+        assert_eq!(slot, None);
+        assert_eq!(last, [0, 0]);
     }
 }
