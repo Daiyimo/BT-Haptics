@@ -8,14 +8,22 @@ $preview = (Resolve-Path -LiteralPath $Preview).ProviderPath
 $engine = (Resolve-Path -LiteralPath $Engine).ProviderPath
 if ($preview -notmatch 'KunpengBridge\.Preview\.exe$') { throw 'Expected KunpengBridge.Preview.exe for -Preview.' }
 
-$text = (& $preview --test-output $engine 2>&1 | Out-String)
-if ($LASTEXITCODE -ne 0) { throw "--test-output failed with exit code $LASTEXITCODE.`n$text" }
+# Windows PowerShell 5.1 turns redirected native stderr into terminating
+# records when ErrorActionPreference is Stop. Capture both commands first.
+$previousErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $text = (& $preview --test-output $engine 2>&1 | Out-String)
+    $testCode = $LASTEXITCODE
+    $bench = (& $preview --bench-feedback $engine 2>&1 | Out-String)
+    $benchCode = $LASTEXITCODE
+} finally { $ErrorActionPreference = $previousErrorAction }
+if ($testCode -ne 0) { throw "--test-output failed with exit code $testCode.`n$text" }
 if ($text -notmatch [regex]::Escape('PASS: native IPC dry run, channel order, close and expiry, stalled worker acknowledgement')) {
     throw "--test-output did not report the expected acknowledgement PASS.`n$text"
 }
 
-$bench = (& $preview --bench-feedback $engine 2>&1 | Out-String)
-if ($LASTEXITCODE -ne 0) { throw "--bench-feedback failed with exit code $LASTEXITCODE.`n$bench" }
+if ($benchCode -ne 0) { throw "--bench-feedback failed with exit code $benchCode.`n$bench" }
 $pattern = 'BRIDGE_BENCH mode=feedback-dry-run frames=(\d+) elapsed_ms=(\d+) target_period_us=4000 ack_roundtrip_n=(\d+) ack_roundtrip_p50_us=(\d+) ack_roundtrip_p95_us=(\d+) ack_roundtrip_p99_us=(\d+) ack_roundtrip_max_us=(\d+) send_period_n=(\d+) send_period_p50_us=(\d+) send_period_p95_us=(\d+) send_period_p99_us=(\d+) send_period_max_us=(\d+)'
 $m = [regex]::Match($bench, $pattern)
 if (!$m.Success) { throw "--bench-feedback did not emit the complete request-ack report.`n$bench" }

@@ -175,7 +175,8 @@ namespace BridgeLabTest {
                 Start-Sleep -Milliseconds 100
                 $stalled = Get-LocalJson 'api/session'
             } until ($stalled.state -eq 'error' -or (Get-Date) -gt $end)
-            Assert (!$stalled.running -and $stalled.dualSenseStage -eq 'loopback-failed' -and $stalled.message -match '心跳中断') 'Web did not fail closed after the owned worker stalled.'
+            # Keep this script ASCII-only so Windows PowerShell 5.1 and 7 parse it identically.
+            Assert (!$stalled.running -and $stalled.dualSenseStage -eq 'loopback-failed' -and $stalled.message -match '\u5fc3\u8df3\u4e2d\u65ad') 'Web did not fail closed after the owned worker stalled.'
             Assert ($nt.WaitForExit(3000)) 'The timed-out worker was not reaped.'
         } finally { Stop-Owned $nt }
         Assert ((Submit 'api/session/bridge-loopback' '{}').StatusCode -eq 200) 'Cannot restart after the watchdog stopped the worker.'
