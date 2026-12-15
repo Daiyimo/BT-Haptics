@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
 using System.Text;
@@ -36,6 +37,7 @@ public sealed partial class HapticSession
     private Dictionary<string, int> playbackGains = new(StringComparer.OrdinalIgnoreCase);
     private bool running;
     private bool stopping;
+    private bool stopTimedOut;
     private bool shuttingDown;
     private bool dsSession;
     private bool padBound;
@@ -80,6 +82,12 @@ public sealed partial class HapticSession
         get { lock (gate) return worker is not null && !dsLoopback ? device : null; }
     }
 
+    // A failed bridge shutdown may still be waiting for the worker to exit.
+    internal bool HasWorker
+    {
+        get { lock (gate) return worker is not null; }
+    }
+
     public SessionStatus GetStatus()
     {
         lock (gate)
@@ -110,7 +118,7 @@ public sealed partial class HapticSession
                 running && Stopwatch.GetElapsedTime(outputRateReceivedAt).TotalSeconds < 3 ? outputRefreshRateHz : null,
                 running && Stopwatch.GetElapsedTime(virtualRateReceivedAt).TotalSeconds < 3 ? virtualReportRateHz : null,
                 historyTimes.Count > 1 ? Stopwatch.GetElapsedTime(historyTimes.Peek(), historyTimes.Last()).TotalSeconds : 0,
-                dsStage, dsAudioWarning);
+                dsStage, dsAudioWarning, worker is not null);
         }
     }
 
@@ -298,16 +306,84 @@ public sealed partial class HapticSession
         lock (gate) return new Dictionary<string, int>(playbackGains, StringComparer.OrdinalIgnoreCase);
     }
 
+    private static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(5);
+    internal const string StopUnconfirmedMessage = "触觉引擎未能在限时内退出，未确认手柄退振。请重试停止或重新连接手柄。";
+
+    internal enum StopAttemptOutcome
+    {
+        Exited,
+        Forced,
+        Unconfirmed
+    }
+
+    internal readonly record struct StopFailureState(string State, string Message, bool Stopping, bool Running);
+
+    // DualSense bridge stops stay idempotent while its monitor owns the exit.
+    // Audio stops are serialized by the operation gate, so a retry must be
+    // allowed even when an earlier failed attempt left stopping set.
+    internal static bool ShouldIgnoreStop(bool dsSession, bool stopping, bool hasWorker) =>
+        !hasWorker || (dsSession && stopping);
+
+    internal static StopFailureState StopFailureTransition() =>
+        new("error", StopUnconfirmedMessage, Stopping: false, Running: false);
+
+    // Wait for a graceful exit, then kill and wait again for a bounded time.
+    // Kill failures (already exited, Win32Exception, disposed process) are
+    // expected; only a confirmed exit lets the caller release the worker.
+    internal static async Task<StopAttemptOutcome> WaitForExitOrKillAsync(
+        Task exit, Func<bool> kill, TimeSpan grace, TimeSpan killGrace)
+    {
+        try
+        {
+            await exit.WaitAsync(grace);
+            return StopAttemptOutcome.Exited;
+        }
+        catch (TimeoutException) { }
+
+        bool forced;
+        try
+        {
+            forced = kill();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or ObjectDisposedException or NotSupportedException)
+        {
+            forced = false;
+        }
+
+        try
+        {
+            await exit.WaitAsync(killGrace);
+            return forced ? StopAttemptOutcome.Forced : StopAttemptOutcome.Exited;
+        }
+        catch (TimeoutException)
+        {
+            return StopAttemptOutcome.Unconfirmed;
+        }
+    }
+
+    private static async Task<StopAttemptOutcome> WaitForExitOrKillAsync(Process process, TimeSpan grace, TimeSpan killGrace)
+    {
+        Task exit = process.WaitForExitAsync();
+        return await WaitForExitOrKillAsync(exit, () => TryKill(process), grace, killGrace).ConfigureAwait(false);
+    }
+
+    private static bool TryKill(Process process)
+    {
+        if (process.HasExited) return false;
+        process.Kill();
+        return true;
+    }
+
     private async Task StopCore(Guid? expectedSessionId)
     {
-        Process? process;
+        Process process;
         lock (gate)
         {
             if (expectedSessionId is not null && expectedSessionId != sessionId)
                 throw new InvalidOperationException("触觉会话已切换，请确认当前会话后再停止。");
-            if (stopping) return;
-            if (worker is null) return;
-            process = worker;
+            if (ShouldIgnoreStop(dsSession, stopping, worker is not null)) return;
+            process = worker!;
             if (dsSession)
             {
                 settings!.Write(0, 1);
@@ -324,30 +400,43 @@ public sealed partial class HapticSession
             state = "stopping";
             message = "正在停止触觉输出…";
         }
-        bool forced = false;
+
+        StopAttemptOutcome outcome;
         try
         {
-            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-            await process.WaitForExitAsync(timeout.Token);
+            outcome = await WaitForExitOrKillAsync(process, StopGrace, KillGrace).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch
         {
-            try
+            // Never leave stopping set forever after an unexpected wait failure.
+            lock (gate)
             {
-                if (!process.HasExited)
-                {
-                    process.Kill();
-                    forced = true;
-                }
+                if (ReferenceEquals(worker, process) && stopping)
+                    ApplyStopFailure();
             }
-            catch (InvalidOperationException) when (process.HasExited) { }
-            await process.WaitForExitAsync();
+            throw;
         }
+
         lock (gate)
         {
-            if (ReferenceEquals(worker, process))
-                FinishAudio(process, forced);
+            if (!ReferenceEquals(worker, process)) return;
+            if (outcome == StopAttemptOutcome.Unconfirmed)
+                ApplyStopFailure();
+            else
+                FinishAudio(process, outcome == StopAttemptOutcome.Forced || stopTimedOut);
         }
+    }
+
+    // Called under gate. Keep the worker so MonitorAudioExitAsync still owns
+    // FinishAudio if the stuck process eventually exits.
+    private void ApplyStopFailure()
+    {
+        StopFailureState failure = StopFailureTransition();
+        stopping = failure.Stopping;
+        running = failure.Running;
+        state = failure.State;
+        message = failure.Message;
+        stopTimedOut = true;
     }
 
     private void ReleaseSession()
@@ -355,6 +444,7 @@ public sealed partial class HapticSession
         worker?.Dispose();
         worker = null;
         releaseUnconfirmed = false;
+        stopTimedOut = false;
         try { log?.Dispose(); } catch (IOException) { }
         log = null;
         settings?.Dispose();

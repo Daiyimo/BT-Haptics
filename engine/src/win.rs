@@ -23,7 +23,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const POLL_MS: u32 = 10;
 const REPORT_PERIOD: Duration = Duration::from_millis(75);
-const MAX_AUDIO_GAP: Duration = Duration::from_millis(120);
+const MAX_AUDIO_GAP: Duration = Duration::from_millis(crate::dsp::GRIP_RELEASE_MS);
 const ENDPOINT_CHECK_PERIOD: Duration = Duration::from_secs(1);
 const RECONNECT_LIMIT: Duration = Duration::from_secs(5);
 
@@ -112,7 +112,10 @@ pub fn run() -> Result<()> {
     };
     let mut generation = 0_i32;
     let mut reconnect_until = None;
-    if session.settings(40)?.needs_compatibility_worker {
+    let Some(settings) = session.startup_settings()? else {
+        return Ok(());
+    };
+    if settings.needs_compatibility_worker {
         return Err("RUST_COMPATIBILITY_REQUIRED".into());
     }
 
@@ -157,7 +160,7 @@ pub fn run() -> Result<()> {
             if settings.needs_compatibility_worker {
                 return Err("RUST_COMPATIBILITY_REQUIRED".into());
             }
-            let input_gain = settings.playback_gain(generation);
+            let input_gain = settings.playback_gain(generation, dry_run);
             match capture.drain(|frame| dsp.push(filter.apply(frame, &settings), input_gain)) {
                 Ok(true) => last_audio = Some(now),
                 Ok(false) => {

@@ -117,7 +117,7 @@ public sealed partial class HapticSession
             lock (gate)
             {
                 if (!ReferenceEquals(worker, process)) return;
-                FinishAudio(process);
+                FinishAudio(process, stopTimedOut);
             }
         }
         finally { operation.Release(); }
@@ -233,7 +233,7 @@ public sealed partial class HapticSession
             WriteLog(line);
             return;
         }
-        if (stopping) return;
+        if (stopping || stopTimedOut) return;
         if (line.StartsWith("OUTPUT_RATE ", StringComparison.Ordinal))
         {
             if (double.TryParse(line["OUTPUT_RATE ".Length..], NumberStyles.Float, CultureInfo.InvariantCulture, out double hz)
@@ -316,7 +316,7 @@ public sealed partial class HapticSession
 
     private void RefreshRunningStatus()
     {
-        if (stopping) return;
+        if (stopping || stopTimedOut) return;
         if (playbackGainPending) WriteSettingsCore(waitMilliseconds: 0);
         if (!running) return;
         bool native = profile.AudioResponse is "rhythm" or "adaptive";

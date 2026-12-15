@@ -10,6 +10,7 @@ pub(crate) const FREQUENCIES: [f32; BAND_COUNT] =
 // A silent packet and a paused endpoint must release the same way. Count
 // consecutive samples per side so a zero crossing cannot cancel a hit.
 pub(crate) const RELEASE_MS: u64 = 20;
+pub(crate) const GRIP_RELEASE_MS: u64 = 120;
 pub(crate) struct SilenceGate {
     frames: [u32; 2],
     limit: u32,
@@ -17,9 +18,13 @@ pub(crate) struct SilenceGate {
 
 impl SilenceGate {
     pub(crate) fn new(rate: u32) -> Self {
+        Self::with_limit(rate, RELEASE_MS)
+    }
+
+    fn with_limit(rate: u32, milliseconds: u64) -> Self {
         Self {
             frames: [0; 2],
-            limit: (u64::from(rate) * RELEASE_MS).div_ceil(1000).max(1) as u32,
+            limit: (u64::from(rate) * milliseconds).div_ceil(1000).max(1) as u32,
         }
     }
 
@@ -118,6 +123,7 @@ impl Suppression {
 }
 
 pub struct GripDsp {
+    silence: SilenceGate,
     bands: [[Band; BAND_COUNT]; 2],
     input_power: f32,
     attack: f32,
@@ -128,6 +134,7 @@ impl GripDsp {
     pub fn new(sample_rate: u32) -> Self {
         let rate = sample_rate as f32;
         Self {
+            silence: SilenceGate::with_limit(sample_rate, GRIP_RELEASE_MS),
             bands: [FREQUENCIES.map(|frequency| Band::new(frequency, rate)); 2],
             input_power: 0.0,
             attack: 1.0 - (-1.0 / (0.014 * rate)).exp(),
@@ -145,7 +152,18 @@ impl GripDsp {
         });
         let power = (samples[0].powi(2) + samples[1].powi(2)) / 2.0;
         self.input_power += self.attack * (power - self.input_power);
-        for (bands, sample) in self.bands.iter_mut().zip(samples) {
+        for (side, (bands, sample)) in self.bands.iter_mut().zip(samples).enumerate() {
+            // Silent WASAPI packets count as received, so the worker's missing
+            // packet timeout alone cannot bound the tail of a muted channel.
+            if self.silence.released(side, sample) {
+                for band in bands.iter_mut() {
+                    band.delay = [0.; 2];
+                    band.power = 0.;
+                }
+            }
+            if self.silence.frames[side] == self.silence.limit {
+                continue;
+            }
             for band in bands {
                 let decay = if sample.abs() > band.power.sqrt() {
                     self.attack
@@ -249,6 +267,26 @@ mod tests {
 
         dsp.push([f32::NAN, f32::INFINITY], 1.0);
         assert_eq!(dsp.level(), 0);
+    }
+
+    #[test]
+    fn continuous_silent_packets_release_each_grip_even_with_zero_threshold() {
+        let mut dsp = GripDsp::new(48_000);
+        let tuning = [GripChannel {
+            threshold: 0.0,
+            ..Default::default()
+        }; 2];
+        for n in 0..9_600 {
+            let x = (TAU * 100. * n as f32 / 48_000.).sin();
+            dsp.push([if n < 3_840 { x } else { 0. }, x], 1.);
+        }
+        let [left, right] = dsp.output(tuning);
+        assert_eq!(left, 0);
+        assert!(right > 0);
+        for _ in 0..5_760 {
+            dsp.push([0.; 2], 1.);
+        }
+        assert_eq!(dsp.output(tuning), [0, 0]);
     }
 
     #[test]

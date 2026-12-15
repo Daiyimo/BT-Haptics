@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using Microsoft.Win32;
 using System.Security;
@@ -17,6 +18,7 @@ public sealed class StudioService : IAsyncDisposable
     private readonly object optionsGate = new();
     private readonly SemaphoreSlim sessionStart = new(1, 1);
     private readonly SemaphoreSlim scanGate = new(1, 1);
+    private int disposed;
     private volatile IReadOnlyList<DeviceInfo> devices = Array.Empty<DeviceInfo>();
 
     public StudioService(LaunchMode mode = LaunchMode.Standard)
@@ -25,6 +27,15 @@ public sealed class StudioService : IAsyncDisposable
         drivers = new DriverManager(mode);
         session = new HapticSession(resources, profiles);
         inputReports = new InputReportMonitor();
+    }
+
+    // Test seam that skips extracting the bundled engine and driver probe.
+    internal StudioService(HapticSession session, InputReportMonitor inputReports)
+    {
+        resources = new EngineResources();
+        drivers = new DriverManager();
+        this.session = session;
+        this.inputReports = inputReports;
     }
 
     public EngineResources Resources => resources;
@@ -151,12 +162,25 @@ public sealed class StudioService : IAsyncDisposable
 
     public Profile GetProfile(string pid) => profiles.LoadProfile(RequireDevice(pid));
 
-    public Profile SaveProfile(string pid, Profile profile, string? expectedTag = null)
+    // Profiles are shared per PID, but a live update affects one physical controller.
+    // Check under the session gate, before writing either the mapping or the file.
+    internal static void ValidateLiveTarget(DeviceInfo? active, string pid, string? deviceId)
+    {
+        if (active is not null && string.Equals(active.Pid, pid, StringComparison.OrdinalIgnoreCase)
+            && active.Id != deviceId)
+            throw new InvalidOperationException("同型号的另一台手柄正在运行。请先停止会话，再保存此设备的配置。");
+    }
+
+    public Profile SaveProfile(string pid, Profile profile, string? expectedTag = null, string? deviceId = null)
     {
         DeviceInfo device = RequireDevice(pid);
         Profile normalized = profile.Normalized(device);
-        Action? validate = expectedTag is null ? null : () => RequireCurrentVersion(expectedTag, profiles.LoadProfile(device));
-        if (!session.UpdateProfile(pid, normalized, () => profiles.SaveProfile(device, normalized), validate))
+        void Validate()
+        {
+            ValidateLiveTarget(session.ActiveDevice, pid, deviceId);
+            if (expectedTag is not null) RequireCurrentVersion(expectedTag, profiles.LoadProfile(device));
+        }
+        if (!session.UpdateProfile(pid, normalized, () => profiles.SaveProfile(device, normalized), Validate))
             throw new TimeoutException("运行中的引擎设置写入超时，配置未保存。");
         return normalized;
     }
@@ -176,12 +200,13 @@ public sealed class StudioService : IAsyncDisposable
 
     public DualSenseProfile GetDualSense(string pid) => profiles.LoadDualSense(RequireDevice(pid));
 
-    public DualSenseProfile SaveDualSense(string pid, DualSenseProfile profile, string? expectedTag = null)
+    public DualSenseProfile SaveDualSense(string pid, DualSenseProfile profile, string? expectedTag = null, string? deviceId = null)
     {
         DeviceInfo device = RequireDevice(pid);
         DualSenseProfile normalized = ProfileStore.NormalizeDualSense(profile);
         session.UpdateDualSense(pid, normalized, () =>
         {
+            ValidateLiveTarget(session.ActiveDevice, pid, deviceId);
             if (expectedTag is not null) RequireCurrentVersion(expectedTag, profiles.LoadDualSense(device));
             profiles.SaveDualSense(device, normalized);
         });
@@ -253,7 +278,7 @@ public sealed class StudioService : IAsyncDisposable
             throw new InvalidOperationException("另一个会话或马达测试正在启动。");
         try
         {
-            if (session.GetStatus().State is not ("stopped" or "error"))
+            if (session.HasWorker)
                 throw new InvalidOperationException("请先停止音频触觉或 DS 兼容，再进行原生马达测试。");
             var scanned = await ScanForOutputAsync();
             DeviceInfo target = ResolveSessionDevice(scanned, pid, deviceId);
@@ -284,7 +309,7 @@ public sealed class StudioService : IAsyncDisposable
         if (!await sessionStart.WaitAsync(0, token)) return new(deviceId, false, 0, "正在进行其他设备操作。");
         try
         {
-            if (session.GetStatus().State is not ("stopped" or "error"))
+            if (session.HasWorker)
                 return new(deviceId, false, 0, "请先停止音频触觉或 DS 兼容，读取映射前的物理多功能键。");
             DeviceInfo target = ResolveSessionDevice(devices, pid, deviceId);
             if (DeviceScanner.VendorAppRunning()) return new(deviceId, false, 0, "北通智控正在运行，请从托盘退出后读取原生物理按键。");
@@ -405,5 +430,47 @@ public sealed class StudioService : IAsyncDisposable
     }
 
 
-    public ValueTask DisposeAsync() => inputReports.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        await DisposeCoreAsync(
+            () => session.StopAsync(),
+            () => inputReports.DisposeAsync(),
+            sessionStart,
+            scanGate).ConfigureAwait(false);
+    }
+
+    // Stop the session on our own (the launcher may already have stopped it, and
+    // repeated or concurrent StopAsync calls are serialized inside the session).
+    // Always release the monitor and gates even if stopping or disposal throws.
+    internal static async ValueTask DisposeCoreAsync(
+        Func<Task> stopSession,
+        Func<ValueTask> disposeInputReports,
+        SemaphoreSlim sessionStartGate,
+        SemaphoreSlim scanGate)
+    {
+        List<Exception>? errors = null;
+        try
+        {
+            await stopSession().ConfigureAwait(false);
+        }
+        catch (Exception ex) { (errors ??= []).Add(ex); }
+        finally
+        {
+            try
+            {
+                await disposeInputReports().ConfigureAwait(false);
+            }
+            catch (Exception ex) { (errors ??= []).Add(ex); }
+            finally
+            {
+                try { sessionStartGate.Dispose(); }
+                catch (Exception ex) { (errors ??= []).Add(ex); }
+                try { scanGate.Dispose(); }
+                catch (Exception ex) { (errors ??= []).Add(ex); }
+            }
+        }
+        if (errors is { Count: 1 }) ExceptionDispatchInfo.Capture(errors[0]).Throw();
+        else if (errors is { Count: > 1 }) throw new AggregateException(errors);
+    }
 }

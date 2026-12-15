@@ -13,16 +13,23 @@ public sealed class EngineResources
 #endif
     public string RustEnginePath { get; private init; } = "";
 
-    public static EngineResources Initialize() => new() { RustEnginePath = ExtractEngine() };
+    public static EngineResources Initialize() => new() { RustEnginePath = Extract("bt-haptics-engine.exe", "rust-engine") };
 
-    private static string ExtractEngine()
+    public static string ExtractBundledBridge()
     {
-        const string resource = "bt-haptics-engine.exe";
+        // Keep the pair together, separate from older builds and from external labs.
+        string version = typeof(EngineResources).Module.ModuleVersionId.ToString("N");
+        Extract("libVIIPER.dll", "ds-bridge", version);
+        return Extract("KunpengBridge.Preview.exe", "ds-bridge", version);
+    }
+
+    private static string Extract(string resource, string folder, string? version = null)
+    {
         using Stream stream = typeof(EngineResources).Assembly.GetManifestResourceStream(resource)
             ?? throw new IOException($"程序包缺少 {resource}。");
         string hash = Convert.ToHexString(SHA256.HashData(stream));
         stream.Position = 0;
-        string directory = Path.Combine(AppPaths.ProfileDirectory, "rust-engine", hash);
+        string directory = Path.Combine(AppPaths.ProfileDirectory, folder, version ?? hash);
         string target = Path.Combine(directory, resource);
         Directory.CreateDirectory(directory);
         if (!Matches(target, hash))

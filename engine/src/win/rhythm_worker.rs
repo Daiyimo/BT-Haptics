@@ -207,6 +207,11 @@ pub fn run(
     source: Option<&str>,
 ) -> Result<()> {
     let mut session = Session::open(name, parent)?;
+    // Seed the snapshot before AUDIO_ENDPOINT can cause a concurrent write.
+    // Stop or parent exit during the startup wait ends the worker without opening devices.
+    if session.startup_settings()?.is_none() {
+        return Ok(());
+    }
     let _com = Com::initialize()?;
     let target = source.map(ProcessTarget::open).transpose()?;
     let input = Motors::open(product).ok();
@@ -278,7 +283,7 @@ pub fn run(
                 last_audio = None;
             }
             dsp.configure(&settings);
-            let gain = settings.playback_gain(generation);
+            let gain = settings.playback_gain(generation, dry_run);
             let capture_begin = Instant::now();
             let captured = capture.drain(|frame| dsp.push(frame, gain));
             capture_dsp_timing.add(capture_begin.elapsed());

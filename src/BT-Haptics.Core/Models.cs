@@ -366,7 +366,8 @@ public sealed record SessionStatus(
     double? VirtualReportRateHz = null,
     double HistoryDurationSeconds = 0,
     string? DualSenseStage = null,
-    bool DualSenseAudioWarning = false);
+    bool DualSenseAudioWarning = false,
+    bool WorkerActive = false);
 
 public sealed record RuntimeStatus(
     string Version,
@@ -385,4 +386,3 @@ public sealed record AudioProcess(string Id, uint Pid, string Name);
 public sealed record RenderFormat(string Name, int? Channels, int? RateHz);
 public sealed record StartSessionRequest(string Pid, string Mode, string? DeviceId = null, string? AudioProcessId = null);
 public sealed record MotorTestRequest(string Pid, string DeviceId, int Channel);
-

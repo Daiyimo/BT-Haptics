@@ -7,9 +7,11 @@ namespace KP70Studio.Core;
 
 public static class AppPaths
 {
-    public static string ProfileDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "BT-Haptics-Public");
+    // Keep test launches and their extracted workers separate from the player's data.
+    public static string ProfileDirectory { get; } =
+        Environment.GetEnvironmentVariable("BT_HAPTICS_DATA_DIR") is { } path && Path.IsPathFullyQualified(path)
+            ? Path.GetFullPath(path)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BT-Haptics-Public");
 
     public static string LogDirectory => Path.Combine(ProfileDirectory, "logs");
 

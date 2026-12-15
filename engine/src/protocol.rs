@@ -121,11 +121,15 @@ impl Settings {
         }
     }
 
-    pub fn playback_gain(self, generation: i32) -> f32 {
+    pub fn playback_gain(&self, generation: i32, dry_run: bool) -> f32 {
         if self.playback_generation == generation {
             10.0f32.powf(self.playback_gain_db as f32 / 20.0)
-        } else {
+        } else if dry_run {
             1.0
+        } else {
+            // AUDIO_ENDPOINT is asynchronous. Never feed uncalibrated audio
+            // into the envelopes before the host restores this source's gain.
+            0.0
         }
     }
 }
@@ -169,7 +173,8 @@ mod tests {
         assert_eq!(settings.channels[0].gain, 0.0);
         assert_eq!(settings.channels[0].bands, DEFAULT_GRIP_BANDS);
         assert_eq!(settings.trigger, [[0, 0, 1], [0, 0, 1]]);
-        assert_eq!(settings.playback_gain(settings.playback_generation), 1.0);
+        assert_eq!(settings.playback_gain(1, false), 0.0);
+        assert_eq!(settings.playback_gain(1, true), 1.0);
     }
 
     #[test]
@@ -196,8 +201,9 @@ mod tests {
         assert!(settings.shoulder_echo);
         assert_eq!(settings.resistance, [0, 0]);
         assert_eq!(settings.enabled, [true, true, true, true, false, false]);
-        assert!((settings.playback_gain(7) - 10.0_f32.powf(-6.0 / 20.0)).abs() < 1e-6);
-        assert_eq!(settings.playback_gain(8), 1.0);
+        assert!((settings.playback_gain(7, false) - 10.0_f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+        assert_eq!(settings.playback_gain(8, false), 0.0);
+        assert_eq!(settings.playback_gain(8, true), 1.0);
     }
 
     #[test]

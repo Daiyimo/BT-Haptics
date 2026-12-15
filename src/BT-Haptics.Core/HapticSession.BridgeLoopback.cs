@@ -20,7 +20,7 @@ public sealed partial class HapticSession
         if (!EngineResources.BridgeLabEnabled) throw new InvalidOperationException("未启用桥接实验。");
         bool software = selected is null;
         string label = software ? "DualSense 桥接实验 · 软件回环" : "DualSense 桥接";
-        // Set only by the desktop launch flag, never by an HTTP request.
+        // Set by the desktop launcher or its embedded payload, never by an HTTP request.
         var tool = ValidateBridgeLoopbackPath(executable);
         await operation.WaitAsync();
         try

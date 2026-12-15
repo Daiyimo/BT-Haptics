@@ -18,9 +18,28 @@ type GetIdentity = unsafe extern "system" fn(u32, u32, u32, *mut Identity) -> u3
 struct Identity([u8; 32]);
 
 pub struct Motors {
+    controller: Controller,
+    output: Output,
+}
+
+struct Controller {
     library: HMODULE,
     identity: GetIdentity,
     product: u16,
+}
+
+impl Controller {
+    fn matches(&self, slot: u32) -> bool {
+        let mut identity = Identity([0; 32]);
+        let success = unsafe { (self.identity)(1, slot, 0, &mut identity) } == 0;
+        let vendor = u16::from_le_bytes([identity.0[20], identity.0[21]]);
+        let product = u16::from_le_bytes([identity.0[22], identity.0[23]]);
+        success && vendor == BEITONG_VENDOR_ID && product == self.product
+    }
+}
+
+#[derive(Default)]
+struct Output {
     active_slot: Option<u32>,
     last: [u16; 2],
     successful_writes: u64,
@@ -39,35 +58,58 @@ impl Motors {
         let identity =
             unsafe { transmute::<unsafe extern "system" fn() -> isize, GetIdentity>(identity) };
         Ok(Self {
-            library,
-            identity,
-            product,
-            active_slot: None,
-            last: [0; 2],
-            successful_writes: 0,
+            controller: Controller {
+                library,
+                identity,
+                product,
+            },
+            output: Output::default(),
         })
     }
 
-    fn matches(&self, slot: u32) -> bool {
-        let mut identity = Identity([0; 32]);
-        let success = unsafe { (self.identity)(1, slot, 0, &mut identity) } == 0;
-        let vendor = u16::from_le_bytes([identity.0[20], identity.0[21]]);
-        let product = u16::from_le_bytes([identity.0[22], identity.0[23]]);
-        success && vendor == BEITONG_VENDOR_ID && product == self.product
+    pub fn drive(&mut self, levels: Option<[u16; 2]>) -> Result<bool> {
+        self.output
+            .drive(levels, |slot| self.controller.matches(slot), write)
     }
 
-    pub fn drive(&mut self, levels: Option<[u16; 2]>) -> Result<bool> {
-        let mut matching = (0..4).filter(|&slot| self.matches(slot));
+    pub fn silence(&mut self) -> Result<()> {
+        self.output
+            .silence(|slot| self.controller.matches(slot), write)
+    }
+
+    pub fn take_successful_writes(&mut self) -> u64 {
+        std::mem::take(&mut self.output.successful_writes)
+    }
+
+    pub fn read_buttons(&self) -> Option<(u16, [u8; 2])> {
+        use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+        let mut slots = (0..4).filter(|&slot| self.controller.matches(slot));
+        let slot = slots.next().filter(|_| slots.next().is_none())?;
+        let mut state = XINPUT_STATE::default();
+        (unsafe { XInputGetState(slot, &mut state) } == 0).then_some((
+            state.Gamepad.wButtons.0,
+            [state.Gamepad.bLeftTrigger, state.Gamepad.bRightTrigger],
+        ))
+    }
+}
+
+impl Output {
+    fn drive(
+        &mut self,
+        levels: Option<[u16; 2]>,
+        matches: impl Fn(u32) -> bool,
+        mut write: impl FnMut(u32, [u16; 2]) -> bool,
+    ) -> Result<bool> {
+        let mut matching = (0..4).filter(|&slot| matches(slot));
         let slot = matching.next().filter(|_| matching.next().is_none());
         if self.active_slot != slot || levels.is_none() {
-            self.silence()?;
+            self.silence(&matches, &mut write)?;
         }
         if let (Some(slot), Some(levels)) = (slot, levels) {
             if self.active_slot != Some(slot) || self.last != levels {
                 if !write(slot, levels) {
-                    if levels == [0; 2] {
-                        self.silence()?;
-                    }
+                    // A failed reduction can leave the last, stronger vibration latched.
+                    self.silence(&matches, &mut write)?;
                     return Ok(false);
                 }
                 self.successful_writes = self.successful_writes.saturating_add(1);
@@ -78,14 +120,18 @@ impl Motors {
         Ok(slot.is_some())
     }
 
-    pub fn silence(&mut self) -> Result<()> {
+    fn silence(
+        &mut self,
+        matches: impl Fn(u32) -> bool,
+        mut write: impl FnMut(u32, [u16; 2]) -> bool,
+    ) -> Result<()> {
         if let Some(slot) = self.active_slot {
             if self.last != [0; 2] {
-                if !try_clear(|| self.matches(slot), || write(slot, [0; 2])) {
+                if !try_clear(|| matches(slot), || write(slot, [0; 2])) {
                     println!("XINPUT_CLEAR_UNCONFIRMED");
                     // Keep the slot while the device is still present so Drop can retry.
                     // Only forget it after its identity disappears.
-                    let still_present = self.matches(slot);
+                    let still_present = matches(slot);
                     clear_unconfirmed(&mut self.active_slot, &mut self.last, still_present);
                     return Err("XINPUT_CLEAR_UNCONFIRMED".into());
                 }
@@ -96,27 +142,12 @@ impl Motors {
         self.last = [0; 2];
         Ok(())
     }
-
-    pub fn take_successful_writes(&mut self) -> u64 {
-        std::mem::take(&mut self.successful_writes)
-    }
-
-    pub fn read_buttons(&self) -> Option<(u16, [u8; 2])> {
-        use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
-        let mut matches = (0..4).filter(|&slot| self.matches(slot));
-        let slot = matches.next().filter(|_| matches.next().is_none())?;
-        let mut state = XINPUT_STATE::default();
-        (unsafe { XInputGetState(slot, &mut state) } == 0).then_some((
-            state.Gamepad.wButtons.0,
-            [state.Gamepad.bLeftTrigger, state.Gamepad.bRightTrigger],
-        ))
-    }
 }
 
 impl Drop for Motors {
     fn drop(&mut self) {
         let _ = self.silence();
-        let _ = unsafe { FreeLibrary(self.library) };
+        let _ = unsafe { FreeLibrary(self.controller.library) };
     }
 }
 
@@ -152,7 +183,36 @@ fn clear_unconfirmed(active_slot: &mut Option<u32>, last: &mut [u16; 2], still_p
 
 #[cfg(test)]
 mod tests {
-    use super::{clear_unconfirmed, try_clear};
+    use super::{Output, clear_unconfirmed, try_clear};
+
+    #[test]
+    fn failed_nonzero_update_clears_previous_output_or_reports_failure() {
+        for can_clear in [true, false] {
+            let mut output = Output::default();
+            let matches = |slot| slot == 2;
+            assert!(
+                output
+                    .drive(Some([50000, 0]), matches, |_, _| true)
+                    .unwrap()
+            );
+            let mut writes = Vec::new();
+            let result = output.drive(Some([0, 10]), matches, |slot, levels| {
+                assert_eq!(slot, 2);
+                writes.push(levels);
+                can_clear && levels == [0; 2]
+            });
+            assert_eq!(writes[0], [0, 10]);
+            assert_eq!(writes[1..], vec![[0; 2]; if can_clear { 1 } else { 3 }]);
+            if can_clear {
+                assert!(!result.unwrap());
+                assert_eq!(output.active_slot, None);
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), "XINPUT_CLEAR_UNCONFIRMED");
+                assert_eq!(output.active_slot, Some(2));
+                assert_eq!(output.last, [50000, 0]);
+            }
+        }
+    }
 
     #[test]
     fn retry_clear_with_identity_check_and_limit() {

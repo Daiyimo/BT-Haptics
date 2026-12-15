@@ -9,6 +9,17 @@ public sealed class DeviceSessionTests
     private static readonly DeviceInfo Pad = new("5173", "usb", "ready", true, "test-device", true);
 
     [Fact]
+    public void LiveUpdatesCannotCrossControllersWithTheSamePid()
+    {
+        var other = Pad with { Path = "other" };
+        Assert.Throws<InvalidOperationException>(() => StudioService.ValidateLiveTarget(Pad, Pad.Pid, other.Id));
+        Assert.Throws<InvalidOperationException>(() => StudioService.ValidateLiveTarget(Pad, Pad.Pid, null));
+        StudioService.ValidateLiveTarget(Pad, Pad.Pid, Pad.Id);
+        StudioService.ValidateLiveTarget(null, Pad.Pid, other.Id);
+        StudioService.ValidateLiveTarget(Pad, "5174", null);
+    }
+
+    [Fact]
     public void ReportRateRequiresMatchingPhysicalController()
     {
         var id = Guid.NewGuid();
