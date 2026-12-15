@@ -83,7 +83,9 @@ def source_files(root):
             relative = path.relative_to(root)
             if (path.is_file() and path.suffix in allowed
                     and not {"bin", "obj", "Native", "target", "node_modules"}.intersection(relative.parts)
-                    and path.name not in {"game-levels.js"}
+                    and path.name != "game-levels.js"
+                    and (path.suffix not in {".jpg", ".png", ".svg"}
+                         or path.name in {"public-pad.svg", "kunpeng706d.png", "ds5.png"})
                     and relative.as_posix() in tracked):
                 yield path
 

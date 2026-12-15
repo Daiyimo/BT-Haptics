@@ -66,7 +66,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   box-shadow: 0 2px 10px var(--red-shadow);
 }
 .brand { display: flex; align-items: center; gap: 10px; flex: none; }
-.community-mark { display: block; width: 40px; height: 40px; flex: none; border-radius: 11px; box-shadow: 0 4px 12px var(--community-mark-shadow); }
+.community-mark { padding: 4px; background: #fff; display: block; width: 40px; height: 40px; flex: none; border-radius: 11px; box-shadow: 0 4px 12px var(--community-mark-shadow); }
 .topbar :focus-visible { outline-color: white; }
 .brand-copy { display: grid; line-height: 1.05; }
 .brand-copy strong { font-size: 15px; font-weight: 800; letter-spacing: .01em; }

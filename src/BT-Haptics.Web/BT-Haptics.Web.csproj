@@ -20,7 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\BT-Haptics.Core\BT-Haptics.Core.csproj" />
-    <EmbeddedResource Include="wwwroot\index.html;wwwroot\styles.css;wwwroot\*.js;wwwroot\public-pad.svg;wwwroot\*.jpg;wwwroot\*.png;wwwroot\favicon.svg" Exclude="wwwroot\game-levels.js" LogicalName="BT-Haptics.Web.wwwroot.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="wwwroot\index.html;wwwroot\styles.css;wwwroot\*.js;wwwroot\public-pad.svg;wwwroot\kunpeng706d.png;wwwroot\ds5.png" Exclude="wwwroot\game-levels.js" LogicalName="BT-Haptics.Web.wwwroot.%(Filename)%(Extension)" />
     <Content Remove="wwwroot\*.jpg;wwwroot\*.png;wwwroot\favicon.svg" />
     <Content Update="wwwroot\**" CopyToPublishDirectory="Never" />
   </ItemGroup>

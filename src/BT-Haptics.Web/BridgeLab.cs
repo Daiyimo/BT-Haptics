@@ -14,7 +14,13 @@ internal static class BridgeLab
         string page = Page.Replace("{{route}}", route)
             .Replace("{{mode}}", "软件回环")
             .Replace("{{description}}", "只验证软件启停与清理。不附加虚拟手柄，不操作实体手柄或驱动。");
-        app.MapGet("/bridge-lab/", () => Results.Content(page, "text/html; charset=utf-8"));
+        app.MapGet("/bridge-lab/", (HttpContext context) =>
+        {
+            string nonce = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(18));
+            context.Response.Headers["Content-Security-Policy"] = WebApi.ContentPolicy(nonce);
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Content(page.Replace("{{nonce}}", nonce), "text/html; charset=utf-8");
+        });
         app.MapPost(route, async (StudioService studio) =>
         {
             await studio.StartBridgeLabAsync(trustedExecutable);
@@ -24,7 +30,7 @@ internal static class BridgeLab
 
     private const string Page = """
         <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>BT-Haptics 桥接实验</title><style>
+        <title>BT-Haptics 桥接实验</title><style nonce="{{nonce}}">
         body{font:16px system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1rem;color:#1d2734}
         button{font:inherit;padding:.55rem .8rem;margin:.2rem .4rem .2rem 0}pre{white-space:pre-wrap}
         </style>
@@ -33,7 +39,7 @@ internal static class BridgeLab
         <button id="start" disabled>启动{{mode}}</button><button id="stop" disabled>停止{{mode}}</button>
         <pre id="state" role="status" aria-live="polite">正在读取会话…</pre>
         <p><a href="/release/">返回 BT-Haptics</a></p>
-        <script>
+        <script nonce="{{nonce}}">
         const start = document.getElementById("start"), stop = document.getElementById("stop");
         const status = document.getElementById("state");
         let current, busy = false, revision = 0, lastError = "";

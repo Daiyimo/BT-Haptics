@@ -15,7 +15,7 @@ public sealed record DeviceInfo(string Pid, string Transport, string Access, boo
         System.Text.Encoding.UTF8.GetBytes(Pid + "\0" + Path.ToUpperInvariant())));
     public string? ModelCode => Model.Code;
     internal IReadOnlyList<string> CompatibleProductIds => Model.ProductIds;
-    public string? Art => Model.Art;
+    public string? Art => NativeRhythm ? "kunpeng706d.png" : null;
     public bool Direct => Access != "grip";
     public bool NativeRhythm => Direct && ModelCode?.StartsWith("KP70C", StringComparison.Ordinal) == true;
     public bool NativeButtons => ModelCode?.StartsWith("KP70C", StringComparison.Ordinal) == true;

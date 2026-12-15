@@ -13,9 +13,7 @@ export function selectedDevice() {
 }
 
 export function editableDevice() {
-  if (!state.demo) return selectedDevice();
-  return $("audioResponse").value === "adaptive"
-    ? { ...demoDevice, nativeRhythm:true, linear:false, linearEffects:false } : demoDevice;
+  return state.demo ? demoDevice : selectedDevice();
 }
 
 function renderChannelOverrides() {

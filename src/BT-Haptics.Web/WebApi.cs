@@ -18,6 +18,13 @@ public static class WebApi
     {
         app.Use(async (context, next) =>
         {
+            var headers = context.Response.Headers;
+            headers["X-Content-Type-Options"] = "nosniff";
+            headers["Referrer-Policy"] = "no-referrer";
+            headers["X-Frame-Options"] = "DENY";
+            headers["Cross-Origin-Resource-Policy"] = "same-origin";
+            headers["Content-Security-Policy"] = ContentPolicy();
+            if (context.Request.Path.StartsWithSegments("/api")) headers.CacheControl = "no-store";
             if (!AllowedHost(context, port) || !AllowedMutation(context))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -72,8 +79,6 @@ public static class WebApi
         app.MapGet("/favicon.svg", ServeFavicon);
         app.MapGet("/kunpeng706d.png", (HttpContext context) => WriteResource(context, "kunpeng706d.png", "image/png"));
         app.MapGet("/ds5.png", (HttpContext context) => WriteResource(context, "ds5.png", "image/png"));
-        app.MapGet("/device-{name}.jpg", (HttpContext context, string name) =>
-            WriteResource(context, $"device-{name}.jpg", "image/jpeg"));
 
         app.MapGet("/api/health", () => Results.Ok(new { ok = true }));
         app.MapGet("/api/status", (StudioService studio) => Results.Ok(studio.GetRuntimeStatus(port, LauncherIdentity.Version, LauncherIdentity.Build)));
@@ -215,6 +220,13 @@ public static class WebApi
         return Results.Ok(body ?? (object?)value);
     }
 
+    internal static string ContentPolicy(string? nonce = null)
+    {
+        string inline = nonce is null ? "" : $" 'nonce-{nonce}'";
+        return $"default-src 'none'; script-src 'self'{inline}; style-src 'self'{inline}; " +
+            "img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    }
+
     internal static bool AllowedHost(HttpContext context, int port)
     {
         HostString host = context.Request.Host;
@@ -239,7 +251,8 @@ public static class WebApi
             return true;
         }
         if (context.Request.Headers["X-BT-Haptics-Request"] != "1") return false;
-        return context.Request.ContentType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) == true;
+        return System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(context.Request.ContentType, out var type)
+            && string.Equals(type.MediaType, "application/json", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task ServeIndex(HttpContext context, bool native, bool isolated)
@@ -261,7 +274,7 @@ public static class WebApi
         await WriteResource(context, "app.js", "text/javascript; charset=utf-8");
 
     private static async Task ServeFavicon(HttpContext context) =>
-        await WriteResource(context, "favicon.svg", "image/svg+xml");
+        await WriteResource(context, "public-pad.svg", "image/svg+xml");
 
     private static async Task WriteResource(HttpContext context, string name, string contentType)
     {

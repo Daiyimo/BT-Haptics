@@ -79,27 +79,42 @@ function renderDevices() {
     button.type = "button";
     button.className = "device-row";
     button.setAttribute("aria-current", device.id === state.selectedId ? "true" : "false");
-    const art = device.art ? `<img src="/device-${device.art}" alt="">` : `<svg><use href="#i-controller"></use></svg>`;
-    button.innerHTML = `
-      <span class="device-icon">${art}</span>
-      <span class="device-copy">
-        <span class="device-name"></span>
-        <span class="device-meta"></span>
-      </span>
-      <span class="status-dot ${device.input && device.access === "ready" ? "on" : "warn"}"></span>`;
-    button.querySelector(".device-name").textContent = device.name;
+    const icon = document.createElement("span");
+    icon.className = "device-icon";
+    const image = document.createElement("img");
+    image.src = "/kunpeng706d.png";
+    image.alt = "";
+    icon.append(image);
+    const copy = document.createElement("span");
+    copy.className = "device-copy";
+    const name = document.createElement("span");
+    name.className = "device-name";
+    name.textContent = device.name;
+    const meta = document.createElement("span");
+    meta.className = "device-meta";
+    copy.append(name, meta);
+    const dot = document.createElement("span");
+    dot.className = "status-dot " + (device.input && device.access === "ready" ? "on" : "warn");
+    button.append(icon, copy, dot);
     const sameModel = state.devices.filter(item => item.pid === device.pid);
     const unit = sameModel.length > 1 ? ` · 设备 ${sameModel.indexOf(device) + 1}` : "";
     const transport = device.transport === "receiver" ? "USB 接收器" : device.transport === "bluetooth" ? "蓝牙" : device.transport === "usb" ? "USB" : "";
     select.add(new Option(`${device.name}${transport ? ` · ${transport}` : ""}${unit}`, device.id));
-    button.querySelector(".device-meta").textContent = device.details + unit;
+    meta.textContent = device.details + unit;
     button.addEventListener("click", () => selectDevice(device));
     const item = document.createElement("div");
     item.className = "device-item";
     const rate = document.createElement("div");
     rate.className = "device-input-rate";
     rate.dataset.deviceId = device.id;
-    rate.innerHTML = `<span>实时回报率</span><strong class="input-rate-value">测量中…</strong><small class="input-rate-note"></small>`;
+    const label = document.createElement("span");
+    label.textContent = "实时回报率";
+    const value = document.createElement("strong");
+    value.className = "input-rate-value";
+    value.textContent = "测量中…";
+    const note = document.createElement("small");
+    note.className = "input-rate-note";
+    rate.append(label, value, note);
     item.append(button, rate);
     list.append(item);
   }
@@ -140,11 +155,11 @@ function renderDevicePresentation(device) {
   $("demoProduct").hidden = !!device;
   $("liveProduct").hidden = !device;
   $("livePanel").hidden = !device && !activeSession();
-  if (!device && !$("demoProductImage").hasAttribute("src")) $("demoProductImage").src = "/device-kp70c.jpg";
-  $("deviceImage").toggleAttribute("hidden", !device?.art);
-  $("deviceImagePlaceholder").toggleAttribute("hidden", !!device?.art);
-  if (device?.art) {
-    $("deviceImage").src = `/device-${device.art}`;
+  if (!device && !$("demoProductImage").hasAttribute("src")) $("demoProductImage").src = "/kunpeng706d.png";
+  $("deviceImage").hidden = !device;
+  $("deviceImagePlaceholder").hidden = !!device;
+  if (device) {
+    $("deviceImage").src = "/kunpeng706d.png";
     $("deviceImage").alt = device.name;
   }
   updateModeAvailability();

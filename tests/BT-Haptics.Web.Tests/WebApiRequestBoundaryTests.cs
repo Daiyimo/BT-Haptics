@@ -45,6 +45,8 @@ public sealed class WebApiRequestBoundaryTests
     [InlineData("GET", null, null, true)]
     [InlineData("HEAD", null, null, true)]
     [InlineData("POST", "1", "application/json", true)]
+    [InlineData("POST", "1", "application/json; charset=utf-8", true)]
+    [InlineData("POST", "1", "application/json-invalid", false)]
     [InlineData("POST", null, "application/json", false)]
     [InlineData("POST", "1", "text/plain", false)]
     public void RequiresMarkerAndJsonForMutations(string method, string? marker, string? contentType, bool expected)

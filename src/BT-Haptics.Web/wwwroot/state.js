@@ -40,7 +40,7 @@ export const state = {
 };
 
 export const demoDevice = {
-  linear: true, linearEffects: true, direct: true, shoulders: true, forceTriggers: true, details: "演示"
+  nativeRhythm: true, linear: false, linearEffects: false, direct: true, shoulders: true, forceTriggers: true, details: "演示"
 };
 export const demoProfile = {
   audioResponse: "rhythm",

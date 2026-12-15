@@ -18,7 +18,8 @@ foreach (string module in new[] {"BT-Haptics.Core.dll", "BT-Haptics.dll"})
             ? name == "bt-haptics-engine.exe"
             : name.StartsWith("BT-Haptics.Web.wwwroot.", StringComparison.Ordinal)
                 && name != "BT-Haptics.Web.wwwroot.game-levels.js" && (name.EndsWith(".js") || name.EndsWith(".css") || name.EndsWith(".html")
-                    || name.EndsWith(".svg") || name.EndsWith(".png") || name.EndsWith(".jpg"));
+                    || name is "BT-Haptics.Web.wwwroot.public-pad.svg" or "BT-Haptics.Web.wwwroot.kunpeng706d.png"
+                        or "BT-Haptics.Web.wwwroot.ds5.png");
         if (!allowed) throw new InvalidDataException($"Public bundle resource is not allowed: {name}");
     }
     if (module == "BT-Haptics.Core.dll")
