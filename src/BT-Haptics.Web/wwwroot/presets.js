@@ -109,7 +109,7 @@ export async function savePresetList(presets) {
   await persistPresets(async (path) => {
     const saved = await request(path, {
       method: "PUT",
-      headers: state.presetTag ? { "If-Match": state.presetTag } : {},
+      headers: { "If-Match": state.presetTag },
       body: JSON.stringify(presets)
     }, true);
     return { presets: saved.data, tag: saved.tag, message: "预设已保存。" };
@@ -129,6 +129,7 @@ export async function importPresets(file) {
 async function persistPresets(send) {
   const device = selectedDevice();
   if (!device || state.loading || state.presetsBusy) return;
+  if (!state.presetTag) return toast("请先重新读取最新预设后再修改。", true);
   const selection = state.loadRevision;
   const path = `/api/devices/${device.pid}/presets`;
   state.presetsBusy = true;

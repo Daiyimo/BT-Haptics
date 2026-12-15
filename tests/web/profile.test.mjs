@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { changeResponse } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
 import { cloneProfile, commonChannel } from "../../src/BT-Haptics.Web/wwwroot/channels.js";
-import { savedMixLocked } from "../../src/BT-Haptics.Web/wwwroot/ui.js";
+import { renderSaveState, savedMixLocked } from "../../src/BT-Haptics.Web/wwwroot/ui.js";
 import { presetNameError } from "../../src/BT-Haptics.Web/wwwroot/presets.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 
@@ -74,4 +74,33 @@ test("savedMixLocked prevents applying presets during active operations", () => 
   state.session = { engine: "Rust · 自适应游戏触觉", state: "running" };
   assert.equal(savedMixLocked(), true);
   state.profile = null;
+});
+
+test("preset mutations stay disabled until a revision tag is loaded", () => {
+  const nodes = new Map();
+  globalThis.document = { getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, { classList: { toggle() {} } });
+    return nodes.get(id);
+  }};
+  try {
+    state.demo = false;
+    state.profile = {};
+    state.loading = false;
+    state.saving = false;
+    state.presetsBusy = false;
+    state.session = null;
+    state.presetTag = null;
+    renderSaveState();
+    assert.equal(nodes.get("addPreset").disabled, true);
+    assert.equal(nodes.get("importPresets").disabled, true);
+    assert.equal(nodes.get("exportPresets").disabled, false);
+    state.presetTag = '"revision"';
+    renderSaveState();
+    assert.equal(nodes.get("addPreset").disabled, false);
+    assert.equal(nodes.get("importPresets").disabled, false);
+  } finally {
+    delete globalThis.document;
+    state.profile = null;
+    state.presetTag = null;
+  }
 });

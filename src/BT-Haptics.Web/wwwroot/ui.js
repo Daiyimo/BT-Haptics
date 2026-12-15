@@ -47,7 +47,10 @@ export function renderSaveState() {
   $("saveProfile").disabled = state.demo || !state.profile || state.loading || state.saving || !dirty;
   $("resetProfile").disabled = !state.profile || state.loading || state.saving || state.resetting || activeSession() || state.motorTesting;
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
-  for (const id of ["addPreset", "importPresets", "exportPresets", "restorePresets"]) {
+  for (const id of ["addPreset", "importPresets"]) {
+    $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.presetsBusy || !state.presetTag;
+  }
+  for (const id of ["exportPresets", "restorePresets"]) {
     $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.presetsBusy;
   }
   renderChannelOverrides();
