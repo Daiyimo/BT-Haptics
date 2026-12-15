@@ -5,8 +5,9 @@ param(
     [string]$Python = 'python',
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$')]
     [string]$Version,
-    [ValidatePattern('^8\.0\.[0-9]+$')]
-    [string]$RuntimeVersion = '8.0.34'
+    [ValidatePattern('^10\.0\.[0-9]+$')]
+    [string]$RuntimeVersion = '10.0.16',
+    [string]$OutputRoot
 )
 $ErrorActionPreference='Stop'
 function Run-Checked([string]$cmd, [string[]]$argsList) {
@@ -18,7 +19,8 @@ if (!$Version) {
     $Version = ([xml](Get-Content -LiteralPath "$root/Directory.Build.props" -Raw)).Project.PropertyGroup.Version
     if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') { throw 'Invalid product version' }
 }
-$dest = Join-Path $root "artifacts/public-$Version"
+if (!$OutputRoot) { $OutputRoot = Join-Path $root 'artifacts' }
+$dest = Join-Path ([IO.Path]::GetFullPath($OutputRoot)) "public-$Version"
 if (Test-Path -LiteralPath $dest) { throw "Release output already exists. Use a new version or move the prior artifact: $dest" }
 $player = Join-Path $dest 'player'
 $audit = Join-Path $dest 'verification'

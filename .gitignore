@@ -44,7 +44,6 @@ nul
 /src/BT-Haptics.Core/Native/*.exe
 /src/BT-Haptics.Core/Native/*.dll
 /src/BT-Haptics.Core/Native/*.onnx
-/src/BT-Haptics.Web/tray.ico
 /src/BT-Haptics.Web/wwwroot/controller-*.png
 /src/BT-Haptics.Web/wwwroot/device-*.jpg
 /src/BT-Haptics.Web/wwwroot/favicon.svg

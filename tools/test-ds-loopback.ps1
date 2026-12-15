@@ -3,6 +3,7 @@
 param([Parameter(Mandatory)][string]$Candidate, [switch]$TestWorkerStall)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
+$script:token = ''
 $dir = (Resolve-Path -LiteralPath $Candidate).ProviderPath
 $app = Join-Path $dir 'BT-Haptics.exe'
 $tool = Join-Path $dir 'KunpengBridge.Preview.exe'
@@ -17,9 +18,14 @@ function Stop-Owned($process) {
     if (!$process) { return }
     if (!$process.HasExited) { $process.Kill() }
     if (!$process.WaitForExit(5000)) { throw 'The process created by this test did not exit.' }
+    $dataDir = $process.PSObject.Properties['BTDataDir']
     $process.Dispose()
+    if ($dataDir) {
+        try { Remove-Item -LiteralPath $dataDir.Value -Recurse -Force -ErrorAction Stop }
+        catch { Write-Warning "Could not remove test data directory: $($dataDir.Value)" }
+    }
 }
-function Invoke-LocalHttp([string]$path, [string]$method = 'GET', [hashtable]$headers = @{}, [string]$body = '') {
+function Invoke-LocalHttp([string]$path, [string]$method = 'GET', [hashtable]$headers = @{}, [string]$body = '', [switch]$NoToken) {
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.UseProxy = $false
     $handler.AllowAutoRedirect = $false
@@ -27,8 +33,13 @@ function Invoke-LocalHttp([string]$path, [string]$method = 'GET', [hashtable]$he
     $client.Timeout = [TimeSpan]::FromSeconds(3)
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($method), "$base/$path")
     try {
-        foreach ($key in $headers.Keys) {
-            if (!$request.Headers.TryAddWithoutValidation([string]$key, [string]$headers[$key])) {
+        $requestHeaders = @{}
+        foreach ($key in $headers.Keys) { $requestHeaders[$key] = $headers[$key] }
+        if (!$NoToken -and $script:token -and $path -like 'api/*' -and $path -ne 'api/health' -and !$requestHeaders.ContainsKey('X-BT-Haptics-Token')) {
+            $requestHeaders['X-BT-Haptics-Token'] = $script:token
+        }
+        foreach ($key in $requestHeaders.Keys) {
+            if (!$request.Headers.TryAddWithoutValidation([string]$key, [string]$requestHeaders[$key])) {
                 throw "Could not set request header: $key"
             }
         }
@@ -57,20 +68,48 @@ function Start-App([bool]$lab, [string]$mode = '--ds-loopback-preview') {
     try { $script:port = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
     $options = @('--no-browser', '--port', "$port")
     if ($lab) { $options += @($mode, ('"' + $tool + '"')) }
-    $p = Start-Process -FilePath $app -ArgumentList $options -WindowStyle Hidden -PassThru
-    $script:base = "http://127.0.0.1:$port"
+    $dataDir = Join-Path ([IO.Path]::GetTempPath()) ('BT-Haptics-ds-loopback-' + [Guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $dataDir
+    $previousDataDir = $env:BT_HAPTICS_DATA_DIR
+    $script:token = ''
+    $p = $null
     try {
+        $env:BT_HAPTICS_DATA_DIR = $dataDir
+        try {
+            $p = Start-Process -FilePath $app -ArgumentList $options -WindowStyle Hidden -PassThru
+        } finally {
+            [Environment]::SetEnvironmentVariable('BT_HAPTICS_DATA_DIR', $previousDataDir, 'Process')
+        }
+        $p | Add-Member -NotePropertyName BTDataDir -NotePropertyValue $dataDir
+        $script:base = "http://127.0.0.1:$port"
+        $tokenFile = Join-Path $dataDir 'api-token.txt'
+        $ready = $false
+        $lastError = $null
         for ($i=0; $i -lt 80; $i++) {
             if ($p.HasExited) { throw "Test app exited with $($p.ExitCode)." }
             try {
-                if ((Get-LocalJson 'api/health').ok) {
-                    return $p
-                }
-            } catch { if ($i -eq 79) { throw } }
+                if ((Get-LocalJson 'api/health').ok) { $ready = $true; break }
+            } catch { $lastError = $_ }
             Start-Sleep -Milliseconds 100
         }
-        throw 'The local Web service was not ready.'
-    } catch { Stop-Owned $p; throw }
+        if (!$ready) {
+            if ($lastError) { throw $lastError }
+            throw 'The local Web service was not ready.'
+        }
+        for ($i=0; $i -lt 80; $i++) {
+            if (Test-Path -LiteralPath $tokenFile) {
+                try { $token = (Get-Content -LiteralPath $tokenFile -Raw -ErrorAction Stop).Trim() } catch { $token = '' }
+                if ($token) { $script:token = $token; return $p }
+            }
+            if ($p.HasExited) { throw "Test app exited with $($p.ExitCode)." }
+            Start-Sleep -Milliseconds 100
+        }
+        throw 'The test app did not publish its local API token.'
+    } catch {
+        if ($p) { Stop-Owned $p }
+        if (Test-Path -LiteralPath $dataDir) { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue }
+        throw
+    }
 }
 $header = @{'X-BT-Haptics-Request'='1'}
 function Submit([string]$path,[string]$body,$headers=$header) {
@@ -93,6 +132,10 @@ function Remove-Loopback($session) {
 }
 $p = Start-App $false
 try {
+    Assert ((Invoke-LocalHttp 'api/health' 'GET' @{} '' -NoToken).StatusCode -eq 200) 'Health endpoint must stay anonymous.'
+    Assert ((Invoke-LocalHttp 'api/session' 'GET' @{} '' -NoToken).StatusCode -eq 401) 'Expected the Web API to reject requests without the local token.'
+    Assert ((Invoke-LocalHttp 'api/session').StatusCode -eq 200) 'Expected the local token to authorize session status.'
+    Assert ((Invoke-LocalHttp 'api/session/start' 'POST' $header '{}' -NoToken).StatusCode -eq 401) 'Expected the Web API to reject unauthenticated POST requests.'
     Assert ((Invoke-LocalHttp 'bridge-lab/').StatusCode -eq 404) 'Lab page enabled by default.'
     Assert ((Submit 'api/session/bridge-loopback' '{}').StatusCode -eq 404) 'Lab start API enabled by default.'
 } finally { Stop-Owned $p }

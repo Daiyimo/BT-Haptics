@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -15,6 +15,10 @@
     <RustEngineInput Include="$(RustEngineDirectory)Cargo.toml;$(RustEngineDirectory)Cargo.lock;$(RustEngineDirectory)rust-toolchain.toml;$(RustEngineDirectory)src\**\*.rs" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(LocalBridgeDir)' != '' and '$(EnableBridgeLab)' == 'true'">
+    <EmbeddedResource Include="$(LocalBridgeDir)/KunpengBridge.Preview.exe" LogicalName="KunpengBridge.Preview.exe" />
+    <EmbeddedResource Include="$(LocalBridgeDir)/libVIIPER.dll" LogicalName="libVIIPER.dll" />
+  </ItemGroup>
   <Target Name="BuildRustEngine" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'"
           Inputs="@(RustEngineInput)" Outputs="$(RustEngineBinary)">
     <Exec WorkingDirectory="$(RustEngineDirectory)" Command="cargo build --release --locked --target-dir target" />

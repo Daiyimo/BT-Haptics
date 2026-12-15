@@ -17,7 +17,7 @@ except ModuleNotFoundError:
     bridge_source = None
 
 REQUIRED = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
-            "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml",
+            "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml", "src/BT-Haptics.Web/tray.ico",
             "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1",
             "tools/public_release.py", "tools/test-public-release.ps1")
 SOURCE = "src/BT-Haptics.Core/Tracked.cs"
@@ -46,6 +46,7 @@ class SourcePackTests(unittest.TestCase):
             (root / "src/KunpengBridge.Preview/LocalOnly.cs").write_text("// local", encoding="utf-8")
             names = {path.relative_to(root).as_posix() for path in public_release.source_files(root)}
             self.assertIn(SOURCE, names)
+            self.assertIn("src/BT-Haptics.Web/tray.ico", names)
             self.assertNotIn("src/BT-Haptics.Core/LocalOnly.cs", names)
             self.assertIn("LICENSE", names)
             self.assertIn("THIRD_PARTY_NOTICES.md", names)

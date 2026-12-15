@@ -2,7 +2,8 @@
 # Copyright (c) 2026 Daiyimo
 param(
     [Parameter(Mandatory)][string]$ViiperDll,
-    [string]$OutputName = 'bridge-web-lab-local'
+    [string]$OutputName = 'bridge-web-lab-local',
+    [string]$Python = 'python'
 )
 $ErrorActionPreference = 'Stop'
 if ($OutputName -notmatch '^bridge-web-lab-[A-Za-z0-9-]+$') {
@@ -11,25 +12,24 @@ if ($OutputName -notmatch '^bridge-web-lab-[A-Za-z0-9-]+$') {
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $source = (Resolve-Path -LiteralPath $ViiperDll).ProviderPath
 $expectedHashes = @(
-    '93D039D85E66D3944E0B22A2B29FC82DBDA6599191BE3E36B59949C78D925177',
-    '9E6B951A7DA0463AE28A983EB6F79B0D2C6BFB561C8A59AF001E7E9A451624BF'
+    '4456B6A5154CD237E1D82868D1EBA947147C2076F1479FFDDAEB5788CB40932F'
 )
 if ((Get-FileHash -LiteralPath $source).Hash -notin $expectedHashes) {
-    throw 'The signed older DLL or a different version is not the rebuilt asb14 DLL needed here.'
+    throw 'Expected the Go 1.26.12 rebuilt asb14 libVIIPER.dll. See third_party/libviiper/README.md.'
 }
 $dest = Join-Path $repo "artifacts/$OutputName"
 if (Test-Path -LiteralPath $dest) { throw "Use a new output directory: $dest" }
 Push-Location -LiteralPath $repo
 try {
     & ./tools/build-engine.ps1
-    dotnet publish src/BT-Haptics.Web -c Release -p:EnableBridgeLab=true -o $dest
+    dotnet publish src/BT-Haptics.Web -c Release -p:EnableBridgeLab=true -p:RuntimeFrameworkVersion=10.0.16 -o $dest
     if ($LASTEXITCODE) { throw 'Web package failed.' }
     $audit = "$dest-verification"
-    python tools/public_release.py audit "$dest/BT-Haptics.exe" $audit
+    & $Python tools/public_release.py audit "$dest/BT-Haptics.exe" $audit
     if ($LASTEXITCODE) { throw 'Unexpected Web payload.' }
     dotnet run --project tools/PublicBundleAudit -c Release -- $audit engine/target/release/bt-haptics-engine.exe
     if ($LASTEXITCODE) { throw 'Unexpected embedded resource.' }
-    dotnet publish src/KunpengBridge.Preview -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o $dest
+    dotnet publish src/KunpengBridge.Preview -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:RuntimeFrameworkVersion=10.0.16 -o $dest
     if ($LASTEXITCODE) { throw 'Preview package failed.' }
     & "$dest/KunpengBridge.Preview.exe" --self-test
     if ($LASTEXITCODE) { throw 'Feedback self-test failed.' }

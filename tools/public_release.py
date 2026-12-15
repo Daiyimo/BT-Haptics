@@ -68,7 +68,7 @@ def audit_bundle(path, extracted):
 def source_files(root):
     tracked = tracked_paths(root)
     exact = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
-             "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml",
+             "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml", "src/BT-Haptics.Web/tray.ico",
              "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/public_release.py",
              "tools/test-public-release.ps1")
     for name in exact:

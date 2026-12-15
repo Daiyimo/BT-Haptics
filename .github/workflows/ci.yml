@@ -16,7 +16,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Install locked Rust toolchain
-        run: rustup toolchain install 1.95.0-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24.x
@@ -41,7 +41,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet run --project src/KunpengBridge.Preview -c Release -- --self-test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & ./tools/test-bridge-output.ps1 -Preview "$PWD/src/KunpengBridge.Preview/bin/Release/net8.0/KunpengBridge.Preview.exe" -Engine "$PWD/engine/target/release/bt-haptics-engine.exe"
+          & ./tools/test-bridge-output.ps1 -Preview "$PWD/src/KunpengBridge.Preview/bin/Release/net10.0/KunpengBridge.Preview.exe" -Engine "$PWD/engine/target/release/bt-haptics-engine.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Frontend tests
         run: node --test "tests/web/*.test.mjs"

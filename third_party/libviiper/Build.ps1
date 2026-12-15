@@ -14,7 +14,7 @@ function Invoke-Checked([string]$Program, [string[]]$CommandArgs) {
 $GoExe = (Resolve-Path -LiteralPath $GoExe).ProviderPath
 $ClangExe = (Resolve-Path -LiteralPath $ClangExe).ProviderPath
 $version = & $GoExe version
-if ($LASTEXITCODE -ne 0 -or $version -ne 'go version go1.26.5 windows/amd64') { throw 'Go 1.26.5 Windows x64 is required.' }
+if ($LASTEXITCODE -ne 0 -or $version -ne 'go version go1.26.12 windows/amd64') { throw 'Go 1.26.12 Windows x64 is required.' }
 $patch = Join-Path $PSScriptRoot 'viiper-v0.7.0-asb14.patch'
 $source = Join-Path $PSScriptRoot 'viiper-v0.7.0-source.zip'
 $expectedPatch = 'A9C1CDB6D896F8A4248818BEDC6D8558363C4AF83E700D4BCF1B3599A2A40DAC'
