@@ -11,10 +11,11 @@ function previewLevels(profile, signal, ds = false) {
   const enabled = adaptive ? profile.adaptiveTriggers : profile.trigger;
   const force = side => {
     const override = profile.triggers?.[side];
-    const local = override && !override.followShared ? override : null;
+    const channel = profile.channels?.[side === "left" ? 4 : 5];
+    const local = override ? (override.followShared ? null : override) : channel;
     if (!enabled) return 0;
     if (signal === "bass") return adaptive && profile.adaptiveResistance ? previewBound(local?.base ?? profile.base,36) : 0;
-    return previewBound(local?.strength ?? profile.kick,60);
+    return previewBound(local?.strength ?? local?.kick ?? profile.kick,60);
   };
   const level = i => {
     const shoulder = i < 2;

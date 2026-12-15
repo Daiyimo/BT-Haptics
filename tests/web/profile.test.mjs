@@ -2,9 +2,23 @@
 // Copyright (c) 2026 Daiyimo
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cloneProfile, commonChannel } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
+import { changeResponse, cloneProfile, commonChannel } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
 import { presetNameError, savedMixLocked } from "../../src/BT-Haptics.Web/wwwroot/presets.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
+
+test("grip-only mode is reversible even across a profile save", () => {
+  const base = { audioResponse:"rhythm", shoulder:true, grip:false, audioGrip:false,
+    trigger:true, triggerPress:true, adaptiveTriggers:false };
+  const grip = changeResponse(base, "continuous");
+  assert.deepEqual([grip.shoulder, grip.grip, grip.audioGrip, grip.trigger, grip.triggerPress],
+    [false, true, true, false, false]);
+  const loaded = changeResponse(JSON.parse(JSON.stringify(grip)), "continuous");
+  const restored = changeResponse({...loaded, dialogueStrength:60, bgm:true}, "rhythm");
+  for (const key of Object.keys(base)) assert.equal(restored[key],base[key]);
+  assert.equal(restored.dialogueStrength,0);
+  assert.equal(restored.bgm,false);
+  assert.equal(restored.previousChannels,null);
+});
 
 test("cloneProfile deep-copies channel curves and trigger overrides", () => {
   const original = {

@@ -8,6 +8,65 @@ public sealed class ProfileTests
 {
     private static DeviceInfo Device(string pid = "5173") => new(pid, "usb", "ready", true, @"\\?\USB#VID_20BC", true);
 
+    [Theory]
+    [InlineData("rhythm", 0)]
+    [InlineData("rhythm", 30)]
+    [InlineData("adaptive", 0)]
+    [InlineData("adaptive", 60)]
+    public void TriggerGainCannotAttenuateIndependentForce(string response, int strength)
+    {
+        var profile = new Profile(AudioResponse: response, Kick: strength, Trigger: true, AdaptiveTriggers: true,
+            Triggers: new(new(15), new(0, FollowShared: true)));
+        var left = profile.OutputChannel(Device(), 4);
+        var right = profile.OutputChannel(Device(), 5);
+        Assert.Equal((100, 15), (left.Gain, left.Kick));
+        Assert.Equal((100, strength), (right.Gain, right.Kick));
+    }
+
+    [Fact]
+    public void FollowingTriggerResponsePreservesCurveAndSideStrength()
+    {
+        var channel = new ChannelTuning(20, 70, 12, [90, 75, 20, 0, 0, 0, 0], Kick: 18);
+        var profile = new Profile(AudioResponse: "rhythm", Trigger: true, TriggerSensitivity: 150, TriggerThreshold: 45,
+            Channels: [null, null, null, null, channel with { FollowTriggerResponse = true }, channel]);
+        var left = profile.OutputChannel(Device(), 4);
+        var right = profile.OutputChannel(Device(), 5);
+        Assert.Equal((150, 45, 18, 100), (left.Sensitivity, left.Threshold, left.Kick, left.Gain));
+        Assert.Equal(channel.Curve, left.Curve);
+        Assert.Equal((70, 12), (right.Sensitivity, right.Threshold));
+    }
+
+    [Fact]
+    public void RejectIncompatibleUpdatesBeforePersisting()
+    {
+        var session = new HapticSession(new EngineResources(), new ProfileStore(Path.GetTempPath()));
+        var valid = new Profile(Grip: true, AudioGrip: true, Shoulder: false);
+        int writes = 0;
+        foreach (var invalid in new[] { valid with { Shoulder = true }, valid with { Trigger = true },
+            valid with { Grip = false }, valid with { AudioGrip = false } })
+            Assert.Throws<InvalidOperationException>(() => session.UpdateProfile("5173", invalid, () => writes++));
+        Assert.Equal(0, writes);
+        Assert.True(session.UpdateProfile("5173", valid, () => writes++));
+        Assert.Equal(1, writes);
+    }
+
+    [Fact]
+    public void PreviewOnlyChecksIsolationToolWhenRequested()
+    {
+        var native = DriverManager.PreviewStatus(1, false, false);
+        Assert.True(native.UsbReady);
+        Assert.True(native.PreviewReady);
+        Assert.False(DriverManager.PreviewStatus(1, true, false).PreviewReady);
+        Assert.True(DriverManager.PreviewStatus(1, true, true).PreviewReady);
+        Assert.False(native.CanInstall);
+        Assert.DoesNotContain("HidHide", native.Message);
+        Assert.Contains("仍可见", native.Message);
+        var isolated = DriverManager.PreviewStatus(2, true, false);
+        Assert.False(isolated.UsbReady);
+        Assert.Contains("未找到 HidHide", isolated.Message);
+        Assert.Contains("冲突", isolated.Message);
+    }
+
     [Fact]
     public void Normalized_ClampsGainsAndEnforcesForceTriggerLimits()
     {

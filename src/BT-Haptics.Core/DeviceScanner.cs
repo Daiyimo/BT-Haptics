@@ -4,29 +4,28 @@ using System.Diagnostics;
 
 namespace KP70Studio.Core;
 
+public sealed record DeviceScan(IReadOnlyList<DeviceInfo> Devices, string? Issue);
+
 public sealed class DeviceScanner
 {
-    public async Task<IReadOnlyList<DeviceInfo>> ScanAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<DeviceInfo>> ScanAsync(CancellationToken cancellationToken = default) =>
+        (await InspectAsync(cancellationToken)).Devices;
+
+    internal static async Task<DeviceScan> InspectAsync(CancellationToken cancellationToken)
     {
-        IReadOnlyList<DeviceInfo> current = await ReadScanAsync(cancellationToken);
+        DeviceScan current = await ReadScanAsync(cancellationToken);
         int[] delays = [150, 300, 450];
         foreach (int delay in delays)
         {
-            if (!NeedsConfirmation(current)) break;
+            if (current.Issue is null && current.Devices.All(device => device.Input)) break;
             await Task.Delay(delay, cancellationToken);
             current = await ReadScanAsync(cancellationToken);
         }
         return current;
     }
 
-    private static Task<IReadOnlyList<DeviceInfo>> ReadScanAsync(CancellationToken cancellationToken) =>
+    private static Task<DeviceScan> ReadScanAsync(CancellationToken cancellationToken) =>
         Task.Run(() => NativeDeviceDiscovery.Scan(cancellationToken), cancellationToken);
-
-    private static bool NeedsConfirmation(IReadOnlyList<DeviceInfo> devices)
-    {
-        if (devices.Count == 0) return false;
-        return devices.Any(device => !device.Input || device.Access is "open" or "metadata" or "interface" or "length");
-    }
 
     public static bool VendorAppRunning()
     {

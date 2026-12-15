@@ -3,7 +3,7 @@
 import { $, state, defaultBands, activeSession } from "./state.js";
 import { toast, request } from "./api.js";
 import { selectDevice, commitPlaybackGain, selectedDevice, editableDevice, usesGameAudio, markDirty, renderSaveState, syncGroupChannelField, refreshDevices, refreshSetupAudio, refreshAudioProcesses, renderSession, pollStatus, setRange, updateGripControls, updateModeAvailability, updateResistanceControls } from "./workspace.js";
-import { commonChannel, saveProfile, applySavedProfile, resetProfile, applyProfileToForm, readProfileFromForm, readDualSenseFromForm, setMode, loadChannel, updateChannelFromForm } from "./profile.js";
+import { changeResponse, commonChannel, saveProfile, applySavedProfile, resetProfile, applyProfileToForm, readProfileFromForm, readDualSenseFromForm, setMode, loadChannel, updateChannelFromForm } from "./profile.js";
 import { manageDriver } from "./drivers.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { navigateTo, renderRoute } from "./routing.js";
@@ -166,28 +166,16 @@ function bindEvents() {
     $(id).addEventListener("input", () => syncGroupChannelField(id));
   }
   $("audioResponse").addEventListener("change", () => {
-    const current = state.profile;
-    if (current.audioResponse === "adaptive") current.adaptiveTriggers = $("triggerEnabled").checked;
-    else current.trigger = $("triggerEnabled").checked;
-    current.audioResponse = $("audioResponse").value;
-    if (current.audioResponse !== "adaptive") {
-      current.gamePreset = null;
+    const response = $("audioResponse").value;
+    // Read the switches using the old mode, especially the two trigger toggles.
+    $("audioResponse").value = state.profile.audioResponse || "continuous";
+    const current = readProfileFromForm();
+    state.profile = changeResponse(current, response);
+    if (response !== "adaptive") {
       state.audioProcessId = "";
       state.suggestGame = false;
     }
-    $("triggerEnabled").checked = current.audioResponse === "adaptive" ? !!current.adaptiveTriggers : !!current.trigger;
-    if ($("audioResponse").value !== "continuous") {
-      $("dialogueStrength").value = 0; $("dialogueStrengthValue").textContent = "0%";
-      $("bgmSuppression").checked = false;
-    }
-    if ($("audioResponse").value === "adaptive") {
-      $("gripEnabled").checked = true;
-      $("gripSource").value = "audio";
-      $("shoulderEnabled").checked = !!editableDevice()?.shoulders;
-      $("shoulderPress").checked = false;
-      updateGripControls();
-    }
-    updateModeAvailability();
+    applyProfileToForm();
     markDirty();
     renderSession(state.session);
     refreshSetupAudio();
@@ -203,6 +191,7 @@ function bindEvents() {
   for (const [input] of Object.values(triggerSharedFields)) {
     $(input).addEventListener("input", () => {
       setSharedTriggerFields(readProfileFromForm(), editableDevice());
+      if (state.channelIndex >= 4) loadChannel();
       renderTriggerTuning();
       markDirty();
     });
@@ -226,6 +215,14 @@ function bindEvents() {
     });
   }
   $("channelSelect").addEventListener("change", loadChannel);
+  $("followTriggerResponse").addEventListener("click", () => {
+    for (const index of [4, 5]) {
+      const channel = state.profile?.channels?.[index];
+      if (channel) state.profile.channels[index] = { ...channel, followTriggerResponse: true };
+    }
+    loadChannel();
+    markDirty();
+  });
   $("channelOverride").addEventListener("change", () => {
     if (!state.profile) return;
     const channels = state.profile.channels ? [...state.profile.channels] : new Array(6).fill(null);
@@ -239,6 +236,7 @@ function bindEvents() {
       }
     }
     channels[index] = $("channelOverride").checked ? commonChannel(readProfileFromForm(), index) : null;
+    if (index >= 4 && channels[index]) channels[index].followTriggerResponse = true;
     state.profile.channels = channels;
     markDirty();
     renderTriggerTuning();

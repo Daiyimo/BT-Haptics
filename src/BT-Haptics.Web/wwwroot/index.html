@@ -241,6 +241,8 @@
               <p class="panel-hint">“节奏跟随”突出低频节拍、降低常驻阻力，并关闭对白与背景音乐抑制。套用后保存生效；建议配合 0 dB 播放增益对比。反冲频率是扳机效果参数，不是音频刷新率。</p>
               <details class="trigger-common">
                 <summary>共用触发与灵敏度</summary>
+                <p class="panel-hint" id="triggerResponseScope"></p>
+                <button id="followTriggerResponse" type="button" class="secondary-button compact-button" hidden>左右灵敏度和门限恢复跟随</button>
                 <div class="control-grid">
                   <label class="range-field" data-force><span>基础阻力 <output id="triggerBaseValue">9</output></span><input type="range" id="triggerBase" min="0" max="36" step="1" value="9"></label>
                   <label class="range-field" data-force><span>阻力起点 <output id="triggerStartValue">12</output></span><input type="range" id="triggerStart" min="0" max="40" step="1" value="12"></label>

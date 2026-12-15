@@ -248,7 +248,9 @@ impl Capture {
                     encoding: Encoding::I16,
                 },
                 ready_event: Some(ready),
-                id: "game-process".to_owned(),
+                // Stable across restarts. Keep the PID and creation time exclusively
+                // for selecting and validating the capture target.
+                id: format!("game-process:{}", target.name),
                 name: format!("{} · PID {}", target.name, target.pid),
             })
         }

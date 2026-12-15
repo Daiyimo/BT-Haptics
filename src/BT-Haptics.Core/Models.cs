@@ -86,7 +86,8 @@ public sealed record ChannelTuning(
     int Start = 12,
     int Frequency = 20,
     double[][]? Points = null,
-    int Travel = 9)
+    int Travel = 9,
+    bool FollowTriggerResponse = false)
 {
     public ChannelTuning Normalized(bool forceTrigger = false) => this with
     {
@@ -154,6 +155,7 @@ public sealed record TriggerTuning(int Strength, int Base = 9, int Start = 12, i
 }
 
 public sealed record TriggerOverrides(TriggerTuning? Left = null, TriggerTuning? Right = null);
+public sealed record NativeChannels(bool Shoulder, bool Grip, bool AudioGrip, bool Trigger, bool TriggerPress);
 
 public sealed record Profile(
     bool Shoulder = true,
@@ -190,8 +192,19 @@ public sealed record Profile(
     string AdaptiveGripCurve = "linear",
     bool AdaptiveShoulderEcho = false,
     string? GamePreset = null,
-    bool AdaptiveResistance = false)
+    bool AdaptiveResistance = false,
+    NativeChannels? PreviousChannels = null)
 {
+    internal bool GripOnly => Grip && AudioGrip && !Shoulder && !Trigger;
+
+    internal void ValidateOutput()
+    {
+        if (AudioResponse == "continuous" && !GripOnly)
+            throw new InvalidOperationException("连续模式仅支持音频握把，请关闭肩键和扳机并开启音频握把。");
+        if (AudioResponse != "continuous" && (EffectiveDialogueStrength() > 0 || EffectiveBgm()))
+            throw new InvalidOperationException("对白频段和背景声抑制仅适用于连续模式。");
+    }
+
     // Legacy adaptive profiles could retain a hidden continuous trigger switch.
     internal bool TriggersActive => AudioResponse == "adaptive" ? AdaptiveTriggers : Trigger;
     internal int AdaptiveFlags => AudioResponse != "adaptive" ? 0 :
@@ -251,8 +264,12 @@ public sealed record Profile(
         TriggerTuning? trigger = index switch { 4 => Triggers?.Left, 5 => Triggers?.Right, _ => null };
         // Native trigger force is scaled once, by Kick in the HID encoder.
         // An additional hidden gain of Kick% would square the strength.
-        if (device.NativeRhythm && index >= 4 && AudioResponse == "adaptive")
+        if (device.NativeRhythm && index >= 4 && AudioResponse is "rhythm" or "adaptive")
+        {
             channel = channel with { Gain = 100 };
+            if (channel.FollowTriggerResponse)
+                channel = channel with { Sensitivity = TriggerSensitivity ?? Sensitivity, Threshold = TriggerThreshold };
+        }
         if (trigger is null || !device.Direct) return channel;
 
         trigger = (trigger.FollowShared ? new TriggerTuning(Kick, Base, Start, Frequency) : trigger).Normalized(device.Linear);
@@ -306,6 +323,8 @@ public sealed record AppOptions(
     Dictionary<string, int>? PlaybackGains = null,
     bool StartAtLogin = false);
 
+public enum LaunchMode { Standard, Loopback, Native, Isolated }
+
 public sealed record DriverStatus(
     bool HidHideInstalled,
     string? HidHideLocation,
@@ -317,7 +336,8 @@ public sealed record DriverStatus(
     bool UsbUpgradeAvailable,
     string Message,
     int? UsbControllerCount = null,
-    string UsbMessage = "");
+    string UsbMessage = "",
+    bool PreviewReady = false);
 
 public sealed record SessionStatus(
     string State,

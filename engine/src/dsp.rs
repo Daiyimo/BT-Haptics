@@ -261,6 +261,6 @@ mod tests {
             loud.push([0.2, 0.2], 2.0);
         }
         assert!(loud.output(tuning)[0] > quiet.output(tuning)[0]);
-        assert!(loud.output(tuning)[0] <= u16::MAX);
+        assert!(loud.output(tuning)[0] <= (tuning[0].gain * f32::from(u16::MAX)).round() as u16);
     }
 }

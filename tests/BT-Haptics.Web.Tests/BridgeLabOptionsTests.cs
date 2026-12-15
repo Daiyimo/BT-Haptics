@@ -5,6 +5,21 @@ namespace BT_Haptics.Web.Tests;
 public sealed class BridgeLabOptionsTests
 {
     [Fact]
+    public void OnlyIdenticalLaunchModesReuseATrayInstance()
+    {
+        foreach (var existing in Enum.GetValues<LaunchMode>())
+        {
+            string name = "Local\\BTHaptics.Test." + Guid.NewGuid().ToString("N");
+            using var map = LauncherIdentity.Publish(18821, existing, name);
+            var running = LauncherIdentity.Read(name);
+            Assert.NotNull(running);
+            foreach (var requested in Enum.GetValues<LaunchMode>())
+                Assert.Equal(existing == requested, LauncherIdentity.CanShow(running, 18821, requested));
+            Assert.False(LauncherIdentity.CanShow(running, 18822, existing));
+        }
+    }
+
+    [Fact]
     public void LabIsNotEnabledByNormalLaunch()
     {
         Assert.Null(LauncherOptions.Parse(["--no-browser"]).LoopbackTool);

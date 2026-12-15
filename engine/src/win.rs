@@ -179,7 +179,10 @@ pub fn run() -> Result<()> {
                 }
             }
             let output = settings.grip_enabled.then(|| dsp.output(settings.grip));
-            let bound = motors.as_mut().is_some_and(|motors| motors.drive(output));
+            let bound = match &mut motors {
+                Some(motors) => motors.drive(output)?,
+                None => false,
+            };
             let measured_at = Instant::now();
             let elapsed = measured_at.duration_since(rate_started);
             if elapsed >= Duration::from_secs(1) {
@@ -207,7 +210,7 @@ pub fn run() -> Result<()> {
         }
 
         if let Some(motors) = &mut motors {
-            motors.silence();
+            motors.silence()?;
         }
         if !wait_for_reconnect(&session, &mut reconnect_until)? {
             break;

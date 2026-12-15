@@ -1,5 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Globalization;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+// Timer resolution is process-local. Run only for the selected native bridge.
+internal sealed class BridgeCadence : IDisposable
+{
+    [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint milliseconds);
+    [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint milliseconds);
+
+    private static readonly long Period = Stopwatch.Frequency / 250;
+    private bool acquired = timeBeginPeriod(1) == 0;
+    private long deadline = Stopwatch.GetTimestamp();
+
+    public void WaitForNextFrame()
+    {
+        long now = Stopwatch.GetTimestamp();
+        // Skip missed slots. Never send a burst of stale frames to catch up.
+        deadline += (1 + Math.Max(0, now - deadline) / Period) * Period;
+        while (now < deadline)
+        {
+            Thread.Sleep((int)Math.Ceiling((deadline - now) * 1000d / Stopwatch.Frequency));
+            now = Stopwatch.GetTimestamp();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (acquired) timeEndPeriod(1);
+        acquired = false;
+    }
+}
 
 // Small fixed-window summary for the loop cadence and benchmark lines.
 internal sealed class TimingWindow

@@ -7,7 +7,7 @@ using Microsoft.Win32;
 
 namespace KP70Studio.Core;
 
-public sealed class DriverManager(EngineResources resources)
+public sealed class DriverManager(EngineResources resources, LaunchMode mode = LaunchMode.Standard)
 {
     private const string UsbKey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{199505b0-b93d-4521-a8c7-897818e0205a}_is1";
     private static readonly Version BundledUsbVersion = new(0, 9, 8, 1);
@@ -52,6 +52,15 @@ public sealed class DriverManager(EngineResources resources)
 
     private DriverStatus ProbeStatus()
     {
+        if (EngineResources.BridgeLabEnabled && mode is LaunchMode.Native or LaunchMode.Isolated)
+        {
+            int? count = UsbControllerProbe.ActiveCount();
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "Nefarius Software Solutions", "HidHide");
+            bool hasCli = mode == LaunchMode.Isolated && (File.Exists(Path.Combine(dir, "HidHideCLI.exe"))
+                || File.Exists(Path.Combine(dir, "x64", "HidHideCLI.exe")));
+            return PreviewStatus(count, mode == LaunchMode.Isolated, hasCli);
+        }
         if (EngineResources.PublicBuild)
             return new DriverStatus(false, null, false, null, null, false, false, false,
                 "公开版未提供 DualSense 桥接，不需要安装驱动。", null, "未随公开版提供");
@@ -76,6 +85,15 @@ public sealed class DriverManager(EngineResources resources)
             message,
             controllerCount,
             usbMessage);
+    }
+
+    internal static DriverStatus PreviewStatus(int? count, bool isolated, bool hasCli)
+    {
+        string usb = count == 1 ? "已检测到 1 个 USB/IP 控制器" : UsbControllerProbe.Describe(count);
+        string label = isolated ? (hasCli ? "隔离预览 · 已找到 HidHide CLI，启动时核验规则" : "隔离预览 · 未找到 HidHide CLI")
+            : "原生预览 · 实体手柄仍可见";
+        return new(false, null, count > 0, null, null, count == 1, false, false,
+            $"{label} · {usb}", count, usb, PreviewReady: count == 1 && (!isolated || hasCli));
     }
 
     public async Task<string> ManageAsync(string driver, string action, bool confirm)

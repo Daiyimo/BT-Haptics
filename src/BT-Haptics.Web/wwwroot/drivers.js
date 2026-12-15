@@ -22,9 +22,6 @@ function renderDrivers(drivers) {
   $("usbButton").disabled = driverBlocked;
   $("usbUpgradeButton").hidden = !drivers.usbUpgradeAvailable || driverBlocked;
   $("usbUpgradeButton").disabled = driverBlocked;
-  $("dualSenseState").textContent = drivers.hidHideInstalled && drivers.usbReady
-    ? "驱动已就绪"
-    : drivers.message || "需要 HidHide + USB/IP";
 }
 
 async function manageDriver(driver, actionOverride = null) {

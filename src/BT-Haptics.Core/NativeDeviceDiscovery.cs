@@ -13,32 +13,48 @@ internal static class NativeDeviceDiscovery
     private const uint OpenExisting = 3;
     private const int HidpStatusSuccess = 0x110000;
 
-    internal static IReadOnlyList<DeviceInfo> Scan(CancellationToken token)
+    internal static DeviceScan Scan(CancellationToken token)
     {
         HidD_GetHidGuid(out Guid hidClass);
         List<DeviceInfo> items = [];
+        bool seen = false, blocked = false, metadata = false, wrongLength = false;
         foreach (string path in Enumerate(hidClass, token))
         {
             token.ThrowIfCancellationRequested();
             string? pid = SupportedPid(path);
             if (pid is null) continue;
-            using SafeFileHandle handle = CreateFileW(path, GenericReadWrite, 3, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
-            if (handle.IsInvalid) continue; // Never present an unvalidated interface as writable.
+            seen = true;
+            using var writable = CreateFileW(path, GenericReadWrite, 3, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+            // A composite receiver also exposes unrelated, often read-protected
+            // collections. Check their usage before diagnosing a busy output.
+            using var probe = writable.IsInvalid
+                ? CreateFileW(path, 0, 3, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero) : null;
+            var handle = probe ?? writable;
+            if (handle.IsInvalid) { metadata = true; continue; }
             var ids = new HidAttributes { Size = (uint)Marshal.SizeOf<HidAttributes>() };
             if (HidD_GetAttributes(handle, ref ids) == 0 || ids.Vendor != 0x20BC ||
-                !string.Equals(ids.Product.ToString("X4", CultureInfo.InvariantCulture), pid, StringComparison.Ordinal)) continue;
-            if (HidD_GetPreparsedData(handle, out IntPtr preparsed) == 0) continue;
+                !string.Equals(ids.Product.ToString("X4", CultureInfo.InvariantCulture), pid, StringComparison.Ordinal)
+                || HidD_GetPreparsedData(handle, out IntPtr preparsed) == 0) { metadata = true; continue; }
             try
             {
                 ushort[] caps = new ushort[32];
-                if (HidP_GetCaps(preparsed, caps) != HidpStatusSuccess || !ValidOutput(caps)) continue;
+                if (HidP_GetCaps(preparsed, caps) != HidpStatusSuccess) { metadata = true; continue; }
+                if (caps[0] != 3 || caps[1] != 0xFF) continue;
+                if (!ValidOutput(caps)) { wrongLength = true; continue; }
+                if (writable.IsInvalid) { blocked = true; continue; }
                 // Derive no transport label from an unverified PID convention.
                 string transport = "unknown";
                 items.Add(new DeviceInfo(pid, transport, "ready", XInputInterop.HasUniqueDevice(pid), path, Shoulders: true));
             }
             finally { HidD_FreePreparsedData(preparsed); }
         }
-        return items.DistinctBy(d => d.Id).ToArray();
+        // Only verified, writable interfaces ever enter the selection list.
+        string? issue = items.Count > 0 || !seen ? null
+            : blocked ? "已发现 706D，但控制接口被占用或拒绝访问。请退出北通智控后刷新。"
+            : wrongLength ? "已发现 706D，但输出报告长度不匹配。请切换 XInput 模式后重新连接。"
+            : metadata ? "已发现 706D，无法读取接口信息。请检查占用并重新连接。"
+            : "已发现 706D，但未找到匹配的控制接口。请检查连接和手柄模式。";
+        return new(items.DistinctBy(d => d.Id).ToArray(), issue);
     }
 
     internal static string? SupportedPid(string path)

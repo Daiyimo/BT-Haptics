@@ -53,8 +53,7 @@ function renderDsChecks(session, drivers) {
     $("dsLiveRate").textContent = "— Hz";
     return;
   }
-  $("dsDriverCheck").textContent = document.documentElement.classList.contains("bridge-isolated")
-    ? "启动时检查 USB/IP 和 HidHide" : "启动时检查 USB/IP，不隐藏实体手柄";
+  $("dsDriverCheck").textContent = drivers?.message || "正在检查桥接环境…";
   const stages = {
     "native-ready":"桥接已就绪", "native-stopping":"正在清理", "native-failed":"桥接异常",
     "native-stopped":"已停止", starting:"正在启动", "start-failed":"启动失败"

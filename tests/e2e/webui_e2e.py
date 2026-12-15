@@ -52,6 +52,58 @@ def attach(page, issues):
     page.on('pageerror', lambda e: issues.append(f'pageerror: {str(e)[:300]}'))
     page.on('response', lambda r: issues.append(f'http {r.status}: {r.url}') if r.status >= 400 else None)
 
+def check_706d_ui(page, base, check):
+    # Mock device data only. Keep the actual bridge status and reject all writes.
+    device = dict(id='fixture', pid='5173', modelCode='KP70C', name='706D', art='kp70c.jpg',
+                  details='KP70C · 20BC:5173', input=True, shoulders=True, direct=True,
+                  nativeRhythm=True, nativeButtons=True, forceTriggers=True, status='ready')
+    profile = dict(audioResponse='rhythm', shoulder=True, shoulderGain=65, shoulderThreshold=2,
+                   grip=True, audioGrip=True, gripGain=50, gripThreshold=5, trigger=True,
+                   base=9, kick=30, start=12, frequency=20, sensitivity=100, triggerThreshold=20)
+    scan = dict(devices=[], issue='已发现 706D，但控制接口被占用或拒绝访问。')
+    data = {'devices?details=true': scan, 'devices/5173/profile': profile, 'devices/5173/presets': [],
+            'devices/5173/dualsense': dict(gains=[65]*4, enabled=[True]*4)}
+    def handle(route):
+        path = route.request.url.split('/api/')[1]
+        if route.request.method != 'GET': return route.abort()
+        if path in data:
+            return route.fulfill(json=data[path], content_type='application/json', headers={'ETag':'"fixture"'})
+        return route.continue_()
+    page.route('**/api/**', handle)
+    page.goto(base + '/release/')
+    page.wait_for_function("document.querySelector('#deviceDetails').textContent.includes('被占用')")
+    check('blocked interface remains unavailable', page.locator('#saveProfile').is_disabled()
+          and page.locator('#deviceCount').inner_text().strip() == '0 台')
+    scan.update(devices=[device], issue=None)
+    page.locator('#setupRefresh').click()
+    page.wait_for_function("window.state?.profile && !state.demo && !state.loading")
+    page.locator('[data-mode=dualsense]').click()
+    page.wait_for_function("document.querySelector('#dsDriverCheck').textContent.includes('原生预览')")
+    check('driver status agrees with native preview', '原生预览' in page.locator('#dualSenseState').inner_text())
+    check('bridge launch reflects controller probe', page.locator('#sessionButton').is_enabled()
+          == page.evaluate('state.drivers.usbControllerCount === 1'))
+    page.locator('[data-mode=audio]').click()
+    page.locator('#audioResponse').select_option('continuous')
+    check('continuous mode locks audio grips and hides other channels',
+          page.locator('#gripEnabled').is_disabled() and page.locator('#gripSource').is_disabled()
+          and page.locator('#shoulderPanel').is_hidden() and page.locator('#triggerPanel').is_hidden()
+          and page.evaluate('() => {const p=readProfileFromForm(); return p.grip && p.audioGrip && !p.shoulder && !p.trigger}'))
+    page.locator('#audioResponse').select_option('rhythm')
+    check('switching back restores native outputs', page.locator('#shoulderEnabled').is_checked()
+          and page.locator('#triggerEnabled').is_checked() and page.locator('#gripSource').is_enabled())
+    page.locator('#applyMusicRhythm').click()
+    page.locator('.trigger-common summary').click()
+    page.locator('#triggerSensitivity').fill('150')
+    page.locator('#triggerThreshold').fill('45')
+    page.locator('#channelSelect').select_option('4')
+    check('music preset follows shared response', page.locator('#channelSensitivity').input_value() == '150'
+          and page.locator('#channelThreshold').input_value() == '45')
+    page.locator('#channelSensitivity').fill('96')
+    check('independent response indicates affected side', '只影响右' in page.locator('#triggerResponseScope').inner_text())
+    page.locator('#followTriggerResponse').click()
+    check('relink preserves curves', page.locator('#channelSensitivity').input_value() == '150'
+          and page.evaluate('readProfileFromForm().channels.slice(4).every(c=>c.followTriggerResponse && c.curve[0]===85)'))
+
 def run(app_dir: Path, out: Path):
     app = app_dir / 'BT-Haptics.exe'
     preview = app_dir / 'KunpengBridge.Preview.exe'
@@ -64,7 +116,7 @@ def run(app_dir: Path, out: Path):
         print(('PASS ' if condition else 'FAIL ') + name + (' — ' + detail if detail else ''))
         if not condition: raise AssertionError(name + ': ' + detail)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
+        browser = pw.chromium.launch(headless=True, executable_path=os.environ.get('BT_CHROME'))
         with launch(app, [], out, 'release') as base:
             page = browser.new_page(viewport={'width': 1440, 'height': 1000})
             attach(page, issues)
@@ -123,6 +175,15 @@ def run(app_dir: Path, out: Path):
             dims = image_dimensions(page, '/ds5.png')
             check('DS5 test diagram shows the authorized DualSense image', bool(dims) and dims[0] > 0, str(dims))
             page.screenshot(path=str(out / '06-gamepad-ds5.png'))
+            page.close()
+            second = subprocess.run([str(app), '--no-browser', '--port', base.rsplit(':',1)[1],
+                                     '--ds-isolated-preview', str(preview)], timeout=10, capture_output=True,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            check('isolated launch refuses native tray instance', second.returncode == 2
+                  and '托盘' in second.stderr.decode('utf-8'))
+            page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+            attach(page, issues)
+            check_706d_ui(page, base, check)
             page.close()
         with launch(app, ['--ds-loopback-preview', str(preview)], out, 'bridge') as base:
             page = browser.new_page(viewport={'width': 1280, 'height': 900})

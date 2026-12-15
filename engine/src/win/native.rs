@@ -153,9 +153,12 @@ fn silent(i: usize, p: &[u8; 64]) -> bool {
 impl Schedule {
     fn next(&mut self, i: usize, mut p: [u8; 64], now: Instant) -> Option<[u8; 64]> {
         let peak = self.pending[i].take();
-        // A shared release wins even on the first report after the limiter
-        // expires. Neither a pending peak nor a new attack may ride along.
+        let interval = Duration::from_millis(if i >= 3 { 20 } else { 10 });
+        let limited = self.active_at[i].is_some_and(|last| now.duration_since(last) < interval);
+        // While rate-limited, release immediately without starting a new side.
+        // Outside that window both grips can change in the same report.
         if i == 2
+            && limited
             && let Some(last) = self.last[i]
             && (2..=3).any(|j| p[j] == 0 && last[j] != 0)
         {
@@ -165,8 +168,6 @@ impl Schedule {
             return Some(p);
         }
         if !silent(i, &p) {
-            let interval = Duration::from_millis(if i >= 3 { 20 } else { 10 });
-            let limited = self.active_at[i].is_some_and(|last| now.duration_since(last) < interval);
             if let Some(prev) = peak {
                 // Retain a short transient until the next permitted report.
                 // A released side and new trigger parameters always win.
@@ -276,4 +277,58 @@ pub fn test(path: &str, product: u16, channel: usize) -> Result<()> {
     }
     println!("MOTOR_TEST_COMPLETE");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grips(left: u8, right: u8) -> [u8; 64] {
+        packets([0, 0, left, right, 0, 0], [[0; 3]; 2], [false; 2])[2]
+    }
+
+    #[test]
+    fn alternate_grips_in_one_report_after_limit() {
+        let mut s = Schedule::default();
+        let t = Instant::now();
+        s.record(2, grips(90, 0), t);
+        let right = s
+            .next(2, grips(0, 100), t + Duration::from_millis(15))
+            .unwrap();
+        assert_eq!(right, grips(0, 100));
+        s.record(2, right, t + Duration::from_millis(15));
+        assert_eq!(
+            s.next(2, grips(0, 0), t + Duration::from_millis(20)),
+            Some(grips(0, 0))
+        );
+    }
+
+    #[test]
+    fn early_release_never_replays_an_ended_pulse() {
+        for level in [0, 75] {
+            let mut s = Schedule::default();
+            let t = Instant::now();
+            s.record(2, grips(0, 100), t);
+            assert_eq!(
+                s.next(2, grips(80, 100), t + Duration::from_millis(2)),
+                None
+            );
+            let release = s
+                .next(2, grips(80, 0), t + Duration::from_millis(5))
+                .unwrap();
+            assert_eq!(release, grips(0, 0));
+            s.record(2, release, t + Duration::from_millis(5));
+            let next = s.next(2, grips(level, 0), t + Duration::from_millis(10));
+            assert_eq!(next, (level != 0).then(|| grips(level, 0)));
+        }
+    }
+
+    #[test]
+    fn full_pulse_encodes_selected_force_once() {
+        for force in [0, 15, 30, 60] {
+            let p = packets([0, 0, 0, 0, 255, 0], [[3, force, 20]; 2], [false; 2]);
+            assert_eq!(p[3][5], force);
+            assert_eq!(p[4][5], 0);
+        }
+    }
 }

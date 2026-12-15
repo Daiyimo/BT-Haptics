@@ -25,11 +25,28 @@ public sealed class ProfileStore
         Profile fallback = DefaultProfile(device);
         string path = TransportProfilePath(device, DataDirectory, ".json");
         if (device.Direct && !File.Exists(path)) path = Path.Combine(DataDirectory, "profile.json");
-        return JsonStore.Read<Profile>(path)?.Normalized(device) ?? fallback;
+        return RestoreSettings(device, JsonStore.Read<Profile>(path) ?? fallback);
     }
 
-    public void SaveProfile(DeviceInfo device, Profile profile) =>
-        JsonStore.Write(DataPath(device.Pid, ".json"), profile.Normalized(device));
+    private static Profile RestoreSettings(DeviceInfo device, Profile settings)
+    {
+        var profile = settings.Normalized(device);
+        // Upgrade old continuous profiles on read without overwriting the user's file.
+        if (!device.NativeRhythm || profile.AudioResponse != "continuous" || profile.GripOnly) return profile;
+        return profile with
+        {
+            PreviousChannels = profile.PreviousChannels ?? new(profile.Shoulder, profile.Grip, profile.AudioGrip,
+                profile.Trigger, profile.TriggerPress),
+            Shoulder = false, Trigger = false, TriggerPress = false, Grip = true, AudioGrip = true
+        };
+    }
+
+    public void SaveProfile(DeviceInfo device, Profile profile)
+    {
+        var normalized = profile.Normalized(device);
+        normalized.ValidateOutput();
+        JsonStore.Write(DataPath(device.Pid, ".json"), normalized);
+    }
 
     public List<NamedPreset> LoadPresets(DeviceInfo device)
     {
@@ -37,7 +54,7 @@ public sealed class ProfileStore
         {
             return (JsonStore.Read<List<NamedPreset>>(TransportProfilePath(device, DataDirectory, ".presets.json")) ?? [])
                 .Where(preset => preset is not null && preset.Settings is not null)
-                .Select(preset => preset with { Settings = preset.Settings.Normalized(device) })
+                .Select(preset => preset with { Settings = RestoreSettings(device, preset.Settings) })
                 .ToList();
         }
     }
@@ -146,12 +163,21 @@ public sealed class ProfileStore
             string name = preset.Name.Trim();
             if (name.Length > 40 && !existingNames.Contains(preset.Name))
                 throw new InvalidDataException($"第 {index + 1} 个预设名称不能超过 40 个字符。");
-            return preset with { Name = name, Settings = preset.Settings.Normalized(device) };
+            return preset with { Name = name, Settings = RestoreSettings(device, preset.Settings) };
         }).ToList();
         if (normalized.Select(preset => preset.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalized.Count)
             throw new InvalidDataException("预设名称不能重复。");
         return normalized;
     }
+
+    internal static string GainKey(string endpoint, string? preset) =>
+        IsGame(endpoint) && !string.IsNullOrEmpty(preset) ? $"{endpoint}:{preset}" : endpoint;
+
+    internal static bool IsGame(string endpoint) =>
+        endpoint.StartsWith("game-process:", StringComparison.OrdinalIgnoreCase);
+
+    internal static int PlaybackGain(IReadOnlyDictionary<string, int> gains, string key) =>
+        gains.TryGetValue(key, out int gain) ? gain : IsGame(key) ? gains.GetValueOrDefault("game-process") : 0;
 
     public static Dictionary<string, int> NormalizePlaybackGains(IReadOnlyDictionary<string, int>? gains)
     {
@@ -161,7 +187,8 @@ public sealed class ProfileStore
         {
             if (string.IsNullOrWhiteSpace(key)) continue;
             int clamped = Math.Clamp(value, -24, 24);
-            if (clamped != 0) normalized[key] = clamped;
+            // Explicit 0 dB must override a nonzero legacy game-process fallback.
+            if (clamped != 0 || IsGame(key)) normalized[key] = clamped;
         }
         return normalized;
     }

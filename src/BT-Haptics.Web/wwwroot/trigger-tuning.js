@@ -4,6 +4,7 @@ const triggerSides = ["left", "right"];
 function buildMusicRhythmProfile(settings, device) {
   const next = buildRhythmTriggerProfile(settings, device);
   next.audioResponse = "rhythm";
+  next.previousChannels = null;
   next.gamePreset = null;
   next.shoulder = !!device.shoulders; next.shoulderGain = 35; next.shoulderSensitivity = 80; next.shoulderThreshold = 15;
   next.grip = true; next.audioGrip = true; next.gripGain = 40; next.gripSensitivity = 90; next.gripThreshold = 12;
@@ -12,7 +13,7 @@ function buildMusicRhythmProfile(settings, device) {
   next.channels = Array.from({length:6}, (_,i) => ({
     gain:i<2?35:i<4?40:100, sensitivity:i<2?80:i<4?90:70,
     threshold:i<2?15:12, curve:[...curves[Math.floor(i/2)]], points:null,
-    base:0,kick:18,start:3,frequency:20,travel:9
+    base:0,kick:18,start:3,frequency:20,travel:9,followTriggerResponse:i>=4
   }));
   next.triggers = {left:{strength:18,base:0,start:3,frequency:20,travel:9,followShared:false},right:{strength:18,base:0,start:3,frequency:20,travel:9,followShared:false}};
   return next;
@@ -40,7 +41,7 @@ function buildRhythmTriggerProfile(settings, device) {
     const strength = Math.max(0, Math.min(device.linear ? 50 : 30, trigger.followShared ? next.kick ?? 30 : trigger.strength ?? next.kick ?? 30));
     const frequency = trigger.frequency ?? next.frequency ?? 20;
     next.channels[index] = {
-      ...previous, gain: Math.min(previous.gain ?? next.kick ?? 30, 40), sensitivity: 70,
+      ...previous, gain: 100, sensitivity: 70, followTriggerResponse:true,
       threshold: 12, curve: [90, 75, 20, 0, 0, 0, 0], points: null,
       base: 0, kick: strength, start: 3, frequency, travel: trigger.travel ?? 9
     };

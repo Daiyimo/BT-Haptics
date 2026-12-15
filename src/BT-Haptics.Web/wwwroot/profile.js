@@ -4,7 +4,30 @@ import { $, state, defaultBands, activeSession, demoProfile } from "./state.js";
 import { request, toast } from "./api.js";
 import { editableDevice, selectedDevice, usesGameAudio, setRange, markDirty, renderSaveState, renderSession, syncGroupChannelField, refreshAudioProcesses, refreshSetupAudio, updateGripControls, updateModeAvailability } from "./workspace.js";
 
+// Keep the six-channel switches with the profile so a save/reload in grip mode
+// cannot discard the user's independent shoulder and trigger choices.
+export function changeResponse(profile, response) {
+  const next = { ...profile, audioResponse: response };
+  if (response === "continuous") {
+    if (!next.previousChannels && (profile.audioResponse !== "continuous" ||
+        profile.shoulder || profile.trigger || !profile.grip || !profile.audioGrip)) {
+      const { shoulder, grip, audioGrip, trigger, triggerPress } = profile;
+      next.previousChannels = { shoulder, grip, audioGrip, trigger, triggerPress };
+    }
+    Object.assign(next, { shoulder: false, grip: true, audioGrip: true, trigger: false, triggerPress: false });
+  } else {
+    if (profile.audioResponse === "continuous" && profile.previousChannels)
+      Object.assign(next, profile.previousChannels);
+    next.previousChannels = null;
+    Object.assign(next, { dialogueStrength: 0, dialogue: false, bgm: false, gripBgm: false, shoulderBgm: false });
+  }
+  if (response !== "adaptive") next.gamePreset = null;
+  return next;
+}
+
 function applyProfileToForm() {
+  if (state.profile?.audioResponse === "continuous")
+    state.profile = changeResponse(state.profile, "continuous");
   const profile = state.profile;
   if (!profile) return;
   $("audioResponse").value = profile.audioResponse || "continuous";
@@ -120,6 +143,12 @@ function readProfileFromForm() {
     profile.kick = Number($("triggerKick").value);
     profile.triggerSensitivity = Number($("triggerSensitivity").value);
     profile.triggerThreshold = Number($("triggerThreshold").value);
+    for (const index of [4, 5]) {
+      const channel = profile.channels?.[index];
+      if (!channel?.followTriggerResponse) continue;
+      channel.sensitivity = profile.triggerSensitivity;
+      channel.threshold = profile.triggerThreshold;
+    }
     if (!device.linear) {
       profile.base = Number($("triggerBase").value);
       profile.start = Number($("triggerStart").value);
@@ -141,7 +170,10 @@ function loadChannel() {
   const index = Number($("channelSelect").value);
   state.channelIndex = index;
   const override = state.profile.channels?.[index] || null;
-  const channel = override || commonChannel(readProfileFromForm(), index);
+  const common = commonChannel(readProfileFromForm(), index);
+  const channel = override?.followTriggerResponse && index >= 4
+    ? { ...override, sensitivity: common.sensitivity, threshold: common.threshold }
+    : override || common;
   $("channelOverride").checked = !!override;
   $("channelGain").closest(".range-field").hidden = index >= 4;
   for (const input of [$("channelGain"), $("channelSensitivity"), $("channelThreshold"), ...document.querySelectorAll("#bandGrid input")]) {
@@ -168,6 +200,7 @@ function updateChannelFromForm(editCurve = false) {
     const curve = [...document.querySelectorAll("#bandGrid input")].map((input) => Number(input.value));
     channels[index] = {
       ...existing,
+      followTriggerResponse: index >= 4 && editCurve && !!existing.followTriggerResponse,
       gain: Number($("channelGain").value),
       sensitivity: Number($("channelSensitivity").value),
       threshold: Number($("channelThreshold").value),

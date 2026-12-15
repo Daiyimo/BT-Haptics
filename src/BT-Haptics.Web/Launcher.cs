@@ -45,7 +45,7 @@ public static class Launcher
         if (!createdNew)
         {
             RunningInstance? running = LauncherIdentity.Read();
-            if (LauncherIdentity.CanShow(running, options.Port))
+            if (LauncherIdentity.CanShow(running, options.Port, options.Mode))
             {
                 if (!options.Startup && !options.NoBrowser)
                 {
@@ -55,7 +55,7 @@ public static class Launcher
                 return 0;
             }
 
-            string conflict = LauncherIdentity.ConflictMessage(running, options.Port);
+            string conflict = LauncherIdentity.ConflictMessage(running, options.Port, options.Mode);
             try
             {
                 using var stderr = new StreamWriter(Console.OpenStandardError(),
@@ -72,7 +72,7 @@ public static class Launcher
         StudioService studio;
         try
         {
-            studio = new StudioService();
+            studio = new StudioService(options.Mode);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -110,7 +110,7 @@ public static class Launcher
             }, url, -1, executeOnlyOnce: false);
 
             tray = CreateTray(url, studio);
-            identity = LauncherIdentity.Publish(options.Port);
+            identity = LauncherIdentity.Publish(options.Port, options.Mode);
             ApplicationContext context = new();
             context.ThreadExit += (_, _) =>
             {
@@ -207,6 +207,9 @@ public static class Launcher
 
 public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, bool ShowHelp, string? LoopbackTool = null, bool NativePreview = false, bool Isolated = false)
 {
+    internal LaunchMode Mode => Isolated ? LaunchMode.Isolated : NativePreview ? LaunchMode.Native
+        : LoopbackTool is not null ? LaunchMode.Loopback : LaunchMode.Standard;
+
     public static LauncherOptions Parse(string[] args)
     {
         RuntimeConfig config = AppPaths.LoadRuntimeConfig();

@@ -20,6 +20,12 @@ function editableDevice() {
     ? { ...demoDevice, nativeRhythm:true, linear:false, linearEffects:false } : demoDevice;
 }
 function renderChannelOverrides() {
+  const fixed = [4, 5].filter(i => state.profile?.channels?.[i] && !state.profile.channels[i].followTriggerResponse);
+  $("followTriggerResponse").hidden = !fixed.length;
+  $("triggerResponseScope").textContent = fixed.length === 2
+    ? "左右扳机都使用独立灵敏度和门限。恢复跟随后保留各自频段曲线。"
+    : fixed.length ? `共用灵敏度和门限只影响${fixed[0] === 4 ? "右" : "左"}扳机。`
+    : "左右扳机均跟随共用灵敏度和门限。";
   const names = ["左肩键", "右肩键", "左握把", "右握把", "左扳机", "右扳机"];
   const overrides = names.filter((_,i) => state.profile?.channels?.[i]);
   const note = $("channelOverrideNotice");
@@ -27,7 +33,8 @@ function renderChannelOverrides() {
   note.textContent = `独立通道已启用：${overrides.join("、")}。肩键／握把的整组调节会同步到左右独立通道；频段曲线保留。扳机独立强度请在左右扳机卡片调节。`;
 }
 function markDirty(mode = "audio") {
-  if (!state.profile || state.loading || state.demo) return;
+  if (!state.profile || state.loading) return;
+  if (state.demo) return renderChannelOverrides();
   state.dirty.add(mode);
   state.editRevision++;
   renderSaveState();
@@ -67,7 +74,9 @@ async function refreshDevices(event) {
     await pollStatus();
     const previousDevices = state.devices;
     const previous = state.selectedId;
-    state.devices = await request("/api/devices");
+    const scan = await request("/api/devices?details=true");
+    state.devices = scan.devices;
+    state.scanIssue = scan.issue;
     if (previous && selectedDevice() && state.profile) {
       renderDevicePresentation(selectedDevice());
       renderDevices();
@@ -76,7 +85,8 @@ async function refreshDevices(event) {
     }
     if (state.demo && !state.devices.length) {
       renderDevices();
-      if (event) toast("暂未检测到兼容手柄，可以继续离线试调。");
+      renderDevicePresentation(null);
+      if (event) toast(state.scanIssue || "暂未检测到兼容手柄，可以继续离线试调。", !!state.scanIssue);
       return;
     }
     const next = selectedDevice() ?? (activeSession() ? null : state.devices[0]);
@@ -170,7 +180,7 @@ function renderSetupPlayback() {
   const label = adaptive && running && !current ? "正在打开游戏进程…" : source;
   if (output.value !== label) output.value = label;
   output.title = label;
-  $("setupPlaybackHint").textContent = adaptive && running ? "会话游戏进程" : current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
+  $("setupPlaybackHint").textContent = adaptive && running ? "播放增益按游戏进程名和方案保存" : current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
 }
 
 function renderDevices() {
@@ -180,11 +190,11 @@ function renderDevices() {
   select.replaceChildren();
   $("deviceCount").textContent = `${state.devices.length} 台`;
   if (!state.devices.length) {
-    select.add(new Option("未检测到兼容手柄", ""));
+    select.add(new Option(state.scanIssue ? "已发现手柄，接口不可用" : "未检测到兼容手柄", ""));
     select.disabled = true;
     const empty = document.createElement("div");
     empty.className = "list-empty";
-    empty.textContent = "未检测到兼容手柄。";
+    empty.textContent = state.scanIssue || "未检测到兼容手柄。";
     list.append(empty);
     return;
   }
@@ -249,7 +259,7 @@ async function selectDevice(device) {
 
 function renderDevicePresentation(device) {
   document.dispatchEvent(new CustomEvent("bth:device", { detail: device }));
-  $("deviceDetails").textContent = device ? device.status : "接上手柄或接收器后，点击刷新检测。";
+  $("deviceDetails").textContent = device ? device.status : state.scanIssue || "接上手柄或接收器后，点击刷新检测。";
   $("demoActions").hidden = !!device;
   $("demoProduct").hidden = !!device;
   $("liveProduct").hidden = !device;
@@ -507,7 +517,9 @@ function renderSession(session) {
   stop.hidden = !running;
   stop.disabled = stopUnavailable;
   $("topbarStopLabel").textContent = virtual ? "停止 DS 兼容" : "停止音频震动";
-  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !selectedDevice() || !state.profile || state.loading || state.saving
+  const bridgeBlocked = state.mode === "dualsense" && !state.drivers?.previewReady;
+  button.title = !running && bridgeBlocked ? state.drivers?.message || "正在检查桥接环境…" : "";
+  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !state.profile || state.loading || state.saving || bridgeBlocked
     || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
@@ -585,8 +597,10 @@ function updateModeAvailability() {
   });
   $("audioPanels").hidden = state.mode !== "audio";
   $("dualsensePanel").hidden = state.mode !== "dualsense";
-  $("shoulderPanel").hidden = !device?.shoulders;
-  $("triggerPanel").hidden = !device?.direct;
+  const continuous = $("audioResponse").value === "continuous";
+  $("shoulderPanel").hidden = continuous || !device?.shoulders;
+  $("triggerPanel").hidden = continuous || !device?.direct;
+  $("gripEnabled").disabled = $("gripSource").disabled = continuous;
   $("triggerPanel").querySelectorAll(".trigger-common [data-force]").forEach(input => input.hidden = !!device?.linear);
   $("channelPanel").hidden = !state.profile;
   $("audioPanels").inert = state.loading || !state.profile;
@@ -594,7 +608,7 @@ function updateModeAvailability() {
   for (let index = 0; index < 2; index++) $(`dsMotor${index}`).hidden = !device?.shoulders;
   renderTriggerTuning();
   const isolated = document.documentElement.classList.contains("bridge-isolated");
-  $("dualSenseState").textContent = isolated ? "隔离实验 · HidHide + USB/IP" : "原生输出实验 · USB/IP";
+  $("dualSenseState").textContent = isolated ? "隔离预览 · HidHide + USB/IP" : "原生预览 · 实体手柄仍可见";
   if (isolated) $("dsIsolationNote").textContent = "启动后临时隐藏实体手柄，停止后撤销本次修改。请先退出游戏和其他映射工具，等桥接就绪再开游戏。";
 }
 
@@ -635,7 +649,8 @@ function updateAudioResponseControls() {
   $("triggerPressRow").hidden = !device?.linear && !(device?.nativeRhythm && response !== "continuous");
   for (const option of $("channelSelect").options) {
     const index = Number(option.value);
-    option.hidden = index < 2 ? !device?.shoulders : index > 3 && !device?.direct;
+    option.hidden = index < 2 ? response === "continuous" || !device?.shoulders
+      : index > 3 && (response === "continuous" || !device?.direct);
     option.disabled = option.hidden;
   }
   if ($("channelSelect").selectedOptions[0]?.disabled) {
@@ -645,8 +660,8 @@ function updateAudioResponseControls() {
   for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = response !== "continuous";
   $("audioResponseHint").textContent = response === "adaptive" ? "在首页选择游戏进程。肩键响应短击，握把表现低频余震，扳机跟随冲击短促反弹。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
     : response === "rhythm"
-    ? "节奏模式检测各频段的新能量，短促输出后快速释放。反冲频率是单次脉冲内部的振动频率，不是音乐 BPM；此模式不叠加对白或背景音乐抑制。"
-    : "连续模式限唯一 XInput 手柄的音频握把。请关闭肩部与扳机，可使用对白频段和背景声抑制。";
+    ? "节奏模式检测各频段的新能量，短促输出后快速释放。扳机强度现只计算一次，旧方案可能更强，建议先调低试用。"
+    : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回六通道时恢复原来的开关。";
 }
 
 export { state, activeSession };

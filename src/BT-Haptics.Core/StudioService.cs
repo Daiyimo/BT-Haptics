@@ -10,7 +10,6 @@ namespace KP70Studio.Core;
 public sealed class StudioService : IAsyncDisposable
 {
     private readonly EngineResources resources;
-    private readonly DeviceScanner scanner;
     private readonly ProfileStore profiles = new();
     private readonly DriverManager drivers;
     private readonly HapticSession session;
@@ -20,11 +19,10 @@ public sealed class StudioService : IAsyncDisposable
     private readonly SemaphoreSlim scanGate = new(1, 1);
     private volatile IReadOnlyList<DeviceInfo> devices = Array.Empty<DeviceInfo>();
 
-    public StudioService()
+    public StudioService(LaunchMode mode = LaunchMode.Standard)
     {
         resources = EngineResources.Initialize();
-        scanner = new DeviceScanner();
-        drivers = new DriverManager(resources);
+        drivers = new DriverManager(resources, mode);
         session = new HapticSession(resources, profiles);
         inputReports = new InputReportMonitor();
     }
@@ -34,14 +32,25 @@ public sealed class StudioService : IAsyncDisposable
     public DriverManager Drivers => drivers;
     public HapticSession Session => session;
 
-    public async Task<IReadOnlyList<DeviceInfo>> ScanDevicesAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<DeviceInfo>> ScanDevicesAsync(CancellationToken cancellationToken = default) =>
+        (await InspectDevicesAsync(cancellationToken)).Devices;
+
+    private async Task<IReadOnlyList<DeviceInfo>> ScanForOutputAsync()
+    {
+        var scan = await InspectDevicesAsync(CancellationToken.None);
+        if (scan.Issue is not null) throw new InvalidOperationException(scan.Issue);
+        return scan.Devices;
+    }
+
+    public async Task<DeviceScan> InspectDevicesAsync(CancellationToken cancellationToken)
     {
         await scanGate.WaitAsync(cancellationToken);
         try
         {
-            devices = PreserveActiveDevice(await scanner.ScanAsync(cancellationToken), session.ActiveDevice);
+            var scan = await DeviceScanner.InspectAsync(cancellationToken);
+            devices = PreserveActiveDevice(scan.Devices, session.ActiveDevice);
             inputReports.Observe(devices);
-            return devices;
+            return new(devices, devices.Count == 0 ? scan.Issue : null);
         }
         finally { scanGate.Release(); }
     }
@@ -191,13 +200,13 @@ public sealed class StudioService : IAsyncDisposable
             DeviceInfo? selected = null;
             if (pid is not null)
             {
-                selected = SelectBridgeTarget(await ScanDevicesAsync());
+                selected = SelectBridgeTarget(await ScanForOutputAsync());
                 if (selected.Id != deviceId || selected.Pid != pid)
                     throw new InvalidOperationException("所选手柄已改变，请重新选择。");
                 if (DeviceScanner.VendorAppRunning())
                     throw new InvalidOperationException("请先从托盘退出北通智控。");
-                if (UsbControllerProbe.ActiveCount() != 1)
-                    throw new InvalidOperationException("需要一个可用的 usbip-win2 UDE 控制器。");
+                var status = drivers.GetStatus();
+                if (!status.PreviewReady) throw new InvalidOperationException(status.Message);
             }
             await session.StartBridgeLabAsync(executable, selected, expectedTag, isolated);
         }
@@ -219,10 +228,11 @@ public sealed class StudioService : IAsyncDisposable
         try
         {
             if (mode is not ("audio" or "dualsense")) throw new ArgumentException("运行模式无效。", nameof(mode));
+            if (DeviceScanner.VendorAppRunning())
+                throw new InvalidOperationException("请先从托盘退出北通智控，避免两个程序同时控制马达。");
             // Device paths and even the PID change when switching USB cable / receiver.
             // Re-enumerate before opening a worker rather than trusting the page's cached selection.
-            var scanned = await ScanDevicesAsync(CancellationToken.None);
-            DeviceInfo device = ResolveSessionDevice(scanned, pid, deviceId);
+            DeviceInfo device = ResolveSessionDevice(await ScanForOutputAsync(), pid, deviceId);
             if (mode == "dualsense" && !device.ForceTriggers)
                 throw new InvalidOperationException("当前设备不支持 DualSense 兼容。");
             await session.StartAsync(device, mode, audioProcessId, expectedTag);
@@ -242,7 +252,7 @@ public sealed class StudioService : IAsyncDisposable
         {
             if (session.GetStatus().State is not ("stopped" or "error"))
                 throw new InvalidOperationException("请先停止音频触觉或 DS 兼容，再进行原生马达测试。");
-            var scanned = await ScanDevicesAsync(CancellationToken.None);
+            var scanned = await ScanForOutputAsync();
             DeviceInfo target = ResolveSessionDevice(scanned, pid, deviceId);
             if (DeviceScanner.VendorAppRunning()) throw new InvalidOperationException("请先从托盘退出北通智控，避免两个程序同时控制马达。");
             await MotorDiagnostics.RunAsync(resources, target, channel);

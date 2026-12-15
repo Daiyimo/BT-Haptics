@@ -130,6 +130,17 @@ impl Settings {
     }
 }
 
+fn interpolate(points: &[(i32, i32)], x: f32) -> f32 {
+    for pair in points.windows(2) {
+        let [(left, a), (right, b)] = [pair[0], pair[1]];
+        if x <= right as f32 {
+            let ratio = ((x - left as f32) / (right - left) as f32).clamp(0.0, 1.0);
+            return (a as f32 + ratio * (b - a) as f32) / 10_000.0;
+        }
+    }
+    points[points.len() - 1].1 as f32 / 10_000.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,15 +241,4 @@ mod tests {
         assert_eq!(settings.channels[0].bands[3], 0.5);
         assert_eq!(settings.channels[0].bands[6], 1.0);
     }
-}
-
-fn interpolate(points: &[(i32, i32)], x: f32) -> f32 {
-    for pair in points.windows(2) {
-        let [(left, a), (right, b)] = [pair[0], pair[1]];
-        if x <= right as f32 {
-            let ratio = ((x - left as f32) / (right - left) as f32).clamp(0.0, 1.0);
-            return (a as f32 + ratio * (b - a) as f32) / 10_000.0;
-        }
-    }
-    points[points.len() - 1].1 as f32 / 10_000.0
 }

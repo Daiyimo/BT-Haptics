@@ -25,7 +25,7 @@ public sealed partial class HapticSession
             StartLog("audio", selected.Pid);
             adaptive = profile.AudioResponse == "adaptive";
             nativeRhythm = profile.AudioResponse is "rhythm" or "adaptive";
-            if (nativeRhythm && (!selected.NativeRhythm || profile.EffectiveBgm() || profile.EffectiveDialogueStrength() > 0))
+            if (nativeRhythm && !selected.NativeRhythm)
                 throw new InvalidOperationException("当前响应方式需要鲲鹏70 6D系列，并使用自身的音频检测。");
             if (adaptive)
             {
@@ -34,7 +34,7 @@ public sealed partial class HapticSession
                 if (!ValidAudioProcessId(audioProcessId)) throw new ArgumentException("请先选择正在播放声音的游戏进程。");
             }
             if (!nativeRhythm && !XInputInterop.CanUseRustGrip(selected, profile))
-                throw new InvalidOperationException("公开版不含旧引擎。请选择节奏脉冲或自适应游戏触觉；连续模式只支持匹配唯一 XInput 手柄的纯握把设置。");
+                throw new InvalidOperationException("连续模式需要唯一匹配的 XInput 手柄。请检查连接并切换到 XInput 模式。");
             WriteLog(adaptive ? "BACKEND Rust/adaptive" : nativeRhythm ? "BACKEND Rust/rhythm"
                 : "BACKEND Rust/XInput");
             string mapName = "KP70Studio_" + Guid.NewGuid().ToString("N");
@@ -222,7 +222,7 @@ public sealed partial class HapticSession
     private void ReceiveAudio(Process process, string line)
     {
         if (!ReferenceEquals(worker, process)) return;
-        if (line.StartsWith("NATIVE_HID_CLEAR_UNCONFIRMED ", StringComparison.Ordinal))
+        if (line == "XINPUT_CLEAR_UNCONFIRMED" || line.StartsWith("NATIVE_HID_CLEAR_UNCONFIRMED ", StringComparison.Ordinal))
         {
             releaseUnconfirmed = true;
             WriteLog(line);
@@ -260,9 +260,9 @@ public sealed partial class HapticSession
             {
                 playbackGeneration = generation;
                 playbackRevision = Guid.NewGuid();
-                playbackId = fields[1];
+                playbackId = ProfileStore.GainKey(fields[1], profile.GamePreset);
                 playbackName = string.IsNullOrWhiteSpace(fields[2]) ? "Windows 默认播放设备" : fields[2].Trim();
-                playbackGain = playbackGains.GetValueOrDefault(playbackId);
+                playbackGain = ProfileStore.PlaybackGain(playbackGains, playbackId);
                 playbackGainPending = !WriteSettingsCore(waitMilliseconds: 0);
             }
             return;
@@ -374,6 +374,7 @@ public sealed partial class HapticSession
         if (error == "No accessible Windows playback device for loopback capture")
             return "无法连接 Windows 默认播放设备。请检查音频输出设置。";
         if (error == "XBOX_MIX_DISCONNECTED") return "原生+音频模式已断开，请重新连接手柄。";
+        if (error == "XINPUT_CLEAR_UNCONFIRMED") return "XInput 握把退振未确认，请检查连接。";
         if (error == "AUDIO_PROCESS_EXITED") return "所选游戏进程已退出。请刷新音源并重新选择。";
         if (error is "NATIVE_HID_CANCEL_UNCONFIRMED" or "NATIVE_HID_WRITE_TIMEOUT" or "NATIVE_HID_SHORT_REPORT")
             return "手柄输出异常，已停止当前触觉会话。若仍有震动或阻力，请重新连接手柄后重试。";

@@ -43,25 +43,7 @@ public static class XInputInterop
 
     public static bool CanUseRustGrip(DeviceInfo device, Profile profile)
     {
-        if ((device.Shoulders && profile.Shoulder) || (device.Direct && profile.Trigger)
-            || !profile.Grip || !profile.AudioGrip
-            || !ushort.TryParse(device.Pid, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort product))
-        {
-            return false;
-        }
-        try
-        {
-            int matches = 0;
-            for (uint slot = 0; slot < 4; slot++)
-            {
-                if (MatchesPad(slot, product)) matches++;
-            }
-            return matches == 1;
-        }
-        catch (EntryPointNotFoundException)
-        {
-            return false;
-        }
+        return profile.GripOnly && HasUniqueDevice(device.Pid);
     }
 
     public static async Task PlayModeCue(DeviceInfo device, int count)

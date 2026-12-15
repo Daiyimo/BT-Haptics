@@ -76,6 +76,7 @@ internal static class ManagedLoopback
                 Span<byte> input = stackalloc byte[33];
                 Span<int> gains = stackalloc int[4];
                 var loopPeriod = new TimingWindow();
+                using var cadence = native ? new BridgeCadence() : null;
                 long previousLoop = 0;
                 while (reason is null)
                 {
@@ -114,7 +115,8 @@ internal static class ManagedLoopback
                             sent = 0;
                         }
                     }
-                    Thread.Sleep(native ? 4 : 20);
+                    if (cadence is null) Thread.Sleep(20);
+                    else cadence.WaitForNextFrame();
                     reason = ExitReason(host, settings);
                 }
             }

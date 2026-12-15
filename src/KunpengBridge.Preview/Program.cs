@@ -78,6 +78,7 @@ internal static class Bridge
                 Protocol.WriteInput(input, default);
                 apiDevice.Send(input);
                 Console.WriteLine("PREVIEW_READY basic input and grip feedback; no auto-isolation, gyro, or adaptive triggers");
+                using var cadence = new BridgeCadence();
                 while (!stopping.IsCancellationRequested)
                 {
                     if (Pad.FindUnique(pid) != slot || Pad.GetState(slot, out var state) != 0)
@@ -91,7 +92,7 @@ internal static class Bridge
                         Pad.Write(slot, left, right);
                         (lastLeft, lastRight) = (left, right);
                     }
-                    stopping.Token.WaitHandle.WaitOne(4);
+                    cadence.WaitForNextFrame();
                 }
                 Console.WriteLine($"INPUT_RATE elapsed_ms={clock.ElapsedMilliseconds} ds_writes={sent}");
             }

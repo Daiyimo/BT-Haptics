@@ -78,8 +78,11 @@ public static class WebApi
             Results.Ok(await studio.GetAudioProcessesAsync(token)));
         app.MapGet("/api/audio/render-formats", async (StudioService studio, CancellationToken token) =>
             Results.Ok(await studio.GetRenderFormatsAsync(token)));
-        app.MapGet("/api/devices", async (StudioService studio, CancellationToken cancellationToken) =>
-            Results.Ok(await studio.ScanDevicesAsync(cancellationToken)));
+        app.MapGet("/api/devices", async (StudioService studio, bool? details, CancellationToken cancellationToken) =>
+        {
+            var scan = await studio.InspectDevicesAsync(cancellationToken);
+            return details == true ? Results.Ok(scan) : Results.Ok(scan.Devices);
+        });
         app.MapGet("/api/devices/{pid}/profile", (StudioService studio, string pid, HttpContext context) =>
             VersionedResponse(context, studio.GetProfile(pid)));
         app.MapGet("/api/devices/{pid}/defaults", (StudioService studio, string pid) =>

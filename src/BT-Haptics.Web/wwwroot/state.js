@@ -4,6 +4,7 @@ export const $ = (id) => document.getElementById(id);
 export const defaultBands = [65, 90, 55, 10, 0, 0, 0];
 export const state = {
   devices: [],
+  scanIssue: null,
   selectedId: "",
   demo: false,
   loading: false,
@@ -41,6 +42,7 @@ export const demoDevice = {
   linear: true, linearEffects: true, direct: true, shoulders: true, forceTriggers: true, details: "演示"
 };
 export const demoProfile = {
+  audioResponse: "rhythm",
   shoulder: true, shoulderGain: 65, grip: true, audioGrip: true, gripGain: 50, trigger: true,
   base: 9, kick: 30, start: 12, frequency: 20, sensitivity: 100, shoulderThreshold: 2,
   gripThreshold: 5, triggerThreshold: 20

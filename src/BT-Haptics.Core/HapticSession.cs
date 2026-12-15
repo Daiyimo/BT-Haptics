@@ -140,6 +140,7 @@ public sealed partial class HapticSession
                     if (expectedTag != currentTag) throw new ConfigurationConflictException();
                 }
                 // Do not silently switch a requested per-game capture to the system mix.
+                audioSettings.ValidateOutput();
                 if (mode == "audio" && audioProcessId is not null && audioSettings.AudioResponse != "adaptive")
                     throw new ConfigurationConflictException();
                 sessionId = Guid.NewGuid();
@@ -202,20 +203,18 @@ public sealed partial class HapticSession
         lock (gate)
         {
             validate?.Invoke();
+            Profile normalized = updated.Normalized(device);
+            normalized.ValidateOutput();
             if (device is null || !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase))
             {
                 persist?.Invoke();
                 return true;
             }
-            Profile normalized = updated.Normalized(device);
             if (worker is not null && !dsSession && normalized.AudioResponse != profile.AudioResponse)
                 throw new InvalidOperationException("请先停止音频触觉，再切换响应方式。");
             if (worker is not null && !dsSession && profile.AudioResponse == "adaptive"
                 && normalized.GamePreset != profile.GamePreset)
                 throw new InvalidOperationException("请先停止音频触觉，切换游戏方案后重新选择游戏进程。");
-            if (worker is not null && !dsSession && (profile.AudioResponse is "rhythm" or "adaptive")
-                && (normalized.EffectiveDialogueStrength() > 0 || normalized.EffectiveBgm()))
-                throw new InvalidOperationException("对白频段和背景声抑制仅适用于连续模式。");
             if (dsSession || worker is null)
             {
                 persist?.Invoke();
@@ -277,7 +276,7 @@ public sealed partial class HapticSession
             int previousGain = playbackGain;
             bool hadPrevious = playbackGains.TryGetValue(playbackId, out int previousSaved);
             playbackGain = Math.Clamp(value, -24, 24);
-            if (playbackGain == 0) playbackGains.Remove(playbackId);
+            if (playbackGain == 0 && !ProfileStore.IsGame(playbackId)) playbackGains.Remove(playbackId);
             else playbackGains[playbackId] = playbackGain;
             try
             {

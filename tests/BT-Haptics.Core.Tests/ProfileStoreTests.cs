@@ -9,6 +9,46 @@ public sealed class ProfileStoreTests : IDisposable
     private readonly string directory = Path.Combine(Path.GetTempPath(), "bt-haptics-tests", Guid.NewGuid().ToString("N"));
     private readonly DeviceInfo device = new("5177", "usb", "ready", true, @"\\?\USB#VID_20BC", true);
 
+    [Fact]
+    public void LegacyContinuousProfileLoadsWithoutOverwritingSwitches()
+    {
+        var pad = device with { Pid = "5173" };
+        var store = new ProfileStore(directory);
+        var path = Path.Combine(directory, "5173.json");
+        var old = new Profile(Shoulder: true, Grip: false, Trigger: true, TriggerPress: true);
+        JsonStore.Write(path, old);
+        var repaired = store.LoadProfile(pad);
+        Assert.True(repaired.GripOnly);
+        Assert.Equal(new NativeChannels(true, false, false, true, true), repaired.PreviousChannels);
+        Assert.Throws<InvalidOperationException>(() => store.SaveProfile(pad, old));
+        Assert.Equal(old, JsonStore.Read<Profile>(path));
+        store.SaveProfile(pad, repaired);
+        Assert.Equal(repaired, store.LoadProfile(pad));
+        var imported = store.ImportPresets(pad, System.Text.Json.JsonSerializer.Serialize(new[] { new NamedPreset("旧配置", old) }));
+        Assert.Equal(repaired, Assert.Single(imported.Presets).Settings);
+        Assert.Equal(repaired, Assert.Single(store.LoadPresets(pad)).Settings);
+    }
+
+    [Fact]
+    public void GameGainsAreIndependentAndZeroOverridesLegacyFallback()
+    {
+        var store = new ProfileStore(directory);
+        var gains = new Dictionary<string, int>
+        {
+            ["game-process"] = 7,
+            [ProfileStore.GainKey("game-process:A.exe", "first")] = 0,
+            [ProfileStore.GainKey("game-process:A.exe", "second")] = -6,
+            [ProfileStore.GainKey("game-process:B.exe", null)] = 12
+        };
+        store.SaveOptions(new AppOptions(PlaybackGains: gains));
+        var restored = store.LoadOptions().PlaybackGains!;
+        Assert.Equal(0, ProfileStore.PlaybackGain(restored, "game-process:a.exe:first"));
+        Assert.Equal(-6, ProfileStore.PlaybackGain(restored, "game-process:A.exe:second"));
+        Assert.Equal(12, ProfileStore.PlaybackGain(restored, "game-process:b.exe"));
+        Assert.Equal(7, ProfileStore.PlaybackGain(restored, "game-process:C.exe"));
+        Assert.Equal(0, ProfileStore.PlaybackGain(restored, "default"));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);

@@ -56,34 +56,40 @@ impl Motors {
         success && vendor == BEITONG_VENDOR_ID && product == self.product
     }
 
-    pub fn drive(&mut self, levels: Option<[u16; 2]>) -> bool {
+    pub fn drive(&mut self, levels: Option<[u16; 2]>) -> Result<bool> {
         let mut matching = (0..4).filter(|&slot| self.matches(slot));
         let slot = matching.next().filter(|_| matching.next().is_none());
         if self.active_slot != slot || levels.is_none() {
-            self.silence();
+            self.silence()?;
         }
         if let (Some(slot), Some(levels)) = (slot, levels) {
             if self.active_slot != Some(slot) || self.last != levels {
                 if !write(slot, levels) {
-                    return false;
+                    if levels == [0; 2] {
+                        self.silence()?;
+                    }
+                    return Ok(false);
                 }
                 self.successful_writes = self.successful_writes.saturating_add(1);
             }
             self.active_slot = Some(slot);
             self.last = levels;
         }
-        slot.is_some()
+        Ok(slot.is_some())
     }
 
-    pub fn silence(&mut self) {
+    pub fn silence(&mut self) -> Result<()> {
         if let Some(slot) = self.active_slot.take()
             && self.last != [0; 2]
-            && self.matches(slot)
-            && write(slot, [0; 2])
         {
+            if !try_clear(|| self.matches(slot), || write(slot, [0; 2])) {
+                println!("XINPUT_CLEAR_UNCONFIRMED");
+                return Err("XINPUT_CLEAR_UNCONFIRMED".into());
+            }
             self.successful_writes = self.successful_writes.saturating_add(1);
         }
         self.last = [0; 2];
+        Ok(())
     }
 
     pub fn take_successful_writes(&mut self) -> u64 {
@@ -104,7 +110,7 @@ impl Motors {
 
 impl Drop for Motors {
     fn drop(&mut self) {
-        self.silence();
+        let _ = self.silence();
         let _ = unsafe { FreeLibrary(self.library) };
     }
 }
@@ -115,4 +121,55 @@ fn write(slot: u32, levels: [u16; 2]) -> bool {
         wRightMotorSpeed: levels[1],
     };
     unsafe { XInputSetState(slot, &motors) == 0 }
+}
+
+fn try_clear(mut matches: impl FnMut() -> bool, mut clear: impl FnMut() -> bool) -> bool {
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if !matches() {
+            break;
+        }
+        if clear() {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::try_clear;
+
+    #[test]
+    fn retry_clear_with_identity_check_and_limit() {
+        let mut attempts = 0;
+        assert!(try_clear(
+            || true,
+            || {
+                attempts += 1;
+                attempts == 2
+            }
+        ));
+        let mut identities = [true, false].into_iter();
+        attempts = 0;
+        assert!(!try_clear(
+            || identities.next().unwrap(),
+            || {
+                attempts += 1;
+                false
+            }
+        ));
+        assert_eq!(attempts, 1);
+        attempts = 0;
+        assert!(!try_clear(
+            || true,
+            || {
+                attempts += 1;
+                false
+            }
+        ));
+        assert_eq!(attempts, 3);
+    }
 }
