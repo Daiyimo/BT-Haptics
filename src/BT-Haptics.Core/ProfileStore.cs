@@ -33,14 +33,33 @@ public sealed class ProfileStore
         const string missing = "当前连接暂无可恢复的备份。完成两次保存后可恢复上一版。";
         return mode switch
         {
-            "audio" => RestoreSettings(device, JsonStore.ReadBackup<Profile>(DataPath(device.Pid, ".json"))
+            "audio" => RestoreSettings(device, JsonStore.ReadBackup<Profile>(BackupPath(device, ".json", legacyProfile: true))
                 ?? throw new KeyNotFoundException(missing)),
-            "dualsense" => NormalizeDualSense(JsonStore.ReadBackup<DualSenseProfile>(DataPath(device.Pid, ".dualsense.json"))
+            "dualsense" => NormalizeDualSense(JsonStore.ReadBackup<DualSenseProfile>(BackupPath(device, ".dualsense.json"))
                 ?? throw new KeyNotFoundException(missing)),
-            "presets" => NormalizePresets(device, JsonStore.ReadBackup<List<NamedPreset>>(DataPath(device.Pid, ".presets.json"))
+            "presets" => NormalizePresets(device, JsonStore.ReadBackup<List<NamedPreset>>(BackupPath(device, ".presets.json"))
                 ?? throw new KeyNotFoundException(missing)),
             _ => throw new ArgumentException("未知配置类型。")
         };
+    }
+
+    private string BackupPath(DeviceInfo device, string suffix, bool legacyProfile = false)
+    {
+        string primary = TransportProfilePath(device, DataDirectory, suffix);
+        if (File.Exists(primary + ".bak")) return primary;
+        if (legacyProfile)
+        {
+            string legacy = Path.Combine(DataDirectory, "profile.json");
+            if (File.Exists(legacy + ".bak")) return legacy;
+        }
+        return new[] { DataPath(device.Pid, suffix) }
+            .Concat(device.CompatibleProductIds
+                .Where(pid => !string.Equals(pid, device.Pid, StringComparison.OrdinalIgnoreCase))
+                .Select(pid => DataPath(pid, suffix)))
+            .Where(path => File.Exists(path + ".bak"))
+            .OrderByDescending(path => File.GetLastWriteTimeUtc(path + ".bak"))
+            .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault() ?? primary;
     }
 
     private static Profile RestoreSettings(DeviceInfo device, Profile settings)

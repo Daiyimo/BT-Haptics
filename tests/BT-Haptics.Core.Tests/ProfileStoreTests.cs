@@ -73,6 +73,52 @@ public sealed class ProfileStoreTests : IDisposable
     }
 
     [Fact]
+    public void BackupLookupFollowsCompatibleIdsAndLegacyProfile()
+    {
+        var store = new ProfileStore(directory);
+        var oldPad = device with { Pid = "5173" };
+        var currentPad = device with { Pid = "5174" };
+        var first = ProfileStore.DefaultProfile(oldPad);
+        store.SaveProfile(oldPad, first);
+        store.SaveProfile(oldPad, first with { GripGain = 21 });
+        Assert.Equal(first, store.LoadBackup(currentPad, "audio"));
+
+        string legacyDirectory = Path.Combine(Path.GetTempPath(), "bt-haptics-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var legacyStore = new ProfileStore(legacyDirectory);
+            JsonStore.Write(Path.Combine(legacyDirectory, "profile.json"), first);
+            JsonStore.Write(Path.Combine(legacyDirectory, "profile.json"), first with { GripGain = 33 });
+            Assert.Equal(first, legacyStore.LoadBackup(currentPad, "audio"));
+        }
+        finally
+        {
+            if (Directory.Exists(legacyDirectory)) Directory.Delete(legacyDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SuccessfulWriteClearsMatchingWarningAndRotatesLog()
+    {
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "warning-case.json");
+        File.WriteAllText(path, "{ bad");
+        Assert.Null(JsonStore.Read<Profile>(path));
+        Assert.Contains("warning-case.json", JsonStore.LastWarning);
+        JsonStore.Write(path, new Profile());
+        Assert.DoesNotContain("warning-case.json", JsonStore.LastWarning ?? "");
+
+        string log = Path.Combine(directory, "configuration.log");
+        if (File.Exists(log)) File.Delete(log);
+        File.WriteAllText(log, new string('x', 256 * 1024));
+        string damaged = Path.Combine(directory, "warning-rotate.json");
+        File.WriteAllText(damaged, "{ bad");
+        Assert.Null(JsonStore.Read<Profile>(damaged));
+        Assert.True(File.Exists(log + ".1"));
+        JsonStore.Write(damaged, new Profile());
+    }
+
+    [Fact]
     public void LockedOptionsAreNeverReplacedByDefaults()
     {
         var store = new ProfileStore(directory);

@@ -67,18 +67,36 @@ public static class JsonStore
 
     // Only configuration I/O takes this lock. No audio or HID loop reads files.
     private static readonly object Gate = new();
+    private const long MaxConfigurationLogBytes = 256 * 1024;
     private static volatile string? warning;
+    private static string? warningPath;
     public static string? LastWarning => warning;
 
     private static void Warn(string path, string message)
     {
+        string fullPath = Path.GetFullPath(path);
         warning = $"{Path.GetFileName(path)}：{message}";
+        warningPath = fullPath;
         try
         {
-            File.AppendAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "configuration.log"),
-                $"{DateTimeOffset.Now:O} {warning}{Environment.NewLine}");
+            string logPath = Path.Combine(Path.GetDirectoryName(fullPath)!, "configuration.log");
+            FileInfo log = new(logPath);
+            if (log.Exists && log.Length >= MaxConfigurationLogBytes)
+                File.Move(logPath, logPath + ".1", overwrite: true);
+            File.AppendAllText(logPath, $"{DateTimeOffset.Now:O} {warning}{Environment.NewLine}");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    internal static void ClearWarning(string path)
+    {
+        lock (Gate)
+        {
+            if (warningPath is null || !string.Equals(warningPath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+                return;
+            warning = null;
+            warningPath = null;
+        }
     }
 
     private static T? Load<T>(string path)
@@ -137,6 +155,7 @@ public static class JsonStore
             try { _ = Load<T>(path); }
             catch (JsonException e) { throw new InvalidDataException("原配置损坏，请先重新加载并核对恢复结果。", e); }
             Replace(path, value, path + ".bak");
+            ClearWarning(path);
         }
     }
 

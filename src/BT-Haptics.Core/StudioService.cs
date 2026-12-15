@@ -333,9 +333,27 @@ public sealed class StudioService : IAsyncDisposable
                 CloseAction = options.CloseAction is "tray" or "exit" ? options.CloseAction : "ask",
                 PlaybackGains = current.PlaybackGains
             };
-            profiles.SaveOptions(options);
-            if (options.StartAtLogin != current.StartAtLogin) SetStartAtLogin(options.StartAtLogin);
+            CommitOptions(current, options, profiles.SaveOptions, SetStartAtLogin);
             return GetOptions();
+        }
+    }
+
+    internal static void CommitOptions(AppOptions current, AppOptions options,
+        Action<AppOptions> save, Action<bool> setStartAtLogin)
+    {
+        bool loginChanged = options.StartAtLogin != current.StartAtLogin;
+        if (loginChanged) setStartAtLogin(options.StartAtLogin);
+        try { save(options); }
+        catch (Exception saveError)
+        {
+            if (!loginChanged) throw;
+            try { setStartAtLogin(current.StartAtLogin); }
+            catch (Exception rollbackError)
+            {
+                throw new InvalidOperationException("保存设置失败，且无法恢复 Windows 启动项。",
+                    new AggregateException(saveError, rollbackError));
+            }
+            throw;
         }
     }
 
