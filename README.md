@@ -28,7 +28,7 @@ dotnet test BT-Haptics.sln -c Release
 .\tools\publish.ps1
 ```
 
-公开发布产物位于 `artifacts/public-1.3.0-rc.3/`：`player/BT-Haptics.exe` 是单文件玩家包，同目录还包含玩家 ZIP、源码 ZIP 和 `SHA256SUMS.txt`。构建会自动编译 `engine` 下的 Rust 引擎，并嵌入网页与运行组件。无需 Node.js；Node.js 24 仅用于前端测试。
+公开发布产物位于 `artifacts/public-1.3.0-rc.4/`：`player/BT-Haptics.exe` 是单文件玩家包，同目录还包含玩家 ZIP、源码 ZIP 和 `SHA256SUMS.txt`。构建会自动编译 `engine` 下的 Rust 引擎，并嵌入网页与运行组件。无需 Node.js；Node.js 24 仅用于前端测试。
 
 ## 项目文档
 

@@ -2,7 +2,7 @@
 
 BT-Haptics 的整体源码按 GPL-3.0（项目根目录 LICENSE，桥接实验包 BT-Haptics-LICENSE.txt） 发布。以下历史组件保留各自的版权与许可；仓库根目录的 GPL 许可证不会覆盖第三方权利人的专有权利。
 
-## 1.3.0-rc.3 随包范围
+## 1.3.0-rc.4 随包范围
 
 普通玩家包包含 BT-Haptics、Rust 音频引擎和 .NET 8 运行时。项目许可证见 LICENSE，依赖许可见玩家包 licenses/ 和对应源码包 engine/vendor/。源码压缩包与玩家包的 BUILD-INFO.json 记录产品版本及可用的 Git 构建信息。桥接实验包单独提供，包含 libVIIPER 及其许可和 Go 依赖声明。以下历史记录中的仓库链接以项目源码仓库为准。
 

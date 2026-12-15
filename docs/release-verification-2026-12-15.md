@@ -30,5 +30,5 @@
 ## 不在本次验证范围内
 
 - 真机 USB/接收器、HidHide 隔离、实体 HID 写入延迟、体感轴序/比例与游戏兼容性未验收，仍需要硬件与驱动程序。
-- 源码 ZIP 只包含 `docs/public-release.md`（不是测试/历史文档）；`THIRD_PARTY_NOTICES` 不在既有 source_files 清单中——若要对外声称完整源码分发，应另审这个打包清单。
+- RC.2 的源码 ZIP 只包含 `docs/public-release.md`（不是测试/历史文档），且当时 `THIRD_PARTY_NOTICES.md` 不在 source_files 清单中；RC.3 起已修正，当前打包清单包含许可证、第三方声明和变更日志。
 - 完整浏览器 E2E 未在本轮重新运行；Node 纯逻辑测试通过。
