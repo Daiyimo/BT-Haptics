@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+mod audio;
+mod bridge;
+mod hid_output;
+mod ipc;
+mod native;
+mod perf;
+mod rhythm_worker;
+mod xinput;
+
+use std::{
+    error::Error,
+    time::{Duration, Instant},
+};
+
+use crate::dsp::{GripDsp, Suppression, percent};
+use audio::{Capture, Com};
+use ipc::Session;
+use xinput::Motors;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const POLL_MS: u32 = 10;
+const REPORT_PERIOD: Duration = Duration::from_millis(75);
+const MAX_AUDIO_GAP: Duration = Duration::from_millis(crate::dsp::GRIP_RELEASE_MS);
+const ENDPOINT_CHECK_PERIOD: Duration = Duration::from_secs(1);
+const RECONNECT_LIMIT: Duration = Duration::from_secs(5);
+
+pub fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["--default-playback"] {
+        let _com = Com::initialize()?;
+        println!("{}", field(&audio::default_endpoint_name()?));
+        return Ok(());
+    }
+    if args.as_slice() == ["--audio-processes"] {
+        let _com = Com::initialize()?;
+        for (id, pid, name) in audio::list_processes()? {
+            println!("{id}\t{pid}\t{}", field(&name));
+        }
+        return Ok(());
+    }
+    if args.as_slice() == ["--list-render-formats"] {
+        let _com = Com::initialize()?;
+        return audio::list_render_formats();
+    }
+    if let [command, endpoint_id, seconds] = args.as_slice()
+        && command == "--ds5-pcm-probe"
+    {
+        let _com = Com::initialize()?;
+        return audio::probe_ds5_pcm(endpoint_id, seconds.parse()?);
+    }
+    if let [command, path, product, channel] = args.as_slice()
+        && command == "--motor-test"
+    {
+        return native::test(path, u16::from_str_radix(product, 16)?, channel.parse()?);
+    }
+    let [command, name, parent, product, path, extra @ ..] = args.as_slice() else {
+        return Err("Usage: bt-haptics-engine --studio-calibration MAP PARENT_PID PRODUCT_ID PATH [--dry-run]".into());
+    };
+    if command == "--bridge-feedback-v2" && extra.is_empty() {
+        return bridge::run(
+            name,
+            parent.parse()?,
+            u16::from_str_radix(product, 16)?,
+            path,
+        );
+    }
+    if command == "--studio-calibration"
+        && extra
+            .first()
+            .is_some_and(|x| x == "--native-rhythm" || x == "--adaptive-process")
+    {
+        let (source, flags) = if extra[0] == "--adaptive-process" {
+            let [_, id, flags @ ..] = extra else {
+                return Err("Missing audio process identity".into());
+            };
+            (Some(id.as_str()), flags)
+        } else {
+            (None, &extra[1..])
+        };
+        let dry_run = match flags {
+            [] => false,
+            [flag] if flag == "--dry-run" => true,
+            _ => return Err("Unknown rhythm worker arguments".into()),
+        };
+        return rhythm_worker::run(
+            name,
+            parent.parse()?,
+            u16::from_str_radix(product, 16)?,
+            path,
+            dry_run,
+            source,
+        );
+    }
+    let dry_run = match extra {
+        [] => false,
+        [flag] if flag == "--dry-run" => true,
+        _ => return Err("Unknown worker arguments".into()),
+    };
+    if command != "--studio-calibration" {
+        return Err("Unknown worker command".into());
+    }
+    let mut session = Session::open(name, parent.parse()?)?;
+    let product = u16::from_str_radix(product, 16)?;
+    let _com = Com::initialize()?;
+    let mut motors = if dry_run {
+        None
+    } else {
+        Some(Motors::open(product)?)
+    };
+    let mut generation = 0_i32;
+    let mut reconnect_until = None;
+    let Some(settings) = session.startup_settings()? else {
+        return Ok(());
+    };
+    if settings.needs_compatibility_worker {
+        return Err("RUST_COMPATIBILITY_REQUIRED".into());
+    }
+
+    while !session.wait_for_stop(0)? {
+        let Some(capture) = open_capture(&session, reconnect_until, None)? else {
+            break;
+        };
+        generation = generation.saturating_add(1);
+        println!(
+            "AUDIO_ENDPOINT {generation}\t{}\t{}",
+            field(&capture.id),
+            field(&capture.name)
+        );
+        println!("READY");
+
+        let mut dsp = GripDsp::new(capture.rate());
+        let mut filter = Suppression::new(capture.rate());
+        let mut now = Instant::now();
+        let mut endpoint_check = now + ENDPOINT_CHECK_PERIOD;
+        let stable_at = now + RECONNECT_LIMIT;
+        let mut report_at = now;
+        let mut last_audio = None;
+        let mut rate_started = now;
+        if let Some(motors) = &mut motors {
+            motors.take_successful_writes();
+        }
+
+        println!(
+            "AUDIO_WAKE {}",
+            if capture.ready_event.is_some() {
+                "event"
+            } else {
+                "timer"
+            }
+        );
+        while !session.wait_for_audio_or_stop(capture.ready_event.as_ref(), POLL_MS)? {
+            now = Instant::now();
+            if now >= stable_at {
+                reconnect_until = None;
+            }
+            let settings = session.settings(0)?;
+            if settings.needs_compatibility_worker {
+                return Err("RUST_COMPATIBILITY_REQUIRED".into());
+            }
+            let input_gain = settings.playback_gain(generation, dry_run);
+            match capture.drain(|frame| dsp.push(filter.apply(frame, &settings), input_gain)) {
+                Ok(true) => last_audio = Some(now),
+                Ok(false) => {
+                    if last_audio.is_some_and(|last| now.duration_since(last) >= MAX_AUDIO_GAP) {
+                        dsp = GripDsp::new(capture.rate());
+                        filter = Suppression::new(capture.rate());
+                        last_audio = None;
+                    }
+                }
+                Err(error) => {
+                    println!("AUDIO_CAPTURE_ERROR {error}");
+                    break;
+                }
+            }
+            if now >= endpoint_check {
+                endpoint_check = now + ENDPOINT_CHECK_PERIOD;
+                if Capture::default_endpoint_id().is_ok_and(|id| id != capture.id) {
+                    break;
+                }
+            }
+            let output = settings.grip_enabled.then(|| dsp.output(settings.grip));
+            let bound = match &mut motors {
+                Some(motors) => motors.drive(output)?,
+                None => false,
+            };
+            let measured_at = Instant::now();
+            let elapsed = measured_at.duration_since(rate_started);
+            if elapsed >= Duration::from_secs(1) {
+                if let Some(motors) = &mut motors {
+                    let hz = motors.take_successful_writes() as f64 / elapsed.as_secs_f64();
+                    println!("OUTPUT_RATE {hz:.1}");
+                }
+                rate_started = measured_at;
+            }
+            if now >= report_at {
+                report_at = now + REPORT_PERIOD;
+                let [left, right] = if bound || dry_run {
+                    output.unwrap_or_default()
+                } else {
+                    [0; 2]
+                };
+                println!(
+                    "STUDIO {} {} 0 0 {} {} 0 0 0 0",
+                    u8::from(bound),
+                    dsp.level(),
+                    percent(f32::from(left) / f32::from(u16::MAX)),
+                    percent(f32::from(right) / f32::from(u16::MAX)),
+                );
+            }
+        }
+
+        if let Some(motors) = &mut motors {
+            motors.silence()?;
+        }
+        if !wait_for_reconnect(&session, &mut reconnect_until)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// Reopening a stream that immediately fails must not renew the retry window.
+// Each worker clears its deadline only after a stable period of capture.
+fn wait_for_reconnect(session: &Session, deadline: &mut Option<Instant>) -> Result<bool> {
+    if session.wait_for_stop(0)? {
+        return Ok(false);
+    }
+    let now = Instant::now();
+    if now >= *deadline.get_or_insert(now + RECONNECT_LIMIT) {
+        return Err("Windows playback could not be restored".into());
+    }
+    println!("AUDIO_RECONNECT");
+    Ok(!session.wait_for_stop(250)?)
+}
+
+fn open_capture(
+    session: &Session,
+    reconnect_until: Option<Instant>,
+    target: Option<&audio::ProcessTarget>,
+) -> Result<Option<Capture>> {
+    loop {
+        if target.is_some_and(audio::ProcessTarget::exited) {
+            return Err("AUDIO_PROCESS_EXITED".into());
+        }
+        match target.map_or_else(Capture::start, Capture::start_process) {
+            Ok(capture) => return Ok(Some(capture)),
+            Err(error) if reconnect_until.is_none_or(|until| Instant::now() >= until) => {
+                return Err(error);
+            }
+            Err(_) if session.wait_for_stop(250)? => return Ok(None),
+            Err(_) => {}
+        }
+    }
+}
+
+fn field(text: &str) -> String {
+    text.replace(['\r', '\n', '\t'], " ")
+}

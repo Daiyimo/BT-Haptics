@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using KP70Studio.Core;
+using Input = KP70Studio.Core.InputReportMonitor.InputInterface;
+
+namespace BT_Haptics.Core.Tests;
+
+public sealed class DeviceSessionTests
+{
+    private static readonly DeviceInfo Pad = new("5173", "usb", "ready", true, "test-device", true);
+
+    [Fact]
+    public void LiveUpdatesCannotCrossControllersWithTheSamePid()
+    {
+        var other = Pad with { Path = "other" };
+        Assert.Throws<InvalidOperationException>(() => StudioService.ValidateLiveTarget(Pad, Pad.Pid, other.Id));
+        Assert.Throws<InvalidOperationException>(() => StudioService.ValidateLiveTarget(Pad, Pad.Pid, null));
+        StudioService.ValidateLiveTarget(Pad, Pad.Pid, Pad.Id);
+        StudioService.ValidateLiveTarget(null, Pad.Pid, other.Id);
+        StudioService.ValidateLiveTarget(Pad, "5174", null);
+    }
+
+    [Fact]
+    public void ReportRateRequiresMatchingPhysicalController()
+    {
+        var id = Guid.NewGuid();
+        var other = Pad with { Path = "other" };
+        var expected = new Input("one", Pad.Pid, id);
+        var foreign = new Input("two", Pad.Pid, Guid.NewGuid());
+        var unknown = new Input("three", Pad.Pid, null);
+        Assert.Same(expected, InputReportMonitor.Match(Pad, [Pad, other], [foreign, expected], id));
+        Assert.Null(InputReportMonitor.Match(Pad, [Pad], [foreign], id));
+        Assert.Null(InputReportMonitor.Match(Pad, [Pad], [expected, expected], id));
+        Assert.Null(InputReportMonitor.Match(Pad, [Pad, other], [unknown], null));
+        Assert.Same(unknown, InputReportMonitor.Match(Pad, [Pad], [unknown], id));
+        Assert.Null(InputReportMonitor.CalculateRate(100, .25));
+        Assert.Equal(250d, InputReportMonitor.CalculateRate(125, .5));
+    }
+
+    [Fact]
+    public async Task InvalidStartStaleStopAndShutdownKeepSessionIdle()
+    {
+        var session = new HapticSession(new EngineResources(), new ProfileStore(Path.GetTempPath()));
+        var valid = ProfileStore.DefaultProfile(Pad);
+        var ds = ProfileStore.DefaultDualSense();
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            session.StartAsync(Pad, valid with { AudioResponse = "continuous" }, "audio", ds));
+        await Assert.ThrowsAsync<ConfigurationConflictException>(() =>
+            session.StartAsync(Pad, valid, "audio", ds, expectedTag: "stale"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StopAsync(Guid.NewGuid()));
+        await session.StopAsync();
+        Assert.True(session.TryBeginShutdown());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.StartAsync(Pad, valid, "audio", ds));
+        Assert.Equal("stopped", session.GetStatus().State);
+        Assert.Null(session.ActiveDevice);
+    }
+}

@@ -1,0 +1,51 @@
+# Build output
+bin/
+obj/
+engine/target/
+/artifacts/
+/release/
+/dist/
+/BT-Haptics.exe
+/BT-Haptics.exe~RF*.TMP
+*.pdb
+*.zip
+*.tmp
+
+# Workstation and runtime data
+/PROJECT-CARDS.md
+/BT-Haptics.ini
+*.user
+*.suo
+.vs/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
+.env
+.env.*
+*.local
+*.local.*
+*.pfx
+*.pem
+*.key
+*.log
+logs/
+.cache/
+__pycache__/
+node_modules/
+
+# Development directories
+/.tools/
+/reference/
+
+nul
+
+# Local reference files from older releases. Never ship these with the open bridge.
+/src/BT-Haptics.Core/Native/*.exe
+/src/BT-Haptics.Core/Native/*.dll
+/src/BT-Haptics.Core/Native/*.onnx
+/src/BT-Haptics.Web/wwwroot/controller-*.png
+/src/BT-Haptics.Web/wwwroot/device-*.jpg
+/src/BT-Haptics.Web/wwwroot/favicon.svg
+/src/BT-Haptics.Web/wwwroot/game-levels.js

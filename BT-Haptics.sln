@@ -1,0 +1,50 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{B267D48B-1B24-4986-9642-172459D44738}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BT-Haptics.Core", "src\BT-Haptics.Core\BT-Haptics.Core.csproj", "{F639DCD0-1286-4C01-8039-6B16C9DF556E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BT-Haptics.Web", "src\BT-Haptics.Web\BT-Haptics.Web.csproj", "{246C628C-89E8-420D-B4A7-2F0F96A2D23A}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{BF3C11A0-264D-4E17-AA9C-05C3B06DB4CC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BT-Haptics.Core.Tests", "tests\BT-Haptics.Core.Tests\BT-Haptics.Core.Tests.csproj", "{1B0A94AE-B186-42FC-9EDE-5D8FF685CEFD}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BT-Haptics.Web.Tests", "tests\BT-Haptics.Web.Tests\BT-Haptics.Web.Tests.csproj", "{0B302334-25FB-4A3A-9AD9-A58D941EE706}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{F639DCD0-1286-4C01-8039-6B16C9DF556E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F639DCD0-1286-4C01-8039-6B16C9DF556E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F639DCD0-1286-4C01-8039-6B16C9DF556E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F639DCD0-1286-4C01-8039-6B16C9DF556E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{246C628C-89E8-420D-B4A7-2F0F96A2D23A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{246C628C-89E8-420D-B4A7-2F0F96A2D23A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{246C628C-89E8-420D-B4A7-2F0F96A2D23A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{246C628C-89E8-420D-B4A7-2F0F96A2D23A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1B0A94AE-B186-42FC-9EDE-5D8FF685CEFD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1B0A94AE-B186-42FC-9EDE-5D8FF685CEFD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1B0A94AE-B186-42FC-9EDE-5D8FF685CEFD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1B0A94AE-B186-42FC-9EDE-5D8FF685CEFD}.Release|Any CPU.Build.0 = Release|Any CPU
+		{0B302334-25FB-4A3A-9AD9-A58D941EE706}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0B302334-25FB-4A3A-9AD9-A58D941EE706}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0B302334-25FB-4A3A-9AD9-A58D941EE706}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0B302334-25FB-4A3A-9AD9-A58D941EE706}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{F639DCD0-1286-4C01-8039-6B16C9DF556E} = {B267D48B-1B24-4986-9642-172459D44738}
+		{246C628C-89E8-420D-B4A7-2F0F96A2D23A} = {B267D48B-1B24-4986-9642-172459D44738}
+		{1B0A94AE-B186-42FC-9EDE-5D8FF685CEFD} = {BF3C11A0-264D-4E17-AA9C-05C3B06DB4CC}
+		{0B302334-25FB-4A3A-9AD9-A58D941EE706} = {BF3C11A0-264D-4E17-AA9C-05C3B06DB4CC}
+	EndGlobalSection
+EndGlobal

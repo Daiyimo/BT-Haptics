@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+import { readProfileFromForm } from "./channels.js";
+import { buildGameProfile, gameLevels, gameMixes } from "./game-presets.js";
+import { readDualSenseFromForm } from "./profile.js";
+import { $, activeSession, state } from "./state.js";
+
+// Illustrative envelopes only. No worker or profile writes.
+const previewDuration = 2200;
+
+const previewBound = (n, max = 100) => Number.isFinite(n) ? Math.round(Math.min(max, Math.max(0, n))) : 0;
+
+export function previewLevels(profile, signal, ds = false) {
+  if (ds) return [0,1,2,3].map(i => profile.enabled?.[i] === false ? 0 :
+    previewBound(profile.gains?.[i] ?? 65, i < 2 ? 100 : 200));
+  const adaptive = profile.audioResponse === "adaptive";
+  const enabled = adaptive ? profile.adaptiveTriggers : profile.trigger;
+  const force = side => {
+    const override = profile.triggers?.[side];
+    const channel = profile.channels?.[side === "left" ? 4 : 5];
+    const local = override ? (override.followShared ? null : override) : channel;
+    if (!enabled) return 0;
+    if (signal === "bass") return adaptive && profile.adaptiveResistance ? previewBound(local?.base ?? profile.base,36) : 0;
+    return previewBound(local?.strength ?? local?.kick ?? profile.kick,60);
+  };
+  const level = i => {
+    const shoulder = i < 2;
+    if (shoulder ? !profile.shoulder : !profile.grip || profile.audioGrip === false) return 0;
+    return previewBound(profile.channels?.[i]?.gain ?? (shoulder ? profile.shoulderGain : profile.gripGain));
+  };
+  return [level(0),level(1),level(2),level(3),force("left"),force("right")];
+}
+
+export function previewSample(gains, signal, ms, echo = false) {
+  const output = gains.map(() => 0);
+  if (!(ms >= 0 && ms < previewDuration)) return output;
+  if (signal === "sweep") {
+    const i = Math.floor(ms / 360);
+    if (i < output.length) output[i] = previewBound(gains[i] * Math.max(0, 1 - (ms % 360) / 300));
+    return output;
+  }
+  if (signal !== "impact" && signal !== "bass") return output;
+  for (let side = 0; side < 2; side++) {
+    const t = ms - (side === 0 ? 200 : 1030);
+    if (t < 0 || t > 720) continue;
+    const pulse = Math.exp(-t / 85);
+    const rebound = echo && t >= 105 ? 0.25 * Math.exp(-(t - 105) / 60) : 0;
+    const bass = Math.min(1,t / 150,(720-t)/200);
+    const sustained = signal === "bass";
+    output[side] = previewBound(gains[side] * (sustained ? 0.24 * Math.max(0,1-t/400) : pulse + rebound));
+    output[side+2] = previewBound(gains[side+2] * (sustained ? bass : pulse * .08));
+    if (gains.length === 6) output[side+4] = previewBound(gains[side+4] * (sustained ? bass : pulse));
+  }
+  return output;
+}
+
+export function previewFrame(profile, signal, ms) {
+  return previewSample(previewLevels(profile,signal), signal, ms, profile.adaptiveShoulderEcho);
+}
+
+export function bindSixChannelPreview() {
+  const dialog = $("offlinePreview"), game = $("previewGame"), signal = $("previewSignal");
+  const play = $("previewPlay"), pause = $("previewPause"), stop = $("previewStop");
+  const motion = $("previewMotion"), progress = $("previewProgress"), status = $("previewStatus");
+  const labels = ["左肩","右肩","左握把","右握把","左扳机","右扳机"];
+  let frame = null, elapsed = 0, ds = false, current, dsSettings, profile;
+  let gains = [], bars = [];
+
+  game.add(new Option("当前音频参数","current"));
+  for (const mix of gameMixes) game.add(new Option(mix.name,mix.id));
+  function draw(ms) {
+    const levels = ms === null ? gains.map(() => 0) :
+      previewSample(gains,signal.value,ms,!ds && profile.adaptiveShoulderEcho);
+    bars.forEach(({level, value},i) => {
+      if (level.value === levels[i]) return;
+      level.value = levels[i];
+      value.textContent = levels[i] + "%";
+    });
+    if (ds) $("previewTilt").textContent = !motion.checked ? "关闭" :
+      (ms === null ? 0 : Math.round(30 * Math.sin(ms * 2 * Math.PI / previewDuration))) + "°";
+  }
+
+  function halt(message, paused = false) {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    if (!paused) elapsed = 0;
+    progress.value = elapsed;
+    draw(null);
+    play.textContent = paused ? "继续预览" : "播放预览";
+    play.disabled = false;
+    pause.disabled = true;
+    stop.disabled = !paused;
+    status.textContent = message;
+  }
+
+  function load() {
+    halt("就绪");
+    $("previewAudio").setAttribute("aria-pressed",String(!ds));
+    $("previewDs").setAttribute("aria-pressed",String(ds));
+    $("previewGameField").hidden = ds;
+    $("previewMotionField").hidden = !ds;
+    const mix = gameMixes.find(item => item.id === game.value);
+    profile = ds ? dsSettings : mix ? buildGameProfile(mix,gameLevels(mix)) : current;
+    gains = previewLevels(profile,signal.value,ds);
+    $("previewMeters").replaceChildren();
+    bars = gains.map((gain,i) => {
+      const row = document.createElement("div");
+      const name = document.createElement("strong");
+      name.textContent = labels[i];
+      const value = document.createElement("span");
+      value.textContent = "0%";
+      const level = document.createElement("meter");
+      level.min = 0; level.max = 100; level.value = 0;
+      level.setAttribute("aria-label",labels[i] + "模拟输出");
+      const slider = document.createElement("input");
+      slider.type = "range";
+      slider.min = 0;
+      slider.max = i >= 4 ? (signal.value === "bass" ? 36 : 60) : ds && i >= 2 ? 200 : 100;
+      slider.value = gain;
+      slider.setAttribute("aria-label",labels[i] + "预览强度");
+      const setting = document.createElement("output");
+      setting.textContent = gain;
+      slider.addEventListener("input", () => {
+        gains[i] = Number(slider.value);
+        setting.textContent = slider.value;
+        if (frame !== null) draw(elapsed);
+      });
+      row.append(name,value,level,slider,setting);
+      $("previewMeters").append(row);
+      return {level,value};
+    });
+    $("previewHint").textContent = ds
+      ? "四路增益与模拟倾角。未启动桥接，无法验证游戏输入或扳机。"
+      : "拖动滑块试调模拟强度。换信号或方案会重置滑块。";
+    draw(null);
+  }
+
+  function start() {
+    if (frame !== null || !dialog.open) return;
+    const base = performance.now() - elapsed;
+    play.disabled = true;
+    pause.disabled = stop.disabled = false;
+    status.textContent = ds ? "正在模拟 DS5 反馈" : "正在模拟六通道反馈";
+    const step = now => {
+      if (!dialog.open || document.hidden) return halt("预览已停止");
+      elapsed = Math.max(0,now - base);
+      if (elapsed >= previewDuration) {
+        if (!$("previewLoop").checked) return halt("预览结束");
+        elapsed %= previewDuration;
+      }
+      progress.value = elapsed;
+      draw(elapsed);
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+  }
+
+  $("previewOpen").addEventListener("click", () => {
+    if (activeSession() || state.busy || state.motorTesting || state.loading) return;
+    // Snapshot once. No preview control is bound to the real settings form.
+    current = state.profile ? readProfileFromForm() : null;
+    dsSettings = state.dualSense ? readDualSenseFromForm() : {gains:[65,65,65,65]};
+    ds = state.mode === "dualsense";
+    motion.checked = dsSettings.motionEnabled !== false;
+    game.options[0].disabled = !current;
+    game.value = current && !state.demo ? "current" : "pbz";
+    signal.value = "impact";
+    load();
+    dialog.showModal();
+  });
+  $("previewAudio").addEventListener("click", () => { ds = false; load(); });
+  $("previewDs").addEventListener("click", () => { ds = true; load(); });
+  $("previewReset").addEventListener("click",load);
+  game.addEventListener("change",load);
+  signal.addEventListener("change",load);
+  motion.addEventListener("change",() => draw(frame === null ? null : elapsed));
+  play.addEventListener("click",start);
+  pause.addEventListener("click",() => halt("已暂停，模拟输出已清零",true));
+  stop.addEventListener("click",() => halt("预览已停止"));
+  const close = () => {
+    if (!dialog.open) return;
+    halt("预览已停止");
+    dialog.close();
+  };
+  $("previewClose").addEventListener("click",close);
+  dialog.addEventListener("cancel",close);
+  dialog.addEventListener("close",() => { if (!dialog.open) halt("预览已停止"); });
+  document.addEventListener("bth:route", e => { if (e.detail !== "workspace") close(); });
+  document.addEventListener("bth:session", () => { if (activeSession()) close(); });
+  document.addEventListener("visibilitychange",() => { if (document.hidden && dialog.open) halt("预览已停止"); });
+  window.addEventListener("pagehide",close);
+}

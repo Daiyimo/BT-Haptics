@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: GPL-3.0-only
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+import zipfile
+from unittest import mock
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import public_release
+try:
+    import bridge_source
+except ModuleNotFoundError:
+    bridge_source = None
+
+REQUIRED = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
+            "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml", "src/BT-Haptics.Web/tray.ico",
+            "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1",
+            "tools/public_release.py", "tools/test-public-release.ps1")
+SOURCE = "src/BT-Haptics.Core/Tracked.cs"
+PREVIEW = "src/KunpengBridge.Preview/Tracked.cs"
+
+
+def make_repo(root):
+    for name in REQUIRED:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("required", encoding="utf-8")
+    for name in (SOURCE, PREVIEW):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("// tracked", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", *REQUIRED, SOURCE, PREVIEW], cwd=root, check=True)
+
+
+class SourcePackTests(unittest.TestCase):
+    def test_untracked_source_files_are_not_packed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            make_repo(root)
+            (root / "src/BT-Haptics.Core/LocalOnly.cs").write_text("// local", encoding="utf-8")
+            (root / "src/KunpengBridge.Preview/LocalOnly.cs").write_text("// local", encoding="utf-8")
+            names = {path.relative_to(root).as_posix() for path in public_release.source_files(root)}
+            self.assertIn(SOURCE, names)
+            self.assertIn("src/BT-Haptics.Web/tray.ico", names)
+            self.assertNotIn("src/BT-Haptics.Core/LocalOnly.cs", names)
+            self.assertIn("LICENSE", names)
+            self.assertIn("THIRD_PARTY_NOTICES.md", names)
+            self.assertIn("CHANGELOG.md", names)
+            if bridge_source is None:
+                return  # the public source archive intentionally omits the bridge dev tool
+            preview = {path.name for path in bridge_source.preview_sources(root, public_release.tracked_paths(root))}
+            self.assertEqual({"Tracked.cs"}, preview)
+            with self.assertRaises(SystemExit) as error:
+                bridge_source.bridge_files(root)
+            self.assertIn("not tracked", str(error.exception))
+
+    def test_source_manifest_roundtrip_without_git(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            make_repo(root)
+            (root / "src/BT-Haptics.Core/LocalOnly.cs").write_text("// local", encoding="utf-8")
+            originals = {path.relative_to(root).as_posix() for path in public_release.source_files(root)}
+            self.assertNotIn("src/BT-Haptics.Core/LocalOnly.cs", originals)
+            vendor = Path(temp) / "vendor"
+            (vendor / "crate").mkdir(parents=True)
+            (vendor / "crate/Cargo.toml").write_text("version = 1", encoding="utf-8")
+            player = Path(temp) / "player"
+            player.mkdir()
+            (player / "BT-Haptics.exe").write_bytes(b"test fixture")
+            for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "README.md"):
+                (player / name).write_text("required", encoding="utf8")
+            out = Path(temp) / "out"
+            out.mkdir()
+            public_release.pack(types.SimpleNamespace(root=str(root), player=str(player), vendor=str(vendor),
+                                                       output=str(out), version="test"))
+            extracted = Path(temp) / "extracted"
+            with zipfile.ZipFile(out / "BT-Haptics-test-source.zip") as archive:
+                archive.extractall(extracted)
+                with zipfile.ZipFile(out / "BT-Haptics-test-win-x64.zip") as player_zip:
+                    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "BUILD-INFO.json"):
+                        self.assertEqual(archive.read(name), player_zip.read(name))
+            self.assertFalse((extracted / ".git").exists())
+            self.assertTrue((extracted / public_release.SOURCE_MANIFEST).is_file())
+            self.assertEqual(originals, {path.relative_to(extracted).as_posix()
+                                         for path in public_release.source_files(extracted)})
+            with mock.patch.object(public_release.subprocess, "run", side_effect=FileNotFoundError("git")):
+                self.assertEqual(originals, {path.relative_to(extracted).as_posix()
+                                             for path in public_release.source_files(extracted)})
+            subprocess.run(["git", "init", "-q"], cwd=Path(temp), check=True)
+            self.assertEqual(originals, {path.relative_to(extracted).as_posix()
+                                         for path in public_release.source_files(extracted)})
+            (extracted / "src/BT-Haptics.Core/LocalOnly.cs").write_text("// local again", encoding="utf-8")
+            self.assertNotIn("src/BT-Haptics.Core/LocalOnly.cs",
+                             {path.relative_to(extracted).as_posix() for path in public_release.source_files(extracted)})
+            again = Path(temp) / "again"
+            again.mkdir()
+            public_release.pack(types.SimpleNamespace(root=str(extracted), player=str(player),
+                                                       vendor=str(extracted / "engine/vendor"),
+                                                       output=str(again), version="again"))
+            with zipfile.ZipFile(again / "BT-Haptics-again-source.zip") as archive:
+                self.assertIn(SOURCE, archive.namelist())
+                self.assertNotIn("src/BT-Haptics.Core/LocalOnly.cs", archive.namelist())
+                self.assertIn(public_release.SOURCE_MANIFEST, archive.namelist())
+
+
+if __name__ == "__main__":
+    unittest.main()

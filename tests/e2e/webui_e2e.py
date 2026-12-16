@@ -1,0 +1,518 @@
+#!/usr/bin/env python3
+"""BT-Haptics real-browser E2E smoke (no hardware)."""
+from __future__ import annotations
+import argparse, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+PARTIAL = "partial: profile save/reload is blocked without a connected supported controller (state.demo disables save)."
+VIIPER_DLL_SHA256 = '4456b6a5154cd237e1d82868d1eba947147c2076f1479ffddaeb5788cb40932f'
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+def wait_health(base, proc, timeout=30):
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        if proc.poll() is not None:
+            raise RuntimeError(f'candidate exited with code {proc.returncode} before health check')
+        try:
+            with urllib.request.urlopen(base + '/api/health', timeout=1) as r:
+                if r.status == 200: return
+        except Exception as e: last = e
+        time.sleep(0.25)
+    raise RuntimeError(f'health timeout: {last}')
+
+def wait_token(data_dir, proc, timeout=10):
+    path = Path(data_dir) / 'api-token.txt'
+    end = time.time() + timeout
+    while time.time() < end:
+        if proc.poll() is not None:
+            raise RuntimeError(f'candidate exited with code {proc.returncode} before writing api-token.txt')
+        try:
+            token = path.read_text(encoding='utf-8').strip()
+            if token: return token
+        except OSError:
+            pass
+        time.sleep(0.05)
+    raise RuntimeError(f'token file timeout: {path}')
+
+@contextmanager
+def launch(executable, extra, out, tag, data_dir=None):
+    port = free_port()
+    log = open(out / f'{tag}-{port}.log', 'w', encoding='utf-8')
+    creation = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    env = os.environ.copy()
+    if data_dir is not None:
+        env['BT_HAPTICS_DATA_DIR'] = str(data_dir)
+    proc = subprocess.Popen([str(executable), '--no-browser', '--port', str(port), *extra],
+                            env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=creation)
+    base = f'http://127.0.0.1:{port}'
+    try:
+        wait_health(base, proc)
+        if data_dir is None:
+            raise RuntimeError('E2E launch requires a dedicated data directory for the API token')
+        yield base, wait_token(data_dir, proc)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try: proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill(); proc.wait(5)
+        log.close()
+
+def image_dimensions(page, src):
+    return page.evaluate("(src) => new Promise(resolve => { const i = new Image(); i.onload = () => resolve([i.naturalWidth, i.naturalHeight]); i.onerror = () => resolve([]); i.src = src; })", src)
+
+def attach(page, issues):
+    page.on('console', lambda m: issues.append(f'console.{m.type}: {m.text[:300]}') if m.type == 'error' else None)
+    page.on('pageerror', lambda e: issues.append(f'pageerror: {str(e)[:300]}'))
+    page.on('response', lambda r: issues.append(f'http {r.status}: {r.url}') if r.status >= 400 else None)
+    page.on('dialog', lambda dialog: dialog.accept())
+
+def new_page(browser, token, **kwargs):
+    context = browser.new_context(**kwargs)
+    context.add_init_script(f"sessionStorage.setItem('bth-api-token', {json.dumps(token)});")
+    return context.new_page()
+
+def wait_until(page, expression, timeout=10000):
+    # Chromium may enforce CSP on the string eval used by wait_for_function.
+    # Evaluate directly over Playwright's protocol without relaxing the page policy.
+    deadline = time.monotonic() + timeout / 1000
+    while not page.evaluate(expression):
+        if time.monotonic() >= deadline:
+            raise TimeoutError(expression + " | " + page.locator("body").inner_text()[:350])
+        page.wait_for_timeout(50)
+
+def check_706d_ui(page, base, check, native):
+    # Persist fixture edits in memory only. Never forward a write to hardware.
+    device = dict(id='fixture', pid='5173', modelCode='KP70C', name='706D', art='kunpeng706d.png',
+                  details='KP70C · 20BC:5173', input=True, access='ready', shoulders=True, direct=True,
+                  nativeRhythm=True, nativeButtons=True, forceTriggers=True, status='ready')
+    profile = dict(audioResponse='rhythm', shoulder=True, shoulderGain=65, shoulderThreshold=2,
+                   grip=True, audioGrip=True, gripGain=50, gripThreshold=5, trigger=True,
+                   base=9, kick=30, start=12, frequency=20, sensitivity=100, triggerThreshold=20)
+    scan = dict(devices=[], issue='已发现 706D，但控制接口被占用或拒绝访问。')
+    data = {'devices?details=true': scan, 'devices/5173/profile': profile, 'devices/5173/presets': [],
+            'devices/5173/dualsense': dict(gains=[65]*4, enabled=[True]*4)}
+    data['devices/5173/backup/audio'] = {**profile, 'gripGain': 23, 'triggerThreshold': 0,
+        'channels': [None]*4 + [dict(gain=100, kick=0, start=4, base=0, frequency=12,
+                                     sensitivity=100, threshold=0), None]}
+    writes = []
+    ds_writes = []
+    def handle(route):
+        path = route.request.url.split('/api/')[1]
+        if route.request.method == 'PUT' and path == 'devices/5173/dualsense?deviceId=fixture':
+            ds_writes.append(route.request.headers.get('if-match'))
+            data['devices/5173/dualsense'] = route.request.post_data_json
+            return route.fulfill(json=data['devices/5173/dualsense'], headers={'ETag':'"ds-saved"'})
+        if route.request.method == 'PUT' and path == 'devices/5173/profile?deviceId=fixture':
+            writes.append(route.request.headers.get('if-match'))
+            data['devices/5173/profile'] = route.request.post_data_json
+            return route.fulfill(json=data['devices/5173/profile'], headers={'ETag':'"saved"'})
+        if route.request.method != 'GET': return route.abort()
+        if path in data:
+            return route.fulfill(json=data[path], content_type='application/json', headers={'ETag':'"fixture"'})
+        return route.continue_()
+    page.route('**/api/**', handle)
+    page.goto(base + '/release/')
+    wait_until(page, "document.querySelector('#deviceDetails').textContent.includes('被占用')")
+    check('blocked interface remains unavailable', page.locator('#saveProfile').is_disabled()
+          and page.locator('#deviceCount').inner_text().strip() == '0 台')
+    scan.update(devices=[device], issue=None)
+    page.locator('#setupRefresh').click()
+    wait_until(page, "!document.querySelector('#restoreProfile').disabled")
+    if native:
+        page.locator('[data-mode=dualsense]').click()
+        wait_until(page, "document.querySelector('#dsDriverCheck').textContent.includes('原生预览')")
+        check('driver status agrees with native preview', '原生预览' in page.locator('#dualSenseState').inner_text())
+        check('bridge launch reflects controller probe', page.locator('#sessionButton').is_enabled()
+              == page.evaluate("async () => (await import('/state.js')).state.drivers.usbControllerCount === 1"))
+        device['input'] = False
+        page.locator('#setupRefresh').click()
+        wait_until(page, "document.querySelector('#setupPlaybackHint').textContent.includes('XInput')")
+        check('missing XInput blocks DS launch', page.locator('#sessionButton').is_disabled())
+        device['input'] = True
+        page.locator('#setupRefresh').click()
+        wait_until(page, "!document.querySelector('#setupRefresh').disabled")
+        page.locator('#dsGain0').fill('38')
+        page.locator('#dsMotion').check()
+        page.locator('#saveProfile').click()
+        wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
+        check('DS settings save separately with device ID and revision',
+              ds_writes == ['"fixture"'] and not writes and data['devices/5173/dualsense']['motionEnabled']
+              and data['devices/5173/dualsense']['gains'] == [38, 65, 65, 65])
+        page.locator('[data-mode=audio]').click()
+        # Simulate a partial load, then retry without losing the unsaved audio edit.
+        page.locator('#gripGain').fill('61')
+        page.evaluate("""async () => {
+            const {state} = await import('/state.js');
+            state.dualSense = null;
+            state.profileTags.dualsense = null;
+            state.presetTag = null;
+        }""")
+        page.locator('#setupRefresh').click()
+        wait_until(page, "!document.querySelector('#setupRefresh').disabled")
+        check('refresh recovers missing DS and presets without discarding audio edits',
+              page.locator('#gripGain').input_value() == '61' and page.locator('#saveProfile').is_enabled()
+              and page.evaluate("""async () => {
+                  const {state} = await import('/state.js');
+                  return !!state.presetTag && !!state.profileTags.dualsense && state.dualSense.gains[0] === 38;
+              }"""))
+    else:
+        check("public build keeps DS disabled for 706D", page.locator("[data-mode=dualsense]").is_disabled())
+    page.locator('#restoreProfile').click()
+    wait_until(page, "document.querySelector('#gripGain').value === '23'")
+    check("backup loads as an unsaved edit", page.locator('#saveProfile').is_enabled())
+    page.locator('#audioResponse').select_option('continuous')
+    check('continuous mode locks audio grips and hides other channels',
+          page.locator('#gripEnabled').is_disabled() and page.locator('#gripSource').is_disabled()
+          and page.locator('#shoulderPanel').is_hidden() and page.locator('#triggerPanel').is_hidden()
+          and page.evaluate('async () => {const p=(await import("/channels.js")).readProfileFromForm(); return p.grip && p.audioGrip && !p.shoulder && !p.trigger}'))
+    page.locator('#audioResponse').select_option('rhythm')
+    check('switching back restores native outputs', page.locator('#shoulderEnabled').is_checked()
+          and page.locator('#triggerEnabled').is_checked() and page.locator('#gripSource').is_enabled())
+    check('zero trigger threshold survives mode changes', page.locator('#triggerThreshold').input_value() == '0')
+    page.locator('#triggerPreset').select_option('rhythm')
+    page.locator('#applyTriggerPreset').click()
+    strengths = page.locator('#triggerSides [data-field=strength]')
+    check('rhythm trigger preset keeps legacy left trigger silent',
+          [strengths.nth(i).input_value() for i in range(2)] == ['0', '30'])
+    page.locator('#saveProfile').click()
+    wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
+    check('fixture save sends selected device ID and profile version', writes == ['"fixture"'])
+    page.reload()
+    wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
+    check('fixture reload preserves independent trigger values and grip gain',
+          [strengths.nth(i).input_value() for i in range(2)] == ['0', '30']
+          and page.locator('#gripGain').input_value() == '23')
+    page.locator('#applyMusicRhythm').click()
+    page.locator('.trigger-common summary').click()
+    page.locator('#triggerSensitivity').fill('150')
+    page.locator('#triggerThreshold').fill('45')
+    page.locator('#channelSelect').select_option('4')
+    check('music preset follows shared response', page.locator('#channelSensitivity').input_value() == '150'
+          and page.locator('#channelThreshold').input_value() == '45')
+    page.locator('#channelSensitivity').fill('96')
+    check('independent response indicates affected side', '只影响右' in page.locator('#triggerResponseScope').inner_text())
+    page.locator('#followTriggerResponse').click()
+    check('relink preserves curves', page.locator('#channelSensitivity').input_value() == '150'
+          and page.evaluate('async () => (await import("/channels.js")).readProfileFromForm().channels.slice(4).every(c=>c.followTriggerResponse && c.curve[0]===85)'))
+
+def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False):
+    app = app_dir / 'BT-Haptics.exe'
+    preview = app_dir / 'KunpengBridge.Preview.exe'
+    out.mkdir(parents=True, exist_ok=True)
+    checks = []
+    issues = []
+    notes = []
+    def check(name, condition, detail=''):
+        checks.append({'name': name, 'pass': bool(condition), 'detail': detail})
+        print(('PASS ' if condition else 'FAIL ') + name + (' — ' + detail if detail else ''))
+        if not condition: raise AssertionError(name + ': ' + detail)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, executable_path=os.environ.get('BT_CHROME'))
+        data_dir = Path(tempfile.mkdtemp(prefix='profile-', dir=out)).resolve()
+        with launch(app, [], out, 'release', data_dir) as (base, token):
+            context = browser.new_context(viewport={'width': 1440, 'height': 1000})
+            page = context.new_page()
+            attach(page, issues)
+            resp = page.goto(base + '/release/#bth-token=' + token, wait_until='domcontentloaded')
+            title = page.title()
+            policy = resp.headers.get("content-security-policy", "")
+            check("local-only content policy and response headers", "frame-ancestors 'none'" in policy
+                  and "script-src 'self'" in policy and "unsafe-inline" not in policy
+                  and resp.headers.get("x-content-type-options") == "nosniff"
+                  and resp.headers.get("referrer-policy") == "no-referrer")
+            wait_until(page, "document.querySelector('#saveState').textContent.includes('仅供演示') && document.querySelector('#deviceCount').textContent.trim() === '0 台'")
+            check('launcher token is stored and removed from the page address',
+                  page.evaluate("sessionStorage.getItem('bth-api-token')") == token and 'bth-token' not in page.url)
+            unauth = page.request.get(base + '/api/status')
+            wrong_token = page.request.get(base + '/api/status', headers={'X-BT-Haptics-Token': '0' * len(token)})
+            health = page.request.get(base + '/api/health')
+            authed = page.request.get(base + '/api/status', headers={'X-BT-Haptics-Token': token})
+            check('local API requires the launch token while health stays anonymous',
+                  health.status == 200 and unauth.status == 401 and wrong_token.status == 401 and authed.status == 200
+                  and unauth.json().get('error') == '缺少或无效的本地访问令牌，请从托盘菜单重新打开配置页面。',
+                  f'{health.status}/{unauth.status}/{wrong_token.status}/{authed.status}')
+            check('release page loads (HTTP 200)', resp is not None and resp.status == 200, f'{title}')
+            check('706D header uses the tray icon', '鲲鹏 70 6D' in title and
+                  page.locator('.brand img').get_attribute('src') == '/app-icon.ico'
+                  and page.locator('.brand img').evaluate('img => img.naturalWidth > 0'))
+            check('header logo has no white backing or inset', page.locator('.brand img').evaluate(
+                "img => getComputedStyle(img).backgroundColor === 'rgba(0, 0, 0, 0)' && getComputedStyle(img).padding === '0px'"))
+            check('one module entry, no global helpers', page.evaluate(
+                "() => document.scripts.length === 1 && document.scripts[0].type === 'module' "
+                "&& !window.state && !window.gameMixes && !window.readProfileFromForm && !window.GamepadTestModel"))
+            check('no controller: device count is 0', page.locator('#deviceCount').inner_text().strip() == '0 台')
+            check('demo state disables profile save', page.locator('#saveProfile').is_disabled() and '仅供演示' in page.locator('#saveState').inner_text(), page.locator('#saveState').inner_text())
+            ds = page.locator('button[data-mode="dualsense"]')
+            if bundled:
+                preview, = (data_dir / 'ds-bridge').glob('*/KunpengBridge.Preview.exe')
+                library = preview.with_name('libVIIPER.dll')
+                check('bundled bridge is present with ASB14', preview.stat().st_size > 0 and
+                      hashlib.sha256(library.read_bytes()).hexdigest() in {
+                          VIIPER_DLL_SHA256})
+                check('audio and DualSense are visible on default launch', ds.is_visible() and ds.is_enabled()
+                      and page.locator('[data-mode=audio]').is_visible())
+                ds.click()
+                check('DS panel opens in demo without enabling output', page.locator('#dualsensePanel').is_visible()
+                      and page.locator('#sessionButton').is_disabled() and page.locator('#saveProfile').is_disabled())
+                check('DS setup replaces audio with virtual controller status',
+                      '虚拟手柄' in page.locator('#setupPlaybackLabel').inner_text()
+                      and not page.locator('#setupSoundSettings').is_visible())
+                page.screenshot(path=str(out / '07-dualsense-panel.png'))
+                page.locator('#setupGamepadTest').click()
+                check('DS setup opens the DS test directly',
+                      page.locator('[data-test-mode=dualsense]').get_attribute('aria-pressed') == 'true'
+                      and page.locator('#testController .test-ds-photo image').is_visible())
+                page.locator('[data-test-mode=native]').click()
+                page.locator('[data-nav][data-route=workspace]:visible').first.click()
+                page.locator('[data-mode=audio]').click()
+                if not local_art:
+                    check('release uses distributable art and excludes the local JPG',
+                          page.request.get(base + '/favicon.svg').body() == (ROOT / 'src/BT-Haptics.Web/wwwroot/public-pad.svg').read_bytes()
+                          and page.locator('#demoProductImage').get_attribute('src') == '/kunpeng706d.png'
+                          and page.request.get(base + '/device-kp70c.jpg').status == 404)
+                else:
+                    check('developer art remains an explicit local-only option',
+                          page.locator('#demoProductImage').get_attribute('src') == '/device-kp70c.jpg'
+                          and page.request.get(base + '/device-kp70c.jpg').status == 200)
+            else:
+                check('DualSense mode is disabled without device', ds.is_disabled())
+            wait_until(page, "document.querySelector('#demoProductImage').complete && document.querySelector('#demoProductImage').naturalWidth > 0", timeout=5000)
+            demo_w = page.evaluate("document.querySelector('#demoProductImage').naturalWidth")
+            check('706D demo product image renders', demo_w > 100, f'naturalWidth={demo_w}')
+            page.screenshot(path=str(out / '01-release-no-device.png'))
+
+            check("demo uses 706D force trigger limits", page.locator('#triggerKick').get_attribute('max') == '60')
+            page.locator('#previewOpen').click()
+            page.locator('#offlinePreview').wait_for(state='visible')
+            check('offline preview dialog opens', '不保存改动' in page.locator('#previewNote').inner_text())
+            page.locator('#previewPlay').click()
+            wait_until(page, "document.querySelector('#previewStatus').textContent.includes('正在模拟')", timeout=5000)
+            check('preview play changes status', '正在模拟六通道反馈' in page.locator('#previewStatus').inner_text(), page.locator('#previewStatus').inner_text())
+            page.screenshot(path=str(out / '02-preview-playing.png'))
+            page.locator('#previewStop').click()
+            wait_until(page, "document.querySelector('#previewStatus').textContent.includes('预览已停止')", timeout=5000)
+            check('preview stop changes status', page.locator('#previewStatus').inner_text() == '预览已停止')
+            page.locator('#previewClose').click()
+            page.locator('#gripGain').fill('77')
+            check('six-channel slider changes output', page.locator('#gripGainValue').inner_text() == '77%' and page.locator('#gripGain').input_value() == '77', page.locator('#gripGainValue').inner_text())
+            check('save remains blocked in demo after edit', page.locator('#saveProfile').is_disabled())
+            status = page.request.get(base + '/bridge-lab/').status
+            api404 = page.request.post(base + '/api/session/bridge-loopback', headers={'X-BT-Haptics-Token': token, 'X-BT-Haptics-Request': '1', 'Content-Type': 'application/json'}, data='{}').status
+            check('default app exposes no bridge lab', status == 404 and api404 == 404, f'{status}/{api404}')
+            icon_links = page.locator('link[rel=icon]')
+            check('WebUI declares only the launcher icon for the browser tab',
+                  icon_links.count() == 1 and icon_links.first.get_attribute('href') == '/app-icon.ico')
+            icon = page.request.get(base + icon_links.first.get_attribute('href'))
+            check('tab icon bytes match the launcher and tray source',
+                  icon.status == 200 and icon.headers.get('content-type') == 'image/x-icon'
+                  and icon.body() == (ROOT / 'src/BT-Haptics.Web/tray.ico').read_bytes())
+            check('Chromium can decode the actual tab icon', bool(image_dimensions(page, '/app-icon.ico')))
+            check('legacy favicon URL also serves the launcher icon',
+                  page.request.get(base + '/favicon.ico').body() == icon.body())
+            for asset, mime in (('kunpeng706d.png', 'image/png'), ('ds5.png', 'image/png'), ('favicon.svg', 'image/svg+xml')):
+                rr = page.request.get(base + '/' + asset)
+                notes.append({'asset': asset, 'status': rr.status, 'content_type': rr.headers.get('content-type'), 'bytes': len(rr.body())})
+                check(asset + ' is served as the expected asset', rr.status == 200 and rr.headers.get('content-type', '').startswith(mime) and len(rr.body()) > (100 if asset.endswith(".svg") else 1000), f"{rr.headers.get('content-type')} {len(rr.body())} bytes")
+            page.locator('[data-nav][data-route=drivers]:visible').first.click()
+            page.locator('#driversTitle').wait_for(state='visible')
+            downloads = page.locator('#dsDriverDownloads')
+            if bundled:
+                check('DS5 settings expose both direct downloads', downloads.is_visible() and downloads.locator('a[download]').count() == 2)
+                for project, repo, tag, filename in (
+                    ('usbip-win2', 'vadimgrn/usbip-win2', 'v.0.9.8.1', 'USBip-0.9.8.1-x64.exe'),
+                    ('HidHide', 'nefarius/HidHide', 'v1.5.230.0', 'HidHide_1.5.230_x64.exe'),
+                ):
+                    release = f'https://github.com/{repo}/releases'
+                    asset = f'{release}/download/{tag}/{filename}'
+                    link = downloads.get_by_role('link', name=re.compile(f'^下载 {project} '))
+                    upstream = downloads.get_by_role('link', name=re.compile(f'^查看 {project} '))
+                    check(f'{project} links directly to the official x64 installer',
+                          link.get_attribute('href') == asset and link.get_attribute('target') is None
+                          and upstream.get_attribute('href') == release)
+                    # Model the upstream attachment response without fetching or running drivers in CI.
+                    page.route(asset, lambda route: route.fulfill(status=200, body='download fixture',
+                               headers={'Content-Type':'application/octet-stream',
+                                        'Content-Disposition':f'attachment; filename="{filename}"'}))
+                    original_url = page.url
+                    with page.expect_download() as started:
+                        link.click()
+                    download = started.value
+                    check(f'{project} triggers an attachment without leaving settings',
+                          download.suggested_filename == filename and page.url == original_url)
+                    page.unroute(asset)
+                for width in (320, 390, 768, 1024, 1440):
+                    page.set_viewport_size({'width': width, 'height': 1000})
+                    check(f'driver actions aligned at {width}px', downloads.evaluate("""panel => {
+                        const rect = node => node.getBoundingClientRect();
+                        const rows = Array.from(panel.querySelectorAll('.driver-actions'), row =>
+                            Array.from(row.querySelectorAll('a'), rect));
+                        if (rows.length !== 2 || rows.some(r => r.length !== 2)) return false;
+                        const [[a, b], [c, d]] = rows;
+                        const near = (x,y) => Math.abs(x-y) < 1;
+                        const aligned = (x,y) => near(x.top,y.top) && near(x.height,y.height) && near(x.width,y.width);
+                        return aligned(a,b) && aligned(c,d) && near(a.width,c.width)
+                            && (near(a.left,c.left) ? c.top > a.bottom : near(a.top,c.top))
+                            && rows.flat().every(r => r.left >= rect(panel).left && r.right <= rect(panel).right);
+                    }"""))
+                    if width == 390:
+                        downloads.screenshot(path=str(out / '08-driver-mobile.png'))
+                page.mouse.move(1, 1)
+                page.evaluate('window.scrollTo(0,0)')
+                page.screenshot(path=str(out / '08-driver-downloads.png'))
+            else:
+                check('driver downloads are not shown without DS5 mode', not downloads.is_visible())
+            page.close()
+            page = new_page(browser, token, viewport={'width': 1440, 'height': 1000})
+            attach(page, issues)
+            page.goto(base + '/release/#gamepad-test', wait_until='domcontentloaded')
+            wait_until(page, "!document.querySelector('#gamepad-test').hidden", timeout=5000)
+            wait_until(page, "document.querySelector('#testController').innerHTML.includes('kunpeng706d.png')", timeout=5000)
+            dims = image_dimensions(page, '/kunpeng706d.png')
+            check('native test diagram shows the authorized controller image', bool(dims) and dims[0] > 0, str(dims))
+            native_art = page.locator('#testController.unmapped .test-native-art image')
+            check('native controller image has no fade even before controller input',
+                  native_art.is_visible() and native_art.evaluate("""node => {
+                      for (let el = node; el && el.id !== 'gamepad-test'; el = el.parentElement)
+                          if (getComputedStyle(el).opacity !== '1') return false;
+                      return true;
+                  }"""))
+            check('native M1-M6 overlay remains in the diagram',
+                  page.locator('#testController .test-native-extra [data-mkey-overlay]').count() == 6)
+            page.screenshot(path=str(out / '05-gamepad-native.png'))
+            check('DS test mode matches the launch variant', page.locator('button[data-test-mode="dualsense"]').is_visible() == bundled)
+            page.close()
+            page = new_page(browser, token)
+            headers = {'X-BT-Haptics-Token': token, 'X-BT-Haptics-Request':'1', 'Content-Type':'application/json'}
+            get_headers = {'X-BT-Haptics-Token': token}
+            if bundled:
+                check('native DS route requires a saved profile revision', page.request.post(
+                    base + '/api/session/start', headers=headers,
+                    data={'pid': '5173', 'mode': 'dualsense', 'deviceId': 'fixture'}).status == 428)
+                check('automatic driver installation stays unavailable', page.request.post(
+                    base + '/api/drivers/manage', headers=headers, data={}).status == 404)
+            options = page.request.get(base + '/api/options', headers=get_headers)
+            check('options return a version', bool(options.headers.get('etag')))
+            for tag, expected in [(None, 428), ('"stale"', 412)]:
+                h = {**headers, **({'If-Match':tag} if tag else {})}
+                check(f'options reject invalid version with {expected}',
+                      page.request.put(base + '/api/options', data='{}', headers=h).status == expected)
+            check('import requires a preset version', page.request.post(
+                base + '/api/devices/5173/presets/import', data='[]', headers=headers).status == 428)
+            for device_id, expected in [(None, 400), ('fixture', 428)]:
+                result = page.request.post(base + '/api/session/start', headers=headers,
+                    data={'pid': '5173', 'mode': 'audio', 'deviceId': device_id})
+                check(f'audio start rejects incomplete target or revision with {expected}', result.status == expected)
+            check('invalid starts leave the real session idle',
+                  page.request.get(base + '/api/session', headers=get_headers).json()['state'] == 'stopped')
+            actual_dir = Path(page.request.get(base + '/api/status', headers=get_headers).json()['profileDirectory'])
+            check('test profile is isolated from player settings', actual_dir.resolve() == data_dir)
+            updated = {**options.json(), 'theme': 'dark'}
+            versioned = {**headers, 'If-Match': options.headers['etag']}
+            saved = page.request.put(base + '/api/options', data=updated, headers=versioned)
+            check('real options save changes revision', saved.status == 200
+                  and saved.headers['etag'] != options.headers['etag'] and saved.json() == updated)
+            check('second window cannot overwrite saved settings', page.request.put(
+                base + '/api/options', data=options.json(), headers=versioned).status == 412)
+            page.close()
+            if public_only:
+                page = new_page(browser, token, viewport={'width': 1440, 'height': 1000})
+                attach(page, issues)
+                check_706d_ui(page, base, check, native=False)
+                page.close()
+        with launch(app, [], out, 'restart', data_dir) as (base, token):
+            page = new_page(browser, token)
+            restored = page.request.get(base + '/api/options', headers={'X-BT-Haptics-Token': token})
+            check('real options survive EXE restart', restored.json() == updated
+                  and restored.headers['etag'] == saved.headers['etag'])
+            page.close()
+        blocked = data_dir / 'blocked'
+        blocked.write_text('file instead of directory', encoding='utf-8')
+        failure = subprocess.run([str(app), '--no-browser', '--port', str(free_port())],
+                                 env={**os.environ, 'BT_HAPTICS_DATA_DIR': str(blocked)},
+                                 capture_output=True, timeout=15,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        check('headless startup reports an unusable directory without hanging',
+              failure.returncode == 1 and bool(failure.stderr.strip()))
+        if not public_only:
+            with launch(app, [] if bundled else ['--ds-native-preview', str(preview)], out, 'native-preview', data_dir) as (base, token):
+                page = new_page(browser, token, viewport={'width': 1440, 'height': 1000})
+                attach(page, issues)
+                resp = page.goto(base + '/release/#gamepad-test', wait_until='domcontentloaded')
+                wait_until(page, "!document.querySelector('#gamepad-test').hidden", timeout=5000)
+                check('native-preview exposes the DS compatibility test mode', page.locator('button[data-test-mode="dualsense"]').is_visible())
+                page.locator('button[data-test-mode="dualsense"]').click()
+                art = page.locator('#testController .test-ds-photo image')
+                art.wait_for(state='visible')
+                check('DS5 test diagram keeps the PS5 image on the actual SVG', art.get_attribute('href') == '/ps5.png')
+                dims = image_dimensions(page, '/ps5.png')
+                check('PS5 image decodes without a connected controller', bool(dims) and dims[0] > 0, str(dims))
+                check('DS5 image stays full opacity without controller input', art.evaluate("""node => {
+                    for (let el = node; el && el.id !== 'gamepad-test'; el = el.parentElement)
+                        if (getComputedStyle(el).opacity !== '1') return false;
+                    return true;
+                }""") and page.locator('#testController.unmapped .test-ds-photo').is_visible())
+                check('PS5 and DS5 image URLs serve identical bytes',
+                      page.request.get(base + '/ps5.png').body() == page.request.get(base + '/ds5.png').body())
+                page.screenshot(path=str(out / '06-gamepad-ds5.png'))
+                page.close()
+                second = subprocess.run([str(app), '--no-browser', '--port', base.rsplit(':',1)[1],
+                                         '--ds-isolated-preview', str(preview)], timeout=10, capture_output=True,
+                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                check('isolated launch refuses native tray instance', second.returncode == 2
+                      and '托盘' in second.stderr.decode('utf-8'))
+                page = new_page(browser, token, viewport={'width': 1440, 'height': 1000})
+                attach(page, issues)
+                check_706d_ui(page, base, check, native=True)
+                page.close()
+            with launch(app, ['--ds-loopback-preview', str(preview)], out, 'bridge', data_dir) as (base, token):
+                page = new_page(browser, token, viewport={'width': 1280, 'height': 900})
+                attach(page, issues)
+                resp = page.goto(base + '/bridge-lab/', wait_until='domcontentloaded')
+                wait_until(page, "!document.querySelector('#start').disabled", timeout=15000)
+                check('bridge lab page loads', resp is not None and resp.status == 200 and page.title() == 'BT-Haptics 桥接实验', page.title())
+                check('bridge lab starts stopped', page.locator('#state').inner_text().strip() == '已停止')
+                page.locator('#start').click()
+                wait_until(page, "async () => { const r = await fetch('/api/session', {cache:'no-store', headers:{'X-BT-Haptics-Token': sessionStorage.getItem('bth-api-token') || ''}}); const s = await r.json(); return s.state === 'running'; }", timeout=40000)
+                wait_until(page, "document.querySelector('#state').innerText.includes('软件回环已就绪')", timeout=5000)
+                st = page.evaluate("async () => await (await fetch('/api/session', {cache:'no-store', headers:{'X-BT-Haptics-Token': sessionStorage.getItem('bth-api-token') || ''}})).json()")
+                check('software loopback reaches running', st.get('state') == 'running' and st.get('engine') == 'DualSense 桥接实验 · 软件回环', page.locator('#state').inner_text().replace('\n', ' | '))
+                page.screenshot(path=str(out / '03-bridge-running.png'))
+                page.locator('#stop').click()
+                wait_until(page, "async () => { const r = await fetch('/api/session', {cache:'no-store', headers:{'X-BT-Haptics-Token': sessionStorage.getItem('bth-api-token') || ''}}); const s = await r.json(); return s.state === 'stopped'; }", timeout=30000)
+                wait_until(page, "document.querySelector('#state').innerText.includes('已确认软件回环退出')", timeout=5000)
+                check('software loopback stops and confirms cleanup', '已确认软件回环退出' in page.locator('#state').inner_text(), page.locator('#state').inner_text().replace('\n', ' | '))
+                page.screenshot(path=str(out / '04-bridge-stopped.png'))
+                native404 = page.request.post(base + '/api/session/bridge-native', headers={'X-BT-Haptics-Token': token, 'X-BT-Haptics-Request': '1', 'Content-Type': 'application/json'}, data='{}').status
+                check('loopback lab does not expose native route', native404 == 404, str(native404))
+                page.close()
+        browser.close()
+    check('no console errors, page errors, or HTTP errors occurred', len(issues) == 0, json.dumps(issues[:10], ensure_ascii=False))
+    report = {'time': datetime.now().isoformat(timespec='seconds'), 'candidate': str(app_dir), 'checks': checks, 'issues': issues, 'asset_observations': notes, 'not_verified': ['profile save/reload requires a connected supported controller; state.demo disables save (no hardware)', 'real HID/visual game compatibility not run'], 'summary': 'PASS' if all(c['pass'] for c in checks) else 'FAIL'}
+    report['exe_sha256'] = hashlib.sha256(app.read_bytes()).hexdigest()
+    (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    print('E2E PASS:', len(checks), 'checks; report', out / 'report.json')
+    print('ASSET_OBSERVATIONS', json.dumps(notes, ensure_ascii=False))
+    return report
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--candidate', type=Path, default=ROOT / 'artifacts/bridge-web-lab-v8')
+    ap.add_argument('--out', type=Path, default=ROOT / 'artifacts/e2e-2026-12-15')
+    variants = ap.add_mutually_exclusive_group()
+    variants.add_argument('--public-only', action='store_true', help='Run against the public player without a bridge DLL')
+    variants.add_argument('--bundled', action='store_true', help='Run against the single-file local DualSense build')
+    ap.add_argument("--local-art", action="store_true", help="Expect private art provided by -p:LocalArtDir")
+    args = ap.parse_args()
+    run(args.candidate.resolve(), args.out.resolve(), args.public_only, args.bundled, args.local_art)
+
+if __name__ == '__main__': main()

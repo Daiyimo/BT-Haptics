@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+import { request, toast } from "./api.js";
+import { updateGripControls, updateModeAvailability } from "./audio-controls.js";
+import { cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
+import { gameMixes } from "./game-presets.js";
+import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
+import { $, activeSession, demoProfile, state } from "./state.js";
+import { setSharedTriggerFields } from "./trigger-tuning.js";
+import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
+
+// Save six-channel switches across a continuous-mode save and reload.
+export function changeResponse(profile, response) {
+  const next = { ...profile, audioResponse: response };
+  if (response === "continuous") {
+    if (!next.previousChannels && (profile.audioResponse !== "continuous" ||
+        profile.shoulder || profile.trigger || !profile.grip || !profile.audioGrip)) {
+      const { shoulder, grip, audioGrip, trigger, triggerPress } = profile;
+      next.previousChannels = { shoulder, grip, audioGrip, trigger, triggerPress };
+    }
+    Object.assign(next, { shoulder: false, grip: true, audioGrip: true, trigger: false, triggerPress: false });
+  } else {
+    if (profile.audioResponse === "continuous" && profile.previousChannels)
+      Object.assign(next, profile.previousChannels);
+    next.previousChannels = null;
+    Object.assign(next, { dialogueStrength: 0, dialogue: false, bgm: false, gripBgm: false, shoulderBgm: false });
+  }
+  if (response !== "adaptive") next.gamePreset = null;
+  return next;
+}
+
+export function applyProfileToForm() {
+  if (state.profile?.audioResponse === "continuous")
+    state.profile = changeResponse(state.profile, "continuous");
+  const profile = state.profile;
+  if (!profile) return;
+  $("audioResponse").value = profile.audioResponse || "continuous";
+  $("adaptiveGripCurve").value = profile.adaptiveGripCurve || "linear";
+  $("adaptiveShoulderEcho").checked = !!profile.adaptiveShoulderEcho;
+  $("adaptiveResistance").checked = !!profile.adaptiveResistance;
+  $("quickMix").value = gameMixes.some(game => game.id === profile.gamePreset) ? profile.gamePreset : "";
+  $("gripEnabled").checked = !!profile.grip;
+  $("gripSource").value = profile.audioGrip ? "audio" : "native";
+  setRange("gripGain", profile.gripGain, "gripGainValue");
+  setRange("gripSensitivity", profile.gripSensitivity ?? profile.sensitivity, "gripSensitivityValue");
+  setRange("gripThreshold", profile.gripThreshold, "gripThresholdValue");
+  updateGripControls();
+
+  $("triggerEnabled").checked = profile.audioResponse === "adaptive" ? !!profile.adaptiveTriggers : !!profile.trigger;
+  $("triggerPress").checked = !!profile.triggerPress;
+  setSharedTriggerFields(profile, editableDevice());
+
+  $("shoulderEnabled").checked = !!profile.shoulder;
+  $("shoulderPress").checked = !!profile.shoulderPress;
+  setRange("shoulderGain", profile.shoulderGain, "shoulderGainValue");
+  setRange("shoulderSensitivity", profile.shoulderSensitivity ?? profile.sensitivity, "shoulderSensitivityValue");
+  setRange("shoulderThreshold", profile.shoulderThreshold, "shoulderThresholdValue");
+
+  setRange("dialogueStrength", profile.dialogueStrength ?? (profile.dialogue ? 60 : 0), "dialogueStrengthValue");
+  $("bgmSuppression").checked = profile.bgm ?? (profile.gripBgm || profile.shoulderBgm) ?? false;
+  $("dialogueLowLatency").checked = !!profile.lowLatencyDialogue;
+  updateModeAvailability();
+  loadChannel();
+}
+
+export function applyDualSenseToForm() {
+  const profile = state.dualSense;
+  if (!profile) return;
+  $("dsMotion").checked = !!profile.motionEnabled;
+  $("dsTouch").checked = !!profile.touchEnabled;
+  $("dsEffects").checked = !!profile.triggerEffects;
+  for (let index = 0; index < 4; index++) {
+    setRange(`dsGain${index}`, profile.gains[index], `dsGain${index}Value`);
+    $(`dsEnabled${index}`).checked = !!profile.enabled[index];
+    $(`dsGain${index}`).disabled = !profile.enabled[index];
+  }
+}
+
+export function readDualSenseFromForm() {
+  return {
+    gains: [0, 1, 2, 3].map((index) => Number($(`dsGain${index}`).value)),
+    enabled: [0, 1, 2, 3].map((index) => $(`dsEnabled${index}`).checked),
+    motionEnabled: $("dsMotion").checked, touchEnabled: $("dsTouch").checked, triggerEffects: $("dsEffects").checked
+  };
+}
+
+export async function resetProfile(backup = false) {
+  if ($("resetProfile").disabled) return;
+  const selection = state.loadRevision, edit = state.editRevision, mode = state.mode;
+  if (!confirmDiscardUnsaved(backup
+    ? "载入上一版会替换当前尚未保存的修改，继续？"
+    : "恢复默认会替换当前尚未保存的修改，继续？", mode)) return;
+  state.resetting = true; renderSaveState();
+  try {
+    const defaults = backup
+      ? { [mode === "audio" ? "profile" : "dualSense"]: await request('/api/devices/' + selectedDevice().pid + '/backup/' + mode, {cache:"no-store"}) }
+      : state.demo ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true]}}
+      : await request(`/api/devices/${selectedDevice().pid}/defaults`);
+    if (selection !== state.loadRevision || edit !== state.editRevision || mode !== state.mode || activeSession()) return;
+    if (mode === "audio") {
+      state.audioProcessId = "";
+      state.profile = defaults.profile;
+      state.suggestGame = !!state.profile.gamePreset;
+      applyProfileToForm();
+      refreshSetupAudio();
+    }
+    else { state.dualSense = defaults.dualSense; applyDualSenseToForm(); }
+    markDirty(mode);
+    renderSession(state.session);
+    toast(backup ? "已载入上一版，保存配置后生效。" : state.demo ? "演示参数已恢复默认。" : "当前模式已恢复默认，点击保存配置后生效。");
+  } catch(error) { toast(error.message,true); }
+  finally { state.resetting = false; renderSaveState(); }
+}
+
+export async function saveProfile() {
+  const device = selectedDevice();
+  const mode = state.mode;
+  if (!state.profile || !device || state.loading || state.saving || state.resetting
+      || (mode === "dualsense" && !state.dualSense)) return false;
+  const edit = state.editRevision;
+  const selection = state.loadRevision;
+  const path = `/api/devices/${device.pid}/${mode === "audio" ? "profile" : "dualsense"}`;
+  const tag = state.profileTags[mode];
+  const payload = mode === "audio" ? readProfileFromForm() : readDualSenseFromForm();
+  state.saving = true;
+  renderSaveState();
+  renderSession(state.session);
+  try {
+    const saved = await request(`${path}?deviceId=${encodeURIComponent(device.id)}`, {
+      method: "PUT",
+      headers: tag ? { "If-Match": tag } : {},
+      body: JSON.stringify(payload)
+    }, true);
+    if (selection !== state.loadRevision) return false;
+    state.profileTags[mode] = saved.tag;
+    if (edit !== state.editRevision) return false;
+    applySavedProfile(mode, saved);
+    toast("配置已保存。");
+    return true;
+  } catch (error) {
+    if ([412, 428].includes(error.status) && selection === state.loadRevision && edit === state.editRevision &&
+        confirm(`${error.message}\n载入最新配置会放弃此页尚未保存的修改。现在载入？`)) {
+      try {
+        const latest = await request(path, {}, true);
+        if (selection === state.loadRevision && edit === state.editRevision) {
+          applySavedProfile(mode, latest);
+          toast("已载入最新配置。");
+        }
+      } catch (refreshError) {
+        toast(refreshError.message, true);
+      }
+    } else toast(error.message, true);
+    return false;
+  } finally {
+    state.saving = false;
+    renderSaveState();
+    renderSession(state.session);
+  }
+}
+
+export function applySavedProfile(mode, saved) {
+  if (mode === "audio") {
+    if (saved.data.gamePreset !== state.profile?.gamePreset || saved.data.audioResponse !== state.profile?.audioResponse) {
+      state.audioProcessId = "";
+      state.suggestGame = saved.data.audioResponse === "adaptive" && !!saved.data.gamePreset;
+    }
+    state.profile = saved.data;
+    applyProfileToForm();
+    if (usesGameAudio() && !state.busy) refreshAudioProcesses();
+  } else {
+    state.dualSense = saved.data;
+    applyDualSenseToForm();
+  }
+  state.profileTags[mode] = saved.tag;
+  state.dirty.delete(mode);
+}
+
+export function setMode(mode) {
+  if (activeSession() || state.busy || state.motorTesting || state.saving || state.resetting) return;
+  state.mode = mode;
+  updateModeAvailability();
+  renderSaveState();
+  renderSession(state.session);
+  refreshSetupAudio();
+}

@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+use super::{
+    Result,
+    audio::{Capture, Com, ProcessTarget},
+    ipc::Session,
+    native::NativeMotors,
+    perf::Timing,
+    xinput::Motors,
+};
+use crate::{adaptive::AdaptiveDsp, protocol::Settings, rhythm::RhythmDsp};
+use std::time::{Duration, Instant};
+
+enum OutputDsp {
+    Rhythm(Box<RhythmDsp>),
+    Adaptive(AdaptiveDsp),
+}
+
+impl OutputDsp {
+    fn new(rate: u32, adaptive: bool) -> Self {
+        if adaptive {
+            Self::Adaptive(AdaptiveDsp::new(rate))
+        } else {
+            Self::Rhythm(Box::new(RhythmDsp::new(rate)))
+        }
+    }
+
+    fn configure(&mut self, settings: &Settings) {
+        if let Self::Rhythm(dsp) = self {
+            dsp.tuning = settings.channels;
+            dsp.enabled = settings.enabled;
+        } else if let Self::Adaptive(dsp) = self {
+            dsp.shoulder_echo = settings.shoulder_echo;
+        }
+    }
+
+    fn push(&mut self, frame: [f32; 2], gain: f32) {
+        match self {
+            Self::Rhythm(dsp) => dsp.push(frame, gain),
+            Self::Adaptive(dsp) => dsp.push(frame, gain),
+        }
+    }
+
+    fn advance_silence(&mut self, elapsed: Duration, rate: u32) {
+        // A paused endpoint can stop delivering buffers mid-pulse. Advance the
+        // envelope on audio time, bounding work after a long scheduler stall.
+        let elapsed = elapsed.min(Duration::from_millis(100));
+        let frames = (elapsed.as_secs_f64() * f64::from(rate)).round() as u32;
+        for _ in 0..frames {
+            self.push([0.0; 2], 1.0);
+        }
+    }
+
+    fn output(&self, settings: &Settings) -> [u8; 6] {
+        match self {
+            Self::Rhythm(dsp) => dsp.output(),
+            Self::Adaptive(dsp) => {
+                let levels = dsp.output([settings.enabled[0], settings.enabled[1]]);
+                std::array::from_fn(|index| {
+                    if settings.enabled[index] {
+                        let tuning = settings.channels[index];
+                        let level = above_threshold(levels[index], tuning);
+                        let shaped = if matches!(index, 2 | 3) {
+                            grip_response(level, settings.grip_curve)
+                        } else {
+                            level
+                        };
+                        (shaped * tuning.gain * 255.0).round().clamp(0.0, 255.0) as u8
+                    } else {
+                        0
+                    }
+                })
+            }
+        }
+    }
+
+    fn resistance(&self) -> [f32; 2] {
+        match self {
+            Self::Adaptive(dsp) => dsp.resistance(),
+            Self::Rhythm(_) => [0.; 2],
+        }
+    }
+
+    fn level(&self) -> u8 {
+        match self {
+            Self::Rhythm(dsp) => dsp.level(),
+            Self::Adaptive(dsp) => dsp.level(),
+        }
+    }
+}
+
+// KP70C controller amplitude curves. Keep the user's gain as a hard ceiling.
+fn grip_response(level: f32, curve: u8) -> f32 {
+    let points = match curve {
+        1 => [
+            (2., 30.),
+            (60., 120.),
+            (120., 160.),
+            (190., 225.),
+            (255., 255.),
+        ],
+        2 => [
+            (30., 10.),
+            (60., 30.),
+            (120., 80.),
+            (190., 190.),
+            (255., 220.),
+        ],
+        _ => return level,
+    };
+    let x = level * 255.;
+    let (mut a, mut b) = (0., 0.);
+    for (end, value) in points {
+        if x <= end {
+            return (b + (x - a) * (value - b) / (end - a)) / 255.;
+        }
+        (a, b) = (end, value);
+    }
+    b / 255.
+}
+
+fn above_threshold(input: f32, tuning: crate::protocol::GripChannel) -> f32 {
+    let level = (input * tuning.sensitivity).clamp(0., 1.);
+    if level <= tuning.threshold {
+        0.
+    } else {
+        (level - tuning.threshold) / (1. - tuning.threshold)
+    }
+}
+
+struct TriggerEffects {
+    parameters: [[u8; 3]; 2],
+    damping: [bool; 2],
+}
+
+impl TriggerEffects {
+    fn route(settings: &Settings, output: &mut [u8; 6], bass: [f32; 2]) -> Self {
+        let mut effects = Self {
+            parameters: settings.trigger,
+            damping: [false; 2],
+        };
+        for (side, &energy) in bass.iter().enumerate() {
+            let index = 4 + side;
+            if !settings.enabled[index] {
+                output[index] = 0;
+                continue;
+            }
+            // A short impact wins over resistance on the same side. The two
+            // profiles have separate force ceilings; zero recoil is allowed.
+            if output[index] > 0 && settings.trigger[side][1] > 0 {
+                continue;
+            }
+            output[index] = 0;
+            if settings.resistance[side] > 0 {
+                let tuning = settings.channels[index];
+                let value = above_threshold(energy, tuning) * tuning.gain;
+                output[index] = (value * 255.).round().clamp(0., 255.) as u8;
+                effects.damping[side] = output[index] > 0;
+                effects.parameters[side][1] = settings.resistance[side].min(36);
+            }
+        }
+        effects
+    }
+
+    fn mode(&self, output: &[u8; 6], side: usize) -> u8 {
+        if output[4 + side] == 0 {
+            0
+        } else if self.damping[side] {
+            1
+        } else {
+            2
+        }
+    }
+}
+
+fn needs_buttons(settings: &Settings) -> bool {
+    (0..6).any(|i| {
+        settings.enabled[i]
+            && settings.press_only[i]
+            && (i < 4 || settings.trigger[i - 4][1] > 0 || settings.resistance[i - 4] > 0)
+    })
+}
+
+fn gate_buttons(settings: &Settings, output: &mut [u8; 6], buttons: Option<(u16, [u8; 2])>) {
+    for (i, level) in output.iter_mut().enumerate() {
+        if settings.press_only[i] {
+            let pressed = buttons.is_some_and(|(bits, triggers)| match i {
+                0 => bits & 0x100 != 0,
+                1 => bits & 0x200 != 0,
+                4 => triggers[0] > 25,
+                5 => triggers[1] > 25,
+                _ => true,
+            });
+            if !pressed {
+                *level = 0;
+            }
+        }
+    }
+}
+
+pub fn run(
+    name: &str,
+    parent: u32,
+    product: u16,
+    path: &str,
+    dry_run: bool,
+    source: Option<&str>,
+) -> Result<()> {
+    let mut session = Session::open(name, parent)?;
+    // Seed the snapshot before AUDIO_ENDPOINT can cause a concurrent write.
+    // Stop or parent exit during the startup wait ends the worker without opening devices.
+    if session.startup_settings()?.is_none() {
+        return Ok(());
+    }
+    let _com = Com::initialize()?;
+    let target = source.map(ProcessTarget::open).transpose()?;
+    let input = Motors::open(product).ok();
+    let mut motors = if dry_run {
+        None
+    } else {
+        Some(NativeMotors::open(path, product)?)
+    };
+    let mut generation = 0_i32;
+    let mut reconnect_until = None;
+    while !session.wait_for_stop(0)? {
+        let retry_until = if generation == 0 && target.is_none() {
+            Some(Instant::now() + super::RECONNECT_LIMIT)
+        } else {
+            reconnect_until
+        };
+        let Some(capture) = super::open_capture(&session, retry_until, target.as_ref())? else {
+            break;
+        };
+        generation = generation.saturating_add(1);
+        println!(
+            "AUDIO_ENDPOINT {generation}\t{}\t{}",
+            super::field(&capture.id),
+            super::field(&capture.name)
+        );
+        println!("READY");
+        let mut dsp = OutputDsp::new(capture.rate(), target.is_some());
+        let mut report = Instant::now();
+        let stable_at = report + super::RECONNECT_LIMIT;
+        if let Some(motors) = &mut motors {
+            motors.take_writes();
+        }
+        let mut rate = report;
+        let mut endpoint = report;
+        let mut last_audio = None;
+        let mut previous_settings = None;
+        let mut last_dsp_tick = report;
+        let mut timing_window = report;
+        let mut capture_dsp_timing = Timing::default();
+        let mut map_timing = Timing::default();
+        println!(
+            "AUDIO_WAKE {}",
+            if capture.ready_event.is_some() {
+                "event"
+            } else {
+                "timer"
+            }
+        );
+        while !session.wait_for_audio_or_stop(capture.ready_event.as_ref(), 5)? {
+            let now = Instant::now();
+            if now >= stable_at {
+                reconnect_until = None;
+            }
+            if target.as_ref().is_some_and(ProcessTarget::exited) {
+                return Err("AUDIO_PROCESS_EXITED".into());
+            }
+            let settings = session.settings(0)?;
+            if previous_settings != Some(settings) {
+                if let Some(motors) = &mut motors {
+                    motors.discard_pending();
+                }
+                previous_settings = Some(settings);
+            }
+            if target.is_none()
+                && last_audio
+                    .is_some_and(|last| now.duration_since(last) >= Duration::from_millis(100))
+            {
+                dsp = OutputDsp::new(capture.rate(), target.is_some());
+                last_audio = None;
+            }
+            dsp.configure(&settings);
+            let gain = settings.playback_gain(generation, dry_run);
+            let capture_begin = Instant::now();
+            let captured = capture.drain(|frame| dsp.push(frame, gain));
+            capture_dsp_timing.add(capture_begin.elapsed());
+            match captured {
+                Ok(true) => {
+                    last_audio = Some(now);
+                    last_dsp_tick = now;
+                }
+                Ok(false)
+                    if (target.is_some() || last_audio.is_some())
+                        && last_audio.is_none_or(|last| {
+                            now.duration_since(last)
+                                >= Duration::from_millis(crate::dsp::RELEASE_MS)
+                        }) =>
+                {
+                    dsp.advance_silence(now.duration_since(last_dsp_tick), capture.rate());
+                    last_dsp_tick = now;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    println!("AUDIO_CAPTURE_ERROR {error}");
+                    break;
+                }
+            }
+            let map_begin = Instant::now();
+            let mut output = if target.is_some() || last_audio.is_some() {
+                dsp.output(&settings)
+            } else {
+                [0; 6]
+            };
+            // Resolve both effect types before press gating, so unbound or
+            // released triggers cannot be reactivated by a damping fallback.
+            let effects = TriggerEffects::route(&settings, &mut output, dsp.resistance());
+            let needs_buttons = needs_buttons(&settings);
+            let buttons = if needs_buttons {
+                input.as_ref().and_then(Motors::read_buttons)
+            } else {
+                None
+            };
+            let bound = !needs_buttons || buttons.is_some();
+            gate_buttons(&settings, &mut output, buttons);
+            map_timing.add(map_begin.elapsed());
+            if let Some(motors) = &mut motors {
+                motors.drive(output, effects.parameters, effects.damping)?;
+            }
+            if now.duration_since(rate) >= Duration::from_secs(1) {
+                if let Some(motors) = &mut motors {
+                    println!(
+                        "OUTPUT_RATE {:.1}",
+                        motors.take_writes() as f64 / now.duration_since(rate).as_secs_f64()
+                    );
+                }
+                rate = now;
+            }
+            if now.duration_since(timing_window) >= Duration::from_secs(5) {
+                capture_dsp_timing.emit("wasapi_drain_dsp");
+                map_timing.emit("map_and_gates");
+                if let Some(motors) = &mut motors {
+                    motors.emit_timing();
+                }
+                timing_window = now;
+            }
+            if now.duration_since(report) >= Duration::from_millis(30) {
+                let values = output.map(|x| (u32::from(x) * 100 + 127) / 255);
+                println!(
+                    "STUDIO {} {} {} {} {} {} {} {} {} {}",
+                    u8::from(bound),
+                    dsp.level(),
+                    values[0],
+                    values[1],
+                    values[2],
+                    values[3],
+                    values[4],
+                    values[5],
+                    effects.mode(&output, 0),
+                    effects.mode(&output, 1)
+                );
+                report = now;
+            }
+            if target.is_none() && now.duration_since(endpoint) >= Duration::from_secs(1) {
+                endpoint = now;
+                if Capture::default_endpoint_id().is_ok_and(|id| id != capture.id) {
+                    break;
+                }
+            }
+        }
+        capture_dsp_timing.emit("wasapi_drain_dsp");
+        map_timing.emit("map_and_gates");
+        if let Some(motors) = &mut motors {
+            motors.silence()?;
+        }
+        if !super::wait_for_reconnect(&session, &mut reconnect_until)? {
+            break;
+        }
+    }
+    Ok(())
+}

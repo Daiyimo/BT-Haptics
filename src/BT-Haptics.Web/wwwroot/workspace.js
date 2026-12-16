@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+import { request, toast } from "./api.js";
+import { updateModeAvailability } from "./audio-controls.js";
+import { cloneProfile } from "./channels.js";
+import { renderDsChecks, resetFormatScan } from "./dualsense.js";
+import { renderPresets } from "./presets.js";
+import { applyDualSenseToForm, applyProfileToForm } from "./profile.js";
+import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
+import { $, activeSession, demoProfile, state } from "./state.js";
+import { renderSaveState, selectedDevice } from "./ui.js";
+
+function productImage() {
+  return document.documentElement.classList.contains("local-art") ? "/device-kp70c.jpg" : "/kunpeng706d.png";
+}
+let statusRequest = 0;
+
+let statusApplied = 0;
+
+let statusPolling = false;
+
+export async function refreshDevices(event) {
+  const buttons = [$("refreshDevices"), $("setupRefresh")];
+  if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting) return;
+  for (const button of buttons) button.disabled = true;
+  if (event) refreshSetupAudio();
+  try {
+    await pollStatus();
+    const previousDevices = state.devices;
+    const previous = state.selectedId;
+    const scan = await request("/api/devices?details=true");
+    state.devices = scan.devices;
+    state.scanIssue = scan.issue;
+    if (previous && selectedDevice() && state.profile) {
+      renderDevicePresentation(selectedDevice());
+      renderDevices();
+      renderSession(state.session);
+      if (!state.loading && (!state.dualSense || !state.presetTag)) await retryMissingData(selectedDevice());
+      return;
+    }
+    if (state.demo && !state.devices.length) {
+      renderDevices();
+      renderDevicePresentation(null);
+      if (event) toast(state.scanIssue || "暂未检测到兼容手柄，可以继续离线试调。", !!state.scanIssue);
+      return;
+    }
+    const next = selectedDevice() ?? (activeSession() ? null : state.devices[0]);
+    if (state.dirty.size && previous && next?.id !== previous) {
+      if (!confirm("当前手柄已断开或切换，未保存的修改将丢失。继续切换？")) {
+        state.devices = previousDevices;
+        renderDevices();
+        renderDevicePresentation(selectedDevice());
+        toast("已保留当前设备和未保存修改。", true);
+        return;
+      }
+      toast("未保存的修改未应用。", true);
+    }
+    await loadDeviceData(next ?? null);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+}
+
+// Retry only missing sections. A full reload would discard unsaved tuning.
+async function retryMissingData(device) {
+  const revision = state.loadRevision;
+  const retry = async (section, apply) => {
+    try {
+      const result = await request(`/api/devices/${device.pid}/${section}`, {}, true);
+      if (revision === state.loadRevision) apply(result);
+    } catch (error) {
+      if (revision === state.loadRevision) toast(error.message, true);
+    }
+  };
+  await Promise.all([
+    !state.dualSense && retry("dualsense", ({data, tag}) => {
+      state.dualSense = data;
+      state.profileTags.dualsense = tag;
+      applyDualSenseToForm();
+    }),
+    !state.presetTag && !state.presetsBusy && retry("presets", ({data, tag}) => {
+      state.presets = data;
+      state.presetTag = tag;
+      renderPresets();
+    })
+  ]);
+  if (revision !== state.loadRevision) return;
+  updateModeAvailability();
+  renderSaveState();
+  renderSession(state.session);
+}
+
+function renderDevices() {
+  const list = $("deviceList");
+  const select = $("setupDevice");
+  list.replaceChildren();
+  select.replaceChildren();
+  $("deviceCount").textContent = `${state.devices.length} 台`;
+  if (!state.devices.length) {
+    select.add(new Option(state.scanIssue ? "已发现手柄，接口不可用" : "未检测到兼容手柄", ""));
+    select.disabled = true;
+    const empty = document.createElement("div");
+    empty.className = "list-empty";
+    empty.textContent = state.scanIssue || "未检测到兼容手柄。";
+    list.append(empty);
+    return;
+  }
+  for (const device of state.devices) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "device-row";
+    button.setAttribute("aria-current", device.id === state.selectedId ? "true" : "false");
+    const icon = document.createElement("span");
+    icon.className = "device-icon";
+    const image = document.createElement("img");
+    image.src = productImage();
+    image.alt = "";
+    icon.append(image);
+    const copy = document.createElement("span");
+    copy.className = "device-copy";
+    const name = document.createElement("span");
+    name.className = "device-name";
+    name.textContent = device.name;
+    const meta = document.createElement("span");
+    meta.className = "device-meta";
+    copy.append(name, meta);
+    const dot = document.createElement("span");
+    dot.className = "status-dot " + (device.input && device.access === "ready" ? "on" : "warn");
+    button.append(icon, copy, dot);
+    const sameModel = state.devices.filter(item => item.pid === device.pid);
+    const unit = sameModel.length > 1 ? ` · 设备 ${sameModel.indexOf(device) + 1}` : "";
+    const transport = device.transport === "receiver" ? "USB 接收器" : device.transport === "bluetooth" ? "蓝牙" : device.transport === "usb" ? "USB" : "";
+    select.add(new Option(`${device.name}${transport ? ` · ${transport}` : ""}${unit}`, device.id));
+    meta.textContent = device.details + unit;
+    button.addEventListener("click", () => selectDevice(device));
+    const item = document.createElement("div");
+    item.className = "device-item";
+    const rate = document.createElement("div");
+    rate.className = "device-input-rate";
+    rate.dataset.deviceId = device.id;
+    const label = document.createElement("span");
+    label.textContent = "实时回报率";
+    const value = document.createElement("strong");
+    value.className = "input-rate-value";
+    value.textContent = "测量中…";
+    const note = document.createElement("small");
+    note.className = "input-rate-note";
+    rate.append(label, value, note);
+    item.append(button, rate);
+    list.append(item);
+  }
+  if (!selectedDevice()) select.prepend(new Option("请选择手柄", ""));
+  select.value = state.selectedId;
+  renderInputRates();
+}
+
+function renderInputRates(disconnected = false) {
+  for (const element of document.querySelectorAll(".device-input-rate")) {
+    const reading = state.inputRates.find(rate => rate.deviceId === element.dataset.deviceId);
+    const measured = !disconnected && Number.isFinite(reading?.hertz);
+    element.querySelector(".input-rate-value").textContent = disconnected ? "— Hz"
+      : measured ? `${Math.round(reading.hertz).toLocaleString("en-US")} Hz`
+      : reading?.state === "unavailable" ? "暂不可测" : "测量中…";
+    const note = disconnected ? "服务连接中断" : measured ? "输入实测 · 转动摇杆观察"
+      : reading?.state === "unavailable" ? "输入接口不可用" : "等待原生输入接口";
+    element.querySelector(".input-rate-note").textContent = note;
+    element.title = disconnected ? note : reading?.message
+      ?? "Windows HID 实收输入报告率，约 1 秒更新；静止时可能减少上报。";
+  }
+}
+
+export async function selectDevice(device) {
+  if (state.selectedId === device.id) return;
+  if (activeSession() || state.busy || state.motorTesting || state.saving || state.presetsBusy || state.resetting) {
+    toast("请等待当前操作结束再切换设备。", true);
+    return;
+  }
+  if (state.dirty.size && !confirm("切换设备会放弃当前未保存的修改。继续切换？")) return;
+  await loadDeviceData(device);
+}
+
+function renderDevicePresentation(device) {
+  document.dispatchEvent(new CustomEvent("bth:device", { detail: device }));
+  $("deviceDetails").textContent = device ? device.status : state.scanIssue || "接上手柄或接收器后，点击刷新检测。";
+  $("demoActions").hidden = !!device;
+  $("demoProduct").hidden = !!device;
+  $("liveProduct").hidden = !device;
+  $("livePanel").hidden = !device && !activeSession();
+  if (!device && !$("demoProductImage").hasAttribute("src")) $("demoProductImage").src = productImage();
+  $("deviceImage").hidden = !device;
+  $("deviceImagePlaceholder").hidden = !!device;
+  if (device) {
+    $("deviceImage").src = productImage();
+    $("deviceImage").alt = device.name;
+  }
+  updateModeAvailability();
+}
+
+async function loadDeviceData(device) {
+  const revision = ++state.loadRevision;
+  if (state.selectedId !== device?.id) $("setupFeedback").hidden = true;
+  state.selectedId = device?.id ?? "";
+  state.demo = !device;
+  state.loading = !!device;
+  state.dirty.clear();
+  state.audioProcessId = "";
+  state.suggestGame = false;
+  state.profile = null;
+  state.profileTags = {};
+  state.presets = [];
+  state.presetTag = null;
+  state.dualSense = null;
+  renderDevices();
+  renderPresets();
+  renderDevicePresentation(device);
+  renderSaveState();
+  renderSession(state.session);
+  try {
+    const results = device ? await Promise.allSettled([
+      request(`/api/devices/${device.pid}/profile`, {}, true),
+      request(`/api/devices/${device.pid}/presets`, {}, true),
+      request(`/api/devices/${device.pid}/dualsense`, {}, true)
+    ]) : [
+      { status: "fulfilled", value: { data: cloneProfile(demoProfile), tag: null } },
+      { status: "fulfilled", value: { data: [], tag: null } },
+      { status: "fulfilled", value: { data: { gains: [65, 65, 65, 65], enabled: [true, true, true, true] }, tag: null } }
+    ];
+    if (revision !== state.loadRevision) return;
+    const [profile, presetList, dualSense] = results;
+    if (profile.status === "fulfilled") {
+      state.profile = profile.value.data;
+      state.profileTags.audio = profile.value.tag;
+    }
+    if (presetList.status === "fulfilled") {
+      state.presets = presetList.value.data;
+      state.presetTag = presetList.value.tag;
+    }
+    if (dualSense.status === "fulfilled") {
+      state.dualSense = dualSense.value.data;
+      state.profileTags.dualsense = dualSense.value.tag;
+    }
+    state.loading = false;
+    if (state.profile) applyProfileToForm();
+    if (state.dualSense) applyDualSenseToForm();
+    renderPresets();
+    if (usesGameAudio()) {
+      state.suggestGame = !!state.profile.gamePreset;
+      refreshAudioProcesses();
+    }
+    const names = ["配置", "预设列表", "DualSense 配置"];
+    const failures = results.map((result, index) => result.status === "rejected"
+      ? `${names[index]}（${result.reason?.message || "请求失败"}）` : "").filter(Boolean);
+    if (failures.length) toast(`部分配置读取失败，已载入其余数据：${failures.join("；")}`, true);
+  } catch (error) {
+    if (revision === state.loadRevision) toast(error.message, true);
+  } finally {
+    if (revision === state.loadRevision) {
+      state.loading = false;
+      updateModeAvailability();
+      renderSaveState();
+      renderSession(state.session);
+    }
+  }
+}
+
+export async function loadOptions() {
+  const result = await request("/api/options", {}, true);
+  state.options = result.data;
+  state.optionsTag = result.tag;
+  $("startAtLogin").disabled = false;
+  $("startAtLogin").checked = !!state.options.startAtLogin;
+}
+
+export async function commitPlaybackGain(value, playbackRevision) {
+  if (!playbackRevision || state.gainSaving) return;
+  state.gainSaving = true;
+  $("playbackGain").disabled = true;
+  $("resetPlaybackGain").disabled = true;
+  try {
+    await request("/api/session/playback-gain", {
+      method: "PUT", body: JSON.stringify({ gain: value, playbackRevision })
+    });
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    state.gainSaving = false;
+    await pollStatus();
+    renderSession(state.session);
+  }
+}
+
+export async function pollStatus() {
+  if (statusPolling) return;
+  statusPolling = true;
+  const revision = ++statusRequest;
+  let loadOwner = null;
+  try {
+    const status = await request("/api/status", {timeoutMs: 3000});
+    if (revision < statusApplied) return;
+    statusApplied = revision;
+    const wasActive = activeSession();
+    if (state.serviceDisconnected || state.session?.sessionId !== status.session.sessionId ||
+        state.session?.dualSenseStage !== status.session.dualSenseStage) resetFormatScan();
+    state.serviceDisconnected = false;
+    state.session = status.session;
+    if (wasActive && !activeSession()) refreshSetupAudio();
+    state.activeDevice = status.activeDevice ?? null;
+    state.inputRates = status.inputRates ?? [];
+    renderInputRates();
+    state.drivers = status.drivers;
+    const warning = $("configurationWarning");
+    if (warning.textContent !== (status.configurationWarning || "")) {
+      warning.textContent = status.configurationWarning || "";
+      warning.hidden = !status.configurationWarning;
+    }
+    document.dispatchEvent(new CustomEvent("bth:session", { detail: status.session }));
+    $("versionChip").textContent = status.version;
+    $("versionChip").title = status.build || status.version;
+    $("serviceAddress").textContent = `127.0.0.1:${status.port}`;
+    $("serviceState").textContent = "服务运行中";
+    $("topbarServiceState").textContent = status.version ? `服务运行中 · v${status.version}` : "服务运行中";
+    $("serviceDot").className = "status-dot on";
+    $("serviceCardDot").className = "status-dot on";
+    $("profilePath").textContent = status.profileDirectory;
+    $("logPath").textContent = status.logDirectory;
+    renderSession(status.session);
+    loadOwner = ownerWithoutLoadedProfile();
+  } catch (error) {
+    if (revision < statusApplied) return;
+    statusApplied = revision;
+    if (!state.serviceDisconnected) resetFormatScan();
+    state.serviceDisconnected = true;
+    $("serviceState").textContent = "连接中断";
+    // Keep the session lock until a fresh status arrives. Never infer a stop
+    // or a successful USB restore from a failed request.
+    renderSession(state.session);
+    renderDsChecks(null, null);
+    renderInputRates(true);
+    $("outputRefreshRate").textContent = "— Hz";
+    $("outputRefreshRate").title = "服务连接中断";
+    $("topbarServiceState").textContent = "连接中断";
+    $("serviceDot").className = "status-dot error";
+    $("serviceCardDot").className = "status-dot error";
+  } finally {
+    statusPolling = false;
+  }
+  // Loading a device is a full page operation; never hold the status poll lock
+  // while it runs. Recheck freshness and locks after releasing the poll.
+  if (loadOwner && revision === statusApplied && ownerWithoutLoadedProfile()?.id === loadOwner.id) {
+    if (!state.devices.some(device => device.id === loadOwner.id)) state.devices.push(loadOwner);
+    await loadDeviceData(loadOwner);
+  }
+}
+
+function ownerWithoutLoadedProfile() {
+  const owner = state.activeDevice;
+  return activeSession() && owner && owner.id !== state.selectedId && !state.dirty.size
+    && !state.loading && !state.saving && !state.presetsBusy && !state.motorTesting && !state.busy && !state.resetting
+    ? owner : null;
+}
