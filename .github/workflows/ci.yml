@@ -63,6 +63,8 @@ jobs:
           Expand-Archive -LiteralPath "$dest/BT-Haptics-$version-win-x64.zip" -DestinationPath artifacts/ci-player
           & ./tools/test-public-release.ps1 -PlayerDirectory artifacts/ci-player
       - name: Public UI in Chromium with simulated 706D
+        env:
+          PYTHONUTF8: '1'
         run: |
           python -m pip install playwright==1.60.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
