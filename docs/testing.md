@@ -70,7 +70,7 @@ node --test "tests/web/*.test.mjs"
 python -m pip install playwright==1.60.0
 python -m playwright install chromium --only-shell
 python tests/e2e/webui_e2e.py --bundled --candidate . --out artifacts/e2e-desktop
-python tests/e2e/webui_e2e.py --public-only --candidate artifacts/public-1.3.0-rc.6/player --out artifacts/e2e-public
+python tests/e2e/webui_e2e.py --public-only --candidate artifacts/public-1.3.0-rc.7/player --out artifacts/e2e-public
 python tests/e2e/webui_e2e.py --candidate artifacts/bridge-web-lab-local --out artifacts/e2e-bridge
 ```
 
