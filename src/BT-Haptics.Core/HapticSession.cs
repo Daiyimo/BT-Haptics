@@ -139,8 +139,6 @@ public sealed partial class HapticSession
                 if (shuttingDown) throw new InvalidOperationException("应用正在退出，无法启动触觉会话。");
                 if (worker is not null) throw new InvalidOperationException("当前已有触觉会话正在运行。");
                 var audioSettings = selectedProfile?.Normalized(selected) ?? profiles.LoadProfile(selected);
-                var dsSettings = selectedDualSense is null
-                    ? profiles.LoadDualSense(selected) : ProfileStore.NormalizeDualSense(selectedDualSense);
                 if (expectedTag is not null)
                 {
                     var currentTag = ProfileStore.GetETag(audioSettings);
@@ -153,7 +151,6 @@ public sealed partial class HapticSession
                 sessionId = Guid.NewGuid();
                 device = selected;
                 profile = audioSettings;
-                dualSense = dsSettings;
                 playbackGains = ProfileStore.NormalizePlaybackGains(gains ?? profiles.LoadOptions().PlaybackGains);
                 playbackGeneration = 0;
                 playbackRevision = null;
@@ -322,8 +319,8 @@ public sealed partial class HapticSession
     // DualSense bridge stops stay idempotent while its monitor owns the exit.
     // Audio stops are serialized by the operation gate, so a retry must be
     // allowed even when an earlier failed attempt left stopping set.
-    internal static bool ShouldIgnoreStop(bool dsSession, bool stopping, bool hasWorker) =>
-        !hasWorker || (dsSession && stopping);
+    internal static bool ShouldIgnoreStop(bool dsSession, bool stopping, bool hasWorker, bool failed = false) =>
+        !hasWorker || (dsSession && stopping && !failed);
 
     internal static StopFailureState StopFailureTransition() =>
         new("error", StopUnconfirmedMessage, Stopping: false, Running: false);
@@ -382,8 +379,19 @@ public sealed partial class HapticSession
         {
             if (expectedSessionId is not null && expectedSessionId != sessionId)
                 throw new InvalidOperationException("触觉会话已切换，请确认当前会话后再停止。");
-            if (ShouldIgnoreStop(dsSession, stopping, worker is not null)) return;
+            if (ShouldIgnoreStop(dsSession, stopping, worker is not null, state == "error")) return;
             process = worker!;
+            if (dsSession && stopping)
+            {
+                // The existing monitor alone releases the device and isolation lease on exit.
+                try { TryKill(process); }
+                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
+                {
+                    throw new InvalidOperationException("未能停止 DS 桥接，请重试停止。", ex);
+                }
+                message = "已再次请求停止 DS 桥接，正在等待进程退出。";
+                return;
+            }
             if (dsSession)
             {
                 settings!.Write(0, 1);

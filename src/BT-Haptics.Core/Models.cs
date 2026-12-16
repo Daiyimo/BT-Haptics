@@ -10,6 +10,8 @@ public sealed record DeviceInfo(string Pid, string Transport, string Access, boo
 {
     private DeviceModel Model => DeviceCatalog.Find(Pid);
 
+    // Optional Generic Desktop input collection found while probing the receiver.
+    internal string? ReportPath { get; init; }
     public string Name => Model.Name;
     public string Id => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
         System.Text.Encoding.UTF8.GetBytes(Pid + "\0" + Path.ToUpperInvariant())));
@@ -55,7 +57,7 @@ public sealed record DeviceInfo(string Pid, string Transport, string Access, boo
                 "receiver" => "USB 接收器",
                 "bluetooth" => "蓝牙",
                 "usb" => "USB",
-                _ => "连接方式未识别"
+                _ => "HID"
             };
             return $"{model}20BC:{Pid}  ·  {transport}";
         }
@@ -68,6 +70,7 @@ public sealed record DeviceInfo(string Pid, string Transport, string Access, boo
             if (SessionAttached) return "当前会话使用中，设备可能暂时隐藏";
             if (Access == "open") return "控制接口暂不可写";
             if (Access is "metadata" or "interface" or "length") return "控制接口需要检查";
+            if (!Input && NativeRhythm) return "原生输出可用 · 未匹配唯一 XInput 输入";
             if (!Input) return "已检测到设备，等待 XInput 输入";
             if (Linear) return "握把震动 · 扳机震动";
             if (Shoulders) return "肩键震动 · 握把震动 · 扳机力反馈";
@@ -261,6 +264,14 @@ public sealed record Profile(
     {
         bool forceTrigger = device.Direct && !device.Linear && index >= 4;
         ChannelTuning channel = (Channels?[index] ?? CommonTuning(index)).Normalized(forceTrigger);
+        // Give uncustomized rhythm channels separate roles. Explicit EQ, including silence, always wins.
+        if (device.NativeRhythm && AudioResponse == "rhythm" && channel.Curve is null)
+            channel = channel with { Curve = (index / 2) switch
+            {
+                0 => [5, 18, 52, 92, 55, 10, 0],
+                1 => [90, 100, 46, 8, 0, 0, 0],
+                _ => [22, 55, 90, 46, 12, 0, 0]
+            } };
         TriggerTuning? trigger = index switch { 4 => Triggers?.Left, 5 => Triggers?.Right, _ => null };
         // Native trigger force is scaled once, by Kick in the HID encoder.
         // An additional hidden gain of Kick% would square the strength.

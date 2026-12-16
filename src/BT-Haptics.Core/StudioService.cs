@@ -228,7 +228,7 @@ public sealed class StudioService : IAsyncDisposable
             DeviceInfo? selected = null;
             if (pid is not null)
             {
-                selected = SelectBridgeTarget(await ScanForOutputAsync());
+                selected = SelectBridgeTarget(await ScanForOutputAsync(), deviceId);
                 if (selected.Id != deviceId || selected.Pid != pid)
                     throw new InvalidOperationException("所选手柄已改变，请重新选择。");
                 if (DeviceScanner.VendorAppRunning())
@@ -241,11 +241,15 @@ public sealed class StudioService : IAsyncDisposable
         finally { sessionStart.Release(); }
     }
 
-    internal static DeviceInfo SelectBridgeTarget(IReadOnlyList<DeviceInfo> devices)
+    internal static DeviceInfo SelectBridgeTarget(IReadOnlyList<DeviceInfo> devices, string? deviceId = null)
     {
-        if (devices is not [{ NativeRhythm: true, Input: true, SessionAttached: false, Access: "ready" } target]
+        // HID identifies a path, but the bridge can distinguish XInput slots only by product ID.
+        var targets = devices.Where(d => deviceId is null || d.Id == deviceId).ToArray();
+        if (targets is not [{ NativeRhythm: true, SessionAttached: false, Access: "ready" } target]
             || NativeDeviceDiscovery.SupportedPid(target.Path) != target.Pid)
-            throw new InvalidOperationException("请只连接一台可识别的鲲鹏 70 6D，并切换为 XInput 模式。");
+            throw new InvalidOperationException("请选择一台可用的鲲鹏 70 6D，刷新后再试。");
+        if (devices.Count(d => d.Pid == target.Pid) != 1 || !target.Input)
+            throw new InvalidOperationException("无法唯一识别所选手柄，请切换为 XInput 模式并断开相同 PID 的其他手柄。");
         return target;
     }
 
@@ -398,7 +402,8 @@ public sealed class StudioService : IAsyncDisposable
         {
             using RegistryKey? key = Registry.CurrentUser.OpenSubKey(
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-            return key?.GetValue("BTHaptics") is string;
+            return key?.GetValue("BTHaptics") is string command
+                && string.Equals(command.Trim(), $"\"{Environment.ProcessPath}\" --startup", StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
         {

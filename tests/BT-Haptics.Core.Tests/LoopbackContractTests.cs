@@ -25,11 +25,36 @@ public sealed class LoopbackContractTests
         Assert.False(LoopbackContract.ValidMapName(LoopbackContract.MapPrefix + id, true));
     }
 
+    [Theory]
+    [InlineData("5173")]
+    [InlineData("5174")]
+    public void DefaultRhythmSeparatesThreeStereoPairsAndPreservesCustomEq(string pid)
+    {
+        var pad = new DeviceInfo(pid, "unknown", "ready", true, "test", true);
+        var profile = ProfileStore.DefaultProfile(pad);
+        Assert.True(profile.Shoulder && profile.Grip && profile.AudioGrip && profile.TriggersActive);
+        var output = Enumerable.Range(0, 6).Select(i => profile.OutputChannel(pad, i)).ToArray();
+        for (int i = 0; i < 6; i += 2)
+        {
+            Assert.Equal(output[i].Curve, output[i + 1].Curve);
+            Assert.True(output[i].Gain > 0 && output[i + 1].Gain > 0);
+        }
+        Assert.True(output[2].Curve![0] > output[0].Curve![0]);
+        Assert.True(output[0].Curve![3] > output[4].Curve![3]);
+        Assert.True(output[4].Kick > 0 && output[4].Base == 0);
+        var custom = profile with { Channels = [output[0] with { Curve = new int[7] }, null, null, null, null, null] };
+        Assert.Equal(new int[7], custom.OutputChannel(pad, 0).Curve);
+    }
+
     [Fact]
     public void HardwareRequiresOneFreshMatchingController()
     {
         var pad = new DeviceInfo("5173", "unknown", "ready", true, @"\\?\hid#vid_20bc&pid_5173&mi_02#1", true);
         Assert.Same(pad, StudioService.SelectBridgeTarget([pad]));
+        var other = pad with { Pid = "5174", Path = pad.Path.Replace("5173", "5174") };
+        Assert.Same(other, StudioService.SelectBridgeTarget([pad, other], other.Id));
+        Assert.Throws<InvalidOperationException>(() => StudioService.SelectBridgeTarget([pad, other], "unplugged"));
+        Assert.Throws<InvalidOperationException>(() => StudioService.SelectBridgeTarget([pad, pad with { Path = pad.Path + "2" }], pad.Id));
         Assert.Throws<InvalidOperationException>(() => StudioService.SelectBridgeTarget([]));
         Assert.Throws<InvalidOperationException>(() => StudioService.SelectBridgeTarget([pad, pad]));
         Assert.Throws<InvalidOperationException>(() => StudioService.SelectBridgeTarget([pad with { Input = false }]));

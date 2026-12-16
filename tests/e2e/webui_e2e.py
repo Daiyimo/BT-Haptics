@@ -106,6 +106,7 @@ def check_706d_ui(page, base, check, native):
                                      sensitivity=100, threshold=0), None]}
     writes = []
     ds_writes = []
+    fail_audio = False
     def handle(route):
         path = route.request.url.split('/api/')[1]
         if route.request.method == 'PUT' and path == 'devices/5173/dualsense?deviceId=fixture':
@@ -117,6 +118,8 @@ def check_706d_ui(page, base, check, native):
             data['devices/5173/profile'] = route.request.post_data_json
             return route.fulfill(json=data['devices/5173/profile'], headers={'ETag':'"saved"'})
         if route.request.method != 'GET': return route.abort()
+        if fail_audio and path == 'devices/5173/profile':
+            return route.fulfill(body='{', content_type='application/json')
         if path in data:
             return route.fulfill(json=data[path], content_type='application/json', headers={'ETag':'"fixture"'})
         return route.continue_()
@@ -204,6 +207,59 @@ def check_706d_ui(page, base, check, native):
     page.locator('#followTriggerResponse').click()
     check('relink preserves curves', page.locator('#channelSensitivity').input_value() == '150'
           and page.evaluate('async () => (await import("/channels.js")).readProfileFromForm().channels.slice(4).every(c=>c.followTriggerResponse && c.curve[0]===85)'))
+
+    if not native:
+        return
+    fail_audio = True
+    page.reload()
+    wait_until(page, "async () => !!(await import('/state.js')).state.dualSense")
+    page.locator('[data-mode=dualsense]').click()
+    page.locator('#dsGain0').fill('64')
+    check('DS edits stay saveable when audio settings fail',
+          page.locator('#saveProfile').is_enabled() and page.locator('#saveState').inner_text() == '有未保存修改')
+    fail_audio = False
+    page.locator('#setupRefresh').click()
+    wait_until(page, "async () => !!(await import('/state.js')).state.profile")
+    check('refresh preserves pending DS gain', page.locator('#dsGain0').input_value() == '64')
+    page.locator('#saveProfile').click()
+    wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
+    check('only DS gain saved after partial read', data['devices/5173/dualsense']['gains'][0] == 64
+          and len(ds_writes) == 2 and len(writes) == 1)
+
+    # Use two mock receivers, real browser rendering and a separate mapped game input.
+    second = dict(device, pid='5174', id='second', details='KP70C · 20BC:5174')
+    scan['devices'].append(second)
+    data['status'] = page.request.get(base + '/api/status', headers={
+        'X-BT-Haptics-Token': page.evaluate("sessionStorage.getItem('bth-api-token')")}).json()
+    data['status']['inputRates'] = [dict(deviceId='second', hertz=500), dict(deviceId='fixture', hertz=1000)]
+    for target, mask in [(device, 2), (second, 16)]:
+        pid, key = target['pid'], target['id']
+        data[f'test/buttons/{pid}?deviceId={key}'] = dict(deviceId=key, available=True, mask=mask, buttons=1)
+        for name in ('profile', 'dualsense', 'presets'):
+            data[f'devices/{pid}/{name}'] = data[f'devices/5173/{name}']
+    page.add_init_script("""navigator.getGamepads = () => ['20BC:5173', '20BC:5174', 'DualSense'].map((id,index) => ({
+        id, index, mapping:'standard', connected:true, axes:[0,0,0,0],
+        buttons:Array.from({length:18}, (_,i) => ({pressed: i === [0,1,9][index], value: +(i === [0,1,9][index])}))
+    }));""")
+    page.goto(base + '/release/?test=multi#gamepad-test')
+    wait_until(page, "document.querySelectorAll('[data-mkey-overlay]')[1]?.classList.contains('pressed') && document.querySelector('#testButtons .pressed')")
+    check('M2 stays physical and mapped A appears only in game input',
+          not page.locator('[data-test-button="0"].pressed').count()
+          and page.locator('#testButtons .pressed strong').inner_text() == 'A')
+    wait_until(page, "document.querySelector('#testSampleRate').textContent.match(/[0-9] FPS/)")
+    check('HID readings match device IDs and stay separate from browser FPS',
+          page.locator('.input-rate-value').all_text_contents() == ['1,000 Hz', '500 Hz'])
+    page.locator('#deviceList .device-row').nth(1).click()
+    wait_until(page, "document.querySelectorAll('[data-mkey-overlay]')[4]?.classList.contains('pressed')")
+    check('switching targets clears M2 and selects the second mapped gamepad',
+          not page.locator('[data-mkey-overlay="1"].tested').count()
+          and page.locator('#testButtons .pressed strong').inner_text() == 'B')
+    page.locator('[data-test-mode=dualsense]').click()
+    wait_until(page, "document.querySelector('.test-callout.pressed')")
+    check('DS labels match the mapped button on the photo',
+          page.locator('.test-callout').count() == 6 and page.locator('.test-callout.pressed').text_content().strip() == 'Options')
+    check('images on the connected device page decode',
+          page.evaluate("Array.from(document.images).filter(i => i.hasAttribute('src')).every(i => i.complete && i.naturalWidth > 0)"))
 
 def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False):
     app = app_dir / 'BT-Haptics.exe'

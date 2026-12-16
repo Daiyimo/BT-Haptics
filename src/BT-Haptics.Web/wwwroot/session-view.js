@@ -4,7 +4,7 @@ import { request } from "./api.js";
 import { updateModeAvailability } from "./audio-controls.js";
 import { bridgeReady, dsStartIssue, renderDsChecks } from "./dualsense.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
-import { $, activeSession, state } from "./state.js";
+import { $, activeSession, hasModeProfile, state } from "./state.js";
 import { renderTriggerOutput } from "./trigger-tuning.js";
 import { editableDevice, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
 
@@ -87,7 +87,7 @@ function renderSetupPlayback() {
     $("setupPlaybackRow").hidden = false;
     $("setupSoundSettings").hidden = true;
     const output = $("setupPlayback");
-    const issue = dsStartIssue(selectedDevice(), state.devices.length, state.drivers);
+    const issue = dsStartIssue(selectedDevice(), state.devices, state.drivers);
     const label = running ? $("dsLiveState").textContent : issue ? "DualSense · 未就绪" : "DualSense · 可启动";
     if (output.value !== label) output.value = label;
     output.title = label;
@@ -210,7 +210,7 @@ export function renderSession(session) {
   for (const apply of $("presetList").querySelectorAll("[data-apply-mix]")) {
     if (apply.disabled !== presetLocked) apply.disabled = presetLocked;
   }
-  const quickMotor = !!target?.nativeRhythm && target.access === "ready" && !target.sessionAttached && target.input && !running;
+  const quickMotor = !!target?.nativeRhythm && target.access === "ready" && !target.sessionAttached && !running;
   $("setupDevice").disabled = !state.devices.length || running || state.loading || stopUnavailable || state.saving || state.presetsBusy;
   const ds = state.mode === "dualsense";
   $("setupMotorTest").hidden = ds || (!!target && !quickMotor);
@@ -220,15 +220,16 @@ export function renderSession(session) {
   const stop = $("topbarStop");
   stop.hidden = !running;
   stop.disabled = stopUnavailable;
-  $("topbarStopLabel").textContent = virtual ? "停止 DS 兼容" : "停止音频震动";
-  const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices.length, state.drivers) : "";
+  const retryStop = session.state === "error" && session.workerActive;
+  $("topbarStopLabel").textContent = retryStop ? "重试停止" : virtual ? "停止 DS 兼容" : "停止音频震动";
+  const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices, state.drivers) : "";
   button.title = bridgeIssue;
-  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !state.profile || state.loading || state.saving || !!bridgeIssue
+  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !hasModeProfile() || state.loading || state.saving || state.resetting || !!bridgeIssue
     || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
   button.querySelector("span").textContent = running
-    ? session.state === "restoring" ? "正在恢复实体手柄…" : session.state === "stopping" ? "正在停止…" : virtual ? "停止 DualSense 兼容" : "停止音频震动"
+    ? retryStop ? "重试停止" : session.state === "restoring" ? "正在恢复实体手柄…" : session.state === "stopping" ? "正在停止…" : virtual ? "停止 DualSense 兼容" : "停止音频震动"
     : state.mode === "dualsense" ? "启动 DualSense 兼容" : "启动音频震动";
   const device = editableDevice();
   document.querySelectorAll(".segmented button[data-mode]").forEach((item) => {
@@ -237,7 +238,7 @@ export function renderSession(session) {
     item.disabled = unsupported || running || ["starting", "stopping"].includes(session.state);
   });
   $("audioResponse").disabled = running || state.loading;
-  $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !state.profile || (ds && !state.dualSense);
+  $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !hasModeProfile();
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   $("applyMusicRhythm").disabled = running || state.loading || (!state.demo && !device?.nativeRhythm);
 }

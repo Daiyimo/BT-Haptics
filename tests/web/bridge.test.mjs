@@ -10,15 +10,16 @@ test("DS launch needs one writable 706D, XInput, loaded settings and the USB/IP 
   const drivers = { previewReady: true };
   const original = { dualSense: state.dualSense, profileTags: state.profileTags };
   try {
-    assert.match(dsStartIssue(pad, 1, drivers), /配置/);
+    assert.match(dsStartIssue(pad, [pad], drivers), /配置/);
     state.dualSense = {};
     state.profileTags = { dualsense: '"saved"' };
-    assert.equal(dsStartIssue(pad, 1, drivers), "");
-    assert.match(dsStartIssue(null, 0, drivers), /70 6D/);
-    assert.match(dsStartIssue(pad, 2, drivers), /只连接一台/);
-    assert.match(dsStartIssue({ ...pad, input: false }, 1, drivers), /XInput/);
-    assert.match(dsStartIssue({ ...pad, sessionAttached: true }, 1, drivers), /接口/);
-    assert.equal(dsStartIssue(pad, 1, { previewReady: false, message: "缺少驱动" }), "缺少驱动");
+    assert.equal(dsStartIssue(pad, [pad], drivers), "");
+    assert.match(dsStartIssue(null, [], drivers), /70 6D/);
+    assert.equal(dsStartIssue(pad, [pad, { ...pad, pid: "other" }], drivers), "");
+    assert.match(dsStartIssue(pad, [pad, pad], drivers), /只连接一台/);
+    assert.match(dsStartIssue({ ...pad, input: false }, [pad], drivers), /XInput/);
+    assert.match(dsStartIssue({ ...pad, sessionAttached: true }, [pad], drivers), /接口/);
+    assert.equal(dsStartIssue(pad, [pad], { previewReady: false, message: "缺少驱动" }), "缺少驱动");
   } finally { Object.assign(state, original); }
 });
 

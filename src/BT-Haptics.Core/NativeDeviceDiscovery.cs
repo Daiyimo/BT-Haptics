@@ -17,6 +17,7 @@ internal static class NativeDeviceDiscovery
     {
         HidD_GetHidGuid(out Guid hidClass);
         List<DeviceInfo> items = [];
+        List<InputReportMonitor.InputInterface> inputs = [];
         bool seen = false, blocked = false, metadata = false, wrongLength = false;
         foreach (string path in Enumerate(hidClass, token))
         {
@@ -39,6 +40,8 @@ internal static class NativeDeviceDiscovery
             {
                 ushort[] caps = new ushort[32];
                 if (HidP_GetCaps(preparsed, caps) != HidpStatusSuccess) { metadata = true; continue; }
+                if (caps[1] == 1 && caps[0] is 4 or 5 && caps[2] > 0)
+                    inputs.Add(new(path, pid, InputReportMonitor.ContainerId(path)));
                 if (caps[0] != 3 || caps[1] != 0xFF) continue;
                 if (!ValidOutput(caps)) { wrongLength = true; continue; }
                 if (writable.IsInvalid) { blocked = true; continue; }
@@ -54,7 +57,12 @@ internal static class NativeDeviceDiscovery
             : wrongLength ? "已发现 706D，但输出报告长度不匹配。请切换 XInput 模式后重新连接。"
             : metadata ? "已发现 706D，无法读取接口信息。请检查占用并重新连接。"
             : "已发现 706D，但未找到匹配的控制接口。请检查连接和手柄模式。";
-        return new(items.DistinctBy(d => d.Id).ToArray(), issue);
+        var devices = items.DistinctBy(d => d.Id).ToArray();
+        return new(devices.Select(d => d with
+        {
+            Input = d.Input && devices.Count(other => other.Pid == d.Pid) == 1,
+            ReportPath = InputReportMonitor.Match(d, devices, inputs)?.Path
+        }).ToArray(), issue);
     }
 
     internal static string? SupportedPid(string path)

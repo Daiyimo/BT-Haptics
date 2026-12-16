@@ -62,13 +62,13 @@
 
       <section class="device-section">
         <div class="sidebar-heading">
-          <div><h2>鲲鹏 70 6D</h2><span id="deviceCount">0 台</span></div>
+          <div><h2>设备接入</h2><span id="deviceCount">0 台</span></div>
           <button class="icon-button" id="refreshDevices" type="button" aria-label="刷新设备" title="刷新设备">
             <svg><use href="#i-refresh"></use></svg>
           </button>
         </div>
         <div class="device-list" id="deviceList">
-          <div class="list-empty">正在扫描兼容手柄…</div>
+          <div class="list-empty">正在扫描星闪接收器和 USB 手柄…</div>
         </div>
       </section>
 
@@ -424,7 +424,7 @@
         <div class="test-summary" aria-label="测试概览">
           <div><span>游戏输入已测</span><strong id="testButtonCount">0 / 0</strong></div>
           <div class="test-pressed-summary"><span>当前按键（游戏收到）</span><strong id="testPressed">—</strong></div>
-          <div><span>页面采样频率</span><strong id="testSampleRate">— Hz</strong></div>
+          <div title="浏览器每秒读取游戏输入的帧数，受显示器刷新率和页面状态影响"><span>页面采样率</span><strong id="testSampleRate">— FPS</strong></div>
           <div class="test-mapping-summary"><span>输入布局</span><strong id="testMapping">—</strong></div>
         </div>
         <div class="test-main-grid">
@@ -442,10 +442,10 @@
           </section>
           <section class="panel"><header class="panel-head"><div><h3>摇杆轨迹</h3><span>松手查看回中，缓慢推满一圈查看圆度</span></div></header>
             <div class="test-sticks"><div><h4>左摇杆</h4><canvas id="testLeftStick" width="280" height="280" aria-label="左摇杆位置与轨迹"></canvas><output id="testLeftAxes">X — · Y —</output><p id="testLeftCenter">当前位置偏移 —</p><p id="testLeftCircle">圆周覆盖 0 / 24</p></div><div><h4>右摇杆</h4><canvas id="testRightStick" width="280" height="280" aria-label="右摇杆位置与轨迹"></canvas><output id="testRightAxes">X — · Y —</output><p id="testRightCenter">当前位置偏移 —</p><p id="testRightCircle">圆周覆盖 0 / 24</p></div></div>
-            <p class="panel-hint">保留原始轴值，不添加死区或自动校准。圆度按各方向的最大半径与单位圆偏差计算；页面采样频率不代表硬件回报率。</p>
+            <p class="panel-hint">保留原始轴值，不添加死区或自动校准。圆度按各方向的最大半径与单位圆偏差计算；页面采样率按浏览器帧数统计，手柄实际输入回报率见左侧「设备接入」。</p>
           </section>
         </div>
-        <section class="panel"><header class="panel-head"><div><h3>按键检查 · 游戏输入</h3><span>绿色边框表示已按过，红色表示正在按下</span></div></header><div id="testButtons" class="test-buttons"></div></section>
+        <section class="panel"><header class="panel-head"><div><h3>按键检查 · 映射后输入</h3><span>绿色边框表示已按过，红色表示正在按下</span></div></header><div id="testButtons" class="test-buttons"></div></section>
         <div class="test-bottom-grid">
           <section class="panel"><header class="panel-head"><div><h3>马达与扳机测试</h3><span>按设备能力测试输出通道</span></div></header><div class="panel-body">
             <div id="testNativeMotorPanel"><h4>北通原生六通道</h4><p class="panel-hint" id="testNativeTarget">输出目标：侧栏所选的北通设备</p><div class="test-motor-grid">

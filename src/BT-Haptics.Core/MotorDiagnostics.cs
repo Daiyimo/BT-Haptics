@@ -15,7 +15,7 @@ internal static class MotorDiagnostics
         if (channel is < 0 or >= 6) throw new ArgumentOutOfRangeException(nameof(channel));
         if (device.Access != "ready" || device.SessionAttached)
             throw new InvalidOperationException("控制接口尚未就绪，请重新检测手柄后再测试。");
-        if (channel < 2 && !device.Shoulders || channel is 2 or 3 && !device.Input)
+        if (channel < 2 && !device.Shoulders)
             throw new InvalidOperationException($"当前设备的{Names[channel]}通道不可用，请重新检测手柄。");
         ProcessStartInfo start = new(resources.RustEnginePath) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true

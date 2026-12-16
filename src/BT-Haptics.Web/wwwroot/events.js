@@ -10,7 +10,7 @@ import { applyProfileToForm, applySavedProfile, changeResponse, resetProfile, sa
 import { navigateTo, renderRoute } from "./routing.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { bindSixChannelPreview } from "./six-channel-preview.js";
-import { $, activeSession, state } from "./state.js";
+import { $, activeSession, hasModeProfile, state } from "./state.js";
 import { buildMusicRhythmProfile, buildRhythmTriggerProfile, refreshTriggerPresets, renderTriggerTuning, setSharedTriggerFields, setSideTrigger, sharedTrigger, sideTrigger, triggerPresetModeError, triggerSharedFields, triggerSides, triggerStarts } from "./trigger-tuning.js";
 import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
 import { commitPlaybackGain, loadOptions, pollStatus, refreshDevices, selectDevice } from "./workspace.js";
@@ -20,7 +20,7 @@ async function toggleSession() {
   const mode = state.mode;
   const selection = state.loadRevision, edit = state.editRevision;
   const audioProcessId = usesGameAudio() ? state.audioProcessId : "";
-  if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !state.profile || state.loading || state.saving
+  if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !hasModeProfile(mode) || state.loading || state.saving
       || (usesGameAudio() && (!audioProcessId || state.audioProcessesLoading))))) return;
   state.busy = true;
   $("setupFeedback").hidden = true;
@@ -314,6 +314,10 @@ export function bindEvents() {
     if (!activeSession() && !state.busy && !state.loading && !state.saving && !state.dirty.size) refreshDevices();
   };
   window.addEventListener("focus", refreshIdleDevices);
+  // Receivers can connect before the browser sees any button press.
+  setInterval(() => {
+    if (!document.hidden && !state.devices.length && !state.serviceDisconnected) refreshIdleDevices();
+  }, 5000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollStatus(); });
   window.addEventListener("focus", refreshSetupAudio);
   window.addEventListener("gamepadconnected", refreshIdleDevices);

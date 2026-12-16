@@ -116,7 +116,7 @@ export function bindGamepadMonitor() {
     samples = 0; rateStart = 0; layout = "";
     rumbleMessage = "";
     pressedSignature = null;
-    el("testSampleRate").textContent = "— Hz";
+    el("testSampleRate").textContent = "— FPS";
   }
   function diagram() {
     const ds = mode === "dualsense";
@@ -141,6 +141,10 @@ export function bindGamepadMonitor() {
       </svg>`;
       return;
     }
+    const callout = (i, x, y, w, tx, ty) => `<g class="test-callout" data-callout="${i}">
+      <line x1="${x}" y1="${y}" x2="${tx}" y2="${ty}"/><circle cx="${tx}" cy="${ty}" r="4"/>
+      <rect x="${x-w/2}" y="${y-16}" width="${w}" height="32" rx="9"/>
+      <text x="${x}" y="${y+6}">${M.label(i, mode)}</text></g>`;
     el("testController").innerHTML = `<svg class="test-ds-photo" viewBox="170 90 860 620" role="img" aria-label="PlayStation 官网 DualSense 白色手柄正视图与实时按键高亮">
       <image href="/ps5.png" x="0" y="0" width="1200" height="800"/>
       <g class="test-native-overlay">
@@ -151,6 +155,8 @@ export function bindGamepadMonitor() {
         ${rect(17,469,203,262,106,"触摸板按下")}
       </g>
       <g class="test-native-shoulders">${rect(6,329,104,90,28,"L2")}${rect(7,781,104,90,28,"R2")}${rect(4,329,139,90,24,"L1")}${rect(5,781,139,90,24,"R1")}</g>
+      ${callout(8,483,132,90,431,197)}${callout(17,600,132,120,600,202)}${callout(9,717,132,90,768,197)}
+      ${callout(10,490,525,60,490,452)}${callout(16,600,525,60,600,416)}${callout(11,712,525,60,712,452)}
     </svg>`;
   }
   function buildButtons(pad) {
@@ -173,7 +179,13 @@ export function bindGamepadMonitor() {
     signature = nextSignature;
     if (!list.some(pad => M.key(pad) === selected)) { selected = ""; stopRumble(); reset(); }
     // Generic XInput names don't prove a device is Beitong: ask the user to select it.
-    if (!selected && list.length === 1 && (mode === "dualsense" || /20bc|beitong|betop|北通/i.test(list[0].id))) selected = M.key(list[0]);
+    if (!selected) {
+      const matches = nativeTarget && mode === "native"
+        ? list.filter(pad => /20bc/i.test(pad.id) && pad.id.toUpperCase().includes(nativeTarget.pid)) : [];
+      if (matches.length === 1) selected = M.key(matches[0]);
+      else if (list.length === 1 && (mode === "dualsense" || (!nativeTarget && /20bc|beitong|betop|北通/i.test(list[0].id))))
+        selected = M.key(list[0]);
+    }
     const select = el("testDeviceSelect"); select.replaceChildren();
     select.add(new Option(list.length ? "请选择要测试的手柄" : "尚未识别到设备", ""));
     for (const pad of list) select.add(new Option(`${pad.index + 1} · ${pad.id}`, M.key(pad)));
@@ -208,7 +220,8 @@ export function bindGamepadMonitor() {
     el("testController").classList.toggle("unmapped", !physical && !standard);
     el("testLayoutHint").textContent = physical ? (rawCombo.checked
       ? "显示原始组合键。与 M 同时出现的 ABXY 位可能来自固件联动。"
-      : "先按住 ABXY 再按 M 可核对组合键。与 M 同时出现的 ABXY 默认隐藏，下方单独显示游戏输入。")
+      : "图中 M1–M6 对应物理按键，下方「按键检查」显示映射结果。先按住 ABXY 再按 M 可核对组合键。")
+      : mode === "dualsense" && standard ? "按下时对应位置亮起，绿色边框表示已测试。"
       : !pad ? "等待设备输入。" : standard ? "当前无法读取物理 M 键。ABXY 游戏输出见下方「按键检查」。"
       : "此设备未提供标准布局，请按 B 编号和原始轴值测试。";
     const shape = `${selected}:${pad?.mapping}:${pad?.buttons.length}`;
@@ -237,8 +250,8 @@ export function bindGamepadMonitor() {
       });
       el("testPressed").replaceChildren(...(badges.length ? badges : [document.createTextNode("—")]));
     }
-    document.querySelectorAll("[data-test-button]").forEach(node => {
-      const i = Number(node.dataset.testButton), button = standard ? pad?.buttons[i] : null;
+    document.querySelectorAll("[data-test-button], [data-callout]").forEach(node => {
+      const i = Number(node.dataset.testButton ?? node.dataset.callout), button = standard ? pad?.buttons[i] : null;
       const mappedFaceOnly = mode === "native" && i < 4;
       node.classList.toggle("pressed", physical ? !!(nativeDiagramButtons(input) & (1 << i))
         : !mappedFaceOnly && !!button && (button.pressed || M.buttonValue(button) > .5));
@@ -279,7 +292,7 @@ export function bindGamepadMonitor() {
     el("testNativeTarget").textContent = nativeTarget ? `输出目标：${nativeTarget.name} · ${nativeTarget.details}` : "输出目标：请先在侧栏选择北通设备";
     document.querySelectorAll("[data-native-motor]").forEach(button => {
       const channel = Number(button.dataset.nativeMotor);
-      const supported = !!nativeTarget?.nativeRhythm && (channel < 2 ? nativeTarget.shoulders : channel >= 4 ? nativeTarget.direct : nativeTarget.input);
+      const supported = !!nativeTarget?.nativeRhythm && (channel < 2 ? nativeTarget.shoulders : nativeTarget.direct);
       const ready = nativeTarget?.access === "ready" && !nativeTarget.sessionAttached;
       button.disabled = !supported || !ready || nativeSessionActive || nativeMotorBusy || rumbling;
       button.title = !supported ? "所选设备的此通道不可用" : nativeSessionActive ? "请先停止当前会话"
@@ -293,9 +306,9 @@ export function bindGamepadMonitor() {
     const pad = currentPad();
     if (pad) {
       if (!rateStart) rateStart = now;
-      samples++;
-      if (now - rateStart >= 1000) { el("testSampleRate").textContent = `${(samples * 1000 / (now - rateStart)).toFixed(1)} Hz`; samples = 0; rateStart = now; }
-    } else { samples = 0; rateStart = 0; el("testSampleRate").textContent = "— Hz"; }
+      else samples++;
+      if (now - rateStart >= 1000) { el("testSampleRate").textContent = `${(samples * 1000 / (now - rateStart)).toFixed(1)} FPS`; samples = 0; rateStart = now; }
+    } else { samples = 0; rateStart = 0; el("testSampleRate").textContent = "— FPS"; }
     if (now - lastPaint >= 30) { render(pad); lastPaint = now; }
     frame = requestAnimationFrame(tick);
   }
@@ -323,9 +336,12 @@ export function bindGamepadMonitor() {
     if (nativeTarget?.id !== event.detail?.id) {
       rawCombo.checked = false;
       clearPhysicalInput();
-      nativeSeen = 0;
-      physicalButtonsSeen = 0;
-      extraSeen = 0;
+      if (mode === "native") {
+        stopRumble();
+        selected = "";
+        signature = "";
+        reset();
+      }
       el("testNativeMotorHint").textContent = "输出目标已更新，请先停止其他会话再选择通道。";
     }
     nativeTarget = event.detail; renderNativeMotors();

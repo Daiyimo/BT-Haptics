@@ -11,8 +11,10 @@ using System.Text.RegularExpressions;
 internal sealed class Isolation : IDisposable
 {
     private static readonly StringComparer Eq = StringComparer.OrdinalIgnoreCase;
-    private static readonly string Root = Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData), "BT-Haptics-Public");
+    private static readonly string Root =
+        Environment.GetEnvironmentVariable("BT_HAPTICS_DATA_DIR") is { } path && Path.IsPathFullyQualified(path)
+            ? Path.GetFullPath(path)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BT-Haptics-Public");
     private static readonly string Journal = Path.Combine(Root, "isolation.json");
     private readonly Process guard;
     private bool disposed;

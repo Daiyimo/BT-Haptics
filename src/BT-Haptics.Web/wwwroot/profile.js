@@ -5,7 +5,7 @@ import { updateGripControls, updateModeAvailability } from "./audio-controls.js"
 import { cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
 import { gameMixes } from "./game-presets.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
-import { $, activeSession, demoProfile, state } from "./state.js";
+import { $, activeSession, hasModeProfile, demoProfile, state } from "./state.js";
 import { setSharedTriggerFields } from "./trigger-tuning.js";
 import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
 
@@ -115,8 +115,7 @@ export async function resetProfile(backup = false) {
 export async function saveProfile() {
   const device = selectedDevice();
   const mode = state.mode;
-  if (!state.profile || !device || state.loading || state.saving || state.resetting
-      || (mode === "dualsense" && !state.dualSense)) return false;
+  if (!hasModeProfile(mode) || !device || state.loading || state.saving || state.resetting) return false;
   const edit = state.editRevision;
   const selection = state.loadRevision;
   const path = `/api/devices/${device.pid}/${mode === "audio" ? "profile" : "dualsense"}`;

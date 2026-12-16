@@ -13,10 +13,7 @@ async function init() {
     await loadOptions();
   } catch (error) {
     toast(error.message, true);
-    $("serviceState").textContent = "连接失败";
-    $("topbarServiceState").textContent = "连接失败";
-    $("serviceDot").className = "status-dot error";
-    $("serviceCardDot").className = "status-dot error";
+    $("startAtLogin").title = "设置读取失败，请刷新设备重试";
   }
 }
 

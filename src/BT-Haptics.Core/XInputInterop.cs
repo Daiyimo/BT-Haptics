@@ -43,7 +43,7 @@ public static class XInputInterop
 
     public static bool CanUseRustGrip(DeviceInfo device, Profile profile)
     {
-        return profile.GripOnly && HasUniqueDevice(device.Pid);
+        return device.Input && profile.GripOnly && HasUniqueDevice(device.Pid);
     }
 
     public static async Task PlayModeCue(DeviceInfo device, int count)

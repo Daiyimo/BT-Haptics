@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-import { $, activeSession, demoDevice, state } from "./state.js";
+import { $, activeSession, hasModeProfile, demoDevice, state } from "./state.js";
 
 export function savedMixLocked() {
   return !!(state.presetsBusy || state.busy || state.saving || state.motorTesting || state.resetting ||
@@ -40,8 +40,7 @@ function renderChannelOverrides() {
 }
 
 export function markDirty(mode = "audio") {
-  if (!state.profile || state.loading) return;
-  if (mode === "dualsense" && !state.dualSense) return;
+  if (state.loading || !hasModeProfile(mode)) return;
   if (state.demo) return renderChannelOverrides();
   state.dirty.add(mode);
   state.editRevision++;
@@ -50,7 +49,7 @@ export function markDirty(mode = "audio") {
 
 export function renderSaveState() {
   const dirty = state.dirty.has(state.mode);
-  const ready = !!state.profile && (state.mode === "audio" || !!state.dualSense);
+  const ready = hasModeProfile();
   const status = $("saveState");
   status.textContent = state.demo ? "仅供演示" : state.loading ? "正在读取配置" : !ready ? "配置未加载"
     : state.saving ? "正在保存" : dirty ? "有未保存修改" : "配置已保存";
@@ -61,9 +60,9 @@ export function renderSaveState() {
   for (const id of ["addPreset", "importPresets"]) {
     $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.resetting || state.presetsBusy || !state.presetTag;
   }
-  for (const id of ["exportPresets", "restorePresets"]) {
-    $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.resetting || state.presetsBusy;
-  }
+  $("exportPresets").disabled = state.demo || !state.profile || state.loading || state.saving || state.resetting || state.presetsBusy;
+  $("restorePresets").disabled = $("exportPresets").disabled || !state.presetTag;
+  $("restorePresets").title = state.presetTag ? "" : "请先刷新设备，重新读取预设列表";
   renderChannelOverrides();
 }
 

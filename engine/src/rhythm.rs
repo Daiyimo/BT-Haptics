@@ -12,7 +12,9 @@ pub struct RhythmDsp {
     pulse: [f32; 6],
     fast_decay: f32,
     slow_decay: f32,
-    pulse_decay: f32,
+    pulse_decay: [f32; 3],
+    repeat: [u32; 3],
+    release_at: [u32; 3],
     cooldown: [u32; 6],
     rate: u32,
     pub tuning: [GripChannel; 6],
@@ -31,7 +33,10 @@ impl RhythmDsp {
             rate,
             fast_decay: 1. - (-1. / (0.004 * rate as f32)).exp(),
             slow_decay: 1. - (-1. / (0.180 * rate as f32)).exp(),
-            pulse_decay: (-1. / (0.024 * rate as f32)).exp(),
+            // Shoulders resolve short details, grips carry the bass tail, triggers give one short accent.
+            pulse_decay: [0.015_f32, 0.036, 0.019].map(|tau| (-1. / (tau * rate as f32)).exp()),
+            repeat: [58, 92, 88].map(|ms| rate * ms / 1000),
+            release_at: [58 - 10, 92 - 25, 88 - 15].map(|ms| rate * ms / 1000),
             tuning: [GripChannel::default(); 6],
             enabled: [false; 6],
             input: 0.,
@@ -39,7 +44,7 @@ impl RhythmDsp {
     }
     pub fn push(&mut self, samples: [f32; 2], gain: f32) {
         let samples = samples.map(|x| {
-            if x.is_finite() {
+            if x.is_finite() && gain.is_finite() {
                 (x * gain).clamp(-4., 4.)
             } else {
                 0.
@@ -77,10 +82,10 @@ impl RhythmDsp {
             let threshold = 0.008 + tuning.threshold * 0.12;
             if onset > threshold && self.cooldown[channel] == 0 {
                 self.pulse[channel] = (onset * 7.).clamp(0., 1.);
-                self.cooldown[channel] = self.rate * 90 / 1000;
+                self.cooldown[channel] = self.repeat[channel / 2];
             } else {
-                self.pulse[channel] *= self.pulse_decay;
-                if self.cooldown[channel] > self.rate * 65 / 1000 {
+                self.pulse[channel] *= self.pulse_decay[channel / 2];
+                if self.cooldown[channel] > self.release_at[channel / 2] {
                     self.pulse[channel] = self.pulse[channel].max((onset * 7.).clamp(0., 1.));
                 }
             }
@@ -132,6 +137,25 @@ mod tests {
         }
         assert!(saw_onset);
         assert!(dsp.level() <= 100);
+    }
+
+    #[test]
+    fn stereo_layers_have_distinct_tails_and_reset_after_silence() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut dsp = RhythmDsp::new(rate);
+            dsp.enabled.fill(true);
+            for i in 0..rate / 25 {
+                let x = (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin();
+                dsp.push([0., x], 1.);
+            }
+            let [l1, r1, l2, r2, l3, r3] = dsp.output();
+            assert_eq!([l1, l2, l3], [0; 3]);
+            assert!(r2 > r3 && r3 > r1 && r1 > 0);
+            for _ in 0..rate / 5 {
+                dsp.push([0., 0.], 1.);
+            }
+            assert_eq!(dsp.output(), [0; 6]);
+        }
     }
 
     #[test]

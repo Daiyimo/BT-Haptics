@@ -43,6 +43,14 @@ public sealed class DesktopTrayTests
                         return Shell_NotifyIconGetRect(ref id, out _) >= 0;
                     }, TimeSpan.FromSeconds(7)), "Explorer did not report a tray icon for DesktopLauncher.");
                     Assert.False(launcher.Visible);
+                    bool opened = false, exited = false;
+                    using var menu = new TrayMenu(launcher.Icon!, () => opened = true, () => exited = true);
+                    var actions = menu.Items.OfType<ToolStripMenuItem>().ToArray();
+                    Assert.Equal(["打开配置页面", "退出"], actions.Select(item => item.Text));
+                    actions[0].PerformClick();
+                    Assert.True(opened && !exited);
+                    actions[1].PerformClick();
+                    Assert.True(exited);
                 }
                 Assert.True(Shell_NotifyIconGetRect(ref id, out _) < 0);
                 result.SetResult();

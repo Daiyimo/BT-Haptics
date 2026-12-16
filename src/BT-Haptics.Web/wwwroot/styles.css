@@ -356,10 +356,7 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .test-main-grid .panel-head { min-height: 68px; }
 .test-controller { padding: 18px 12px 0; }
 .test-controller svg { width: 100%; height: auto; stroke-width: 1.4; }
-/* Keep both controller photos readable; fade only input indicators when unmapped. */
-.test-controller.unmapped .test-native-overlay,
-.test-controller.unmapped .test-native-shoulders,
-.test-controller.unmapped .test-native-extra { opacity: .25; }
+.test-controller.unmapped .test-native-overlay { opacity: .25; }
 .test-controller .test-native-art, .test-controller .test-ds-photo { display: block; width: 100%; max-height: 490px; margin: auto; }
 .test-native-overlay .test-svg-button { fill: transparent; stroke: transparent; }
 .test-native-overlay .test-svg-button text { opacity: 0; }
@@ -371,24 +368,16 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .test-native-overlay .test-stick-knob { stroke-width: 2px; }
 .test-native-overlay .test-stick-knob.moved { fill: #ce3d3e20; stroke: #ce3d3eaa; }
 .test-native-shoulders .test-svg-button { fill: #fff; stroke: #d9dce1; }
-.test-native-shoulders .test-svg-button.tested { stroke: #d9dce1; }
 .test-native-shoulders .test-svg-button.pressed { fill: var(--red); stroke: var(--red); }
-.test-ds-art .ds-body { fill: url(#dsShell); stroke: #aaa79d; stroke-width: 1.8; }
-.test-ds-art .ds-core { fill: url(#dsCore); stroke: #cdcac0; stroke-width: 1.2; }
-.test-ds-art .test-svg-button { fill: #fcfbf7; stroke: #ad8155; stroke-width: 1.4; }
-.test-ds-art .test-svg-button.tested { stroke: #ad8155; }
-.test-ds-art .test-svg-button text { fill: #a08d75; font-size: 20px; font-family: 'Segoe UI', sans-serif; }
-.test-ds-art .ds-shoulder { fill: #edece6; }
-.test-ds-art .ds-shoulder text { font-size: 12px; }
-.test-ds-art .ds-touchpad { fill: #fdfcf9; stroke: #c0bbae; }
-.test-ds-art .ds-panel-seam { fill: none; stroke: #ddd8cc; stroke-width: 5; }
-.test-ds-art .ds-speaker-hole { fill: #f5f3ed; stroke: #aaa69a; stroke-width: 1; }
-.test-ds-art .test-stick > circle:first-child { fill: #f3f1e9; stroke: #bfa789; }
-.test-ds-art .test-stick-knob { fill: url(#dsStick); stroke: #c5c1b6; }
-.test-ds-art .test-svg-button.pressed { fill: #ce3d3e; stroke: #ae2f3e; }
-.test-ds-art .test-svg-button.pressed text { fill: white; }
-.test-ds-art .test-stick.pressed > circle:first-child { fill: #f5d7d7; stroke: #ce3d3e; }
-.test-ds-art .ds-mic { fill: #e3e0d7; stroke: #b5b0a3; }
+.test-native-overlay .test-svg-button.tested:not(.pressed) { stroke: var(--green); stroke-width: 3; }
+.test-callout { color: #747985; }
+.test-callout line, .test-callout rect { stroke: currentColor; stroke-width: 1.6; fill: white; }
+.test-callout circle { fill: currentColor; stroke: white; }
+.test-callout text, .test-ds-photo .test-native-shoulders text { stroke: none; fill: #454856; text-anchor: middle; font: 600 17px var(--font); }
+.test-callout.tested { color: var(--green); }
+.test-callout.pressed { color: var(--red); }
+.test-callout.pressed rect { fill: var(--red); }
+.test-callout.pressed text, .test-ds-photo .test-native-shoulders .pressed text { fill: white; }
 .ds-session-overview { display: flex; align-items: center; gap: 48px; padding: 22px 24px; flex-wrap: wrap; }
 .ds-session-overview > div { display: grid; gap: 6px; }
 .ds-session-overview span, .ds-session-overview small { font-size: 11px; color: var(--muted); }

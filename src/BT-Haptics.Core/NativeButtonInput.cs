@@ -11,6 +11,8 @@ public sealed record NativeButtonState(string DeviceId, bool Available, int Mask
 
 internal static class NativeButtonInput
 {
+    // Do not accumulate native buffers if a disconnected driver never completes cancellation.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Id, IntPtr Request), byte> Draining = new();
     private const byte ReportId = 2;
     private const byte QueryKeys = 0x25;
     private const byte QueryStatus = 0x21;
@@ -24,24 +26,25 @@ internal static class NativeButtonInput
     {
         if (!device.NativeButtons) return new(device.Id, false, 0, "当前型号尚未验证独立多功能键协议。");
         using SafeFileHandle handle = Open(device, out int inputLength);
-        byte[]? report = Exchange(handle, inputLength, QueryKeys, 120, token);
+        byte[]? report = Exchange(handle, device.Id, inputLength, QueryKeys, 120, token);
         if (report is null)
         {
             // The official USB/receiver client polls status with app channel 1 before
             // continuing to query keys. Retry after that status exchange when no key report arrives.
-            Exchange(handle, inputLength, QueryStatus, 120, token);
-            report = Exchange(handle, inputLength, QueryKeys, 240, token);
+            Exchange(handle, device.Id, inputLength, QueryStatus, 120, token);
+            report = Exchange(handle, device.Id, inputLength, QueryKeys, 240, token);
         }
         return DecodeState(device.Id, report);
     }
 
-    private static byte[]? Exchange(SafeFileHandle handle, int inputLength, byte command, int milliseconds, CancellationToken token)
+    private static byte[]? Exchange(SafeFileHandle handle, string id, int inputLength, byte command, int milliseconds, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (!Draining.IsEmpty && Draining.Keys.Any(key => key.Id == id)) throw new IOException("正在等待手柄取消上次按键查询，请稍后重试。");
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(milliseconds);
-        using PendingIo input = new(handle, inputLength);
-        using PendingIo output = new(handle, OutputReportSize);
+        using PendingIo input = new(handle, id, inputLength);
+        using PendingIo output = new(handle, id, OutputReportSize);
         byte[] query = new byte[OutputReportSize];
         query[0] = ReportId;
         query[1] = command;
@@ -134,7 +137,7 @@ internal static class NativeButtonInput
         return true;
     }
 
-    private sealed class PendingIo(SafeFileHandle handle, int size) : IDisposable
+    private sealed class PendingIo(SafeFileHandle handle, string id, int size) : IDisposable
     {
         private readonly EventWaitHandle signal = new(false, EventResetMode.ManualReset);
         private readonly IntPtr buffer = Marshal.AllocHGlobal(size);
@@ -168,7 +171,26 @@ internal static class NativeButtonInput
         public void Dispose()
         {
             // Completion must be drained before freeing an OVERLAPPED or buffer.
-            if (pending) { CancelIoEx(handle, overlapped); GetOverlappedResult(handle, overlapped, out _, true); }
+            if (pending)
+            {
+                CancelIoEx(handle, overlapped);
+                if (!signal.WaitOne(50))
+                {
+                    // Retain the buffers until Windows signals completion, without blocking sessionStart.
+                    Draining.TryAdd((id, overlapped), 0);
+                    ThreadPool.RegisterWaitForSingleObject(signal, (_, _) =>
+                    {
+                        Draining.TryRemove((id, overlapped), out _);
+                        Release();
+                    }, null, Timeout.Infinite, executeOnlyOnce: true);
+                    return;
+                }
+            }
+            Release();
+        }
+
+        private void Release()
+        {
             Marshal.FreeHGlobal(buffer); Marshal.FreeHGlobal(overlapped); signal.Dispose();
         }
     }

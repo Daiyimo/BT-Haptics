@@ -43,6 +43,10 @@ internal sealed class InputReportMonitor : IAsyncDisposable
                 foreach (DeviceInfo device in current)
                 {
                     InputInterface? input = Match(device, current, inputs);
+                    // Some XInput drivers omit the gamepad from the Raw Input list.
+                    // Use only a verified gamepad collection from this same scan.
+                    if (input is null && device.ReportPath is { } path && !inputs.Any(i => i.Pid == device.Pid))
+                        input = new(path, device.Pid, null);
                     readers.TryGetValue(device.Id, out Reader? reader);
                     if (reader is not null && reader.Finished)
                     {
@@ -138,7 +142,7 @@ internal sealed class InputReportMonitor : IAsyncDisposable
         return result;
     }
 
-    private static Guid? ContainerId(string path)
+    internal static Guid? ContainerId(string path)
     {
         string[] parts = path.Split('#');
         if (parts.Length < 3 || !parts[0].StartsWith(@"\\?\", StringComparison.Ordinal)) return null;

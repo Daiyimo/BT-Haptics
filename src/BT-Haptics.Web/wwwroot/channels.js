@@ -126,7 +126,8 @@ export function loadChannel() {
   setRange("channelGain", channel.gain, "channelGainValue");
   setRange("channelSensitivity", channel.sensitivity, "channelSensitivityValue");
   setRange("channelThreshold", channel.threshold, "channelThresholdValue");
-  const bands = channel.curve || defaultBands;
+  const rhythmBands = [[5,18,52,92,55,10,0], [90,100,46,8,0,0,0], [22,55,90,46,12,0,0]];
+  const bands = channel.curve || ($("audioResponse").value === "rhythm" ? rhythmBands[Math.floor(index / 2)] : defaultBands);
   document.querySelectorAll("#bandGrid input").forEach((input, band) => {
     input.value = bands[band];
     input.parentElement.querySelector("output").textContent = `${bands[band]}%`;

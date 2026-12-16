@@ -23,7 +23,7 @@ internal sealed class DesktopLauncher : Form
     private readonly System.Windows.Forms.Timer pageCheck = new() { Interval = 8000 };
     private readonly Label status = new() { AutoSize = true, Location = new(16, 17) };
     private int retries, visits;
-    private bool registered;
+    private bool registered, exiting;
 
     public DesktopLauncher(string url, string openUrl, StudioService studio, bool noBrowser)
     {
@@ -94,17 +94,54 @@ internal sealed class DesktopLauncher : Form
     private void ShowStatus(string message)
     {
         Launcher.WriteError(message + " " + url);
+        status.MaximumSize = new(ClientSize.Width - 32, 0);
         status.Text = message;
+        int shift = Math.Max(0, status.Bottom + 10 - Controls.OfType<TextBox>().Single().Top);
+        if (shift > 0)
+        {
+            ClientSize = new(ClientSize.Width, ClientSize.Height + shift);
+            foreach (Control control in Controls)
+                if (control != status) control.Top += shift;
+        }
         Show();
         WindowState = FormWindowState.Normal;
         Activate();
     }
 
-    private void ExitService()
+    private async void ExitService()
     {
-        if (studio.TryBeginShutdown()) Application.ExitThread();
-        else MessageBox.Show("请先在配置页停止 DualSense 会话，再等待实体手柄恢复。",
-            "BT-Haptics", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (exiting) return;
+        if (studio.TryBeginShutdown()) { Application.ExitThread(); return; }
+
+        // The bridge owns the virtual device until it exits. Keep pumping tray
+        // messages while it clears the motors and restores an isolated pad.
+        exiting = true;
+        try
+        {
+            var session = studio.Session.GetStatus();
+            if (session.WorkerActive) await studio.StopSessionAsync(session.SessionId);
+            var started = Stopwatch.StartNew();
+            while (!IsDisposed && !Disposing)
+            {
+                var current = studio.Session.GetStatus();
+                if (current.SessionId != session.SessionId)
+                    throw new InvalidOperationException("会话已切换，请确认当前会话后再退出。");
+                if (!current.WorkerActive)
+                {
+                    if (current.State == "error") ShowStatus(current.Message);
+                    else if (studio.TryBeginShutdown()) Application.ExitThread();
+                    return;
+                }
+                if (started.Elapsed.TotalSeconds >= 50 || (current.State == "error" && started.Elapsed.TotalSeconds >= 3))
+                    throw new InvalidOperationException("尚未确认桥接退出，请在配置页检查状态或从托盘重试退出。");
+                await Task.Delay(150);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception)
+        {
+            if (!IsDisposed && !Disposing) ShowStatus(ex.Message);
+        }
+        finally { exiting = false; }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

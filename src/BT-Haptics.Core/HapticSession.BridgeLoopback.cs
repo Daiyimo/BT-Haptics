@@ -225,7 +225,7 @@ public sealed partial class HapticSession
                         running = false;
                         stopping = true;
                         dsStage = (software ? "loopback-" : "native-") + "failed";
-                        message = monitorError + " 进程尚未退出，已保留会话锁。";
+                        message = monitorError + " 进程尚未退出，请重试停止。";
                     }
                 }
             }, monitorError is null ? null : process.Kill);

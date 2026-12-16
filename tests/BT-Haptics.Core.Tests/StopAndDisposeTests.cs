@@ -102,6 +102,8 @@ public sealed class StopAndDisposeTests
         // DualSense bridge stops keep idempotent semantics while its monitor owns the exit.
         Assert.True(HapticSession.ShouldIgnoreStop(dsSession: true, stopping: true, hasWorker: true));
         Assert.False(HapticSession.ShouldIgnoreStop(dsSession: true, stopping: false, hasWorker: true));
+        Assert.False(HapticSession.ShouldIgnoreStop(dsSession: true, stopping: true, hasWorker: true, failed: true));
+        Assert.True(HapticSession.ShouldIgnoreStop(dsSession: true, stopping: true, hasWorker: false, failed: true));
         // Nothing to stop once the worker has been released.
         Assert.True(HapticSession.ShouldIgnoreStop(dsSession: false, stopping: false, hasWorker: false));
         Assert.True(HapticSession.ShouldIgnoreStop(dsSession: true, stopping: false, hasWorker: false));

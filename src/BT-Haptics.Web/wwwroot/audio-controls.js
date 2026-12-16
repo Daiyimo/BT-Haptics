@@ -80,6 +80,6 @@ function updateAudioResponseControls() {
   for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = response !== "continuous";
   $("audioResponseHint").textContent = response === "adaptive" ? "在首页选择游戏进程。肩键响应短击，握把表现低频余震，扳机跟随冲击短促反弹。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
     : response === "rhythm"
-    ? "节奏模式检测各频段的新能量，短促输出后快速释放。扳机强度现只计算一次，旧方案可能更强，建议先调低试用。"
+    ? "默认按左右声道分六路输出。肩键表现短促细节，握把保留低频余震，扳机响应冲击。可在通道设置中分别调整频段。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回六通道时恢复原来的开关。";
 }

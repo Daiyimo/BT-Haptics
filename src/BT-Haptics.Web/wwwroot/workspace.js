@@ -23,19 +23,24 @@ export async function refreshDevices(event) {
   const buttons = [$("refreshDevices"), $("setupRefresh")];
   if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting) return;
   for (const button of buttons) button.disabled = true;
-  if (event) refreshSetupAudio();
+  if (event) {
+    refreshSetupAudio();
+    if (!state.optionsTag) loadOptions().catch(error => toast(error.message, true));
+  }
   try {
     await pollStatus();
     const previousDevices = state.devices;
     const previous = state.selectedId;
+    const revision = state.loadRevision;
     const scan = await request("/api/devices?details=true");
+    if (revision !== state.loadRevision || state.motorTesting || state.resetting || state.saving) return;
     state.devices = scan.devices;
     state.scanIssue = scan.issue;
-    if (previous && selectedDevice() && state.profile) {
+    if (previous && selectedDevice() && (state.profile || state.dualSense || state.presetTag)) {
       renderDevicePresentation(selectedDevice());
       renderDevices();
       renderSession(state.session);
-      if (!state.loading && (!state.dualSense || !state.presetTag)) await retryMissingData(selectedDevice());
+      if (!state.loading && (!state.profile || !state.dualSense || !state.presetTag)) await retryMissingData(selectedDevice());
       return;
     }
     if (state.demo && !state.devices.length) {
@@ -75,6 +80,12 @@ async function retryMissingData(device) {
     }
   };
   await Promise.all([
+    !state.profile && retry("profile", ({data, tag}) => {
+      state.profile = data;
+      state.profileTags.audio = tag;
+      applyProfileToForm();
+      if (usesGameAudio()) refreshAudioProcesses();
+    }),
     !state.dualSense && retry("dualsense", ({data, tag}) => {
       state.dualSense = data;
       state.profileTags.dualsense = tag;
@@ -103,7 +114,7 @@ function renderDevices() {
     select.disabled = true;
     const empty = document.createElement("div");
     empty.className = "list-empty";
-    empty.textContent = state.scanIssue || "未检测到兼容手柄。";
+    empty.textContent = state.scanIssue || "请接入星闪接收器或 USB 手柄，连接后按一下按键。";
     list.append(empty);
     return;
   }
@@ -122,7 +133,6 @@ function renderDevices() {
     copy.className = "device-copy";
     const name = document.createElement("span");
     name.className = "device-name";
-    name.textContent = device.name;
     const meta = document.createElement("span");
     meta.className = "device-meta";
     copy.append(name, meta);
@@ -132,8 +142,10 @@ function renderDevices() {
     const sameModel = state.devices.filter(item => item.pid === device.pid);
     const unit = sameModel.length > 1 ? ` · 设备 ${sameModel.indexOf(device) + 1}` : "";
     const transport = device.transport === "receiver" ? "USB 接收器" : device.transport === "bluetooth" ? "蓝牙" : device.transport === "usb" ? "USB" : "";
-    select.add(new Option(`${device.name}${transport ? ` · ${transport}` : ""}${unit}`, device.id));
-    meta.textContent = device.details + unit;
+    select.add(new Option(`${device.name} · ${transport || device.pid}${unit}`, device.id));
+    meta.textContent = device.details;
+    name.textContent = unit ? "鲲鹏 70 6D" + unit : device.name;
+    button.title = name.textContent + " · " + meta.textContent;
     button.addEventListener("click", () => selectDevice(device));
     const item = document.createElement("div");
     item.className = "device-item";
@@ -141,7 +153,7 @@ function renderDevices() {
     rate.className = "device-input-rate";
     rate.dataset.deviceId = device.id;
     const label = document.createElement("span");
-    label.textContent = "实时回报率";
+    label.textContent = "输入回报率";
     const value = document.createElement("strong");
     value.className = "input-rate-value";
     value.textContent = "测量中…";
@@ -163,7 +175,7 @@ function renderInputRates(disconnected = false) {
     element.querySelector(".input-rate-value").textContent = disconnected ? "— Hz"
       : measured ? `${Math.round(reading.hertz).toLocaleString("en-US")} Hz`
       : reading?.state === "unavailable" ? "暂不可测" : "测量中…";
-    const note = disconnected ? "服务连接中断" : measured ? "输入实测 · 转动摇杆观察"
+    const note = disconnected ? "服务连接中断" : measured ? "HID 实测 · 约 1 秒"
       : reading?.state === "unavailable" ? "输入接口不可用" : "等待原生输入接口";
     element.querySelector(".input-rate-note").textContent = note;
     element.title = disconnected ? note : reading?.message
@@ -245,7 +257,7 @@ async function loadDeviceData(device) {
     if (state.profile) applyProfileToForm();
     if (state.dualSense) applyDualSenseToForm();
     renderPresets();
-    if (usesGameAudio()) {
+    if (state.profile && usesGameAudio()) {
       state.suggestGame = !!state.profile.gamePreset;
       refreshAudioProcesses();
     }
@@ -265,11 +277,20 @@ async function loadDeviceData(device) {
   }
 }
 
+let optionsRequest = 0;
 export async function loadOptions() {
-  const result = await request("/api/options", {}, true);
+  const revision = ++optionsRequest;
+  $("startAtLogin").disabled = true;
+  let result;
+  try { result = await request("/api/options", {}, true); }
+  finally {
+    if (revision === optionsRequest && state.optionsTag) $("startAtLogin").disabled = false;
+  }
+  if (revision !== optionsRequest) return;
   state.options = result.data;
   state.optionsTag = result.tag;
   $("startAtLogin").disabled = false;
+  $("startAtLogin").title = "";
   $("startAtLogin").checked = !!state.options.startAtLogin;
 }
 
@@ -282,6 +303,8 @@ export async function commitPlaybackGain(value, playbackRevision) {
     await request("/api/session/playback-gain", {
       method: "PUT", body: JSON.stringify({ gain: value, playbackRevision })
     });
+    // Playback gains share the options ETag with the Windows login setting.
+    if (!$("startAtLogin").disabled) await loadOptions();
   } catch (error) {
     toast(error.message, true);
   } finally {

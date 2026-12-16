@@ -44,10 +44,14 @@ export const demoDevice = {
 };
 export const demoProfile = {
   audioResponse: "rhythm",
-  shoulder: true, shoulderGain: 65, grip: true, audioGrip: true, gripGain: 50, trigger: true,
-  base: 9, kick: 30, start: 12, frequency: 20, sensitivity: 100, shoulderThreshold: 2,
-  gripThreshold: 5, triggerThreshold: 20
+  shoulder: true, shoulderGain: 42, grip: true, audioGrip: true, gripGain: 52, trigger: true, adaptiveTriggers: true,
+  base: 0, kick: 16, start: 3, frequency: 20, sensitivity: 100, shoulderThreshold: 2,
+  gripThreshold: 5, triggerThreshold: 14
 };
+
+export function hasModeProfile(mode = state.mode) {
+  return !!(mode === "dualsense" ? state.dualSense : state.profile);
+}
 
 export function activeSession(session = state.session) {
   return !!session && (!["stopped", "error"].includes(session.state) || !!session.workerActive);
