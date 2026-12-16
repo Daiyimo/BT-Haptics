@@ -7,6 +7,20 @@ namespace BT_Haptics.Core.Tests;
 public sealed class BridgeMonitorTests
 {
     [Fact]
+    public async Task DeniedKillStillWaitsForTheOriginalWorker()
+    {
+        var exit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int warnings = 0;
+        Task waiter = HapticSession.WaitForExitAfterKillAsync(exit.Task, TimeSpan.FromSeconds(3),
+            () => warnings++, () => throw new System.ComponentModel.Win32Exception(5));
+        Assert.Equal(1, warnings);
+        Assert.False(waiter.IsCompleted);
+        exit.SetResult();
+        await waiter.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(1, warnings);
+    }
+
+    [Fact]
     public async Task KilledProcessMustExitBeforeTheWaitReturns()
     {
         var exit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

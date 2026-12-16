@@ -35,6 +35,7 @@ export async function refreshDevices(event) {
       renderDevicePresentation(selectedDevice());
       renderDevices();
       renderSession(state.session);
+      if (!state.loading && (!state.dualSense || !state.presetTag)) await retryMissingData(selectedDevice());
       return;
     }
     if (state.demo && !state.devices.length) {
@@ -60,6 +61,35 @@ export async function refreshDevices(event) {
   } finally {
     for (const button of buttons) button.disabled = false;
   }
+}
+
+// Retry only missing sections. A full reload would discard unsaved tuning.
+async function retryMissingData(device) {
+  const revision = state.loadRevision;
+  const retry = async (section, apply) => {
+    try {
+      const result = await request(`/api/devices/${device.pid}/${section}`, {}, true);
+      if (revision === state.loadRevision) apply(result);
+    } catch (error) {
+      if (revision === state.loadRevision) toast(error.message, true);
+    }
+  };
+  await Promise.all([
+    !state.dualSense && retry("dualsense", ({data, tag}) => {
+      state.dualSense = data;
+      state.profileTags.dualsense = tag;
+      applyDualSenseToForm();
+    }),
+    !state.presetTag && !state.presetsBusy && retry("presets", ({data, tag}) => {
+      state.presets = data;
+      state.presetTag = tag;
+      renderPresets();
+    })
+  ]);
+  if (revision !== state.loadRevision) return;
+  updateModeAvailability();
+  renderSaveState();
+  renderSession(state.session);
 }
 
 function renderDevices() {

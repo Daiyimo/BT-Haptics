@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
 import { updateModeAvailability } from "./audio-controls.js";
-import { bridgeReady, renderDsChecks } from "./dualsense.js";
+import { bridgeReady, dsStartIssue, renderDsChecks } from "./dualsense.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
 import { $, activeSession, state } from "./state.js";
 import { renderTriggerOutput } from "./trigger-tuning.js";
@@ -30,6 +30,7 @@ export function usesGameAudio() {
 }
 
 export function refreshSetupAudio() {
+  if (state.mode === "dualsense") return;
   if (usesGameAudio()) refreshAudioProcesses();
   else refreshDefaultPlayback();
 }
@@ -78,6 +79,22 @@ export async function refreshAudioProcesses() {
 
 function renderSetupPlayback() {
   const running = activeSession();
+  const ds = state.mode === "dualsense";
+  $("setupPlaybackLabel").textContent = ds ? "虚拟手柄" : "音源";
+  $("setupDsSettings").hidden = !ds;
+  if (ds) {
+    $("setupProcessRow").hidden = true;
+    $("setupPlaybackRow").hidden = false;
+    $("setupSoundSettings").hidden = true;
+    const output = $("setupPlayback");
+    const issue = dsStartIssue(selectedDevice(), state.devices.length, state.drivers);
+    const label = running ? $("dsLiveState").textContent : issue ? "DualSense · 未就绪" : "DualSense · 可启动";
+    if (output.value !== label) output.value = label;
+    output.title = label;
+    $("setupPlaybackHint").textContent = running ? $("dsBridgeCheck").textContent
+      : issue || "启动后进入 DS 兼容测试，按键确认虚拟手柄输入。";
+    return;
+  }
   const adaptive = running ? state.session.engine === "Rust · 自适应游戏触觉" : usesGameAudio();
   const picking = adaptive && !running && !state.demo;
   const current = running && state.session.playbackEndpointName;
@@ -107,14 +124,14 @@ export function renderSession(session) {
     ? `当前会话使用 ${state.activeDevice.name}。此页未保存的修改已保留；停止按钮控制正在运行的会话。`
     : "";
   const rate = $("outputRefreshRate");
-  const sessionActive = !["stopped", "error"].includes(session.state);
+  const sessionActive = activeSession(session);
   const runningMode = session.engine === "DualSense 桥接" ? "dualsense" : "audio";
   if (sessionActive && state.mode !== runningMode) {
     state.mode = runningMode;
     updateModeAvailability();
     renderSaveState();
   }
-  const virtual = session.engine === "DualSense 桥接" || (!sessionActive && state.mode === "dualsense");
+  const virtual = sessionActive ? runningMode === "dualsense" : state.mode === "dualsense";
   const nativeRhythm = ["Rust · 六通道节奏", "Rust · 自适应游戏触觉"].includes(session.engine);
   $("refreshRateLabel").textContent = virtual ? "虚拟手柄刷新率" : nativeRhythm ? "触觉指令发送率" : "触觉输出刷新率";
   const hz = virtual ? session.virtualReportRateHz : session.outputRefreshRateHz;
@@ -195,17 +212,18 @@ export function renderSession(session) {
   }
   const quickMotor = !!target?.nativeRhythm && target.access === "ready" && !target.sessionAttached && target.input && !running;
   $("setupDevice").disabled = !state.devices.length || running || state.loading || stopUnavailable || state.saving || state.presetsBusy;
-  $("setupMotorTest").hidden = !!target && !quickMotor;
+  const ds = state.mode === "dualsense";
+  $("setupMotorTest").hidden = ds || (!!target && !quickMotor);
   $("setupMotorTest").disabled = !quickMotor || stopUnavailable || state.loading;
   $("setupMotorTest").querySelector("span").textContent = state.motorTesting ? "测试中…" : "测试震动";
-  $("setupGamepadTest").hidden = !target || quickMotor;
+  $("setupGamepadTest").hidden = !ds && (!target || quickMotor);
   const stop = $("topbarStop");
   stop.hidden = !running;
   stop.disabled = stopUnavailable;
   $("topbarStopLabel").textContent = virtual ? "停止 DS 兼容" : "停止音频震动";
-  const bridgeBlocked = state.mode === "dualsense" && !state.drivers?.previewReady;
-  button.title = !running && bridgeBlocked ? state.drivers?.message || "正在检查桥接环境…" : "";
-  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !state.profile || state.loading || state.saving || bridgeBlocked
+  const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices.length, state.drivers) : "";
+  button.title = bridgeIssue;
+  button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !state.profile || state.loading || state.saving || !!bridgeIssue
     || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
@@ -219,7 +237,7 @@ export function renderSession(session) {
     item.disabled = unsupported || running || ["starting", "stopping"].includes(session.state);
   });
   $("audioResponse").disabled = running || state.loading;
-  $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !state.profile;
+  $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !state.profile || (ds && !state.dualSense);
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   $("applyMusicRhythm").disabled = running || state.loading || (!state.demo && !device?.nativeRhythm);
 }

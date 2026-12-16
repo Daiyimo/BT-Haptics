@@ -126,7 +126,7 @@ export function bindEvents() {
   });
   $("setupMotorTest").addEventListener("click", testSetupMotor);
   $("setupGamepadTest").addEventListener("click", () => {
-    const mode = activeSession() && state.mode === "dualsense" ? "dualsense" : "native";
+    const mode = state.mode === "dualsense" ? "dualsense" : "native";
     document.querySelector(`[data-test-mode="${mode}"]`).click();
   });
   $("saveProfile").addEventListener("click", saveProfile);

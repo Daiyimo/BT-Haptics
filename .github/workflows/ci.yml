@@ -51,7 +51,7 @@ jobs:
         run: dotnet build BT-Haptics.sln -c Release --no-restore
       - name: Build and inspect public player and source archives
         run: |
-          & ./tools/publish.ps1
+          & ./tools/publish.ps1 -AudioOnly
           $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
           $dest = "artifacts/public-$version"
           $info = Get-Content "$dest/player/BUILD-INFO.json" -Raw | ConvertFrom-Json

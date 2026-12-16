@@ -16,7 +16,7 @@ internal sealed class DesktopLauncher : Form
     private readonly string url;
     private readonly string openUrl;
     private readonly StudioService studio;
-    private readonly bool noBrowser;
+    private bool unattended;
     private readonly TrayMenu menu;
     private readonly Icon appIcon;
     private readonly System.Windows.Forms.Timer retry = new() { Interval = 2000 };
@@ -30,7 +30,7 @@ internal sealed class DesktopLauncher : Form
         this.url = url;
         this.openUrl = openUrl;
         this.studio = studio;
-        this.noBrowser = noBrowser;
+        unattended = noBrowser;
         using var stream = Launcher.OpenIconStream();
         Icon = appIcon = new Icon(stream);
         menu = new TrayMenu(appIcon, RequestOpen, ExitService);
@@ -70,6 +70,11 @@ internal sealed class DesktopLauncher : Form
 
     private void Open(string target)
     {
+        // A second double-click also activates a --startup instance. Explorer
+        // may not have been ready on login or may have dropped the icon since.
+        unattended = false;
+        retries = 0;
+        RegisterTray();
         visits = WebApi.PageVisits;
         pageCheck.Stop();
         pageCheck.Start();
@@ -124,10 +129,12 @@ internal sealed class DesktopLauncher : Form
             Flags = 7, Callback = TrayMessage, Icon = appIcon.Handle,
             Tip = $"BT-Haptics {LauncherIdentity.Version} · 本地配置服务"
         };
-        registered = Shell_NotifyIconW(0, ref data) || Shell_NotifyIconW(1, ref data);
+        registered = registered
+            ? Shell_NotifyIconW(1, ref data) || Shell_NotifyIconW(0, ref data)
+            : Shell_NotifyIconW(0, ref data) || Shell_NotifyIconW(1, ref data);
         if (registered) retries = 0;
         else if (++retries <= 3) retry.Start();
-        else if (!noBrowser) ShowStatus("Windows 未能添加托盘图标。可在此打开配置页面或退出。");
+        else if (!unattended) ShowStatus("Windows 未能添加托盘图标。可在此打开配置页面或退出。");
         else Launcher.WriteError("Windows 未能添加托盘图标。");
     }
 

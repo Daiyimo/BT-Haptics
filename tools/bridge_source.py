@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXTRA = (
     "docs/open-bridge.md", "docs/binary-inventory.md", "docs/release.md",
     "docs/bridge-web-loopback-2026-12-14.md", "tools/package-bridge-web-lab.ps1",
-    "tools/test-ds-loopback.ps1", "tools/bridge_source.py",
+    "tools/test-ds-loopback.ps1", "tools/bridge_source.py", "tools/publish-local.ps1",
     "src/KunpengBridge.Preview/README.md", "src/KunpengBridge.Preview/KunpengBridge.Preview.csproj",
     "third_party/libviiper/Build.ps1", "third_party/libviiper/LICENSE.txt",
     "third_party/libviiper/README.md", "third_party/libviiper/Verify-Pe.py",

@@ -7,10 +7,12 @@
 ```powershell
 dotnet restore BT-Haptics.sln
 dotnet test BT-Haptics.sln -c Release
-.\tools\publish.ps1
+.\tools\publish.ps1 -ViiperDll .\.tools\libviiper-out\libVIIPER.dll -InstallRoot
 ```
 
-仓库只维护源码、资源、测试和构建说明；不要把 EXE、发行 ZIP、测试缓存或日志提交进 Git。Windows 用户从 GitHub Releases 下载单文件启动器。
+上面的 PowerShell 7 命令构建包含音频触觉、DS 模拟和两套测试的本机完整版。先按 [libVIIPER 构建说明](../third_party/libviiper/README.md) 准备 DLL。省略 `-InstallRoot` 时仅生成 `artifacts/local-<版本>/player/BT-Haptics.exe`。安装到根目录时在仓库旁创建临时文件并核对哈希，再在同一卷内替换。运行 `python tests/e2e/desktop_launcher.py` 和 `python tests/e2e/webui_e2e.py --bundled --candidate . --out artifacts/e2e-desktop` 验证成品。
+
+仓库只维护源码、资源、测试和构建说明。不要把 EXE、发行 ZIP、测试缓存或日志提交进 Git。Windows 用户从 GitHub Releases 下载单文件启动器。
 
 用 third_party/libviiper/README.md 所列工具链重建 ASB14 DLL，然后运行：
 
@@ -40,6 +42,6 @@ dotnet test BT-Haptics.sln -c Release
 
 `libVIIPER v0.7.0-asb14` 的源码与重建证据见 [构建说明](../third_party/libviiper/README.md)。正式发布时把该加载版本的对应源码、补丁、依赖源码、构建脚本与许可一同提供。不能仅以新建的 [KunpengBridge 预览源码](../src/KunpengBridge.Preview/README.md) 对应旧桥接 EXE。替换旧桥接之前必须验证当前 Web 启停协议、USB 与接收器真机上的按键/体感/扳机/触觉路由、失联归零、隔离与恢复。独立候选不能作为完整玩家包分发。
 
-## 公开发行候选
+## 单独构建纯音频候选
 
-默认构建不嵌入 Native 目录下的旧二进制。tools/publish.ps1 生成独立玩家 ZIP、对应源码 ZIP、包含实际内嵌资源的核验记录和 SHA256SUMS.txt，放在 artifacts/public-<版本>；不改根目录 EXE。不要用本机实验包或仓库历史压缩包替代配套发行源码。功能范围和真机验收条件见 [公开版说明](public-release.md)。
+`./tools/publish.ps1 -AudioOnly` 在 `artifacts/public-<版本>` 生成纯音频玩家 ZIP、对应源码 ZIP、内嵌资源核验记录和 SHA256SUMS.txt。该版本不提供 DS 模拟和 DS 测试，不可用来更新根目录启动器。功能范围和真机验收条件见[纯音频版说明](public-release.md)。

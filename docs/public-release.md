@@ -1,4 +1,4 @@
-# BT-Haptics · Windows 11 x64 公开测试版
+# BT-Haptics · Windows 11 x64 纯音频测试版
 
 BT-Haptics 是面向北通鲲鹏 70 6D/联名 6D 系列的非官方、本机运行的音频触觉工具。受支持平台为 Windows 11 x64；Windows 10 已于 2025-10-14 终止支持，不在支持范围内。本版为 **RC 预发行候选**；是否转正式稳定版取决于真机和干净系统验收。
 
@@ -27,7 +27,7 @@ BT-Haptics 是面向北通鲲鹏 70 6D/联名 6D 系列的非官方、本机运�
 需要 Windows 11 x64、.NET 10 SDK（10.0.405）、Rust 1.100.0 MSVC、C++ Build Tools 和 Windows SDK。源码 ZIP 含此版本对应 C#/JS/Rust 源码和 Rust 依赖；不用把旧程序放回源码树。源码 ZIP 内的 `SOURCE-MANIFEST.txt` 记录包内源码清单，解压目录没有 `.git` 时也按该清单重建；可在源码根目录运行：
 
 ```powershell
-.\tools\publish.ps1
+.\tools\publish.ps1 -AudioOnly
 ```
 
 脚本默认生成独立的玩家 ZIP、源码 ZIP 和 SHA-256 校验文件，不会替换根目录 EXE。打包时 tools/build-engine.ps1 会统一 Rust 依赖路径并检查本机目录是否残留。比较发布引擎的哈希时，请使用此脚本和相同工具链。

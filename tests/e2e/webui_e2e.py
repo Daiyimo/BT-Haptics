@@ -93,7 +93,7 @@ def wait_until(page, expression, timeout=10000):
 def check_706d_ui(page, base, check, native):
     # Persist fixture edits in memory only. Never forward a write to hardware.
     device = dict(id='fixture', pid='5173', modelCode='KP70C', name='706D', art='kunpeng706d.png',
-                  details='KP70C · 20BC:5173', input=True, shoulders=True, direct=True,
+                  details='KP70C · 20BC:5173', input=True, access='ready', shoulders=True, direct=True,
                   nativeRhythm=True, nativeButtons=True, forceTriggers=True, status='ready')
     profile = dict(audioResponse='rhythm', shoulder=True, shoulderGain=65, shoulderThreshold=2,
                    grip=True, audioGrip=True, gripGain=50, gripThreshold=5, trigger=True,
@@ -105,8 +105,13 @@ def check_706d_ui(page, base, check, native):
         'channels': [None]*4 + [dict(gain=100, kick=0, start=4, base=0, frequency=12,
                                      sensitivity=100, threshold=0), None]}
     writes = []
+    ds_writes = []
     def handle(route):
         path = route.request.url.split('/api/')[1]
+        if route.request.method == 'PUT' and path == 'devices/5173/dualsense?deviceId=fixture':
+            ds_writes.append(route.request.headers.get('if-match'))
+            data['devices/5173/dualsense'] = route.request.post_data_json
+            return route.fulfill(json=data['devices/5173/dualsense'], headers={'ETag':'"ds-saved"'})
         if route.request.method == 'PUT' and path == 'devices/5173/profile?deviceId=fixture':
             writes.append(route.request.headers.get('if-match'))
             data['devices/5173/profile'] = route.request.post_data_json
@@ -129,7 +134,37 @@ def check_706d_ui(page, base, check, native):
         check('driver status agrees with native preview', '原生预览' in page.locator('#dualSenseState').inner_text())
         check('bridge launch reflects controller probe', page.locator('#sessionButton').is_enabled()
               == page.evaluate("async () => (await import('/state.js')).state.drivers.usbControllerCount === 1"))
+        device['input'] = False
+        page.locator('#setupRefresh').click()
+        wait_until(page, "document.querySelector('#setupPlaybackHint').textContent.includes('XInput')")
+        check('missing XInput blocks DS launch', page.locator('#sessionButton').is_disabled())
+        device['input'] = True
+        page.locator('#setupRefresh').click()
+        wait_until(page, "!document.querySelector('#setupRefresh').disabled")
+        page.locator('#dsGain0').fill('38')
+        page.locator('#dsMotion').check()
+        page.locator('#saveProfile').click()
+        wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
+        check('DS settings save separately with device ID and revision',
+              ds_writes == ['"fixture"'] and not writes and data['devices/5173/dualsense']['motionEnabled']
+              and data['devices/5173/dualsense']['gains'] == [38, 65, 65, 65])
         page.locator('[data-mode=audio]').click()
+        # Simulate a partial load, then retry without losing the unsaved audio edit.
+        page.locator('#gripGain').fill('61')
+        page.evaluate("""async () => {
+            const {state} = await import('/state.js');
+            state.dualSense = null;
+            state.profileTags.dualsense = null;
+            state.presetTag = null;
+        }""")
+        page.locator('#setupRefresh').click()
+        wait_until(page, "!document.querySelector('#setupRefresh').disabled")
+        check('refresh recovers missing DS and presets without discarding audio edits',
+              page.locator('#gripGain').input_value() == '61' and page.locator('#saveProfile').is_enabled()
+              and page.evaluate("""async () => {
+                  const {state} = await import('/state.js');
+                  return !!state.presetTag && !!state.profileTags.dualsense && state.dualSense.gains[0] === 38;
+              }"""))
     else:
         check("public build keeps DS disabled for 706D", page.locator("[data-mode=dualsense]").is_disabled())
     page.locator('#restoreProfile').click()
@@ -207,6 +242,11 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                   and unauth.json().get('error') == '缺少或无效的本地访问令牌，请从托盘菜单重新打开配置页面。',
                   f'{health.status}/{unauth.status}/{wrong_token.status}/{authed.status}')
             check('release page loads (HTTP 200)', resp is not None and resp.status == 200, f'{title}')
+            check('706D header uses the tray icon', '鲲鹏 70 6D' in title and
+                  page.locator('.brand img').get_attribute('src') == '/app-icon.ico'
+                  and page.locator('.brand img').evaluate('img => img.naturalWidth > 0'))
+            check('header logo has no white backing or inset', page.locator('.brand img').evaluate(
+                "img => getComputedStyle(img).backgroundColor === 'rgba(0, 0, 0, 0)' && getComputedStyle(img).padding === '0px'"))
             check('one module entry, no global helpers', page.evaluate(
                 "() => document.scripts.length === 1 && document.scripts[0].type === 'module' "
                 "&& !window.state && !window.gameMixes && !window.readProfileFromForm && !window.GamepadTestModel"))
@@ -224,7 +264,16 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                 ds.click()
                 check('DS panel opens in demo without enabling output', page.locator('#dualsensePanel').is_visible()
                       and page.locator('#sessionButton').is_disabled() and page.locator('#saveProfile').is_disabled())
+                check('DS setup replaces audio with virtual controller status',
+                      '虚拟手柄' in page.locator('#setupPlaybackLabel').inner_text()
+                      and not page.locator('#setupSoundSettings').is_visible())
                 page.screenshot(path=str(out / '07-dualsense-panel.png'))
+                page.locator('#setupGamepadTest').click()
+                check('DS setup opens the DS test directly',
+                      page.locator('[data-test-mode=dualsense]').get_attribute('aria-pressed') == 'true'
+                      and page.locator('#testController .test-ds-photo image').is_visible())
+                page.locator('[data-test-mode=native]').click()
+                page.locator('[data-nav][data-route=workspace]:visible').first.click()
                 page.locator('[data-mode=audio]').click()
                 if not local_art:
                     check('release uses distributable art and excludes the local JPG',
@@ -301,6 +350,24 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                     check(f'{project} triggers an attachment without leaving settings',
                           download.suggested_filename == filename and page.url == original_url)
                     page.unroute(asset)
+                for width in (320, 390, 768, 1024, 1440):
+                    page.set_viewport_size({'width': width, 'height': 1000})
+                    check(f'driver actions aligned at {width}px', downloads.evaluate("""panel => {
+                        const rect = node => node.getBoundingClientRect();
+                        const rows = Array.from(panel.querySelectorAll('.driver-actions'), row =>
+                            Array.from(row.querySelectorAll('a'), rect));
+                        if (rows.length !== 2 || rows.some(r => r.length !== 2)) return false;
+                        const [[a, b], [c, d]] = rows;
+                        const near = (x,y) => Math.abs(x-y) < 1;
+                        const aligned = (x,y) => near(x.top,y.top) && near(x.height,y.height) && near(x.width,y.width);
+                        return aligned(a,b) && aligned(c,d) && near(a.width,c.width)
+                            && (near(a.left,c.left) ? c.top > a.bottom : near(a.top,c.top))
+                            && rows.flat().every(r => r.left >= rect(panel).left && r.right <= rect(panel).right);
+                    }"""))
+                    if width == 390:
+                        downloads.screenshot(path=str(out / '08-driver-mobile.png'))
+                page.mouse.move(1, 1)
+                page.evaluate('window.scrollTo(0,0)')
                 page.screenshot(path=str(out / '08-driver-downloads.png'))
             else:
                 check('driver downloads are not shown without DS5 mode', not downloads.is_visible())

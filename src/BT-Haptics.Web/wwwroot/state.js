@@ -49,6 +49,6 @@ export const demoProfile = {
   gripThreshold: 5, triggerThreshold: 20
 };
 
-export function activeSession() {
-  return !!state.session && (!["stopped", "error"].includes(state.session.state) || !!state.session.workerActive);
+export function activeSession(session = state.session) {
+  return !!session && (!["stopped", "error"].includes(session.state) || !!session.workerActive);
 }

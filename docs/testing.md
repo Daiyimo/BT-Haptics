@@ -15,6 +15,15 @@ Core 测试会触发 Rust release 引擎构建，因此首次运行需要 Rust �
 
 ### Windows 桌面启动
 
+退出已有实例后，在仓库根目录运行以下测试。它们会用临时配置目录和新的 .NET 解包目录启动根目录的完整版 EXE，检查 Explorer 托盘注册、默认浏览器访问、图标和桥接文件，然后结束测试实例。浏览器会留下测试标签页，测试结束后可关闭。
+
+```powershell
+python tests/e2e/desktop_launcher.py
+python tests/e2e/desktop_launcher.py --startup
+```
+
+若双击无反应，先运行 `icacls .\BT-Haptics.exe`。继承低完整性标签的程序可能在进入启动器之前就无法写入 .NET 解包目录，或无法与当前桌面交互。请将已核验的完整版放到普通用户目录。仓库父目录为普通目录时，也可用 PowerShell 7 执行 `./tools/publish.ps1 -InstallRoot` 后重测。不要更改整个仓库、系统临时目录或资源管理器的权限。
+
 在有资源管理器和交互桌面的 Windows 会话中，可单独运行托盘测试。测试会短暂创建托盘图标，通过 Windows 查询图标注册和移除结果。
 
 ```powershell
@@ -60,6 +69,7 @@ node --test "tests/web/*.test.mjs"
 ```powershell
 python -m pip install playwright==1.60.0
 python -m playwright install chromium --only-shell
+python tests/e2e/webui_e2e.py --bundled --candidate . --out artifacts/e2e-desktop
 python tests/e2e/webui_e2e.py --public-only --candidate artifacts/public-1.3.0-rc.6/player --out artifacts/e2e-public
 python tests/e2e/webui_e2e.py --candidate artifacts/bridge-web-lab-local --out artifacts/e2e-bridge
 ```

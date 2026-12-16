@@ -3,6 +3,7 @@
 import { request } from "./api.js";
 import { runMotorTest } from "./events.js";
 import * as M from "./gamepad-model.js";
+import { activeSession } from "./state.js";
 
 export function bindGamepadMonitor() {
   "use strict";
@@ -330,7 +331,7 @@ export function bindGamepadMonitor() {
     nativeTarget = event.detail; renderNativeMotors();
   });
   document.addEventListener("bth:session", event => {
-    const active = !!event.detail && !["stopped", "error"].includes(event.detail.state);
+    const active = activeSession(event.detail);
     if (nativeSessionActive !== active) clearPhysicalInput();
     nativeSessionActive = active;
     renderNativeMotors();

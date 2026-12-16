@@ -30,7 +30,7 @@ export function updateModeAvailability() {
   $("triggerPanel").querySelectorAll(".trigger-common [data-force]").forEach(input => input.hidden = !!device?.linear);
   $("channelPanel").hidden = !state.profile;
   $("audioPanels").inert = state.loading || !state.profile;
-  $("dualsensePanel").inert = state.loading || !state.profile;
+  $("dualsensePanel").inert = state.loading || !state.dualSense;
   for (let index = 0; index < 2; index++) $(`dsMotor${index}`).hidden = !device?.shoulders;
   renderTriggerTuning();
   const isolated = document.documentElement.classList.contains("bridge-isolated");

@@ -163,8 +163,18 @@ public sealed partial class HapticSession
         return Path.GetFullPath(path);
     }
 
-    internal static async Task WaitForExitAfterKillAsync(Task exit, TimeSpan grace, Action onUnconfirmed)
+    internal static async Task WaitForExitAfterKillAsync(Task exit, TimeSpan grace, Action onUnconfirmed,
+        Action? terminate = null)
     {
+        // A rejected kill request does not prove the worker has exited.
+        // Keep the same monitor and the session lock until exit is confirmed.
+        try { terminate?.Invoke(); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException)
+        {
+            if (!exit.IsCompleted) onUnconfirmed();
+            await exit;
+            return;
+        }
         try { await exit.WaitAsync(grace); }
         catch (TimeoutException)
         {
@@ -203,23 +213,22 @@ public sealed partial class HapticSession
                 }
                 if (expired is null) continue;
                 monitorError = expired;
-                try { if (!process.HasExited) process.Kill(); }
-                catch (InvalidOperationException) when (process.HasExited) { }
                 break;
             }
             await WaitForExitAfterKillAsync(exit, TimeSpan.FromSeconds(3), () =>
             {
-                monitorError ??= "桥接进程在强制结束后仍未退出；保留会话锁，等待其退出。";
                 lock (gate)
                 {
                     if (ReferenceEquals(worker, process))
                     {
                         state = "error";
+                        running = false;
+                        stopping = true;
                         dsStage = (software ? "loopback-" : "native-") + "failed";
-                        message = monitorError;
+                        message = monitorError + " 进程尚未退出，已保留会话锁。";
                     }
                 }
-            });
+            }, monitorError is null ? null : process.Kill);
             stderr = (await errors.WaitAsync(TimeSpan.FromSeconds(1))).Trim();
             clean = process.ExitCode == 0 && monitorError is null;
         }

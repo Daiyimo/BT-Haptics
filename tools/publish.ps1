@@ -7,7 +7,10 @@ param(
     [string]$Version,
     [ValidatePattern('^10\.0\.[0-9]+$')]
     [string]$RuntimeVersion = '10.0.16',
-    [string]$OutputRoot
+    [string]$OutputRoot,
+    [switch]$AudioOnly,
+    [string]$ViiperDll,
+    [switch]$InstallRoot
 )
 $ErrorActionPreference='Stop'
 function Run-Checked([string]$cmd, [string[]]$argsList) {
@@ -15,6 +18,18 @@ function Run-Checked([string]$cmd, [string[]]$argsList) {
     if ($LASTEXITCODE -ne 0) { throw "$cmd failed with code $LASTEXITCODE." }
 }
 $root = Split-Path -Parent $PSScriptRoot
+if (!$AudioOnly) {
+    if (!(Test-Path -LiteralPath "$PSScriptRoot/publish-local.ps1")) {
+        throw 'This source archive contains audio only. Use -AudioOnly or download the full source archive.'
+    }
+    if (!$ViiperDll) { $ViiperDll = Join-Path $root '.tools/libviiper-out/libVIIPER.dll' }
+    if (!(Test-Path -LiteralPath $ViiperDll -PathType Leaf)) {
+        throw 'DualSense requires libVIIPER.dll. See third_party/libviiper/README.md and pass -ViiperDll. For the audio-only archive use -AudioOnly.'
+    }
+    & "$PSScriptRoot/publish-local.ps1" -ViiperDll $ViiperDll -Version $Version -OutputRoot $OutputRoot -DotNet $DotNet -RuntimeVersion $RuntimeVersion -InstallRoot:$InstallRoot
+    return
+}
+if ($InstallRoot -or $ViiperDll) { throw 'The audio-only package cannot replace the desktop launcher or embed a bridge.' }
 if (!$Version) {
     $Version = ([xml](Get-Content -LiteralPath "$root/Directory.Build.props" -Raw)).Project.PropertyGroup.Version
     if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') { throw 'Invalid product version' }

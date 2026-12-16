@@ -17,9 +17,9 @@
 
 新实现以仓库中的 C# 调用方、ASB 14 补丁和已有 Rust NativeMotors 为依据。源码采用项目的 GPL-3.0-only 标识。旧扫描进程、音频失败后切换旧引擎、旧桥接启动与 Native 目录通配嵌入已移除。旧构建开关 `IncludeLegacyPayloads=true` 会报错。移出当前索引不会删除旧提交、标签、远端包或本地样本。发布前仍要单独审查这些位置。
 
-## 三种启动方式
+## 完整版与实验启动方式
 
-公开构建禁用全部实验参数。实验包也必须使用对应启动器。浏览器不能指定可执行文件、USB 路径或临时隔离模式。请先从托盘退出已有实例。实验包的本机 API 与普通版一样要求启动器传入的访问令牌，请通过启动器打开页面。
+完整版单文件默认在主页面提供 DualSense 兼容和 DS 兼容测试，点击启动才创建虚拟手柄。纯音频版禁用全部实验参数。下表适用于分离式实验包。浏览器不能指定可执行文件、USB 路径或临时隔离模式。请先从托盘退出已有实例。实验包的本机 API 与普通版一样要求启动器传入的访问令牌，请通过启动器打开页面。
 
 | 本机启动器 | Web 参数 | 会改变什么 |
 |---|---|---|
@@ -67,7 +67,7 @@ dotnet run --project src/KunpengBridge.Preview -c Release -- --bench-feedback "$
 ./tools/test-ds-loopback.ps1 -Candidate artifacts/bridge-web-lab-v2 -TestWorkerStall
 ~~~
 
-开发源码包用 python tools/bridge_source.py artifacts/open-bridge-v2-source.zip 生成。在 Git 工作树中运行时，源码清单来自 `git ls-files --cached`；打包会写入包内的 `SOURCE-MANIFEST.txt`，所以解压后没有 `.git` 的源码目录也能按该清单重建（桥接源码包与公开版源码包都支持）。本地未跟踪文件不会进入包中。省略历史二进制与 Go 原始模块缓存，自带 VIIPER 上游源码、补丁和编译 DLL 及测试所需的依赖源码。首次恢复 .NET 与 Rust 依赖仍需网络或本地缓存。公开音频包由 tools/publish.ps1 独立生成。开发构建仅供本机测试。
+开发源码包用 python tools/bridge_source.py artifacts/open-bridge-v2-source.zip 生成。在 Git 工作树中运行时，源码清单来自 `git ls-files --cached`；打包会写入包内的 `SOURCE-MANIFEST.txt`，所以解压后没有 `.git` 的源码目录也能按该清单重建（桥接源码包与公开版源码包都支持）。本地未跟踪文件不会进入包中。省略历史二进制与 Go 原始模块缓存，自带 VIIPER 上游源码、补丁和编译 DLL 及测试所需的依赖源码。首次恢复 .NET 与 Rust 依赖仍需网络或本地缓存。纯音频包由 `tools/publish.ps1 -AudioOnly` 独立生成。开发构建仅供本机测试。
 
 ## 真机验收顺序
 

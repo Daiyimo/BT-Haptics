@@ -46,6 +46,20 @@ export function bridgeReady(session) {
     session.dualSenseStage === "native-ready";
 }
 
+// Mirror the single-controller checks in StudioService.SelectBridgeTarget.
+// The service still rescans under the session lock before opening a device.
+export function dsStartIssue(device, count, drivers) {
+  if (state.serviceDisconnected) return "本地服务连接中断，请从托盘重新打开。";
+  if (!device) return "接入一台鲲鹏 70 6D，切换至 XInput 后刷新。";
+  if (count !== 1) return "请只连接一台鲲鹏 70 6D，断开多余设备后刷新。";
+  if (!device.input) return "未匹配唯一的 XInput 输入，请检查手柄模式后刷新。";
+  if (!device.nativeRhythm || device.access !== "ready" || device.sessionAttached)
+    return "控制接口不可用。请退出北通智控后刷新。";
+  if (!state.dualSense || !state.profileTags.dualsense) return "未读取到 DualSense 配置，请刷新手柄。";
+  if (!drivers?.previewReady) return drivers?.message || "正在检查 USB/IP 控制器…";
+  return "";
+}
+
 export function renderDsChecks(session, drivers) {
   $("dsCheckFormats").disabled = state.serviceDisconnected || !!formatScan;
   if (state.serviceDisconnected) {

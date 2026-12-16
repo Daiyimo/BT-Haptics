@@ -32,7 +32,7 @@ $null=New-Item -ItemType Directory -Path $work
 Push-Location -LiteralPath $root
 try {
     # The ordinary build supplies the locked Rust tree and runtime notices.
-    & ./tools/publish.ps1 -Python $Python -Version $version -OutputRoot $work
+    & ./tools/publish.ps1 -AudioOnly -Python $Python -Version $version -OutputRoot $work
     $audio=Join-Path $work "public-$version"
     Run 'dotnet' @('publish','src/KunpengBridge.Preview','-c','Release','-r','win-x64','--self-contained','true',
         '-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:EnableCompressionInSingleFile=true',

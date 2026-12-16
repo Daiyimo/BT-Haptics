@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>BT-Haptics · 社区版</title>
+  <title>BT-Haptics · 鲲鹏 70 6D</title>
   <link rel="icon" href="/app-icon.ico" type="image/x-icon" sizes="any">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -19,13 +19,15 @@
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4h12l3 3v13H4V4Z"/><path d="M8 4v6h8V4M8 20v-6h8v6"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6L10 14M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></symbol>
+    <symbol id="i-hide" viewBox="0 0 24 24"><path d="m3 3 18 18M9 5.5A10 10 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3 4M6 6.8A18 18 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 5-1.3M10 10a3 3 0 0 0 4 4"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></symbol>
   </svg>
 
   <header class="topbar">
-    <a class="brand" href="#workspace" data-route="workspace" aria-label="BT-Haptics 社区版首页">
-      <img class="community-mark" src="/favicon.svg" alt="" width="40" height="40">
-      <span class="brand-copy"><strong>BT-Haptics</strong><small>社区版 · Community</small></span>
+    <a class="brand" href="#workspace" data-route="workspace" aria-label="BT-Haptics 鲲鹏 70 6D 首页">
+      <img class="community-mark" src="/app-icon.ico" alt="" width="40" height="40">
+      <span class="brand-copy"><strong>BT-Haptics</strong><small>北通鲲鹏 70 6D</small></span>
     </a>
     <nav class="topnav" aria-label="页面导航">
       <a href="#workspace" data-route="workspace" data-nav aria-current="page">触觉调节</a>
@@ -60,7 +62,7 @@
 
       <section class="device-section">
         <div class="sidebar-heading">
-          <div><h2>我的设备</h2><span id="deviceCount">0 台</span></div>
+          <div><h2>鲲鹏 70 6D</h2><span id="deviceCount">0 台</span></div>
           <button class="icon-button" id="refreshDevices" type="button" aria-label="刷新设备" title="刷新设备">
             <svg><use href="#i-refresh"></use></svg>
           </button>
@@ -94,6 +96,7 @@
                 <div class="setup-field-row" id="setupPlaybackRow">
                   <output class="setup-playback" id="setupPlayback" aria-labelledby="setupPlaybackLabel" aria-describedby="setupPlaybackHint" aria-live="off">正在识别播放设备…</output>
                   <a class="secondary-button compact-button" id="setupSoundSettings" href="ms-settings:sound" aria-label="打开 Windows 声音设置">声音设置</a>
+                  <a class="secondary-button compact-button" id="setupDsSettings" href="#drivers" data-route="drivers" hidden>环境与设置</a>
                 </div>
                 <div class="setup-field-row" id="setupProcessRow" hidden>
                   <select id="setupAudioProcess" aria-labelledby="setupPlaybackLabel" aria-describedby="setupPlaybackHint"><option value="">请选择游戏进程</option></select>
@@ -387,7 +390,7 @@
         </section>
         <div class="panel">
           <header class="panel-head">
-            <h2>设备预设</h2>
+            <div><h2>音频触觉预设</h2><span class="bridge-only">DualSense 参数在触觉调节页单独保存</span></div>
             <div class="panel-actions">
               <button class="secondary-button" id="addPreset" type="button" disabled>另存为</button>
               <button class="secondary-button" id="restorePresets" type="button" disabled>恢复备份</button>
@@ -459,7 +462,7 @@
       <section id="drivers" data-page aria-labelledby="driversTitle" hidden>
         <header class="page-heading">
           <h1 id="driversTitle" tabindex="-1">环境与设置</h1>
-          <p class="public-only">本程序不会安装驱动。虚拟手柄实验需要单独启动，并使用已安装的 usbip-win2 UDE。</p>
+          <p class="public-only">当前为纯音频版。如需模拟 DualSense 和测试虚拟手柄，请从托盘退出后打开完整版。</p>
         </header>
         <div class="panel">
           <div class="panel-body"><div class="settings-grid">
@@ -468,23 +471,33 @@
           </div></div>
         </div>
         <section class="panel bridge-only" id="dsDriverDownloads" aria-labelledby="dsDriverDownloadsTitle">
-          <header class="panel-head"><div><h3 id="dsDriverDownloadsTitle">DualSense 兼容 · 驱动下载</h3><span>点击下载 Windows x64 安装包。本程序不会自动安装或卸载驱动。</span></div></header>
-          <div class="panel-body"><div class="settings-grid">
-            <div class="setting-block"><div class="setting-title"><span>usbip-win2 (UDE)</span></div>
-              <p>虚拟 DualSense 必需，用于让 Windows 识别虚拟手柄。</p>
-              <div class="panel-actions">
-                <a class="secondary-button" href="https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe" download="USBip-0.9.8.1-x64.exe">下载 usbip-win2 0.9.8.1</a>
-                <a href="https://github.com/vadimgrn/usbip-win2/releases" target="_blank" rel="noopener noreferrer">查看 usbip-win2 发布页 ↗</a>
+          <header class="panel-head"><div><h2 id="dsDriverDownloadsTitle">DualSense 兼容驱动</h2><span>适用于 Windows x64。下载后请手动安装，程序不会自动更改驱动。</span></div></header>
+          <div class="panel-body driver-grid">
+            <article class="driver-card">
+              <div class="driver-heading">
+                <svg aria-hidden="true"><use href="#i-controller"></use></svg>
+                <h3>usbip-win2 <small>v0.9.8.1</small></h3>
+                <span class="driver-tag required">模拟必需</span>
               </div>
-            </div>
-            <div class="setting-block"><div class="setting-title"><span>HidHide</span></div>
-              <p>仅在隔离模式下需要，用于隐藏实体手柄，避免游戏收到双份输入。默认不会隐藏。</p>
-              <div class="panel-actions">
-                <a class="secondary-button" href="https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe" download="HidHide_1.5.230_x64.exe">下载 HidHide 1.5.230</a>
-                <a href="https://github.com/nefarius/HidHide/releases" target="_blank" rel="noopener noreferrer">查看 HidHide 发布页 ↗</a>
+              <p>提供 USB/IP 虚拟控制器（UDE），让 Windows 识别模拟的 DualSense 手柄。</p>
+              <div class="driver-actions">
+                <a class="primary-button" href="https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe" download="USBip-0.9.8.1-x64.exe" aria-label="下载 usbip-win2 0.9.8.1 安装包"><svg aria-hidden="true"><use href="#i-download"></use></svg>下载安装包</a>
+                <a class="secondary-button" href="https://github.com/vadimgrn/usbip-win2/releases" target="_blank" rel="noopener noreferrer" aria-label="查看 usbip-win2 发布页">查看发布页<svg aria-hidden="true"><use href="#i-external"></use></svg></a>
               </div>
-            </div>
-          </div></div>
+            </article>
+            <article class="driver-card">
+              <div class="driver-heading">
+                <svg aria-hidden="true"><use href="#i-hide"></use></svg>
+                <h3>HidHide <small>v1.5.230</small></h3>
+                <span class="driver-tag">隔离可选</span>
+              </div>
+              <p>仅在隔离模式下需要。对游戏隐藏实体手柄，避免一次按键触发两次输入。</p>
+              <div class="driver-actions">
+                <a class="primary-button" href="https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe" download="HidHide_1.5.230_x64.exe" aria-label="下载 HidHide 1.5.230 安装包"><svg aria-hidden="true"><use href="#i-download"></use></svg>下载安装包</a>
+                <a class="secondary-button" href="https://github.com/nefarius/HidHide/releases" target="_blank" rel="noopener noreferrer" aria-label="查看 HidHide 发布页">查看发布页<svg aria-hidden="true"><use href="#i-external"></use></svg></a>
+              </div>
+            </article>
+          </div>
         </section>
         <details class="panel runtime-diagnostics"><summary>运行诊断 · 版本、地址与触觉输出</summary><section class="service-card" aria-label="本地服务状态">
           <div class="service-card-head"><span>本地服务</span><span class="chip" id="versionChip">—</span></div>
@@ -494,7 +507,7 @@
         </section></details>
       </section>
 
-      <p class="public-only panel-hint">公开测试版 · 鲲鹏 70 6D · 推荐节奏脉冲或自适应；连续模式仅支持纯握把设置。虚拟手柄仅在实验模式开放。</p>
+      <p class="public-only panel-hint">纯音频版 · 如需 DualSense 兼容和 DS 测试，请使用鲲鹏 70 6D 完整版。</p>
       <footer class="page-footer">BT-Haptics Community · 非官方开源社区项目 · 关闭页面不会停止触觉会话，请从托盘退出。</footer>
     </main>
   </div>

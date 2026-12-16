@@ -4,6 +4,22 @@ import assert from "node:assert/strict";
 
 const moduleUrl = new URL("../../src/BT-Haptics.Web/wwwroot/token.js", import.meta.url).href;
 
+test("a new launch token wins over stale read-only session storage", async () => {
+  globalThis.sessionStorage = {
+    getItem: () => "previous-launch",
+    setItem() { throw new Error("storage full"); },
+    removeItem() { throw new Error("read only"); }
+  };
+  try {
+    const mod = await import(`${moduleUrl}?readonly`);
+    assert.equal(mod.getApiToken(), "previous-launch");
+    mod.setApiToken("new-launch");
+    assert.equal(mod.getApiToken(), "new-launch");
+    mod.setApiToken("");
+    assert.equal(mod.getApiToken(), "");
+  } finally { delete globalThis.sessionStorage; }
+});
+
 test("captures a fragment token into sessionStorage and cleans the address", async () => {
   const stored = new Map();
   let replaced = null;

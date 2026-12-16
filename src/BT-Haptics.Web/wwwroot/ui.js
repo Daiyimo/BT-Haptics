@@ -52,7 +52,7 @@ export function renderSaveState() {
   const dirty = state.dirty.has(state.mode);
   const ready = !!state.profile && (state.mode === "audio" || !!state.dualSense);
   const status = $("saveState");
-  status.textContent = state.demo ? "仅供演示" : state.loading ? "正在读取配置" : !state.profile ? "配置未加载"
+  status.textContent = state.demo ? "仅供演示" : state.loading ? "正在读取配置" : !ready ? "配置未加载"
     : state.saving ? "正在保存" : dirty ? "有未保存修改" : "配置已保存";
   status.classList.toggle("dirty", dirty);
   $("saveProfile").disabled = state.demo || !ready || state.loading || state.saving || state.resetting || !dirty;

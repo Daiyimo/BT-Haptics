@@ -5,7 +5,7 @@
 // history and logs: store it in sessionStorage, then clean the fragment.
 const storageKey = "bth-api-token";
 const hashName = "bth-token";
-let memoryToken = "";
+let memoryToken;
 
 function sessionStore() {
   try { return typeof globalThis.sessionStorage === "object" ? globalThis.sessionStorage : null; }
@@ -13,11 +13,11 @@ function sessionStore() {
 }
 
 export function getApiToken() {
+  // A blocked storage write can leave the previous process's token readable.
+  if (memoryToken !== undefined) return memoryToken;
   try {
-    const cached = sessionStore()?.getItem(storageKey);
-    if (cached) return cached;
-  } catch { /* Storage can be disabled by the browser. */ }
-  return memoryToken;
+    return sessionStore()?.getItem(storageKey) || "";
+  } catch { return ""; }
 }
 
 export function setApiToken(token) {

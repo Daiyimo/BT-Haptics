@@ -25,10 +25,10 @@ cargo clippy --locked -- -D warnings
 cargo test --locked
 ```
 
-完整发布：
+本机完整版需要[从源码构建的桥接 DLL](third_party/libviiper/README.md)。对外发布见[发布流程](docs/release.md)。
 
 ```powershell
-.\tools\publish.ps1
+.\tools\publish.ps1 -ViiperDll .\.tools\libviiper-out\libVIIPER.dll
 ```
 
 ## 提交前检查

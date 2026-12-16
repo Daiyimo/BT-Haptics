@@ -1,9 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
-import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
+import { activeSession, state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 import { applyDualSenseToForm, readDualSenseFromForm } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
-import { bridgeReady } from "../../src/BT-Haptics.Web/wwwroot/dualsense.js";
+import { bridgeReady, dsStartIssue } from "../../src/BT-Haptics.Web/wwwroot/dualsense.js";
+
+test("DS launch needs one writable 706D, XInput, loaded settings and the USB/IP driver", () => {
+  const pad = { input: true, access: "ready", nativeRhythm: true };
+  const drivers = { previewReady: true };
+  const original = { dualSense: state.dualSense, profileTags: state.profileTags };
+  try {
+    assert.match(dsStartIssue(pad, 1, drivers), /配置/);
+    state.dualSense = {};
+    state.profileTags = { dualsense: '"saved"' };
+    assert.equal(dsStartIssue(pad, 1, drivers), "");
+    assert.match(dsStartIssue(null, 0, drivers), /70 6D/);
+    assert.match(dsStartIssue(pad, 2, drivers), /只连接一台/);
+    assert.match(dsStartIssue({ ...pad, input: false }, 1, drivers), /XInput/);
+    assert.match(dsStartIssue({ ...pad, sessionAttached: true }, 1, drivers), /接口/);
+    assert.equal(dsStartIssue(pad, 1, { previewReady: false, message: "缺少驱动" }), "缺少驱动");
+  } finally { Object.assign(state, original); }
+});
+
+test("an error does not release the controller test lock while the worker is alive", () => {
+  assert.equal(activeSession({ state: "error", workerActive: true }), true);
+  assert.equal(activeSession({ state: "error", workerActive: false }), false);
+});
 
 test("DS settings round trip and older profiles leave experimental controls off", () => {
   const nodes = new Map();
