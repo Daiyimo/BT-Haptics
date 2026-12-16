@@ -4,10 +4,11 @@
 
 ## 开发环境
 
-- Windows 10/11 x64
-- .NET 8 SDK（版本由 `global.json` 指定）
-- Rust 1.95.0（MSVC，版本由 `engine/rust-toolchain.toml` 锁定，支持 Rust 2024）
+- Windows 11 x64（Windows 10 已于 2025-10-14 终止支持，不再作为受支持开发平台）
+- .NET 10 SDK（10.0.405，版本由 `global.json` 指定）；发布运行时为 10.0.16
+- Rust 1.100.0（MSVC，版本由 `engine/rust-toolchain.toml` 锁定，支持 Rust 2024）
 - Node.js 24（仅运行前端测试）
+- Go 1.26.12 与 LLVM-MinGW 20260826 UCRT（仅重建 `third_party/libviiper` 的 DLL）
 - Visual Studio C++ 构建工具与 Windows SDK
 
 ## 常用命令
@@ -42,7 +43,7 @@ cargo test --locked
 
 - 跟随现有命名、文件组织和中文用户提示风格。
 - 实时音频路径避免无界分配、阻塞 I/O 和依赖外部服务。
-- 本地 API 的 Host/Origin 校验和修改请求标记不能被移除。
+- 本地 API 的 Host/Origin 校验、修改请求标记和每次启动的访问令牌校验不能被移除；只有 `/api/health` 免令牌。
 - 驱动安装、卸载等破坏性操作必须保留明确确认与互斥保护。
 - 不为未出现的需求提前引入框架、缓存或抽象层。
 

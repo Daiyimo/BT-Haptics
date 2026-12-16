@@ -19,7 +19,7 @@
 
 ## 三种启动方式
 
-公开构建禁用全部实验参数。实验包也必须使用对应启动器。浏览器不能指定可执行文件、USB 路径或临时隔离模式。请先从托盘退出已有实例。
+公开构建禁用全部实验参数。实验包也必须使用对应启动器。浏览器不能指定可执行文件、USB 路径或临时隔离模式。请先从托盘退出已有实例。实验包的本机 API 与普通版一样要求启动器传入的访问令牌，请通过启动器打开页面。
 
 | 本机启动器 | Web 参数 | 会改变什么 |
 |---|---|---|
@@ -27,7 +27,7 @@
 | Start-Native-Preview.cmd | --ds-native-preview | 在主页面启用 DualSense 兼容。启动时要求已有可用的 usbip-win2 UDE，实体手柄仍可见，游戏可能收到重复输入 |
 | Start-Isolated-Preview.cmd | --ds-isolated-preview | 在原生预览的基础上，启动桥接时尝试通过已安装的 HidHide 临时隔离。先关闭游戏和 HidHide 配置窗口，确认桥接就绪后再开游戏 |
 
-三种模式都不安装驱动。原生启动会重扫设备，要求只接一台 KP70C 系列、唯一匹配的 XInput 槽、选中设备的精确 ID 和保存后的配置版本。体感、触摸模拟和自适应扳机新配置默认关闭。两种原生入口只从主界面的 DualSense 模式启动。使用软件回环不会打开原生入口。
+三种模式都不安装驱动。开启原生或隔离预览后，「环境与设置 → DualSense 兼容 · 驱动下载」提供两个官方 Windows x64 直链。只用音频触觉时无需安装。原生启动会重扫设备，要求只接一台 KP70C 系列、唯一匹配的 XInput 槽、选中设备的精确 ID 和保存后的配置版本。体感、触摸模拟和自适应扳机新配置默认关闭。两种原生入口只从主界面的 DualSense 模式启动。使用软件回环不会打开原生入口。
 
 ### 临时隔离与异常退出
 
@@ -47,7 +47,7 @@
 
 ## 构建与复验
 
-Windows x64，使用 .NET SDK 8.0.428、运行时 8.0.34、Rust 1.95.0、Node 24、Go 1.26.5 与 LLVM-MinGW 20260826 UCRT。详见[公开版说明](public-release.md)与 [VIIPER 构建说明](../third_party/libviiper/README.md)。以下测试不附加虚拟设备，不修改 HidHide 或写实体手柄。
+Windows 11 x64，使用 .NET SDK 10.0.405、运行时 10.0.16、Rust 1.100.0、Node 24、Go 1.26.12 与 LLVM-MinGW 20260826 UCRT。详见[公开版说明](public-release.md)与 [VIIPER 构建说明](../third_party/libviiper/README.md)。以下测试不附加虚拟设备，不修改 HidHide 或写实体手柄。
 
 ~~~powershell
 dotnet test BT-Haptics.sln -c Release

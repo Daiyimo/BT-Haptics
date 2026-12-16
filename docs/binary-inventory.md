@@ -1,6 +1,8 @@
 # 历史随包二进制库存与授权状态
 
 > 下文记录历史版本。2026-12-15 已从全部分支历史与对象库清除表中 7 个运行文件；本仓库不再包含这些二进制，但这不等于取得原权利人的授权或证明源码归属。清理过程见[历史清理记录](history-cleanup-2026-12-15.md)，最新实现见[开源桥接记录](open-bridge.md)。
+>
+> 当前 `third_party/libviiper` 的重建与桥接打包只接受 Go 1.26.12（MSVC Clang、LLVM-MinGW 20260826 UCRT、vendor 离线模式）构建的未签名 `libVIIPER.dll`，SHA-256 为 `4456b6a5154cd237e1d82868d1eba947147c2076f1479ffddaeb5788cb40932f`。该 DLL 是本地构建产物，不提交进仓库；下表与哈希仅用于追溯已移除的历史文件。
 
 记录日期：2026-12-14
 范围：`src/BT-Haptics.Core/Native`
@@ -43,7 +45,7 @@ EngineResources ──> 释放以上二进制到用户本地应用数据目录
 ## 已确认信息
 
 - 实查 KunpengHaptics 2.8.6 参考样本的 `AudioRumble.dll` 内完整包含本仓库的 `KP70HapticsEngine.exe`、`KunpengBridge.exe` 和 `libVIIPER.dll`（字节匹配）；暂未能定位前两个二进制的原始源码或确认其版权归属。
-- `libVIIPER.dll` 的 Go 构建信息为 `github.com/Alia5/VIIPER/lib/viiper (devel)`，编译工具链为 `go1.26.5`；内部字符串标记 `libVIIPER v0.7.0` 与 ASB 补丁。
+- 下表旧 `libVIIPER.dll` 的 Go 构建信息为 `github.com/Alia5/VIIPER/lib/viiper (devel)`，编译工具链为 `go1.26.5`；内部字符串标记 `libVIIPER v0.7.0` 与 ASB 补丁。2026-12-15 以 Go 1.26.12 重建的 DLL 使用同一 ASB 14 源码与补丁（vendor 模式，NotSigned），大小为 3,861,504 B，SHA-256 为 `4456b6a5154cd237e1d82868d1eba947147c2076f1479ffddaeb5788cb40932f`。
 - `KunpengBridge.exe` 明确集成 `libVIIPER`，因此其分发同样受 GPL-3.0 义务约束。
 - `UsbIpSetup.exe` 是 BSD-2-Clause，不是 GPL；早前“usbip-win 为 GPL”的判断不适用于当前随包版本。
 
@@ -51,7 +53,7 @@ EngineResources ──> 释放以上二进制到用户本地应用数据目录
 
 1. `KP70HapticsEngine.exe`：缺少源码、构建脚本、版权声明与对应提交/版本。
 2. `KunpengBridge.exe`：缺少源码、构建脚本、版权声明与本地修改记录。
-3. `libVIIPER.dll`：对应源码和补丁已落库，重新构建与原签名 DLL 的非签名 PE 内容逐字节一致。发布时仍需提供源码获取入口。
+3. `libVIIPER.dll`：对应源码和补丁已落库，旧构建与原签名 DLL 的非签名 PE 内容曾逐字节复核一致；当前打包脚本只接受 Go 1.26.12 重建的未签名 DLL（见上）。发布时仍需提供源码获取入口。
 4. 上述二进制已在 2026-12-15 从全部分支历史移除；在取得授权或对应源码前不得重新引入或公开分发。
 
 ## 当前结论

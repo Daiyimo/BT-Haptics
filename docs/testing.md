@@ -8,10 +8,25 @@
 dotnet test BT-Haptics.sln -c Release
 ```
 
-- `tests/BT-Haptics.Core.Tests`：配置规范化、频段曲线、配置读写、预设导入/冲突、DualSense 默认值与播放增益。
-- `tests/BT-Haptics.Web.Tests`：API 错误映射、Host/Origin 与修改请求边界。
+- `tests/BT-Haptics.Core.Tests`：配置规范化、频段曲线、配置读写、预设导入/冲突、DualSense 默认值、播放增益，以及会话停止超时/释放路径的异常安全。
+- `tests/BT-Haptics.Web.Tests`：API 错误映射、Host/Origin、修改请求与访问令牌边界、启动清理步骤，以及隔离守卫的有界退出与互斥释放。
 
 Core 测试会触发 Rust release 引擎构建，因此首次运行需要 Rust 与 C++ 构建工具。
+
+### Windows 桌面启动
+
+在有资源管理器和交互桌面的 Windows 会话中，可单独运行托盘测试。测试会短暂创建托盘图标，通过 Windows 查询图标注册和移除结果。
+
+```powershell
+$env:BT_HAPTICS_TEST_TRAY = '1'
+try {
+    dotnet test tests/BT-Haptics.Web.Tests -c Release --filter FullyQualifiedName~DesktopTrayTests
+} finally {
+    Remove-Item Env:BT_HAPTICS_TEST_TRAY
+}
+```
+
+验收玩家包时，退出已有实例，解压 ZIP 后直接双击 EXE。检查托盘图标、自动打开的页面版本、再次双击 EXE 和托盘菜单退出。使用 `--no-browser` 的 E2E 不覆盖这些行为。若托盘和浏览器同时失败，请检查运行目录是否带有 Windows 低完整性标签，并在普通用户目录解压玩家包做对照。
 
 ### Rust
 
@@ -30,12 +45,12 @@ cargo test --locked
 node --test "tests/web/*.test.mjs"
 ```
 
-覆盖请求标记/错误、桥接就绪判断、配置深拷贝、通道分组与预设命名/锁定。Node 测试只运行纯逻辑，不启动浏览器。
+覆盖请求令牌/超时/取消与下载、ETag/错误、桥接就绪判断、配置深拷贝、通道分组与预设命名/锁定、未保存修改确认与扳机预设模式校验。Node 测试只运行纯逻辑，不启动浏览器。
 
 ### 桥接输出
 
 ```powershell
-./tools/test-bridge-output.ps1 -Preview src/KunpengBridge.Preview/bin/Release/net8.0/KunpengBridge.Preview.exe -Engine engine/target/release/bt-haptics-engine.exe
+./tools/test-bridge-output.ps1 -Preview src/KunpengBridge.Preview/bin/Release/net10.0/KunpengBridge.Preview.exe -Engine engine/target/release/bt-haptics-engine.exe
 ```
 
 运行 `--test-output` 的 ack/挂起/终止自测，并解析 `--bench-feedback` 的 request-id 回显分位数。输出为软件 dry-run，不是真机 HID 延迟。
@@ -45,11 +60,11 @@ node --test "tests/web/*.test.mjs"
 ```powershell
 python -m pip install playwright==1.60.0
 python -m playwright install chromium --only-shell
-python tests/e2e/webui_e2e.py --public-only --candidate artifacts/public-1.3.0-rc.4/player --out artifacts/e2e-public
+python tests/e2e/webui_e2e.py --public-only --candidate artifacts/public-1.3.0-rc.6/player --out artifacts/e2e-public
 python tests/e2e/webui_e2e.py --candidate artifacts/bridge-web-lab-local --out artifacts/e2e-bridge
 ```
 
-需要 Python Playwright 和 Chromium。可用环境变量 `BT_CHROME` 指定本机浏览器可执行文件。断开手柄后运行，脚本检查无设备页面、启动模式冲突和软件回环启停。模拟 706D 的用例拦截设备接口和写请求，验证接口占用提示、连续模式切换、扳机参数跟随和预览环境状态。
+需要 Python Playwright 和 Chromium。可用环境变量 `BT_CHROME` 指定本机浏览器可执行文件。断开手柄后运行，脚本检查无设备页面、启动模式冲突和软件回环启停。每次启动会从独立数据目录读取 `api-token.txt`，为 `/api/*`（`/api/health` 除外）请求添加 `X-BT-Haptics-Token`，并断言缺少令牌或错误令牌返回 401、健康检查保持匿名；页面通过 `sessionStorage` 注入令牌，首个页面验证启动 URL 片段的令牌被保存并从地址栏移除。普通版测试通过 `BT_HAPTICS_DATA_DIR` 指定输出目录下的独立绝对路径，验证应用设置落盘、旧版本写入冲突、重启回读和启动失败处理。模拟 706D 的用例只在内存中保存设备配置，验证接口占用提示、连续模式切换、扳机参数跟随和预览环境状态。
 
 ## CI
 

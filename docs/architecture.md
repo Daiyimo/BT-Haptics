@@ -14,12 +14,13 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 
 ### Web 层
 
-`src/BT-Haptics.Web` 负责单实例启动、托盘、端口解析和本地 API。静态资源从程序集读取，不依赖外部 Web 服务器。API 对 Host、Origin、修改方法、Content-Type 和自定义请求标记做校验；手柄配置、预设替换与导入、DualSense 配置和应用选项写入使用 `If-Match` / ETag 防止多窗口静默覆盖。
+`src/BT-Haptics.Web` 负责单实例启动、托盘、端口解析和本地 API。静态资源从程序集读取，不依赖外部 Web 服务器。除 `/api/health` 外，API 对 Host、Origin、修改方法、Content-Type、自定义请求标记和每次启动随机生成的访问令牌（`X-BT-Haptics-Token`）做校验；启动器把令牌写入配置目录的 `api-token.txt`，并通过页面 URL 片段交给前端。手柄配置、预设替换与导入、DualSense 配置和应用选项写入使用 `If-Match` / ETag 防止多窗口静默覆盖。
 
 前端 `wwwroot/app.js` 是入口，模块划分为：
 
 - `state.js`：共享状态与演示数据
-- `api.js`：请求、ETag 与错误提示
+- `api.js`：带访问令牌、超时与取消信号的请求、预设文件下载、ETag 与错误提示
+- `token.js`：从启动 URL 片段捕获访问令牌，写入 `sessionStorage` 并清理地址栏
 - `routing.js`：hash 路由
 - `workspace.js`：设备、音频源、会话状态与页面刷新
 - `profile.js`：参数表单与配置持久化
@@ -35,7 +36,7 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 ### Core 层
 
 - `StudioService` 组合扫描、配置、会话、驱动与输入监控。
-- `HapticSession` 通过 `SemaphoreSlim` 串行化启动/停止，通过内存映射共享设置；停止会等待 worker 退出，超时后强制终止并清理。
+- `HapticSession` 通过 `SemaphoreSlim` 串行化启动/停止，通过内存映射共享设置；停止先等待 worker 退出，超时后强制终止并有界等待。仍无法确认退出时保留 worker、转为可重试的错误态；最终退出前不把未确认状态当成已停止。
 - `ProfileStore` 负责配置规范化、原子写入、预设导入与 ETag。
 - `DriverManager` 只读取 USB/IP 控制器数量，隔离预览额外检查 HidHide CLI。普通版与实验版都不安装驱动。
 

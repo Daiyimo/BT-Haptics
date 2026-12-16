@@ -2,7 +2,7 @@
 
 ## 构建
 
- 前置条件：Windows x64、.NET 8 SDK、Rust 1.95.0 MSVC、VS C++ Build Tools、Windows SDK。
+ 前置条件：Windows 11 x64、.NET 10 SDK（10.0.405）、Rust 1.100.0 MSVC、VS C++ Build Tools、Windows SDK。重建 libVIIPER 另需 Go 1.26.12 与 LLVM-MinGW 20260826 UCRT。
 
 ```powershell
 dotnet restore BT-Haptics.sln
@@ -10,17 +10,27 @@ dotnet test BT-Haptics.sln -c Release
 .\tools\publish.ps1
 ```
 
-历史本机开发包产物为源码根目录的 `BT-Haptics.exe` 单文件发布，嵌入网页、Rust worker 与 `Native` 运行组件。该文件被 `.gitignore` 排除；需要分发时使用 Release 附件或 Git LFS，不要把构建产物误提交到源码历史。
+仓库只维护源码、资源、测试和构建说明；不要把 EXE、发行 ZIP、测试缓存或日志提交进 Git。Windows 用户从 GitHub Releases 下载单文件启动器。
+
+用 third_party/libviiper/README.md 所列工具链重建 ASB14 DLL，然后运行：
+
+~~~powershell
+.\tools\publish-github-exe.ps1 -ViiperDll <源码重建的DLL路径>
+~~~
+
+默认输出到源码目录旁边的 BT-Haptics-release。附件目录按版本命名，主下载项是 BT-Haptics-<版本>-win-x64.exe，双击运行即可看到音频触觉和 DS5 兼容预览。DS5 需要已安装的 usbip-win2；HidHide 仅用于显式隔离模式。没有内置驱动安装包，不会自动安装。
+
+一起提供该 EXE 的对应源码、运行时许可证和 SHA256SUMS.txt。GitHub 自动生成的标签源码归档不可用来替代未提交工作区的对应源码。候选工作区可以构建和验证，但打标签前要先审查干净提交，并从该提交重建。
 
 ## 发布前检查
 
 - [ ] CI 全部通过。
 - [ ] `docs/testing.md` 的手工验收项有记录，未执行项已说明。
 - [ ] 产品版本以 Directory.Build.props 为准，普通版和桥接预览默认读取该值。Rust 组件在 engine/Cargo.toml 和 Cargo.lock 中独立维护。
-- [ ] 核对普通版两个 ZIP 中的 BUILD-INFO.json，确认 commit 与候选提交相同且 dirty 为 false。解压后运行 tools/test-public-release.ps1 和无设备浏览器检查。
+- [ ] 给 Git 标签发布时，核对普通版两个 ZIP 中的 BUILD-INFO.json：commit 必须是候选提交，dirty 必须为 false。工作区候选可供独立 ZIP 评审，但不得冒充标签构建。解压后运行 tools/test-public-release.ps1 和无设备浏览器检查。
 - [ ] 更新 `CHANGELOG.md` 与 README 的支持范围。
 - [ ] 检查 `THIRD_PARTY_NOTICES.md` 与实际随包组件一致，确认 GPL 组件源码获取方式与专有组件授权。
-- [ ] 在干净 Windows x64 环境解压玩家包，验证双击启动、本地页面、托盘退出与配置保存。
+- [ ] 在干净 Windows 11 x64 环境解压玩家包，通过启动器打开页面（URL 片段携带本次令牌），验证双击启动、本地页面、托盘退出与配置保存；确认直接访问不带令牌的 `/api/*` 返回 401。
 
 ## 标签
 
