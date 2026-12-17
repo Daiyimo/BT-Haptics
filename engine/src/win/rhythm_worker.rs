@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 
 enum OutputDsp {
     Rhythm(Box<RhythmDsp>),
-    Adaptive(AdaptiveDsp),
+    Adaptive(Box<AdaptiveDsp>),
 }
 
 impl OutputDsp {
     fn new(rate: u32, adaptive: bool) -> Self {
         if adaptive {
-            Self::Adaptive(AdaptiveDsp::new(rate))
+            Self::Adaptive(Box::new(AdaptiveDsp::new(rate)))
         } else {
             Self::Rhythm(Box::new(RhythmDsp::new(rate)))
         }

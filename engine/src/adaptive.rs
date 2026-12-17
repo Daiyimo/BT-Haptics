@@ -44,23 +44,29 @@ pub struct AdaptiveDsp {
     dc_pass: [f32; 2],
     low_alpha: f32,
     dc_alpha: f32,
+    channels: [Detector; 2],
+    pub shoulder_echo: bool,
+    input: f32,
+}
+
+// A hit on one side must never consume the opposite side's retrigger window.
+#[derive(Default)]
+struct Detector {
     background: Background,
     low_background: Background,
     low_envelope: f32,
     calibration: u32,
     recent: [f32; 8],
-    attack: [f32; 2],
-    recoil: [f32; 2],
-    damping: [f32; 2],
-    bass_hold: [u8; 2],
-    pub shoulder_echo: bool,
-    tail: [f32; 2],
+    attack: f32,
+    recoil: f32,
+    damping: f32,
+    bass_hold: u8,
+    tail: f32,
     event_age: u32,
     tail_left: u32,
     low_blocks: u32,
     event_level: f32,
     promoted: bool,
-    input: f32,
 }
 
 impl AdaptiveDsp {
@@ -76,48 +82,27 @@ impl AdaptiveDsp {
             dc_pass: [0.0; 2],
             low_alpha: alpha(155.0),
             dc_alpha: alpha(27.0),
-            background: Background::default(),
-            low_background: Background::default(),
-            low_envelope: 0.0,
-            calibration: CALIBRATION_BLOCKS,
-            recent: [0.0; 8],
-            attack: [0.0; 2],
-            recoil: [0.0; 2],
-            damping: [0.0; 2],
-            bass_hold: [0; 2],
+            channels: std::array::from_fn(|_| Detector {
+                calibration: CALIBRATION_BLOCKS,
+                event_age: u32::MAX,
+                ..Detector::default()
+            }),
             shoulder_echo: false,
-            tail: [0.0; 2],
-            event_age: u32::MAX,
-            tail_left: 0,
-            low_blocks: 0,
-            event_level: 0.0,
-            promoted: false,
             input: 0.0,
         }
     }
 
     pub fn push(&mut self, samples: [f32; 2], gain: f32) {
         for (side, sample) in samples.into_iter().enumerate() {
-            let sample = if sample.is_finite() {
+            let sample = if sample.is_finite() && gain.is_finite() {
                 (sample * gain).clamp(-4.0, 4.0)
             } else {
                 0.0
             };
             if self.silence.released(side, sample) {
-                self.attack[side] = 0.;
-                self.recoil[side] = 0.;
-                self.damping[side] = 0.;
-                self.bass_hold[side] = 0;
-                self.tail[side] = 0.;
+                self.channels[side].release();
                 self.low_pass[side] = 0.;
                 self.dc_pass[side] = 0.;
-                if self.silence.both_silent() {
-                    // Keep calibration, but don't promote or replay the old event.
-                    self.event_age = u32::MAX;
-                    self.low_blocks = 0;
-                    self.low_envelope = 0.;
-                    self.recent.fill(0.);
-                }
             }
             self.low_pass[side] += self.low_alpha * (sample - self.low_pass[side]);
             self.dc_pass[side] += self.dc_alpha * (sample - self.dc_pass[side]);
@@ -133,15 +118,50 @@ impl AdaptiveDsp {
             self.broad_power = [0.0; 2];
             self.low_power = [0.0; 2];
             self.frames = 0;
-            self.observe(broad, low);
+            self.input = broad[0].max(broad[1]);
+            for side in 0..2 {
+                self.channels[side].observe(broad[side], low[side]);
+            }
         }
     }
 
-    fn observe(&mut self, broad: [f32; 2], lows: [f32; 2]) {
-        let level = broad[0].max(broad[1]);
-        let low = lows[0].max(lows[1]);
+    pub fn output(&self, shoulder_enabled: [bool; 2]) -> [f32; 6] {
+        let mut output = [0.0; 6];
+        for (side, channel) in self.channels.iter().enumerate() {
+            let [shoulder, grip, trigger] =
+                channel.output(shoulder_enabled[side], self.shoulder_echo);
+            output[side] = shoulder;
+            output[side + 2] = grip;
+            output[side + 4] = trigger;
+        }
+        output
+    }
+
+    pub fn level(&self) -> u8 {
+        percent(self.input)
+    }
+
+    pub fn resistance(&self) -> [f32; 2] {
+        self.channels.each_ref().map(|c| c.damping)
+    }
+}
+
+impl Detector {
+    fn release(&mut self) {
+        self.attack = 0.;
+        self.recoil = 0.;
+        self.damping = 0.;
+        self.bass_hold = 0;
+        self.tail = 0.;
+        self.tail_left = 0;
+        self.event_age = u32::MAX;
+        self.low_blocks = 0;
+        self.low_envelope = 0.;
+        self.recent.fill(0.);
+    }
+
+    fn observe(&mut self, level: f32, low: f32) {
         self.low_envelope += (low - self.low_envelope) * 0.20;
-        self.input = level;
         self.event_age = self.event_age.saturating_add(1);
         self.tail_left = self.tail_left.saturating_sub(1);
         let floor = self.background.onset_floor();
@@ -168,11 +188,9 @@ impl AdaptiveDsp {
         if self.event_age < 3 && level > self.event_level {
             self.event_level = level;
             let strength = (0.26 + (level - floor) * 1.7).min(1.0);
-            self.attack = broad.map(|side| strength * side / level);
-            self.recoil = std::array::from_fn(|i| {
-                let bass = (lows[i] / broad[i].max(0.001)).min(1.0);
-                self.attack[i] * (0.60 + 0.40 * bass)
-            });
+            self.attack = strength;
+            let bass = (low / level.max(0.001)).min(1.0);
+            self.recoil = strength * (0.60 + 0.40 * bass);
         }
         let mut confirmed_now = false;
         if !self.promoted && (4..=48).contains(&self.event_age) {
@@ -192,31 +210,23 @@ impl AdaptiveDsp {
             }
             if self.low_blocks >= LOW_CONFIRM_BLOCKS {
                 let strength = (0.35 + (self.low_envelope - low_floor) * 2.0).min(1.0);
-                self.tail = lows.map(|side| strength * side / low.max(0.001));
+                self.tail = strength;
                 self.tail_left = TAIL_BLOCKS;
                 self.promoted = true;
                 confirmed_now = true;
             }
         }
-        // A newly confirmed bass event arms only the sides containing bass.
-        // Use block energy, not a single filter sample near a zero crossing.
-        // A brief spectral dip is OK, but silence must release immediately.
-        for side in 0..2 {
-            if broad[side] < 0.005 {
-                self.bass_hold[side] = 0;
-                self.damping[side] = 0.0;
-                continue;
-            }
-            let bass = lows[side] > (broad[side] * 0.20).max(0.008);
-            if bass && (confirmed_now || self.bass_hold[side] > 0) {
-                self.bass_hold[side] = 8; // 20 ms maximum spectral dropout
-                let target = (lows[side] * 2.5).min(1.0);
-                self.damping[side] += (target - self.damping[side]) * 0.35;
-            } else {
-                self.bass_hold[side] = self.bass_hold[side].saturating_sub(1);
-                if self.bass_hold[side] == 0 {
-                    self.damping[side] = 0.0;
-                }
+        // A confirmed event tolerates up to 20 ms of spectral dropout.
+        if level < 0.005 {
+            self.bass_hold = 0;
+            self.damping = 0.;
+        } else if low > (level * 0.20).max(0.008) && (confirmed_now || self.bass_hold > 0) {
+            self.bass_hold = 8;
+            self.damping += ((low * 2.5).min(1.0) - self.damping) * 0.35;
+        } else {
+            self.bass_hold = self.bass_hold.saturating_sub(1);
+            if self.bass_hold == 0 {
+                self.damping = 0.;
             }
         }
         let impact = self.event_age < 48;
@@ -224,10 +234,10 @@ impl AdaptiveDsp {
         self.low_background.observe(low, calibrating, impact);
     }
 
-    pub fn output(&self, shoulder_enabled: [bool; 2]) -> [f32; 6] {
+    fn output(&self, shoulder_enabled: bool, echo: bool) -> [f32; 3] {
         let attack = ATTACK_BLOCKS.saturating_sub(self.event_age) as f32 / ATTACK_BLOCKS as f32;
         // Optional KP70C three-stage shoulder response (30/50/30 ms).
-        let shoulder = if self.shoulder_echo {
+        let shoulder = if echo {
             match self.event_age {
                 0..12 => 1.0,
                 12..32 => 70.0 / 255.0,
@@ -239,29 +249,12 @@ impl AdaptiveDsp {
         };
         let recoil = (22u32.saturating_sub(self.event_age) as f32 / 22.0).powi(2);
         let decay = (self.tail_left as f32 / TAIL_BLOCKS as f32).powi(2);
-        let mut output = [0.0; 6];
-        for side in 0..2 {
-            let hit = self.attack[side] * attack;
-            let tail = self.tail[side] * decay;
-            if shoulder_enabled[side] {
-                output[side] = self.attack[side] * shoulder;
-                output[side + 2] = tail;
-            } else {
-                output[side + 2] = tail.max(hit);
-            }
-            output[side + 4] = self.recoil[side] * recoil;
+        let tail = self.tail * decay;
+        if shoulder_enabled {
+            [self.attack * shoulder, tail, self.recoil * recoil]
+        } else {
+            [0., tail.max(self.attack * attack), self.recoil * recoil]
         }
-        output
-    }
-
-    pub fn level(&self) -> u8 {
-        percent(self.input)
-    }
-
-    // Resistance follows confirmed bass only while audio is present. It is
-    // independent of the grip enable switch and the shoulder fallback path.
-    pub fn resistance(&self) -> [f32; 2] {
-        self.damping
     }
 }
 
@@ -293,6 +286,73 @@ mod tests {
     }
 
     #[test]
+    fn staggered_hits_are_independent_at_different_rates() {
+        for rate in [44100, 48000, 96000] {
+            for bed in [0., 0.02] {
+                for delay in [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 100] {
+                    for reversed in [false, true] {
+                        let mut dsp = AdaptiveDsp::new(rate);
+                        let mut peak = [0.0_f32; 6];
+                        let tone = |hz: f32, t: i32| {
+                            (std::f32::consts::TAU * hz * t as f32 / rate as f32).sin()
+                        };
+                        let burst = |t: i32| {
+                            if (0..rate as i32 / 100).contains(&t) {
+                                0.5 * tone(400., t)
+                            } else {
+                                0.
+                            }
+                        };
+                        for t in -(rate as i32) / 5..rate as i32 / 7 {
+                            let bg = bed * tone(100., t);
+                            let mut frame =
+                                [bg + burst(t), bg + burst(t - delay * rate as i32 / 1000)];
+                            if reversed {
+                                frame.reverse();
+                            }
+                            dsp.push(frame, 1.);
+                            if t >= 0 && dsp.frames == 0 {
+                                for (p, x) in peak.iter_mut().zip(dsp.output([true; 2])) {
+                                    *p = p.max(x);
+                                }
+                            }
+                        }
+                        for ch in [0, 4] {
+                            let lo = peak[ch].min(peak[ch + 1]);
+                            assert!(
+                                lo > 0.5 && lo >= 0.9 * peak[ch].max(peak[ch + 1]),
+                                "{rate}Hz {delay}ms bed={bed} reversed={reversed} {peak:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mono_hits_leave_the_other_side_silent_and_release_independently() {
+        let mut dsp = AdaptiveDsp::new(48000);
+        push_blocks(&mut dsp, 60, 0.);
+        for _ in 0..240 {
+            dsp.push([0.4, 0.], 1.);
+        }
+        let left = dsp.output([false, false]);
+        assert!(left[2] > 0. && left[4] > 0.);
+        assert_eq!([left[1], left[3], left[5]], [0.; 3]);
+        for _ in 0..960 {
+            dsp.push([0., 0.4], 1.);
+        }
+        let right = dsp.output([true, true]);
+        assert_eq!([right[0], right[2], right[4]], [0.; 3]);
+        assert!(right[1] > 0. && right[5] > 0.);
+        for _ in 0..960 {
+            dsp.push([0.4; 2], f32::NAN);
+        }
+        assert_eq!(dsp.output([true; 2]), [0.; 6]);
+    }
+
+    #[test]
     fn non_finite_samples_are_silent_and_outputs_stay_bounded() {
         let mut dsp = AdaptiveDsp::new(48_000);
         dsp.push([f32::NAN, f32::INFINITY], 1.0);
@@ -316,9 +376,9 @@ mod tests {
         assert!(
             dsp.output([true, true]).iter().any(|value| *value > 0.0),
             "event {} tail {} attack {:?}",
-            dsp.event_age,
-            dsp.tail_left,
-            dsp.attack
+            dsp.channels[0].event_age,
+            dsp.channels[0].tail_left,
+            dsp.channels[0].attack
         );
 
         push_blocks(&mut dsp, 600, 0.0);

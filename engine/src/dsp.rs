@@ -38,6 +38,7 @@ impl SilenceGate {
         false
     }
 
+    #[cfg(test)]
     pub(crate) fn both_silent(&self) -> bool {
         self.frames == [self.limit; 2]
     }
