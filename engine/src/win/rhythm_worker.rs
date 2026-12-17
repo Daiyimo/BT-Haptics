@@ -34,12 +34,16 @@ impl OutputDsp {
             dsp.mix = settings.mix;
             dsp.configure_rack(settings.rack);
             let gains = settings.mix.gains();
+            let audible = |i: usize| {
+                let channel = settings.channels[i];
+                settings.enabled[i] && channel.gain > 0. && channel.sensitivity > channel.threshold
+            };
             dsp.active = std::array::from_fn(|side| {
                 [
-                    settings.enabled[side] && gains[0] > 0.,
-                    settings.enabled[side + 2] && gains[1] > 0.,
-                    settings.enabled[side + 4] && settings.trigger[side][1] > 0 && gains[2] > 0.,
-                    settings.enabled[side + 4] && settings.resistance[side] > 0 && gains[3] > 0.,
+                    audible(side) && gains[0] > 0.,
+                    audible(side + 2) && gains[1] > 0.,
+                    audible(side + 4) && settings.trigger[side][1] > 0 && gains[2] > 0.,
+                    audible(side + 4) && settings.resistance[side] > 0 && gains[3] > 0.,
                 ]
             });
         }

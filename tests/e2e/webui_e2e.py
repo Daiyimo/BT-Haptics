@@ -275,6 +275,12 @@ def check_706d_ui(page, base, check, out, native):
     page.locator('#restoreProfile').click()
     wait_until(page, "document.querySelector('#gripGain').value === '23'")
     check("backup loads as an unsaved edit", page.locator('#saveProfile').is_enabled())
+    page.locator('#audioResponse').select_option('adaptive')
+    page.locator('#effectRack summary').click()
+    page.locator('#rackEnabled').check()
+    page.locator('#mixStyle').select_option('competitive')
+    page.locator('#fx-gain').fill('72')
+    page.locator('#effectRack summary').click()
     page.locator('#audioResponse').select_option('continuous')
     check('continuous mode locks audio grips and hides other channels',
           page.locator('#gripEnabled').is_disabled() and page.locator('#gripSource').is_disabled()
@@ -297,6 +303,10 @@ def check_706d_ui(page, base, check, out, native):
     check('fixture reload preserves independent trigger values and grip gain',
           [strengths.nth(i).input_value() for i in range(2)] == ['0', '30']
           and page.locator('#gripGain').input_value() == '23')
+    check('saved rack survives inactive mode and reload',page.evaluate("""async () => {
+        const {rack}=(await import('/channels.js')).readProfileFromForm();
+        return rack.enabled && rack.mixer.duck === 75 && rack.nodes[0].gain === 72;
+    }"""))
     page.locator('#applyMusicRhythm').click()
     page.locator('.trigger-common summary').click()
     page.locator('#triggerSensitivity').fill('150')
@@ -503,7 +513,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                 page.locator('#stick-quarter').fill('12')
                 page.locator('#stickFilter').select_option('euro')
                 page.locator('#knotToggle').click()
-                for width in (1440,390):
+                for width in (1440,1024,390):
                     page.set_viewport_size({'width':width,'height':1000})
                     check(f'{width}px expanded DS curve fits page', page.evaluate(
                         'document.documentElement.scrollWidth <= innerWidth+1 && document.querySelector("#stickCurve").clientWidth>0'))

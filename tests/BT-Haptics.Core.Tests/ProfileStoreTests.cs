@@ -10,6 +10,34 @@ public sealed class ProfileStoreTests : IDisposable
     private readonly DeviceInfo device = new("5177", "usb", "ready", true, @"\\?\USB#VID_20BC", true);
 
     [Fact]
+    public void AudioAndSplitInputsRestoreFromIndependentBackups()
+    {
+        var pad = device with { Pid = "5173" };
+        var store = new ProfileStore(directory);
+        var original = ProfileStore.DefaultProfile(pad);
+        var mixed = original with {
+            AudioResponse = "adaptive", Rack = new(true, [new(true, 1, 90, Gain: 85)], new(55, 511, 55, 65))
+        };
+        var ds = ProfileStore.DefaultDualSense() with {
+            Sticks = new(true, Inner: 12, Right: new(true, Dynamic: true, Point3: 34), Rt: new(0, 75, "quick"))
+        };
+        store.SaveProfile(pad, mixed);
+        store.SaveDualSense(pad, ds);
+        var reload = new ProfileStore(directory);
+        Assert.Equal(ds.Sticks, reload.LoadDualSense(pad).Sticks);
+        Assert.Equal(mixed.Rack.Mixer, reload.LoadProfile(pad).Rack!.Mixer);
+        reload.SaveProfile(pad, original);
+        reload.SaveDualSense(pad, ProfileStore.DefaultDualSense());
+        var audio = Assert.IsType<Profile>(reload.LoadBackup(pad, "audio"));
+        var bridge = Assert.IsType<DualSenseProfile>(reload.LoadBackup(pad, "dualsense"));
+        Assert.Equal(ds.Sticks, bridge.Sticks);
+        Assert.Equal(mixed.Rack.Mixer, audio.Rack!.Mixer);
+        Assert.Equal(85, audio.Rack.Nodes![0].Gain);
+        Assert.Null(reload.LoadProfile(pad).Rack);
+        Assert.Null(reload.LoadDualSense(pad).Sticks);
+    }
+
+    [Fact]
     public void LegacyContinuousProfileLoadsWithoutOverwritingSwitches()
     {
         var pad = device with { Pid = "5173" };
