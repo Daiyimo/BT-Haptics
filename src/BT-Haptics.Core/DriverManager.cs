@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 using System.Diagnostics;
+using Microsoft.Win32;
 
 namespace KP70Studio.Core;
 
@@ -31,9 +32,10 @@ public sealed class DriverManager(LaunchMode mode = LaunchMode.Standard)
             int? count = UsbControllerProbe.ActiveCount();
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 "Nefarius Software Solutions", "HidHide");
-            bool hasCli = mode == LaunchMode.Isolated && (File.Exists(Path.Combine(dir, "HidHideCLI.exe"))
-                || File.Exists(Path.Combine(dir, "x64", "HidHideCLI.exe")));
-            return PreviewStatus(count, mode == LaunchMode.Isolated, hasCli);
+            bool hasCli = File.Exists(Path.Combine(dir, "HidHideCLI.exe"))
+                || File.Exists(Path.Combine(dir, "x64", "HidHideCLI.exe"));
+            return PreviewStatus(count, mode == LaunchMode.Isolated, hasCli,
+                DriverRegistered("usbip2_ude"), DriverRegistered("HidHide"));
         }
         string message = mode == LaunchMode.Loopback
             ? "软件回环无需驱动。"
@@ -41,12 +43,27 @@ public sealed class DriverManager(LaunchMode mode = LaunchMode.Standard)
         return new(false, null, false, null, null, false, false, false, message);
     }
 
-    internal static DriverStatus PreviewStatus(int? count, bool isolated, bool hasCli)
+    private static bool? DriverRegistered(string service)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{service}");
+            return key != null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
+    internal static DriverStatus PreviewStatus(int? count, bool isolated, bool hasCli,
+        bool? usbRegistered = null, bool? hidHideRegistered = null)
     {
         string usb = count == 1 ? "已检测到 1 个 USB/IP 控制器" : UsbControllerProbe.Describe(count);
         string label = isolated ? (hasCli ? "隔离预览 · 已找到 HidHide CLI，启动时核验规则" : "隔离预览 · 未找到 HidHide CLI")
             : "原生预览 · 实体手柄仍可见";
-        return new(false, null, count > 0, null, null, count == 1, false, false,
-            $"{label} · {usb}", count, usb, PreviewReady: count == 1 && (!isolated || hasCli));
+        return new(hidHideRegistered, null, count > 0 ? true : usbRegistered, null, null, count == 1, false, false,
+            $"{label} · {usb}", count, usb, PreviewReady: count == 1 && (!isolated || hasCli),
+            HidHideCliAvailable: hasCli);
     }
 }

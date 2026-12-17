@@ -60,7 +60,32 @@ export function dsStartIssue(device, devices, drivers) {
   return "";
 }
 
+function renderDriverStatus(drivers) {
+  function show(id, text, tone = "") {
+    const node = $(id);
+    if (node.textContent !== text) node.textContent = text;
+    if (node.dataset.tone !== tone) node.dataset.tone = tone;
+  }
+  if (state.serviceDisconnected || !drivers) {
+    const message = state.serviceDisconnected ? "服务连接中断，无法检测" : "正在检测…";
+    show("usbDriverStatus", message);
+    show("hidHideDriverStatus", message);
+    return;
+  }
+  const { usbInstalled, usbControllerCount: count, hidHideInstalled, hidHideCliAvailable } = drivers;
+  const installation = installed => installed == null ? "无法确认安装状态" : installed ? "已安装" : "未安装";
+  const usb = count === 1 ? "已安装 · 已就绪，1 个 USB/IP 控制器已启用"
+    : count > 1 ? `已安装 · ${count} 个控制器冲突，请只启用一个`
+    : count === 0 ? (usbInstalled === false ? "未安装 · 启动 DS 兼容需要此驱动" : `${installation(usbInstalled)} · 控制器未启用`)
+    : `${installation(usbInstalled)} · 无法读取控制器状态`;
+  show("usbDriverStatus", usb, count === 1 ? "ok" : "warn");
+  const cli = hidHideCliAvailable ? " · 已找到命令行工具" : hidHideInstalled ? " · 未找到命令行工具" : "";
+  show("hidHideDriverStatus", installation(hidHideInstalled) + cli,
+    hidHideInstalled ? (hidHideCliAvailable ? "ok" : "warn") : "");
+}
+
 export function renderDsChecks(session, drivers) {
+  renderDriverStatus(drivers);
   $("dsCheckFormats").disabled = state.serviceDisconnected || !!formatScan;
   if (state.serviceDisconnected) {
     for (const id of ["dsDriverCheck","dsBridgeCheck","dsInputCheck","dsFeedbackCheck","dsLiveState"])

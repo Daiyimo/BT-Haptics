@@ -3,7 +3,7 @@
 import { request } from "./api.js";
 import { runMotorTest } from "./events.js";
 import * as M from "./gamepad-model.js";
-import { activeSession } from "./state.js";
+import { activeSession, state } from "./state.js";
 
 export function bindGamepadMonitor() {
   "use strict";
@@ -17,7 +17,7 @@ export function bindGamepadMonitor() {
   let pressedSignature = null;
   let nativeTarget = null, nativeSessionActive = false, nativeMotorBusy = false;
   let keyRequest = null, physicalInput = null, physicalInputAt = 0, nativeKeyRetryAt = 0;
-  let nativeSeen = 0, physicalButtonsSeen = 0, extraSeen = 0;
+  let nativeSeen = 0, diagramSeen = 0, extraSeen = 0;
   const extras = el("testExtraButtons");
   let nativeKeyMessage = "正在读取物理按键。";
 
@@ -34,6 +34,7 @@ export function bindGamepadMonitor() {
   function clearPhysicalInput() {
     keyRequest?.abort();
     physicalInput = null;
+    physicalInputAt = 0;
     heldFaces = 0;
     nativeKeyRetryAt = 0;
     nativeKeyMessage = "正在读取物理按键。";
@@ -42,8 +43,8 @@ export function bindGamepadMonitor() {
   function renderMultiKeys() {
     const panel = el("testMultiKeys");
     panel.hidden = mode !== "native";
-    rawCombo.parentElement.hidden = !physicalDiagram();
     const input = currentPhysicalInput();
+    rawCombo.parentElement.hidden = !input;
     panel.classList.toggle("unavailable", !input);
     extras.hidden = !Number.isInteger(input?.extraButtons);
     for (let i = 0; i < extras.children.length; i++) {
@@ -87,7 +88,7 @@ export function bindGamepadMonitor() {
         : input.message || input.error || "物理按键接口不可用。";
       nativeKeyRetryAt = physicalInput ? 0 : physicalInputAt + 500;
       nativeSeen |= physicalInput?.mask ?? 0;
-      physicalButtonsSeen |= nativeDiagramButtons(physicalInput);
+      diagramSeen |= nativeDiagramButtons(physicalInput);
       extraSeen |= physicalInput?.extraButtons ?? 0;
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -110,7 +111,7 @@ export function bindGamepadMonitor() {
   }
   function reset() {
     nativeSeen = 0;
-    physicalButtonsSeen = 0;
+    diagramSeen = 0;
     extraSeen = 0;
     seen = new Set(); peaks = [0, 0]; trails = [[], []]; circles = [[], []];
     samples = 0; rateStart = 0; layout = "";
@@ -132,10 +133,8 @@ export function bindGamepadMonitor() {
     const mkey = (index, x, y) => `<g class="test-native-mkey" data-mkey-overlay="${index}"><title>背部多功能键 M${index + 1}</title><rect x="${x}" y="${y}" width="52" height="30" rx="4"/><text x="${x + 26}" y="${y + 20}">M${index + 1}</text></g>`;
     if (!ds) {
       return `<svg class="test-native-art" viewBox="0 0 900 650" role="img" aria-label="北通鲲鹏70 6D升级款官方机型图与按键高亮">
-        <defs><linearGradient id="nativeDpad" x2=".8" y2="1"><stop stop-color="#f8f8f7"/><stop offset=".45" stop-color="#d9dbdd"/><stop offset="1" stop-color="#afb3b7"/></linearGradient></defs>
         <image href="/kunpeng706d.png" x="81" y="76" width="738" height="552"/>
-        <g transform="translate(15 0)"><path class="test-native-dpad" d="M329 298 H366 L403 336 V373 L366 410 H329 L292 373 V336 Z" fill="url(#nativeDpad)" stroke="#d4d6d8"/>
-        <path d="M329 298 347 354 403 336 M347 354 366 410 M347 354 292 373" stroke="#f3f3f3" fill="none"/></g>
+        <use href="#kp70-dpad" x="81" y="76"/>
         <g class="test-native-overlay">
           ${stick(10,264,234,61)}${stick(11,539,352,62)}
           ${round(0,631,290,"A",25)}${round(1,681,242,"B",25)}${round(2,584,243,"X",25)}${round(3,633,193,"Y",25)}
@@ -182,13 +181,14 @@ export function bindGamepadMonitor() {
     const nextSignature = mode + list.map(pad => `${M.key(pad)}:${pad.mapping}:${pad.buttons.length}:${pad.axes.length}`).join("|");
     if (nextSignature === signature) return;
     signature = nextSignature;
-    if (!list.some(pad => M.key(pad) === selected)) { selected = ""; stopRumble(); reset(); }
-    // Generic XInput names don't prove a device is Beitong: ask the user to select it.
+    if (selected && !list.some(pad => M.key(pad) === selected)) { selected = ""; stopRumble(); reset(); }
     if (!selected) {
       const matches = nativeTarget && mode === "native"
         ? list.filter(pad => /20bc/i.test(pad.id) && pad.id.toUpperCase().includes(nativeTarget.pid)) : [];
       if (matches.length === 1) selected = M.key(matches[0]);
-      else if (list.length === 1 && (mode === "dualsense" || (!nativeTarget && /20bc|beitong|betop|北通/i.test(list[0].id))))
+      // Chromium often exposes a single receiver only as "Xbox ... (XInput STANDARD GAMEPAD)".
+      else if (list.length === 1 && (mode === "dualsense" || (!nativeTarget && /20bc|beitong|betop|北通/i.test(list[0].id))
+        || (nativeTarget?.input && state.devices.length === 1 && list[0].mapping === "standard" && /xinput/i.test(list[0].id))))
         selected = M.key(list[0]);
     }
     const select = el("testDeviceSelect"); select.replaceChildren();
@@ -220,14 +220,16 @@ export function bindGamepadMonitor() {
     renderNativeMotors();
     renderMultiKeys();
     const standard = pad?.mapping === "standard";
-    const physical = physicalDiagram();
     const input = currentPhysicalInput();
-    el("testController").classList.toggle("unmapped", !physical && !standard);
-    el("testLayoutHint").textContent = physical ? (rawCombo.checked
+    // Wait for the initial HID reply before interpreting a mapped M-button as ABXY.
+    const mapped = standard && (!!input || !canReadNativeKeys() || physicalInputAt > 0 || nativeKeyRetryAt > 0);
+    el("testController").classList.toggle("unmapped", !input && !standard);
+    el("testLayoutHint").textContent = input ? (rawCombo.checked
       ? "显示原始组合键。与 M 同时出现的 ABXY 位可能来自固件联动。"
       : "图中 M1–M6 对应物理按键，下方「按键检查」显示映射结果。先按住 ABXY 再按 M 可核对组合键。")
       : mode === "dualsense" && standard ? "按下时对应位置亮起，绿色边框表示已测试。"
-      : !pad ? "等待设备输入。" : standard ? "当前无法读取物理 M 键。ABXY 游戏输出见下方「按键检查」。"
+      : !pad ? "按一下手柄，或从「测试设备」选择手柄。" : mapped ? "图中显示所选手柄映射后的游戏输入，绿色边框表示已测试。M1–M6 需读取物理输入。"
+      : standard ? "正在读取物理按键…"
       : "此设备未提供标准布局，请按 B 编号和原始轴值测试。";
     const shape = `${selected}:${pad?.mapping}:${pad?.buttons.length}`;
     if (shape !== layout) { layout = shape; buildButtons(pad); }
@@ -255,15 +257,17 @@ export function bindGamepadMonitor() {
       });
       el("testPressed").replaceChildren(...(badges.length ? badges : [document.createTextNode("—")]));
     }
+    const physicalButtons = nativeDiagramButtons(input);
     diagrams.get(mode).querySelectorAll("[data-test-button], [data-callout]").forEach(node => {
-      const i = Number(node.dataset.testButton ?? node.dataset.callout), button = standard ? pad?.buttons[i] : null;
-      const mappedFaceOnly = mode === "native" && i < 4;
-      node.classList.toggle("pressed", physical ? !!(nativeDiagramButtons(input) & (1 << i))
-        : !mappedFaceOnly && !!button && (button.pressed || M.buttonValue(button) > .5));
-      node.classList.toggle("tested", physical ? !!(physicalButtonsSeen & (1 << i))
-        : !mappedFaceOnly && standard && seen.has(i));
+      const i = Number(node.dataset.testButton ?? node.dataset.callout), bit = 1 << i;
+      // The physical report omits Home. Never substitute mapped face buttons for a valid report.
+      const button = mapped && (!input || i === 16) ? pad.buttons[i] : null;
+      const down = !!(physicalButtons & bit) || !!button && (button.pressed || M.buttonValue(button) > .5);
+      if (down) diagramSeen |= bit;
+      node.classList.toggle("pressed", down);
+      node.classList.toggle("tested", !!(diagramSeen & bit));
     });
-    const axes = physical ? input?.axes : standard ? pad.axes : null;
+    const axes = input?.axes ?? (standard ? pad.axes : null);
     diagrams.get(mode).querySelectorAll("[data-stick]").forEach(node => {
       const offset = Number(node.dataset.stick) * 2;
       const x = M.axis(axes?.[offset]), y = M.axis(axes?.[offset + 1]);

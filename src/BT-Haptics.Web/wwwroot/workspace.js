@@ -124,11 +124,11 @@ function renderDevices() {
     button.className = "device-row";
     button.setAttribute("aria-current", device.id === state.selectedId ? "true" : "false");
     const icon = document.createElement("span");
-    icon.className = "device-icon";
+    icon.className = "device-icon product-art";
     const image = document.createElement("img");
     image.src = productImage();
     image.alt = "";
-    icon.append(image);
+    icon.append(image, document.querySelector("#liveProduct .product-art svg").cloneNode(true));
     const copy = document.createElement("span");
     copy.className = "device-copy";
     const name = document.createElement("span");
@@ -201,8 +201,6 @@ function renderDevicePresentation(device) {
   $("liveProduct").hidden = !device;
   $("livePanel").hidden = !device && !activeSession();
   if (!device && !$("demoProductImage").hasAttribute("src")) $("demoProductImage").src = productImage();
-  $("deviceImage").hidden = !device;
-  $("deviceImagePlaceholder").hidden = !!device;
   if (device) {
     $("deviceImage").src = productImage();
     $("deviceImage").alt = device.name;

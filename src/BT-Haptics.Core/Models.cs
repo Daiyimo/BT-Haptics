@@ -355,9 +355,9 @@ public sealed record AppOptions(
 public enum LaunchMode { Standard, Loopback, Native, Isolated }
 
 public sealed record DriverStatus(
-    bool HidHideInstalled,
+    bool? HidHideInstalled,
     string? HidHideLocation,
-    bool UsbInstalled,
+    bool? UsbInstalled,
     string? UsbVersion,
     string? UsbUninstaller,
     bool UsbReady,
@@ -366,7 +366,8 @@ public sealed record DriverStatus(
     string Message,
     int? UsbControllerCount = null,
     string UsbMessage = "",
-    bool PreviewReady = false);
+    bool PreviewReady = false,
+    bool HidHideCliAvailable = false);
 
 public sealed record SessionStatus(
     string State,

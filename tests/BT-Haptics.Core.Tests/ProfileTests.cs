@@ -73,6 +73,25 @@ public sealed class ProfileTests
     }
 
     [Fact]
+    public void DriverInstallationIsIndependentOfControllerReadinessAndCli()
+    {
+        var disabled = DriverManager.PreviewStatus(0, false, false, true, true);
+        Assert.True(disabled.UsbInstalled);
+        Assert.True(disabled.HidHideInstalled);
+        Assert.False(disabled.HidHideCliAvailable);
+        Assert.False(disabled.PreviewReady);
+        var missing = DriverManager.PreviewStatus(0, false, true, false, false);
+        Assert.False(missing.UsbInstalled);
+        Assert.False(missing.HidHideInstalled);
+        Assert.True(missing.HidHideCliAvailable);
+        var unknown = DriverManager.PreviewStatus(null, false, false);
+        Assert.Null(unknown.UsbInstalled);
+        Assert.Null(unknown.HidHideInstalled);
+        Assert.False(unknown.UsbReady);
+        Assert.True(DriverManager.PreviewStatus(2, false, false).UsbInstalled);
+    }
+
+    [Fact]
     public void PreviewOnlyChecksIsolationToolWhenRequested()
     {
         var native = DriverManager.PreviewStatus(1, false, false);

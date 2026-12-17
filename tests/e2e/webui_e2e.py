@@ -131,6 +131,12 @@ def check_706d_ui(page, base, check, out, native):
     scan.update(devices=[device], issue=None)
     page.locator('#setupRefresh').click()
     wait_until(page, "!document.querySelector('#restoreProfile').disabled")
+    check('connected product uses one photo with the direction pad and no placeholder',
+          page.locator('#liveProduct img').is_visible()
+          and not page.locator('#liveProduct .product-placeholder').count()
+          and page.locator('#liveProduct svg use[href="#kp70-dpad"]').is_visible()
+          == ('local-art' not in page.locator('html').get_attribute('class').split()))
+    page.locator('#liveProduct').screenshot(path=str(out / 'connected-706d.png'))
     # Exercise the normal status poll, including disappearance after a session ends.
     data['status'] = page.evaluate("""async () => (await import('/api.js')).request('/api/status')""")
     session = data['status']['session']
@@ -349,7 +355,7 @@ def check_706d_ui(page, base, check, out, native):
         data[f'test/buttons/{pid}?deviceId={key}'] = dict(deviceId=key, available=True, mask=mask, buttons=1)
         for name in ('profile', 'dualsense', 'presets'):
             data[f'devices/{pid}/{name}'] = data[f'devices/5173/{name}']
-    page.add_init_script("""navigator.getGamepads = () => ['20BC:5173', '20BC:5174', 'DualSense'].map((id,index) => ({
+    page.add_init_script("""if (!location.search.includes('test=busy')) navigator.getGamepads = () => ['20BC:5173', '20BC:5174', 'DualSense'].map((id,index) => ({
         id, index, mapping:'standard', connected:true, axes:[0,0,0,0],
         buttons:Array.from({length:18}, (_,i) => ({pressed: i === [0,1,9][index], value: +(i === [0,1,9][index])}))
     }));""")
@@ -358,7 +364,23 @@ def check_706d_ui(page, base, check, out, native):
     check('M2 stays physical and mapped A appears only in game input',
           not page.locator('[data-test-button="0"].pressed').count()
           and page.locator('#testButtons .pressed strong').inner_text() == 'A')
+    report = data['test/buttons/5173?deviceId=fixture']
+    report.update(mask=0, buttons=(1 << 12) | 1)
+    page.locator('.test-native-art [data-test-button="12"].pressed').wait_for()
+    report.update(buttons=0)
+    page.locator('.test-native-art [data-test-button="12"].tested:not(.pressed)').wait_for()
+    check('native diagram retains physical A and Up after release',
+          page.locator('.test-native-art [data-test-button="0"].tested:not(.pressed)').count() == 1)
+    page.locator('#testReset').click()
+    check('reset clears physical marks even with mapped A held',
+          not page.locator('.test-native-art .tested').count())
     wait_until(page, "document.querySelector('#testSampleRate').textContent.match(/[0-9] FPS/)")
+    report.update(available=False)
+    page.locator('.test-native-art [data-test-button="0"].pressed').wait_for()
+    report.update(available=True)
+    page.locator('.test-native-art [data-test-button="0"].tested:not(.pressed)').wait_for()
+    check('HID recovery restores physical input without losing mapped test history',
+          page.locator('#testButtons .pressed strong').inner_text() == 'A')
     check('HID readings match device IDs and stay separate from browser FPS',
           page.locator('.input-rate-value').all_text_contents() == ['1,000 Hz', '500 Hz'])
     page.locator('#deviceList .device-row').nth(1).click()
@@ -372,6 +394,32 @@ def check_706d_ui(page, base, check, out, native):
           page.locator('.test-callout').count() == 6 and page.locator('.test-callout.pressed').text_content().strip() == 'Options')
     check('images on the connected device page decode',
           page.evaluate("Array.from(document.images).filter(i => i.hasAttribute('src')).every(i => i.complete && i.naturalWidth > 0)"))
+
+    scan['devices'] = [device]
+    data['status']['activeDevice'] = device
+    data['status']['session'].update(state='running', running=True, engine='Rust · 六通道节奏')
+    page.add_init_script("""window.down = [0,4,13];
+        navigator.getGamepads = () => [{id:'Xbox Controller (XInput STANDARD GAMEPAD)',index:0,
+        mapping:'standard',connected:true,axes:[0.5,0,0,0],
+        buttons:Array.from({length:17}, (_,i) => ({pressed: down.includes(i), value: +down.includes(i)}))}];""")
+    page.goto(base + '/release/?test=busy#gamepad-test')
+    wait_until(page, "document.querySelectorAll('.test-native-art [data-test-button].pressed').length === 3")
+    page.evaluate("window.down = []")
+    wait_until(page, "!document.querySelector('.test-native-art .pressed')")
+    check('running session shows mapped A, LB and Down history and live stick movement',
+          page.locator('.test-native-art [data-test-button].tested').count() == 3
+          and page.locator('.test-native-art [data-stick="0"].moved').count() == 1)
+    page.locator('#testController').screenshot(path=str(out / 'native-mapped.png'))
+    data['status']['drivers'].update(usbInstalled=True, usbControllerCount=0, hidHideInstalled=True,
+                                     hidHideCliAvailable=True)
+    page.locator('[data-nav][data-route=drivers]:visible').first.click()
+    wait_until(page, "document.querySelector('#usbDriverStatus').textContent.includes('未启用')")
+    check('driver cards distinguish installed from enabled',
+          '已安装' in page.locator('#usbDriverStatus').inner_text()
+          and '已安装' in page.locator('#hidHideDriverStatus').inner_text())
+    data['status']['drivers'].update(usbControllerCount=2, hidHideInstalled=False, hidHideCliAvailable=False)
+    wait_until(page, "document.querySelector('#usbDriverStatus').textContent.includes('冲突')")
+    check('driver cards update without restarting', '未安装' in page.locator('#hidHideDriverStatus').inner_text())
 
 def check_ds_art(browser, base, token, out, check, issues):
     # A stale launcher tab or a blocked alias must not leave only the control labels.

@@ -175,7 +175,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .hero-product, .demo-product { position: relative; align-self: stretch; display: grid; place-content: center; justify-items: center; gap: 8px; margin: 0; padding: 20px; border-inline-start: 1px solid var(--line); background: var(--panel-2); }
 .product-halo { position: absolute; inset: 0; background: radial-gradient(circle, var(--red-soft), transparent 67%); }
 .hero-product img, .demo-product img { position: relative; display: block; width: auto; max-width: 100%; height: auto; max-height: 170px; object-fit: contain; border-radius: var(--radius-sm); }
-.product-placeholder { position: relative; width: 76px; height: 76px; color: var(--placeholder); }
+.product-art { position: relative; max-width: 100%; min-width: 0; }
+.product-art svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.device-icon.product-art svg { inset: 2px; width: 32px; height: 32px; }
+.local-art .product-art svg { display: none; }
 .demo-product figcaption { color: var(--muted); font-size: 11.5px; }
 .page-heading { margin: 5px 0 21px; }
 .page-heading h1 { margin: 0; font-size: clamp(26px, 3.1vw, 39px); font-weight: 800; line-height: 1.2; }
@@ -326,6 +329,9 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .driver-heading small { display: inline-block; color: var(--muted); font: 12px var(--mono); margin-left: 4px; }
 .driver-tag { margin-left: auto; flex: none; padding: 3px 9px; border-radius: var(--radius-pill); font-size: 11px; font-weight: 600; color: var(--body); background: var(--panel-3); }
 .driver-tag.required { color: var(--red-ink); background: var(--red-soft); }
+.driver-status { margin-top: 14px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.driver-status[data-tone="ok"] { color: var(--green-ink); }
+.driver-status[data-tone="warn"] { color: var(--amber-ink); }
 .driver-card p { margin: 14px 0 20px; color: var(--body); font-size: 13px; line-height: 1.7; }
 .driver-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: auto; }
 .driver-actions a { padding: 0 6px; min-height: 38px; border-radius: 8px; gap: 6px; box-shadow: none; }
