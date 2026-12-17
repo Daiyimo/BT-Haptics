@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { download, request, toast } from "./api.js";
 import { updateGripControls, updateResistanceControls } from "./audio-controls.js";
-import { commonChannel, loadChannel, readProfileFromForm, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
+import { effectFields, commonChannel, loadChannel, readProfileFromForm, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
 import { checkRenderFormats } from "./dualsense.js";
 import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
@@ -108,6 +108,8 @@ function bindRange(id, outputId, suffix = "%") {
 }
 
 export function bindEvents() {
+  for (const key of effectFields) bindRange("mix-" + key, "mix-" + key + "-value");
+  $("mix-dynamic").addEventListener("change", () => markDirty("audio"));
   bindGameLibrary();
   bindSixChannelPreview();
   bindTriggerTuning();

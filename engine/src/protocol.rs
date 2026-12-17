@@ -28,6 +28,34 @@ impl Default for GripChannel {
 
 const DEFAULT_GRIP_BANDS: [f32; BAND_COUNT] = [0.65, 0.90, 0.55, 0.10, 0.0, 0.0, 0.0];
 
+// Bits 4..28 store attenuation in 5% steps. Legacy mappings are all zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EffectMix(u32);
+
+impl EffectMix {
+    pub fn gains(self) -> [f32; 5] {
+        std::array::from_fn(|i| {
+            let steps = (self.0 >> (4 + i * 5)) & 31;
+            (20 - steps.min(20)) as f32 / 20.
+        })
+    }
+
+    pub fn frequency(self, ceiling: u8, level: u8) -> u8 {
+        if self.0 & (1 << 29) == 0 {
+            return ceiling;
+        }
+        (u32::from(ceiling) * (255 + u32::from(level)) / 510).max(1) as u8
+    }
+
+    pub fn stereo(self, input: [f32; 2]) -> [f32; 2] {
+        let bleed = (1. - self.gains()[4]) * 0.5;
+        [
+            input[0] + (input[1] - input[0]) * bleed,
+            input[1] + (input[0] - input[1]) * bleed,
+        ]
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Settings {
     pub grip_enabled: bool,
@@ -41,6 +69,7 @@ pub struct Settings {
     pub press_only: [bool; 6],
     pub trigger: [[u8; 3]; 2],
     pub resistance: [u8; 2],
+    pub mix: EffectMix,
     pub grip_curve: u8,
     pub shoulder_echo: bool,
     pub playback_generation: i32,
@@ -85,6 +114,7 @@ impl Settings {
         });
         Self {
             channels,
+            mix: EffectMix(value(24) as u32),
             grip_curve: (value(24) & 3) as u8,
             shoulder_echo: value(24) & 4 != 0,
             resistance: std::array::from_fn(|i| {
@@ -175,6 +205,18 @@ mod tests {
         assert_eq!(settings.trigger, [[0, 0, 1], [0, 0, 1]]);
         assert_eq!(settings.playback_gain(1, false), 0.0);
         assert_eq!(settings.playback_gain(1, true), 1.0);
+    }
+
+    #[test]
+    fn effects_keep_legacy_levels_and_decode_independent_controls() {
+        let old = EffectMix(15);
+        assert_eq!(old.gains(), [1.; 5]);
+        assert_eq!(old.frequency(30, 0), 30);
+        assert_eq!(old.stereo([1., 0.]), [1., 0.]);
+        let mix = EffectMix(20 << 4 | 15 << 9 | 10 << 14 | 5 << 19 | 20 << 24 | 1 << 29);
+        assert_eq!(mix.gains(), [0., 0.25, 0.5, 0.75, 0.]);
+        assert_eq!(mix.stereo([1., 0.]), [0.5, 0.5]);
+        assert_eq!((mix.frequency(30, 0), mix.frequency(30, 255)), (15, 30));
     }
 
     #[test]

@@ -274,10 +274,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .trigger-level meter { width: 100%; height: 8px; }
 .trigger-level meter::-webkit-meter-bar { background: var(--panel-3); border: 0; }
 .trigger-level meter::-webkit-meter-optimum-value { background: var(--red); }
-.trigger-common, .trigger-side-details { border-top: 1px solid var(--line); padding-top: 9px; }
-.trigger-common { margin-top: 15px; }
-.trigger-common summary, .trigger-side-details summary { color: var(--body); font-size: 12px; font-weight: 650; cursor: pointer; }
-.trigger-common summary + .control-grid, .trigger-side-details .range-field { margin-top: 12px; }
+:is(.trigger-common, .advanced-settings), .trigger-side-details { border-top: 1px solid var(--line); padding-top: 9px; }
+:is(.trigger-common, .advanced-settings) { margin-top: 15px; }
+:is(.trigger-common, .advanced-settings) summary, .trigger-side-details summary { color: var(--body); font-size: 12px; font-weight: 650; cursor: pointer; }
+:is(.trigger-common, .advanced-settings) summary + .control-grid, .trigger-side-details .range-field { margin-top: 12px; }
 .ds-motor { display: grid; gap: 9px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .ds-checklist { margin-top: 16px; font-size: 13px; line-height: 1.6; color: var(--body); }
 .ds-checklist p { margin: 6px 0; }

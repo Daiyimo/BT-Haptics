@@ -31,6 +31,7 @@ impl OutputDsp {
             dsp.enabled = settings.enabled;
         } else if let Self::Adaptive(dsp) = self {
             dsp.shoulder_echo = settings.shoulder_echo;
+            dsp.mix = settings.mix;
         }
     }
 
@@ -148,6 +149,9 @@ impl TriggerEffects {
             // A short impact wins over resistance on the same side. The two
             // profiles have separate force ceilings; zero recoil is allowed.
             if output[index] > 0 && settings.trigger[side][1] > 0 {
+                effects.parameters[side][2] = settings
+                    .mix
+                    .frequency(settings.trigger[side][2], output[index]);
                 continue;
             }
             output[index] = 0;
@@ -380,4 +384,28 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recoil_wins_but_cannot_bypass_press_gate() {
+        let mut s = Settings {
+            enabled: [true; 6],
+            trigger: [[4, 20, 25]; 2],
+            resistance: [15; 2],
+            press_only: [true; 6],
+            ..Default::default()
+        };
+        s.channels[5].gain = 1.;
+        let mut levels = [0, 0, 0, 0, 120, 0];
+        let effects = TriggerEffects::route(&s, &mut levels, [1.; 2]);
+        assert_eq!(levels[4..], [120, 255]);
+        assert_eq!(effects.damping, [false, true]);
+        assert_eq!(effects.parameters, [[4, 20, 25], [4, 15, 25]]);
+        gate_buttons(&s, &mut levels, None);
+        assert_eq!(levels, [0; 6]);
+    }
 }

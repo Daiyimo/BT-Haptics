@@ -160,6 +160,20 @@ public sealed record TriggerTuning(int Strength, int Base = 9, int Start = 12, i
 public sealed record TriggerOverrides(TriggerTuning? Left = null, TriggerTuning? Right = null);
 public sealed record NativeChannels(bool Shoulder, bool Grip, bool AudioGrip, bool Trigger, bool TriggerPress);
 
+// Five attenuation fields packed above the four original flags at byte 24.
+// Zero means full strength so existing settings remain bit-for-bit compatible.
+public sealed record EffectMix(int Impact = 100, int Tail = 100, int Recoil = 100,
+    int Damping = 100, int Separation = 100, bool DynamicFrequency = false)
+{
+    private static int Level(int value) => (Math.Clamp(value, 0, 100) + 2) / 5 * 5;
+    internal EffectMix Normalized() => new(Level(Impact), Level(Tail), Level(Recoil),
+        Level(Damping), Level(Separation), DynamicFrequency);
+
+    internal int Flags => ((100 - Level(Impact)) / 5 << 4) | ((100 - Level(Tail)) / 5 << 9)
+        | ((100 - Level(Recoil)) / 5 << 14) | ((100 - Level(Damping)) / 5 << 19)
+        | ((100 - Level(Separation)) / 5 << 24) | (DynamicFrequency ? 1 << 29 : 0);
+}
+
 public sealed record Profile(
     bool Shoulder = true,
     int ShoulderGain = 65,
@@ -196,7 +210,8 @@ public sealed record Profile(
     bool AdaptiveShoulderEcho = false,
     string? GamePreset = null,
     bool AdaptiveResistance = false,
-    NativeChannels? PreviousChannels = null)
+    NativeChannels? PreviousChannels = null,
+    EffectMix? Effects = null)
 {
     internal bool GripOnly => Grip && AudioGrip && !Shoulder && !Trigger;
 
@@ -212,7 +227,7 @@ public sealed record Profile(
     internal bool TriggersActive => AudioResponse == "adaptive" ? AdaptiveTriggers : Trigger;
     internal int AdaptiveFlags => AudioResponse != "adaptive" ? 0 :
         (AdaptiveGripCurve switch { "strong" => 1, "soft" => 2, _ => 0 }) |
-        (AdaptiveShoulderEcho ? 4 : 0) | (AdaptiveTriggers && AdaptiveResistance ? 8 : 0);
+        (AdaptiveShoulderEcho ? 4 : 0) | (AdaptiveTriggers && AdaptiveResistance ? 8 : 0) | (Effects?.Flags ?? 0);
 
     public int EffectiveDialogueStrength() => Math.Clamp(DialogueStrength ?? (Dialogue ? 60 : 0), 0, 100);
 
@@ -225,6 +240,7 @@ public sealed record Profile(
     public Profile Normalized(DeviceInfo? device = null) => this with
     {
         AudioResponse = AudioResponse is "rhythm" or "adaptive" ? AudioResponse : "continuous",
+        Effects = Effects?.Normalized(),
         AdaptiveGripCurve = AdaptiveGripCurve is "soft" or "strong" ? AdaptiveGripCurve : "linear",
         GamePreset = GamePreset is { Length: > 0 and <= 32 }
             && GamePreset.Split('-').All(part => part.Length > 0 && part.All(char.IsAsciiLetterOrDigit)) ? GamePreset : null,

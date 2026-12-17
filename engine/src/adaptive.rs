@@ -46,6 +46,7 @@ pub struct AdaptiveDsp {
     dc_alpha: f32,
     channels: [Detector; 2],
     pub shoulder_echo: bool,
+    pub mix: crate::protocol::EffectMix,
     input: f32,
 }
 
@@ -87,6 +88,7 @@ impl AdaptiveDsp {
                 event_age: u32::MAX,
                 ..Detector::default()
             }),
+            mix: Default::default(),
             shoulder_echo: false,
             input: 0.0,
         }
@@ -129,10 +131,13 @@ impl AdaptiveDsp {
         let mut output = [0.0; 6];
         for (side, channel) in self.channels.iter().enumerate() {
             let [shoulder, grip, trigger] =
-                channel.output(shoulder_enabled[side], self.shoulder_echo);
+                channel.output(shoulder_enabled[side], self.shoulder_echo, self.mix.gains());
             output[side] = shoulder;
             output[side + 2] = grip;
             output[side + 4] = trigger;
+        }
+        for pair in output.as_chunks_mut::<2>().0 {
+            *pair = self.mix.stereo(*pair);
         }
         output
     }
@@ -142,7 +147,11 @@ impl AdaptiveDsp {
     }
 
     pub fn resistance(&self) -> [f32; 2] {
-        self.channels.each_ref().map(|c| c.damping)
+        self.mix.stereo(
+            self.channels
+                .each_ref()
+                .map(|c| c.damping * self.mix.gains()[3]),
+        )
     }
 }
 
@@ -234,7 +243,7 @@ impl Detector {
         self.low_background.observe(low, calibrating, impact);
     }
 
-    fn output(&self, shoulder_enabled: bool, echo: bool) -> [f32; 3] {
+    fn output(&self, shoulder_enabled: bool, echo: bool, gains: [f32; 5]) -> [f32; 3] {
         let attack = ATTACK_BLOCKS.saturating_sub(self.event_age) as f32 / ATTACK_BLOCKS as f32;
         // Optional KP70C three-stage shoulder response (30/50/30 ms).
         let shoulder = if echo {
@@ -249,11 +258,13 @@ impl Detector {
         };
         let recoil = (22u32.saturating_sub(self.event_age) as f32 / 22.0).powi(2);
         let decay = (self.tail_left as f32 / TAIL_BLOCKS as f32).powi(2);
-        let tail = self.tail * decay;
+        let tail = self.tail * decay * gains[1];
+        let hit = self.attack * gains[0];
+        let kick = self.recoil * recoil * gains[2];
         if shoulder_enabled {
-            [self.attack * shoulder, tail, self.recoil * recoil]
+            [hit * shoulder, tail, kick]
         } else {
-            [0., tail.max(self.attack * attack), self.recoil * recoil]
+            [0., tail.max(hit * attack), kick]
         }
     }
 }

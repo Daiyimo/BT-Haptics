@@ -214,6 +214,18 @@
               <label class="check-row"><input type="checkbox" id="adaptiveResistance" aria-describedby="adaptiveResistanceHint"><span>持续低频时增加扳机阻力</span></label>
             </div>
             <p class="panel-hint" id="adaptiveResistanceHint" hidden></p>
+            <details class="advanced-settings" id="effectControls" hidden>
+              <summary>效果混合与方向</summary>
+              <p class="panel-hint">100% 保留原效果，0% 关闭该效果。左右分离度降至 0% 时两侧信号居中。通道强度和按压条件仍然生效。</p>
+              <div class="control-grid">
+                <label class="range-field"><span>肩键冲击 <output id="mix-impact-value">100%</output></span><input id="mix-impact" type="range" min="0" max="100" step="5" value="100"></label>
+                <label class="range-field"><span>握把余震 <output id="mix-tail-value">100%</output></span><input id="mix-tail" type="range" min="0" max="100" step="5" value="100"></label>
+                <label class="range-field"><span>扳机反冲 <output id="mix-recoil-value">100%</output></span><input id="mix-recoil" type="range" min="0" max="100" step="5" value="100"></label>
+                <label class="range-field"><span>持续阻力 <output id="mix-damping-value">100%</output></span><input id="mix-damping" type="range" min="0" max="100" step="5" value="100"></label>
+                <label class="range-field"><span>左右分离度 <output id="mix-separation-value">100%</output></span><input id="mix-separation" type="range" min="0" max="100" step="5" value="100"></label>
+                <label class="check-row"><input type="checkbox" id="mix-dynamic"><span>反冲频率随力度变化，最高为设定值</span></label>
+              </div>
+            </details>
             <p id="channelOverrideNotice" class="channel-override-notice" hidden></p>
           </div></section>
           <section class="panel" id="gripPanel">

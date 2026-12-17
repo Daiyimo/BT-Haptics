@@ -3,9 +3,12 @@
 import { $, defaultBands, state } from "./state.js";
 import { editableDevice, markDirty, setRange } from "./ui.js";
 
+export const effectFields = ["impact", "tail", "recoil", "damping", "separation"];
+
 export function cloneProfile(profile) {
   return {
     ...profile,
+    ...(profile.effects && { effects: { ...profile.effects } }),
     triggers: profile.triggers ? {
       left: profile.triggers.left ? { ...profile.triggers.left } : null,
       right: profile.triggers.right ? { ...profile.triggers.right } : null
@@ -66,6 +69,8 @@ export function commonChannel(profile, index) {
 export function readProfileFromForm() {
   const profile = cloneProfile(state.profile);
   profile.audioResponse = $("audioResponse").value;
+  profile.effects = Object.fromEntries(effectFields.map(key => [key, Number($("mix-" + key).value)]));
+  profile.effects.dynamicFrequency = $("mix-dynamic").checked;
   profile.adaptiveGripCurve = $("adaptiveGripCurve").value;
   profile.adaptiveShoulderEcho = $("adaptiveShoulderEcho").checked;
   profile.adaptiveResistance = $("adaptiveResistance").checked;

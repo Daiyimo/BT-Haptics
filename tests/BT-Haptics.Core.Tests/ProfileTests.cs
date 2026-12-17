@@ -8,6 +8,17 @@ public sealed class ProfileTests
 {
     private static DeviceInfo Device(string pid = "5173") => new(pid, "usb", "ready", true, @"\\?\USB#VID_20BC", true);
 
+    [Fact]
+    public void AdaptiveEffectsPreserveOldFlagsAndNormalizeBeforePacking()
+    {
+        Profile old = new(AudioResponse: "adaptive", AdaptiveTriggers: true, AdaptiveResistance: true);
+        Assert.Equal(8, old.AdaptiveFlags);
+        var profile = (old with { Effects = new(-1, 23, 50, 76, 0, true) }).Normalized();
+        Assert.Equal(new EffectMix(0,25,50,75,0,true), profile.Effects);
+        Assert.Equal(8 | 20<<4 | 15<<9 | 10<<14 | 5<<19 | 20<<24 | 1<<29, profile.AdaptiveFlags);
+        Assert.Equal(0, (profile with { AudioResponse = "rhythm" }).AdaptiveFlags);
+    }
+
     [Theory]
     [InlineData("rhythm", 0)]
     [InlineData("rhythm", 30)]

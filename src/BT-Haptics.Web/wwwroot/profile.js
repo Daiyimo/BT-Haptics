@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { request, toast } from "./api.js";
 import { updateGripControls, updateModeAvailability } from "./audio-controls.js";
-import { cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
+import { effectFields, cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
 import { gameMixes } from "./game-presets.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { $, activeSession, hasModeProfile, demoProfile, state } from "./state.js";
@@ -35,6 +35,8 @@ export function applyProfileToForm() {
   const profile = state.profile;
   if (!profile) return;
   $("audioResponse").value = profile.audioResponse || "continuous";
+  for (const key of effectFields) setRange("mix-" + key, profile.effects?.[key] ?? 100, "mix-" + key + "-value");
+  $("mix-dynamic").checked = !!profile.effects?.dynamicFrequency;
   $("adaptiveGripCurve").value = profile.adaptiveGripCurve || "linear";
   $("adaptiveShoulderEcho").checked = !!profile.adaptiveShoulderEcho;
   $("adaptiveResistance").checked = !!profile.adaptiveResistance;

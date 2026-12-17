@@ -64,6 +64,7 @@ function updateAudioResponseControls() {
   const device = editableDevice();
   $("audioPanels").classList.toggle("adaptive-mode", response === "adaptive");
   $("audioPanels").classList.toggle("native-audio", response !== "continuous");
+  $("effectControls").hidden = response !== "adaptive";
   $("adaptiveControls").hidden = response !== "adaptive";
   updateResistanceControls();
   $("triggerPressRow").hidden = !device?.linear && !(device?.nativeRhythm && response !== "continuous");
