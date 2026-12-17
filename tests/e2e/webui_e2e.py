@@ -404,6 +404,12 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('#audioResponse').select_option('adaptive')
             check('effect mix survives a mode round trip', page.locator('#mix-impact-value').inner_text() == '45%'
                   and page.locator('#mix-dynamic').is_checked())
+            page.locator('#audioResponse').select_option('forza')
+            check('FH5 telemetry is opt-in and independent of audio processes',
+                  '5300' in page.locator('#setupPlayback').inner_text()
+                  and not page.locator('#setupProcessRow').is_visible()
+                  and not page.locator('#mixDampingField').is_visible()
+                  and page.locator('#sessionButton').is_disabled())
             page.locator('#audioResponse').select_option(previous_response)
             page.locator('#gripGain').fill('77')
             check('six-channel slider changes output', page.locator('#gripGainValue').inner_text() == '77%' and page.locator('#gripGain').input_value() == '77', page.locator('#gripGainValue').inner_text())

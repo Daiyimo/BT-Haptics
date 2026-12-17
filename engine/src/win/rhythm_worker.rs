@@ -57,20 +57,7 @@ impl OutputDsp {
             Self::Rhythm(dsp) => dsp.output(),
             Self::Adaptive(dsp) => {
                 let levels = dsp.output([settings.enabled[0], settings.enabled[1]]);
-                std::array::from_fn(|index| {
-                    if settings.enabled[index] {
-                        let tuning = settings.channels[index];
-                        let level = above_threshold(levels[index], tuning);
-                        let shaped = if matches!(index, 2 | 3) {
-                            grip_response(level, settings.grip_curve)
-                        } else {
-                            level
-                        };
-                        (shaped * tuning.gain * 255.0).round().clamp(0.0, 255.0) as u8
-                    } else {
-                        0
-                    }
-                })
+                map_levels(settings, levels)
             }
         }
     }
@@ -91,6 +78,23 @@ impl OutputDsp {
 }
 
 // KP70C controller amplitude curves. Keep the user's gain as a hard ceiling.
+fn map_levels(settings: &Settings, levels: [f32; 6]) -> [u8; 6] {
+    std::array::from_fn(|index| {
+        if settings.enabled[index] {
+            let tuning = settings.channels[index];
+            let level = above_threshold(levels[index], tuning);
+            let shaped = if matches!(index, 2 | 3) {
+                grip_response(level, settings.grip_curve)
+            } else {
+                level
+            };
+            (shaped * tuning.gain * 255.0).round().clamp(0.0, 255.0) as u8
+        } else {
+            0
+        }
+    })
+}
+
 fn grip_response(level: f32, curve: u8) -> f32 {
     let points = match curve {
         1 => [
@@ -200,6 +204,96 @@ fn gate_buttons(settings: &Settings, output: &mut [u8; 6], buttons: Option<(u16,
             }
         }
     }
+}
+
+fn report_levels(bound: bool, level: u8, output: [u8; 6], effects: &TriggerEffects) {
+    let values = output.map(|x| (u32::from(x) * 100 + 127) / 255);
+    println!(
+        "STUDIO {} {} {} {} {} {} {} {} {} {}",
+        u8::from(bound),
+        level,
+        values[0],
+        values[1],
+        values[2],
+        values[3],
+        values[4],
+        values[5],
+        effects.mode(&output, 0),
+        effects.mode(&output, 1)
+    );
+}
+
+pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()> {
+    let mut session = Session::open(name, parent)?;
+    if session.startup_settings()?.is_none() {
+        return Ok(());
+    }
+    let socket = std::net::UdpSocket::bind("127.0.0.1:5300").map_err(|_| "FORZA_PORT_BUSY")?;
+    socket.set_nonblocking(true)?;
+    let mut buf = vec![0; 65536];
+    let mut race = super::forza::Race::default();
+    let mut motors = NativeMotors::open(path, product)?;
+    let input = Motors::open(product).ok();
+    let mut report = Instant::now();
+    let mut rate = report;
+    let mut active = false;
+    let mut previous = None;
+    println!("READY");
+    while !session.wait_for_stop(5)? {
+        let now = Instant::now();
+        let settings = session.settings(0)?;
+        if previous != Some(settings) {
+            motors.discard_pending();
+            previous = Some(settings);
+        }
+        let mut levels = race.poll(&socket, &mut buf, now)?;
+        if race.active() != active {
+            active = race.active();
+            if !active {
+                motors.discard_pending();
+                motors.silence()?;
+            }
+            println!("FORZA {}", u8::from(active));
+        }
+        let mix = settings.mix;
+        for i in [0, 2] {
+            let gain = mix.gains()[i / 2];
+            let pair = mix.stereo([levels[i] * gain, levels[i + 1] * gain]);
+            levels[i..i + 2].copy_from_slice(&pair);
+        }
+        // Pedal signals have fixed roles. Never pan brake into throttle.
+        levels[4] *= mix.gains()[2];
+        levels[5] *= mix.gains()[2];
+        let mut output = map_levels(&settings, levels);
+        let effects = TriggerEffects::route(&settings, &mut output, [0.; 2]);
+        let needs = needs_buttons(&settings);
+        let buttons = if needs {
+            input.as_ref().and_then(Motors::read_buttons)
+        } else {
+            None
+        };
+        gate_buttons(&settings, &mut output, buttons);
+        if active {
+            motors.drive(output, effects.parameters, effects.damping)?;
+        }
+        if now.duration_since(report) >= Duration::from_millis(30) {
+            report_levels(
+                !needs || buttons.is_some(),
+                crate::dsp::percent(levels.into_iter().fold(0., f32::max)),
+                output,
+                &effects,
+            );
+            report = now;
+        }
+        if now.duration_since(rate) >= Duration::from_secs(1) {
+            println!(
+                "OUTPUT_RATE {:.1}",
+                motors.take_writes() as f64 / now.duration_since(rate).as_secs_f64()
+            );
+            rate = now;
+        }
+    }
+    motors.silence()
 }
 
 pub fn run(
@@ -351,20 +445,7 @@ pub fn run(
                 timing_window = now;
             }
             if now.duration_since(report) >= Duration::from_millis(30) {
-                let values = output.map(|x| (u32::from(x) * 100 + 127) / 255);
-                println!(
-                    "STUDIO {} {} {} {} {} {} {} {} {} {}",
-                    u8::from(bound),
-                    dsp.level(),
-                    values[0],
-                    values[1],
-                    values[2],
-                    values[3],
-                    values[4],
-                    values[5],
-                    effects.mode(&output, 0),
-                    effects.mode(&output, 1)
-                );
+                report_levels(bound, dsp.level(), output, &effects);
                 report = now;
             }
             if target.is_none() && now.duration_since(endpoint) >= Duration::from_secs(1) {

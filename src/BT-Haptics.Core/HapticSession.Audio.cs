@@ -12,6 +12,7 @@ public sealed partial class HapticSession
     // The worker reports a failed final release on stdout. Stderr can arrive
     // later with a different failure, so retain both until the pipes drain.
     private bool releaseUnconfirmed;
+    private bool forzaLive;
 
     // Called under gate so profile validation and the worker's first settings are atomic.
     private void StartAudioCore(string? audioProcessId = null)
@@ -23,8 +24,10 @@ public sealed partial class HapticSession
         {
             selected = device ?? throw new InvalidOperationException("未选择手柄。");
             StartLog("audio", selected.Pid);
+            bool forza = profile.AudioResponse == "forza";
+            forzaLive = false;
             adaptive = profile.AudioResponse == "adaptive";
-            nativeRhythm = profile.AudioResponse is "rhythm" or "adaptive";
+            nativeRhythm = profile.AudioResponse is "rhythm" or "adaptive" or "forza";
             if (nativeRhythm && !selected.NativeRhythm)
                 throw new InvalidOperationException("当前响应方式需要鲲鹏70 6D系列，并使用自身的音频检测。");
             if (adaptive)
@@ -35,7 +38,7 @@ public sealed partial class HapticSession
             }
             if (!nativeRhythm && !XInputInterop.CanUseRustGrip(selected, profile))
                 throw new InvalidOperationException("连续模式需要唯一匹配的 XInput 手柄。请检查连接并切换到 XInput 模式。");
-            WriteLog(adaptive ? "BACKEND Rust/adaptive" : nativeRhythm ? "BACKEND Rust/rhythm"
+            WriteLog(forza ? "BACKEND Rust/forza" : adaptive ? "BACKEND Rust/adaptive" : nativeRhythm ? "BACKEND Rust/rhythm"
                 : "BACKEND Rust/XInput");
             string mapName = "KP70Studio_" + Guid.NewGuid().ToString("N");
             currentMapName = mapName;
@@ -45,8 +48,8 @@ public sealed partial class HapticSession
             settingsLock = new Mutex(false, mapName + "_lock");
             if (!WriteSettingsCore()) throw new TimeoutException("触觉引擎设置写入超时。");
             state = "starting";
-            message = "正在打开 Windows 音频与手柄输出…";
-            engine = adaptive ? "Rust · 自适应游戏触觉" : nativeRhythm ? "Rust · 六通道节奏" : "Rust · XInput";
+            message = forza ? "正在打开本机遥测端口…" : "正在打开 Windows 音频与手柄输出…";
+            engine = forza ? "Rust · FH5 遥测" : adaptive ? "Rust · 自适应游戏触觉" : nativeRhythm ? "Rust · 六通道节奏" : "Rust · XInput";
 
             ProcessStartInfo start = new(resources.RustEnginePath)
             {
@@ -67,6 +70,7 @@ public sealed partial class HapticSession
                 start.ArgumentList.Add("--adaptive-process");
                 start.ArgumentList.Add(audioProcessId!);
             }
+            else if (forza) start.ArgumentList.Add("--forza-horizon-5");
             else if (nativeRhythm) start.ArgumentList.Add("--native-rhythm");
             Process process = new() { StartInfo = start };
             worker = process;
@@ -269,6 +273,12 @@ public sealed partial class HapticSession
         }
         switch (line)
         {
+            case "FORZA 0":
+            case "FORZA 1":
+                forzaLive = line == "FORZA 1";
+                if (!forzaLive) ResetLevels();
+                RefreshRunningStatus();
+                return;
             case "DIALOGUE_UNAVAILABLE":
                 dialogueUnavailable = true;
                 RefreshRunningStatus();
@@ -319,7 +329,7 @@ public sealed partial class HapticSession
         if (stopping || stopTimedOut) return;
         if (playbackGainPending) WriteSettingsCore(waitMilliseconds: 0);
         if (!running) return;
-        bool native = profile.AudioResponse is "rhythm" or "adaptive";
+        bool native = profile.AudioResponse is "rhythm" or "adaptive" or "forza";
         bool requiresBinding = (device?.Shoulders == true && profile.Shoulder && profile.ShoulderPress)
             || (native
                 ? profile.TriggersActive && profile.TriggerPress && device is { Direct: true }
@@ -330,6 +340,12 @@ public sealed partial class HapticSession
         {
             state = "waiting";
             message = "正在等待所选的 XInput 手柄。请确认同型号手柄只连接了一台。";
+            return;
+        }
+        if (profile.AudioResponse == "forza")
+        {
+            state = forzaLive ? "running" : "waiting";
+            message = forzaLive ? "正在接收地平线 5 遥测，扳机反馈根据滑移估算。" : "等待地平线 5 比赛数据 · 127.0.0.1:5300，当前无输出。";
             return;
         }
         state = "running";
@@ -373,6 +389,7 @@ public sealed partial class HapticSession
     {
         if (error == "No accessible Windows playback device for loopback capture")
             return "无法连接 Windows 默认播放设备。请检查音频输出设置。";
+        if (error == "FORZA_PORT_BUSY") return "无法绑定本机 UDP 5300，请检查端口是否被占用。";
         if (error == "XBOX_MIX_DISCONNECTED") return "原生+音频模式已断开，请重新连接手柄。";
         if (error == "XINPUT_CLEAR_UNCONFIRMED") return "XInput 握把退振未确认，请检查连接。";
         if (error == "AUDIO_PROCESS_EXITED") return "所选游戏进程已退出。请刷新音源并重新选择。";

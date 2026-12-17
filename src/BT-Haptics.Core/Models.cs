@@ -225,7 +225,7 @@ public sealed record Profile(
 
     // Legacy adaptive profiles could retain a hidden continuous trigger switch.
     internal bool TriggersActive => AudioResponse == "adaptive" ? AdaptiveTriggers : Trigger;
-    internal int AdaptiveFlags => AudioResponse != "adaptive" ? 0 :
+    internal int AdaptiveFlags => AudioResponse == "forza" ? Effects?.Flags ?? 0 : AudioResponse != "adaptive" ? 0 :
         (AdaptiveGripCurve switch { "strong" => 1, "soft" => 2, _ => 0 }) |
         (AdaptiveShoulderEcho ? 4 : 0) | (AdaptiveTriggers && AdaptiveResistance ? 8 : 0) | (Effects?.Flags ?? 0);
 
@@ -239,7 +239,7 @@ public sealed record Profile(
 
     public Profile Normalized(DeviceInfo? device = null) => this with
     {
-        AudioResponse = AudioResponse is "rhythm" or "adaptive" ? AudioResponse : "continuous",
+        AudioResponse = AudioResponse is "rhythm" or "adaptive" or "forza" ? AudioResponse : "continuous",
         Effects = Effects?.Normalized(),
         AdaptiveGripCurve = AdaptiveGripCurve is "soft" or "strong" ? AdaptiveGripCurve : "linear",
         GamePreset = GamePreset is { Length: > 0 and <= 32 }
@@ -291,7 +291,7 @@ public sealed record Profile(
         TriggerTuning? trigger = index switch { 4 => Triggers?.Left, 5 => Triggers?.Right, _ => null };
         // Native trigger force is scaled once, by Kick in the HID encoder.
         // An additional hidden gain of Kick% would square the strength.
-        if (device.NativeRhythm && index >= 4 && AudioResponse is "rhythm" or "adaptive")
+        if (device.NativeRhythm && index >= 4 && AudioResponse is "rhythm" or "adaptive" or "forza")
         {
             channel = channel with { Gain = 100 };
             if (channel.FollowTriggerResponse)

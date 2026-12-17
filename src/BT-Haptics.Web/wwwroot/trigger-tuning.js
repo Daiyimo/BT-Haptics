@@ -25,7 +25,7 @@ export function buildMusicRhythmProfile(settings, device) {
 
 export const triggerStarts = { soft: ["轻柔", 15], balanced: ["均衡", 30], strong: ["强反馈", 50], rhythm: ["节奏跟随", 30] };
 
-const audioResponseNames = { continuous: "连续", rhythm: "节奏", adaptive: "自适应" };
+const audioResponseNames = { forza: "地平线 5 遥测", continuous: "连续", rhythm: "节奏", adaptive: "自适应" };
 
 // Trigger presets only make sense in a mode that actually drives the triggers.
 // A saved audio preset may also carry trigger channels, so it must match the

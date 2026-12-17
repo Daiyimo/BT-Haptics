@@ -19,6 +19,17 @@ public sealed class ProfileTests
         Assert.Equal(0, (profile with { AudioResponse = "rhythm" }).AdaptiveFlags);
     }
 
+    [Fact]
+    public void TelemetryUsesNativeChannelsWithoutInheritingAudioResistance()
+    {
+        var profile = new Profile(AudioResponse: "forza", Trigger: true, AdaptiveResistance: true,
+            AdaptiveTriggers: false, Effects: new(Impact: 50)).Normalized(Device());
+        Assert.Equal("forza", profile.AudioResponse);
+        Assert.True(profile.TriggersActive);
+        Assert.Equal(10 << 4, profile.AdaptiveFlags);
+        Assert.Equal(100, profile.OutputChannel(Device(), 4).Gain);
+    }
+
     [Theory]
     [InlineData("rhythm", 0)]
     [InlineData("rhythm", 30)]

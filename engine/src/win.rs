@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 mod audio;
 mod bridge;
+mod forza;
 mod hid_output;
 mod ipc;
 mod native;
@@ -61,6 +62,14 @@ pub fn run() -> Result<()> {
     };
     if command == "--bridge-feedback-v2" && extra.is_empty() {
         return bridge::run(
+            name,
+            parent.parse()?,
+            u16::from_str_radix(product, 16)?,
+            path,
+        );
+    }
+    if command == "--studio-calibration" && extra == ["--forza-horizon-5"] {
+        return rhythm_worker::run_forza(
             name,
             parent.parse()?,
             u16::from_str_radix(product, 16)?,

@@ -31,6 +31,7 @@ export function usesGameAudio() {
 
 export function refreshSetupAudio() {
   if (state.mode === "dualsense") return;
+  if ($("audioResponse").value === "forza") return renderSetupPlayback();
   if (usesGameAudio()) refreshAudioProcesses();
   else refreshDefaultPlayback();
 }
@@ -95,6 +96,15 @@ function renderSetupPlayback() {
       : issue || "启动后进入 DS 兼容测试，按键确认虚拟手柄输入。";
     return;
   }
+  if (running ? state.session.engine === "Rust · FH5 遥测" : $("audioResponse").value === "forza") {
+    $("setupPlaybackLabel").textContent = "遥测源";
+    $("setupProcessRow").hidden = true;
+    $("setupPlaybackRow").hidden = false;
+    $("setupSoundSettings").hidden = true;
+    $("setupPlayback").value = $("setupPlayback").title = "地平线 5 · UDP 127.0.0.1:5300";
+    $("setupPlaybackHint").textContent = running ? state.session.message : "启动后等待游戏数据，无需选择音频进程。";
+    return;
+  }
   const adaptive = running ? state.session.engine === "Rust · 自适应游戏触觉" : usesGameAudio();
   const picking = adaptive && !running && !state.demo;
   const current = running && state.session.playbackEndpointName;
@@ -146,11 +156,12 @@ export function renderSession(session) {
   const chip = $("sessionChip");
   const label = chip.querySelector("span:last-child");
   const dot = chip.querySelector(".status-dot");
+  const racing = session.engine === "Rust · FH5 遥测";
   const labels = {
     stopped: "未启动",
     starting: "启动中",
     running: "运行中",
-    waiting: "等待绑定",
+    waiting: racing && session.padBound ? "等待遥测" : "等待绑定",
     reconnecting: "重连音频",
     stopping: "停止中",
     restoring: "恢复设备",
@@ -161,7 +172,8 @@ export function renderSession(session) {
   dot.className = `status-dot ${session.state === "running" ? "on" : session.state === "error" ? "error" : session.state === "stopped" ? "" : "warn"}`;
   $("liveTitle").textContent = virtual ? "DualSense 兼容状态" : "实时触觉状态";
   $("liveAudioGrid").hidden = virtual;
-  $("liveAudioFooter").hidden = virtual;
+  $("liveAudioFooter").hidden = virtual || racing;
+  $("waveform").setAttribute("aria-label", racing ? "最近遥测反馈强度" : "最近音频输入电平");
   $("liveDualSense").hidden = !virtual;
   $("dsLiveState").textContent = dsReady ? "桥接已就绪" : label.textContent;
   renderDsChecks(session, state.drivers);

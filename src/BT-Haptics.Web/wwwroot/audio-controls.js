@@ -10,6 +10,7 @@ export function updateModeAvailability() {
   const rhythmSupported = state.demo || !!device?.nativeRhythm;
   $("audioResponse").querySelector('[value="rhythm"]').disabled = !rhythmSupported;
   $("audioResponse").querySelector('[value="adaptive"]').disabled = !rhythmSupported;
+  $("audioResponse").querySelector('[value="forza"]').disabled = !rhythmSupported;
   $("audioResponse").disabled = activeSession() || state.loading;
   $("applyMusicRhythm").disabled = !rhythmSupported || activeSession() || state.loading;
   updateAudioResponseControls();
@@ -62,9 +63,11 @@ export function updateResistanceControls() {
 function updateAudioResponseControls() {
   const response = $("audioResponse").value;
   const device = editableDevice();
-  $("audioPanels").classList.toggle("adaptive-mode", response === "adaptive");
+  const racing = response === "forza";
+  $("audioPanels").classList.toggle("adaptive-mode", response === "adaptive" || racing);
+  $("mixDampingField").hidden = racing;
   $("audioPanels").classList.toggle("native-audio", response !== "continuous");
-  $("effectControls").hidden = response !== "adaptive";
+  $("effectControls").hidden = response !== "adaptive" && !racing;
   $("adaptiveControls").hidden = response !== "adaptive";
   updateResistanceControls();
   $("triggerPressRow").hidden = !device?.linear && !(device?.nativeRhythm && response !== "continuous");
@@ -79,7 +82,9 @@ function updateAudioResponseControls() {
     loadChannel();
   }
   for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = response !== "continuous";
-  $("audioResponseHint").textContent = response === "adaptive" ? "在首页选择游戏进程。肩键响应短击，握把表现低频余震，扳机跟随冲击短促反弹。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
+  $("audioResponseHint").textContent = racing
+    ? "在《地平线 5》中打开数据输出，地址填 127.0.0.1，端口填 5300。换挡和路面冲击作用于肩键与握把，LT / RT 按刹车和油门滑移估算。失联 200 ms 后退振。"
+    : response === "adaptive" ? "在首页选择游戏进程。肩键响应短击，握把表现低频余震，扳机跟随冲击短促反弹。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
     : response === "rhythm"
     ? "默认按左右声道分六路输出。肩键表现短促细节，握把保留低频余震，扳机响应冲击。可在通道设置中分别调整频段。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回六通道时恢复原来的开关。";
