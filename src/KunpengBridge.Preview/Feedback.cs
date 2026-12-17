@@ -53,8 +53,16 @@ internal sealed class Feedback
                 case 1 when p.Length == 30:
                     if ((p[0] & 1) != 0 || (p[4] & 4) != 0)
                         rumble = new(p[3] * 257, p[2] * 257, now);
-                    if ((p[0] & 8) != 0) { leftTrigger = Trigger.Decode(p[16..27], now); lastZoneL = -1; LogRaw("L", p[16..27], ref lastRawL); }
-                    if ((p[0] & 4) != 0) { rightTrigger = Trigger.Decode(p[5..16], now); lastZoneR = -1; LogRaw("R", p[5..16], ref lastRawR); }
+                    if ((p[0] & 8) != 0)
+                    {
+                        UpdateTrigger(p[16..27], ref leftTrigger, ref lastZoneL);
+                        LogRaw("L", p[16..27], ref lastRawL);
+                    }
+                    if ((p[0] & 4) != 0)
+                    {
+                        UpdateTrigger(p[5..16], ref rightTrigger, ref lastZoneR);
+                        LogRaw("R", p[5..16], ref lastRawR);
+                    }
                     return true;
                 case 2 when p.Length == 16:
                     energy = Pair(p[4..], now);
@@ -101,6 +109,16 @@ internal sealed class Feedback
         return (Math.Min(65535, (int)(2 * Math.Sqrt(power / (pcm.Length / 4.0)))), delta);
     }
 
+    private static void UpdateTrigger(ReadOnlySpan<byte> block, ref Trigger current, ref int zone)
+    {
+        // Some games resend the same effect every frame. Keep each side's hysteresis
+        // until the effective curve changes, including an explicit release.
+        var next = Trigger.Decode(block);
+        if (next == current) return;
+        current = next;
+        zone = -1;
+    }
+
     // Decodes DualSense USB HID adaptive trigger blocks (Nielk1 / Sony HID report format)
     // into Betop Kunpeng native hardware trigger commands (modes 1/2/3, 192-step zone scale),
     // with hysteresis-stabilized dynamic 10-zone ramping for variable 0x21 / 0x26 curves.
@@ -116,9 +134,8 @@ internal sealed class Feedback
             : raw <= 10 ? (byte)((raw * 64 + 4) / 10)
             : Math.Min(raw, (byte)80);
 
-        public static Trigger Decode(ReadOnlySpan<byte> e, long now)
+        public static Trigger Decode(ReadOnlySpan<byte> e)
         {
-            _ = now;
             if (e.Length < 11) return default;
             switch (e[0])
             {
@@ -201,7 +218,6 @@ internal sealed class Feedback
                         return default;
                     int first = System.Numerics.BitOperations.TrailingZeroCount((uint)mask);
                     int last = System.Numerics.BitOperations.Log2((uint)mask);
-                    if (first == last) { first = Math.Min(first, 8); last = first + 1; }
                     byte start = ScaleZone192(first);
                     byte width = (byte)Math.Max(1, ScaleZone192(last) - start);
                     byte force = (byte)(8 + (e[3] & 7) * 8);
@@ -269,22 +285,15 @@ internal sealed class Feedback
                 lastZone = rawZone;
                 return rawZone;
             }
-            if (rawZone > lastZone)
-            {
-                int boundary = (rawZone * 256 + 9) / 10;
-                if (position >= boundary + ZoneHysteresis) lastZone = rawZone;
-            }
-            else if (rawZone < lastZone)
-            {
-                int boundary = (lastZone * 256 + 9) / 10;
-                if (position <= boundary - ZoneHysteresis) lastZone = rawZone;
-            }
+            // Cross every boundary passed on a fast pull, even if the last one is in its deadband.
+            static int Boundary(int zone) => (zone * 256 + 9) / 10;
+            while (lastZone < rawZone && position >= Boundary(lastZone + 1) + ZoneHysteresis) lastZone++;
+            while (lastZone > rawZone && position <= Boundary(lastZone) - ZoneHysteresis) lastZone--;
             return lastZone;
         }
 
-        public byte Write(Span<byte> dst, byte position, ref int lastZone, long now)
+        public byte Write(Span<byte> dst, byte position, ref int lastZone)
         {
-            _ = now;
             dst.Clear();
             // DualSense adaptive trigger effects are stateful (latching) until 0x00/0x05 or a new mode.
             if (HardwareMode == 0 || Force == 0) return 0;
@@ -348,8 +357,8 @@ internal sealed class Feedback
             levels[4..14].Clear();
             if (triggers)
             {
-                levels[4] = leftTrigger.Write(levels[6..10], lt, ref lastZoneL, now);
-                levels[5] = rightTrigger.Write(levels[10..14], rt, ref lastZoneR, now);
+                levels[4] = leftTrigger.Write(levels[6..10], lt, ref lastZoneL);
+                levels[5] = rightTrigger.Write(levels[10..14], rt, ref lastZoneR);
                 if (TriggerLog)
                 {
                     Span<byte> o = stackalloc byte[5];
@@ -362,8 +371,39 @@ internal sealed class Feedback
         }
     }
 
+    private static void CheckRepeatedTriggerEffects()
+    {
+        var state = new Feedback();
+        byte[] hid = new byte[33], levels = new byte[14];
+        hid[0] = 1; hid[1] = 30; hid[3] = 12;
+        hid[19] = 0x21; hid[8] = 0x26; hid[17] = 30;
+        hid[20] = hid[9] = 3;
+        hid[22] = hid[11] = 56; // Levels 1 and 8
+        void Sample(byte lt, byte rt, int left, int right)
+        {
+            state.Accept(hid, 1);
+            state.WriteLevels(levels, [0,0,0,0], true, 1, lt, rt);
+            if (levels[8] != left || levels[12] != right)
+                throw new InvalidDataException($"Repeated trigger effect mismatch at {lt}/{rt}: {levels[8]}/{levels[12]}");
+        }
+        Sample(25, 27, 8, 80);
+        Sample(27, 25, 8, 80);
+        Sample(30, 22, 64, 10);
+        Sample(25, 27, 64, 10);
+        hid[19] = 0x05;
+        Sample(25, 27, 0, 10);
+        hid[19] = 0x21;
+        Sample(25, 27, 8, 10);
+        Sample(52, 27, 64, 10); // Zone 1 crossed, zone 2 within hysteresis
+        hid[22] = 48;
+        Sample(25, 27, 8, 10); // New curve resets only the left zone
+        hid[19] = hid[8] = 0;
+        Sample(25, 27, 0, 0);
+    }
+
     internal static void SelfTest()
     {
+        CheckRepeatedTriggerEffects();
         static void Check(bool ok, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) { if (!ok) throw new InvalidDataException($"ASB feedback self-test failed at {line}."); }
         var state = new Feedback();
         long now = Stopwatch.Frequency;
