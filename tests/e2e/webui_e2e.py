@@ -159,13 +159,22 @@ def check_706d_ui(page, base, check, native):
         device['input'] = True
         page.locator('#setupRefresh').click()
         wait_until(page, "!document.querySelector('#setupRefresh').disabled")
+        page.locator('#stickTuning summary').click()
+        check('stick tuning is disabled by default', page.locator('#stick-inner').is_disabled())
+        page.locator('#stickEnabled').check()
+        page.locator('#stick-limit').fill('80')
+        check('static stick probe reflects output ceiling', page.locator('#stickReadout').inner_text() == '50% → 40%')
+        page.locator('#stickReset').click()
+        page.locator('#stick-inner').fill('12')
         page.locator('#dsGain0').fill('38')
         page.locator('#dsMotion').check()
         page.locator('#saveProfile').click()
         wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
         check('DS settings save separately with device ID and revision',
               ds_writes == ['"fixture"'] and not writes and data['devices/5173/dualsense']['motionEnabled']
-              and data['devices/5173/dualsense']['gains'] == [38, 65, 65, 65])
+              and data['devices/5173/dualsense']['gains'] == [38, 65, 65, 65]
+              and data['devices/5173/dualsense']['sticks']['inner'] == 12
+              and data['devices/5173/dualsense']['sticks']['limit'] == 100)
         page.locator('[data-mode=audio]').click()
         # Simulate a partial load, then retry without losing the unsaved audio edit.
         page.locator('#gripGain').fill('61')
@@ -339,6 +348,9 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             check('launcher token is stored and removed from the page address',
                   page.evaluate("sessionStorage.getItem('bth-api-token')") == token and 'bth-token' not in page.url)
             unauth = page.request.get(base + '/api/status')
+            invalid_preview = page.request.post(base + '/api/audio/preview', data='{}',
+                headers={'X-BT-Haptics-Request':'1','Content-Type':'application/json'})
+            check('offline worker requires API token', invalid_preview.status == 401)
             wrong_token = page.request.get(base + '/api/status', headers={'X-BT-Haptics-Token': '0' * len(token)})
             health = page.request.get(base + '/api/health')
             authed = page.request.get(base + '/api/status', headers={'X-BT-Haptics-Token': token})
@@ -373,6 +385,17 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                       '虚拟手柄' in page.locator('#setupPlaybackLabel').inner_text()
                       and not page.locator('#setupSoundSettings').is_visible())
                 page.screenshot(path=str(out / '07-dualsense-panel.png'))
+                page.locator('#stickTuning summary').click()
+                page.locator('#stickEnabled').check()
+                page.locator('#stick-quarter').fill('12')
+                for width in (1440,390):
+                    page.set_viewport_size({'width':width,'height':1000})
+                    check(f'{width}px expanded DS curve fits page', page.evaluate(
+                        'document.documentElement.scrollWidth <= innerWidth+1 && document.querySelector("#stickCurve").clientWidth>0'))
+                    page.locator('#stickTuning').screenshot(path=str(out / f'sticks-{width}.png'))
+                page.set_viewport_size({'width':1440,'height':1000})
+                page.locator('#stickEnabled').uncheck()
+                page.locator('#stickTuning summary').click()
                 page.locator('#setupGamepadTest').click()
                 check('DS setup opens the DS test directly',
                       page.locator('[data-test-mode=dualsense]').get_attribute('aria-pressed') == 'true'
@@ -411,12 +434,13 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('#previewEngine').select_option('dsp')
             page.locator('#previewGame').select_option('pbz')
             page.locator('#previewSignal').select_option('background')
-            with page.expect_response("**/api/audio/preview") as preview:
+            with page.expect_response("**/api/audio/preview") as trace_response:
                 page.locator('#previewPlay').click()
-            rows = preview.value.json()
+            rows = trace_response.value.json()
             check('Rust preview computes two distinct pulses, then releases without a device',
-                  preview.value.ok and len(rows) == 220 and max(row[0] for row in rows) > 0
+                  trace_response.value.ok and len(rows) == 220 and max(row[0] for row in rows) > 0
                   and max(row[1] for row in rows) > 0 and rows[-1] == [0]*6)
+            page.locator('#offlinePreview').screenshot(path=str(out / 'rust-preview.png'))
             page.locator('#previewPause').click()
             check('engine preview pause clears meters', page.eval_on_selector_all('#previewMeters meter',
                   'meters => meters.length === 6 && meters.every(m => !m.value)'))
@@ -427,6 +451,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('#effectControls summary').click()
             page.locator('#mix-impact').fill('45')
             page.locator('#mix-dynamic').check()
+            page.locator('#effectControls').screenshot(path=str(out / 'effect-mix.png'))
             page.locator('#audioResponse').select_option('rhythm')
             check('effect mix is hidden in rhythm mode', not page.locator('#effectControls').is_visible())
             page.locator('#audioResponse').select_option('adaptive')
@@ -601,11 +626,19 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                       page.request.get(base + '/ps5.png').body() == page.request.get(base + '/ds5.png').body())
                 page.screenshot(path=str(out / '06-gamepad-ds5.png'))
                 page.close()
+                # Both invocations belong to this isolated test profile. Never consult player data.
+                launch_env = {**os.environ, 'BT_HAPTICS_DATA_DIR': str(data_dir)}
+                repeated = subprocess.run([str(app), '--no-browser', '--port', base.rsplit(':',1)[1]],
+                                          timeout=10, capture_output=True, env=launch_env,
+                                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                check('matching launcher accepts a second invocation without replacing the service',
+                      repeated.returncode == 0 and page.request.get(base + '/api/status',
+                      headers={'X-BT-Haptics-Token': token}).status == 200, str(repeated.returncode))
                 second = subprocess.run([str(app), '--no-browser', '--port', base.rsplit(':',1)[1],
-                                         '--ds-isolated-preview', str(preview)], timeout=10, capture_output=True,
+                                         '--ds-isolated-preview', str(preview)], timeout=10, capture_output=True, env=launch_env,
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 check('isolated launch refuses native tray instance', second.returncode == 2
-                      and '托盘' in second.stderr.decode('utf-8'))
+                      and '托盘' in second.stderr.decode('utf-8'), f'exit={second.returncode}, stderr bytes={len(second.stderr)}')
                 page = new_page(browser, token, viewport={'width': 1440, 'height': 1000})
                 attach(page, issues)
                 check_706d_ui(page, base, check, native=True)

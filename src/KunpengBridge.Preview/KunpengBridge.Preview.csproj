@@ -10,6 +10,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\Shared\StickTuning.cs" Link="StickTuning.cs" />
     <Compile Include="..\Shared\LoopbackContract.cs" Link="LoopbackContract.cs" />
   </ItemGroup>
 </Project>

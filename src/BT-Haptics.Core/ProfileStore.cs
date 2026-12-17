@@ -242,7 +242,7 @@ public sealed class ProfileStore
             enabled[i] = enabledValues is not { Length: 4 } || enabledValues[i];
         }
         return new DualSenseProfile(gains, enabled, profile?.MotionEnabled ?? false,
-            profile?.TouchEnabled ?? false, profile?.TriggerEffects ?? false);
+            profile?.TouchEnabled ?? false, profile?.TriggerEffects ?? false, profile?.Sticks?.Normalized());
     }
 }
 

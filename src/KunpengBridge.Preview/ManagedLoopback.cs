@@ -11,6 +11,16 @@ internal static class ManagedLoopback
     [SupportedOSPlatform("windows")]
     public static int Run(string[] args)
     {
+        StickTuning tuning = new();
+        if (args is ["--web-native-v1", .., "--sticks", var json])
+        {
+            tuning = System.Text.Json.JsonSerializer.Deserialize<StickTuning>(json)
+                ?? throw new ArgumentException("Missing stick settings.");
+            if (!tuning.Enabled || tuning != tuning.Normalized()) throw new ArgumentException("Invalid stick settings.");
+            args = args[..^2];
+        }
+        var left = new StickFilter(tuning);
+        var right = new StickFilter(tuning);
         bool isolate = args is ["--web-native-v1", _, _, _, _, _, _, _, "--isolate"];
         bool native = isolate || args is ["--web-native-v1", _, _, _, _, _, _, _];
         if ((!native && args is not ["--web-loopback-v1", _, _, _, _])
@@ -77,7 +87,7 @@ internal static class ManagedLoopback
                 Span<int> gains = stackalloc int[4];
                 var loopPeriod = new TimingWindow();
                 using var cadence = native ? new BridgeCadence() : null;
-                long previousLoop = 0;
+                long previousLoop = 0, lastInput = 0;
                 while (reason is null)
                 {
                     long loopStarted = Stopwatch.GetTimestamp();
@@ -90,9 +100,10 @@ internal static class ManagedLoopback
                     {
                         if (Pad.FindUnique(product) != slot || Pad.GetState(slot, out var state) != 0)
                             throw new IOException("Selected XInput controller disconnected or ambiguous.");
-                        Protocol.WriteInput(input, state.Gamepad);
                         int flags = settings.ReadInt32(28);
-                        if ((flags & 1) != 0) Protocol.ApplyTouch(input, state.Gamepad);
+                        double dt = lastInput == 0 ? 0 : Stopwatch.GetElapsedTime(lastInput, loopStarted).TotalSeconds;
+                        lastInput = loopStarted;
+                        WriteMapped(input, state.Gamepad, left, right, dt, (flags & 1) != 0);
                         motionLive = (flags & 2) != 0 && motion!.Apply(input, Stopwatch.GetTimestamp());
                         bridge.Send(input);
                         sent++;
@@ -166,6 +177,17 @@ internal static class ManagedLoopback
             catch (IOException) when (Environment.TickCount64 < until) { Thread.Sleep(100); }
         }
         return uint.MaxValue;
+    }
+
+    internal static void WriteMapped(Span<byte> input, Pad.Controls raw, StickFilter left, StickFilter right,
+        double dt, bool touch)
+    {
+        var pad = raw;
+        (pad.Lx, pad.Ly) = left.Apply(raw.Lx, raw.Ly, dt);
+        bool gesture = touch && Protocol.TouchActive(raw);
+        (pad.Rx, pad.Ry) = gesture ? right.Apply(0, 0, dt) : right.Apply(raw.Rx, raw.Ry, dt);
+        Protocol.WriteInput(input, pad);
+        if (touch) Protocol.ApplyTouch(input, raw);
     }
 
     [SupportedOSPlatform("windows")]

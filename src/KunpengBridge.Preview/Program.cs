@@ -198,11 +198,13 @@ internal static class Protocol
 
     // Hold Back and move the right stick to drag. R3 adds a touchpad click.
     // Back on its own remains Share; an active gesture consumes the stick.
+    internal static bool TouchActive(Pad.Controls pad) => (pad.Buttons & 0x20) != 0 &&
+        ((pad.Buttons & 0x80) != 0 || Math.Abs((int)pad.Rx) >= 5000 || Math.Abs((int)pad.Ry) >= 5000);
+
     internal static void ApplyTouch(Span<byte> dst, Pad.Controls pad)
     {
-        if ((pad.Buttons & 0x20) == 0) return;
+        if (!TouchActive(pad)) return;
         bool click = (pad.Buttons & 0x80) != 0;
-        if (!click && Math.Abs((int)pad.Rx) < 5000 && Math.Abs((int)pad.Ry) < 5000) return;
         dst[2] = dst[3] = 128;
         dst[8] &= 0x6f;
         if (click) dst[7] |= 2;
@@ -218,6 +220,23 @@ internal static class Protocol
         WriteInput(frame, default);
         Check(frame[..4].SequenceEqual(new byte[] {128,128,128,128}) && frame[6] == 0 && frame[32] == 0xc0);
         var touch = new Pad.Controls { Buttons = 0xa0, Rx = short.MaxValue, Ry = short.MinValue };
+        Span<byte> original = stackalloc byte[33];
+        var disabled = new BTHaptics.BridgeProtocol.StickFilter(new());
+        var random = new Random(431);
+        for (int i = 0; i < 256; i++)
+        {
+            short AxisSample() => (short)random.Next(-32768, 32768);
+            var raw = new Pad.Controls { Lx = AxisSample(), Ly = AxisSample(), Rx = AxisSample(), Ry = AxisSample(),
+                Buttons = (ushort)random.Next(65536), Lt = 93, Rt = 44 };
+            WriteInput(original, raw);
+            ManagedLoopback.WriteMapped(frame, raw, disabled, disabled, 0.004, false);
+            Check(frame.SequenceEqual(original));
+        }
+        var filtered = new BTHaptics.BridgeProtocol.StickFilter(new(Enabled: true, Limit: 50));
+        ManagedLoopback.WriteMapped(frame, touch, filtered, filtered, 0.004, true);
+        Check(frame[2] == 128 && frame[3] == 128 && frame[13] == 1);
+        ManagedLoopback.WriteMapped(frame, new Pad.Controls { Lx = short.MaxValue }, filtered, filtered, 0.004, false);
+        Check(frame[0] == 192);
         WriteInput(frame, touch);
         ApplyTouch(frame, touch);
         Check(frame[13] == 1 && frame[7] == 2 && frame[8] == 0 && frame[2] == 128

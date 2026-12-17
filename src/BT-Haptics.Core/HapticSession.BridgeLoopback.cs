@@ -79,6 +79,11 @@ public sealed partial class HapticSession
                         start.ArgumentList.Add(selected.Path);
                         start.ArgumentList.Add(resources.RustEnginePath);
                         if (isolated) start.ArgumentList.Add("--isolate");
+                        if (saved!.Sticks is { Enabled: true } sticks)
+                        {
+                            start.ArgumentList.Add("--sticks");
+                            start.ArgumentList.Add(System.Text.Json.JsonSerializer.Serialize(sticks));
+                        }
                     }
                     process = new Process { StartInfo = start };
                     worker = process;

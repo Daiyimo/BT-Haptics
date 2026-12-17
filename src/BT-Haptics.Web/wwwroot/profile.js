@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+import { readSticks, loadSticks } from "./stick-tuning.js";
 import { request, toast } from "./api.js";
 import { updateGripControls, updateModeAvailability } from "./audio-controls.js";
 import { effectFields, cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
@@ -68,6 +69,7 @@ export function applyProfileToForm() {
 export function applyDualSenseToForm() {
   const profile = state.dualSense;
   if (!profile) return;
+  loadSticks(profile.sticks);
   $("dsMotion").checked = !!profile.motionEnabled;
   $("dsTouch").checked = !!profile.touchEnabled;
   $("dsEffects").checked = !!profile.triggerEffects;
@@ -79,9 +81,11 @@ export function applyDualSenseToForm() {
 }
 
 export function readDualSenseFromForm() {
+  const sticks = readSticks();
   return {
     gains: [0, 1, 2, 3].map((index) => Number($(`dsGain${index}`).value)),
     enabled: [0, 1, 2, 3].map((index) => $(`dsEnabled${index}`).checked),
+    ...(sticks.enabled || state.dualSense?.sticks ? { sticks } : {}),
     motionEnabled: $("dsMotion").checked, touchEnabled: $("dsTouch").checked, triggerEffects: $("dsEffects").checked
   };
 }

@@ -322,7 +322,7 @@ public sealed record PresetImportResult(
     List<NamedPreset> Presets,
     int Imported);
 public sealed record DualSenseProfile(int[] Gains, bool[] Enabled, bool MotionEnabled = false,
-    bool TouchEnabled = false, bool TriggerEffects = false);
+    bool TouchEnabled = false, bool TriggerEffects = false, BTHaptics.BridgeProtocol.StickTuning? Sticks = null);
 
 [Flags]
 public enum PlayMode

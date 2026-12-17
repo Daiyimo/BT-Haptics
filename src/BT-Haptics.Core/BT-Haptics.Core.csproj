@@ -24,6 +24,7 @@
     <Exec WorkingDirectory="$(RustEngineDirectory)" Command="cargo build --release --locked --target-dir target" />
   </Target>
   <ItemGroup>
+    <Compile Include="..\Shared\StickTuning.cs" Link="StickTuning.cs" />
     <Compile Include="..\Shared\LoopbackContract.cs" Link="LoopbackContract.cs" />
   </ItemGroup>
   <ItemGroup>
