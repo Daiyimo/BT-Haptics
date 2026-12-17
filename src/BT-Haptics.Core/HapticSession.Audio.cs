@@ -254,6 +254,11 @@ public sealed partial class HapticSession
             return;
         }
         if (stopping || stopTimedOut) return;
+        if (line.StartsWith("D6 ", StringComparison.Ordinal))
+        {
+            diagnostics.Accept(line, Environment.TickCount64);
+            return;
+        }
         if (line.StartsWith("OUTPUT_RATE ", StringComparison.Ordinal))
         {
             if (double.TryParse(line["OUTPUT_RATE ".Length..], NumberStyles.Float, CultureInfo.InvariantCulture, out double hz)

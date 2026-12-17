@@ -532,3 +532,19 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .public-release:not(.bridge-native) .public-only{display:block}
 .public-release:not(.bridge-native) .bridge-only{display:none}
 .public-release:not(.bridge-native) [data-mode="dualsense"],.public-release:not(.bridge-native) [data-test-mode="dualsense"]{display:none!important}
+
+#diagnosticRows > div {
+  display: grid;
+  grid-template-columns: 4em minmax(48px,1fr) minmax(10em,auto) 9em;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 0;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+}
+#diagnosticRows canvas { color: var(--red); background: var(--panel-2); width: 100%; height: 24px; }
+#diagnosticRows output { font-variant-numeric: tabular-nums; }
+#diagnosticRows span { color: var(--muted); }
+@media (max-width: 760px) {
+  #diagnosticRows > div { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 5px; }
+}

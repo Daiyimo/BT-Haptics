@@ -394,7 +394,8 @@ public sealed record SessionStatus(
     double HistoryDurationSeconds = 0,
     string? DualSenseStage = null,
     bool DualSenseAudioWarning = false,
-    bool WorkerActive = false);
+    bool WorkerActive = false,
+    OutputSnapshot? Diagnostics = null);
 
 public sealed record RuntimeStatus(
     string Version,

@@ -131,6 +131,21 @@ def check_706d_ui(page, base, check, native):
     scan.update(devices=[device], issue=None)
     page.locator('#setupRefresh').click()
     wait_until(page, "!document.querySelector('#restoreProfile').disabled")
+    diagnostic_text = page.evaluate("""async () => {
+        const {renderSession} = await import('/session-view.js');
+        const {state} = await import('/state.js');
+        const diagnostics = {peaks:[95,0,0,0,0,0], counts:[2,0,0,0,0,0], reasons:[4,1,2,3,5,6],
+            history:[[95,0,0,0,0,0],[0,0,0,0,0,0]]};
+        const panel = document.querySelector('#outputDiagnostics');
+        panel.open = true;
+        renderSession({...state.session, diagnostics});
+        const result = [panel.hidden, panel.querySelectorAll("canvas").length, panel.innerText];
+        panel.open = false;
+        renderSession(state.session);
+        return result;
+    }""")
+    check('six diagnostic traces separate peaks and press gates', diagnostic_text[:2] == [False,6]
+          and '95%' in diagnostic_text[2] and '等待按下' in diagnostic_text[2])
     if native:
         page.locator('[data-mode=dualsense]').click()
         wait_until(page, "document.querySelector('#dsDriverCheck').textContent.includes('原生预览')")

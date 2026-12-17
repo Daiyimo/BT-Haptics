@@ -192,6 +192,7 @@ export function renderSession(session) {
     $("playbackGainValue").textContent = session.playbackGainPending ? "正在恢复增益…" : `${session.playbackGain} dB`;
   }
 
+  renderDiagnostics(session, virtual, racing);
   const values = {
     shoulderLeft: session.shoulderLeft,
     shoulderRight: session.shoulderRight,
@@ -233,7 +234,7 @@ export function renderSession(session) {
   stop.hidden = !running;
   stop.disabled = stopUnavailable;
   const retryStop = session.state === "error" && session.workerActive;
-  $("topbarStopLabel").textContent = retryStop ? "重试停止" : virtual ? "停止 DS 兼容" : "停止音频震动";
+  $("topbarStopLabel").textContent = retryStop ? "重试停止" : virtual ? "停止 DS 兼容" : racing ? "停止遥测" : "停止音频震动";
   const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices, state.drivers) : "";
   button.title = bridgeIssue;
   button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !hasModeProfile() || state.loading || state.saving || state.resetting || !!bridgeIssue
@@ -241,8 +242,8 @@ export function renderSession(session) {
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
   button.querySelector("span").textContent = running
-    ? retryStop ? "重试停止" : session.state === "restoring" ? "正在恢复实体手柄…" : session.state === "stopping" ? "正在停止…" : virtual ? "停止 DualSense 兼容" : "停止音频震动"
-    : state.mode === "dualsense" ? "启动 DualSense 兼容" : "启动音频震动";
+    ? retryStop ? "重试停止" : session.state === "restoring" ? "正在恢复实体手柄…" : session.state === "stopping" ? "正在停止…" : virtual ? "停止 DualSense 兼容" : racing ? "停止遥测" : "停止音频震动"
+    : state.mode === "dualsense" ? "启动 DualSense 兼容" : $("audioResponse").value === "forza" ? "启动遥测" : "启动音频震动";
   const device = editableDevice();
   document.querySelectorAll(".segmented button[data-mode]").forEach((item) => {
     const unsupported = item.dataset.mode === "dualsense" &&
@@ -295,4 +296,42 @@ function drawWaveform(history) {
     else context.lineTo(x, y);
   });
   context.stroke();
+}
+
+const channelNames = ["左肩", "右肩", "左握把", "右握把", "左扳机", "右扳机"];
+
+function renderDiagnostics(session, virtual, racing) {
+  const data = session.diagnostics;
+  const panel = $("outputDiagnostics");
+  panel.hidden = virtual || !data || state.serviceDisconnected;
+  if (panel.hidden || !panel.open) return;
+  const rows = $("diagnosticRows");
+  if (!rows.children.length) {
+    for (const label of channelNames) {
+      const row = document.createElement("div");
+      const name = document.createElement("strong");
+      name.textContent = label;
+      const graph = document.createElement("canvas");
+      graph.width = 192; graph.height = 36;
+      graph.setAttribute("aria-label", label + "输出趋势");
+      row.append(name, graph, document.createElement("output"), document.createElement("span"));
+      rows.append(row);
+    }
+  }
+  const adaptive = session.engine === "Rust · 自适应游戏触觉";
+  for (const [i, row] of Array.from(rows.children).entries()) {
+    const [, graph, value, reason] = row.children;
+    value.textContent = "峰值 " + data.peaks[i] + "% · " + data.counts[i] + " 次";
+    const source = racing ? (i < 2 ? "换挡或路面冲击" : "悬架冲击") :
+      adaptive ? (i < 2 ? "瞬态冲击" : "余震或短击") : "节奏脉冲";
+    reason.textContent = ["无有效信号", "已关闭或强度为零", "等待按下", "未绑定手柄", source,
+      "持续阻力", racing ? "滑移估算" : "扳机反冲"][data.reasons[i]];
+    const ctx = graph.getContext("2d");
+    ctx.clearRect(0, 0, 192, 36);
+    ctx.fillStyle = getComputedStyle(graph).color;
+    data.history.forEach((levels, k) => {
+      const h = Math.round(levels[i] * 0.36);
+      ctx.fillRect((48 - data.history.length + k) * 4, 36 - h, 3, h);
+    });
+  }
 }

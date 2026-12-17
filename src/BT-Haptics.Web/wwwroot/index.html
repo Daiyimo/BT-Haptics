@@ -194,6 +194,11 @@
               <div class="meter"><span>扳 R</span><div class="meter-track"><i id="meterTriggerRight"></i></div><output id="valueTriggerRight">0%</output></div>
             </div>
           </div>
+          <details class="advanced-settings" id="outputDiagnostics" hidden>
+            <summary>六路输出诊断</summary>
+            <p class="panel-hint">显示门控后的指令。峰值取近 250 ms，趋势保留约 1.5 秒，次数按从零开始的输出计算。读数不代表马达实测力度。</p>
+            <div id="diagnosticRows"></div>
+          </details>
           <div class="live-footer" id="liveAudioFooter">
             <label class="inline-field" for="playbackGain">播放增益 <input id="playbackGain" type="range" min="-24" max="24" step="1" value="0" disabled><output id="playbackGainValue">0 dB</output></label>
           </div>

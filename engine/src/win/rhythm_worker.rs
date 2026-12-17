@@ -189,7 +189,8 @@ fn needs_buttons(settings: &Settings) -> bool {
     })
 }
 
-fn gate_buttons(settings: &Settings, output: &mut [u8; 6], buttons: Option<(u16, [u8; 2])>) {
+fn gate_buttons(settings: &Settings, output: &mut [u8; 6], buttons: Option<(u16, [u8; 2])>) -> u8 {
+    let mut blocked = 0;
     for (i, level) in output.iter_mut().enumerate() {
         if settings.press_only[i] {
             let pressed = buttons.is_some_and(|(bits, triggers)| match i {
@@ -200,10 +201,12 @@ fn gate_buttons(settings: &Settings, output: &mut [u8; 6], buttons: Option<(u16,
                 _ => true,
             });
             if !pressed {
+                blocked |= 1 << i;
                 *level = 0;
             }
         }
     }
+    blocked
 }
 
 // Deterministic 2.2 s at 48 kHz. Maximum command per 10 ms bin, before HID force scaling.
@@ -264,6 +267,61 @@ pub fn preview(signal: &str) -> Result<()> {
     Ok(())
 }
 
+// Per-write accumulation, independent of the 30 ms status and 100 ms Web clocks.
+// Counts track transitions from zero; a held effect must not retrigger at each report.
+#[derive(Default)]
+struct Diagnostics {
+    peaks: [u8; 6],
+    rises: [u32; 6],
+    active: [bool; 6],
+    reasons: [u8; 6],
+}
+
+impl Diagnostics {
+    fn observe(
+        &mut self,
+        settings: &Settings,
+        output: [u8; 6],
+        effects: &TriggerEffects,
+        blocked: u8,
+        bound: bool,
+    ) {
+        for (i, level) in output.into_iter().enumerate() {
+            let active = level > 0;
+            if active && !self.active[i] {
+                self.rises[i] = self.rises[i].saturating_add(1);
+            }
+            self.active[i] = active;
+            if level < self.peaks[i] {
+                continue;
+            }
+            self.peaks[i] = level;
+            self.reasons[i] = if !settings.enabled[i]
+                || settings.channels[i].gain == 0.
+                || (i >= 4 && settings.trigger[i - 4][1] == 0 && settings.resistance[i - 4] == 0)
+            {
+                1
+            } else if blocked & (1 << i) != 0 {
+                if bound { 2 } else { 3 }
+            } else if !active {
+                0
+            } else if i >= 4 {
+                if effects.damping[i - 4] { 5 } else { 6 }
+            } else {
+                4
+            };
+        }
+    }
+
+    fn emit(&mut self) {
+        let [a, b, c, d, e, f] = self.peaks.map(|x| (u32::from(x) * 100 + 127) / 255);
+        let [g, h, i, j, k, l] = self.rises;
+        let [m, n, o, p, q, r] = self.reasons;
+        println!("D6 {a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m} {n} {o} {p} {q} {r}");
+        self.peaks = [0; 6];
+    }
+}
+
 fn report_levels(bound: bool, level: u8, output: [u8; 6], effects: &TriggerEffects) {
     let values = output.map(|x| (u32::from(x) * 100 + 127) / 255);
     println!(
@@ -292,6 +350,7 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
     let mut race = super::forza::Race::default();
     let mut motors = NativeMotors::open(path, product)?;
     let input = Motors::open(product).ok();
+    let mut diagnostics = Diagnostics::default();
     let mut report = Instant::now();
     let mut rate = report;
     let mut active = false;
@@ -307,6 +366,7 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
         let mut levels = race.poll(&socket, &mut buf, now)?;
         if race.active() != active {
             active = race.active();
+            diagnostics = Diagnostics::default();
             if !active {
                 motors.discard_pending();
                 motors.silence()?;
@@ -330,11 +390,21 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
         } else {
             None
         };
-        gate_buttons(&settings, &mut output, buttons);
+        let blocked = gate_buttons(&settings, &mut output, buttons);
         if active {
+            diagnostics.observe(
+                &settings,
+                output,
+                &effects,
+                blocked,
+                !needs || buttons.is_some(),
+            );
             motors.drive(output, effects.parameters, effects.damping)?;
         }
         if now.duration_since(report) >= Duration::from_millis(30) {
+            if active {
+                diagnostics.emit();
+            }
             report_levels(
                 !needs || buttons.is_some(),
                 crate::dsp::percent(levels.into_iter().fold(0., f32::max)),
@@ -395,6 +465,7 @@ pub fn run(
         );
         println!("READY");
         let mut dsp = OutputDsp::new(capture.rate(), target.is_some());
+        let mut diagnostics = Diagnostics::default();
         let mut report = Instant::now();
         let stable_at = report + super::RECONNECT_LIMIT;
         if let Some(motors) = &mut motors {
@@ -480,7 +551,8 @@ pub fn run(
                 None
             };
             let bound = !needs_buttons || buttons.is_some();
-            gate_buttons(&settings, &mut output, buttons);
+            let blocked = gate_buttons(&settings, &mut output, buttons);
+            diagnostics.observe(&settings, output, &effects, blocked, bound);
             map_timing.add(map_begin.elapsed());
             if let Some(motors) = &mut motors {
                 motors.drive(output, effects.parameters, effects.damping)?;
@@ -503,6 +575,7 @@ pub fn run(
                 timing_window = now;
             }
             if now.duration_since(report) >= Duration::from_millis(30) {
+                diagnostics.emit();
                 report_levels(bound, dsp.level(), output, &effects);
                 report = now;
             }
@@ -528,6 +601,27 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_keeps_short_peaks_and_counts_edges_only() {
+        let settings = Settings {
+            enabled: [true; 6],
+            ..Default::default()
+        };
+        let mut d = Diagnostics::default();
+        let fx = TriggerEffects::route(&settings, &mut [0; 6], [0.; 2]);
+        for left in [0, 120, 200, 40, 0] {
+            d.observe(&settings, [left, 0, 0, 0, 0, 0], &fx, 2, true);
+        }
+        assert_eq!(d.peaks[0], 200);
+        assert_eq!(d.rises[0], 1);
+        assert_eq!(d.reasons[1], 2);
+        d.emit();
+        assert_eq!(d.peaks, [0; 6]);
+        d.observe(&settings, [10, 0, 0, 0, 0, 0], &fx, 2, false);
+        assert_eq!(d.rises[0], 2);
+        assert_eq!(d.reasons[1], 3);
+    }
 
     #[test]
     fn preview_uses_live_settings_and_releases_after_silence() {
