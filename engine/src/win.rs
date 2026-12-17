@@ -30,6 +30,11 @@ const RECONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [command, signal] = args.as_slice()
+        && command == "--preview"
+    {
+        return rhythm_worker::preview(signal);
+    }
     if args.as_slice() == ["--default-playback"] {
         let _com = Com::initialize()?;
         println!("{}", field(&audio::default_endpoint_name()?));

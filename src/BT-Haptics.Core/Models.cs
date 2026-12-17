@@ -409,6 +409,7 @@ public sealed record RuntimeStatus(
     string Build = "",
     string? ConfigurationWarning = null);
 
+public sealed record PreviewRequest(string Signal, Profile? Profile);
 public sealed record AudioProcess(string Id, uint Pid, string Name);
 public sealed record RenderFormat(string Name, int? Channels, int? RateHz);
 public sealed record StartSessionRequest(string Pid, string Mode, string? DeviceId = null, string? AudioProcessId = null);

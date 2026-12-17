@@ -135,9 +135,8 @@ public sealed partial class HapticSession
             && pid > 0 && ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong started) && started > 0;
     }
 
-    private bool WriteSettingsCore(Action? persist = null, int waitMilliseconds = 40)
+    private static List<int> BuildSettings(DeviceInfo device, Profile profile)
     {
-        if (settings is null || settingsLock is null || device is null) return false;
         bool linearEffects = device.LinearEffects;
         List<int> values = new(XboxShortcutOffset / sizeof(int))
         {
@@ -187,6 +186,23 @@ public sealed partial class HapticSession
                 values.Add(point is null ? 0 : (int)Math.Round(point[1] * 10_000));
             }
         }
+        return values;
+    }
+
+    internal static byte[] PreviewSettings(Profile profile)
+    {
+        // No device access. Model the six force-trigger channels used by the 706D.
+        DeviceInfo model = new("5173", "usb", "ready", true, "", true);
+        var values = BuildSettings(model, (profile with { AudioResponse = "adaptive" }).Normalized(model));
+        byte[] bytes = new byte[StudioSettingsSize];
+        Buffer.BlockCopy(values.ToArray(), 0, bytes, 0, values.Count * sizeof(int));
+        return bytes;
+    }
+
+    private bool WriteSettingsCore(Action? persist = null, int waitMilliseconds = 40)
+    {
+        if (settings is null || settingsLock is null || device is null) return false;
+        var values = BuildSettings(device, profile);
         try
         {
             if (!settingsLock.WaitOne(waitMilliseconds)) return false;

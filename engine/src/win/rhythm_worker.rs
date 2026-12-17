@@ -206,6 +206,64 @@ fn gate_buttons(settings: &Settings, output: &mut [u8; 6], buttons: Option<(u16,
     }
 }
 
+// Deterministic 2.2 s at 48 kHz. Maximum command per 10 ms bin, before HID force scaling.
+// Never open capture, a gamepad, or a session. Press gates assume a held button.
+fn preview_frames(signal: &str, settings: &Settings) -> Result<Vec<[u8; 6]>> {
+    let mut dsp = OutputDsp::new(48000, true);
+    dsp.configure(settings);
+    let mut frames = Vec::with_capacity(220);
+    for bin in 0..220 {
+        let mut peak = [0u8; 6];
+        for block in 0..4 {
+            for sample in 0..120 {
+                let t = (bin * 480 + block * 120 + sample) as f32 / 48000.;
+                let tone = |hz: f32| (std::f32::consts::TAU * hz * t).sin();
+                let mut stereo = [0.; 2];
+                for (side, level) in stereo.iter_mut().enumerate() {
+                    let dt = t - 0.2 - 0.85 * side as f32;
+                    *level = match signal {
+                        "impact" if (0.0..0.02).contains(&dt) => 0.5 * tone(400.),
+                        "bass" if (0.0..0.7).contains(&dt) => 0.4 * tone(80.),
+                        "background" => {
+                            0.02 * tone(100.)
+                                + if (0.0..0.01).contains(&(t - 0.3 - 0.02 * side as f32)) {
+                                    0.5 * tone(400.)
+                                } else {
+                                    0.
+                                }
+                        }
+                        "burst" if (0.0..0.65).contains(&dt) && dt % 0.1 < 0.015 => {
+                            0.45 * tone(600.)
+                        }
+                        "ramp" if (0.0..0.75).contains(&dt) => (0.08 + dt * 0.8) * tone(60.),
+                        "release" if (0.2..1.0).contains(&t) => 0.6 * tone(80.),
+                        "impact" | "bass" | "burst" | "ramp" | "release" => 0.,
+                        _ => return Err("Unknown preview signal".into()),
+                    };
+                }
+                dsp.push(stereo, 1.);
+            }
+            let mut out = dsp.output(settings);
+            TriggerEffects::route(settings, &mut out, dsp.resistance());
+            gate_buttons(settings, &mut out, Some((0x300, [255; 2])));
+            for (p, x) in peak.iter_mut().zip(out) {
+                *p = (*p).max(((u32::from(x) * 100 + 127) / 255) as u8);
+            }
+        }
+        frames.push(peak);
+    }
+    Ok(frames)
+}
+
+pub fn preview(signal: &str) -> Result<()> {
+    use std::io::Read;
+    let mut bytes = [0u8; crate::protocol::SETTINGS_SIZE];
+    std::io::stdin().read_exact(&mut bytes)?;
+    let frames = preview_frames(signal, &Settings::decode(&bytes))?;
+    println!("{frames:?}");
+    Ok(())
+}
+
 fn report_levels(bound: bool, level: u8, output: [u8; 6], effects: &TriggerEffects) {
     let values = output.map(|x| (u32::from(x) * 100 + 127) / 255);
     println!(
@@ -470,6 +528,31 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_uses_live_settings_and_releases_after_silence() {
+        let mut s = Settings {
+            enabled: [true; 6],
+            trigger: [[4, 20, 24]; 2],
+            ..Default::default()
+        };
+        for signal in ["impact", "background", "bass", "burst", "ramp", "release"] {
+            let a = preview_frames(signal, &s).unwrap();
+            assert_eq!(a, preview_frames(signal, &s).unwrap());
+            assert_eq!(a.len(), 220);
+            assert!(a.iter().any(|x| x[0] > 0));
+            assert!(a.iter().any(|x| x[1] > 0));
+            assert_eq!(a.last(), Some(&[0; 6]));
+        }
+        s.enabled = [false; 6];
+        assert!(
+            preview_frames("impact", &s)
+                .unwrap()
+                .iter()
+                .all(|x| *x == [0; 6])
+        );
+        assert!(preview_frames("file", &s).is_err());
+    }
 
     #[test]
     fn recoil_wins_but_cannot_bypass_press_gate() {

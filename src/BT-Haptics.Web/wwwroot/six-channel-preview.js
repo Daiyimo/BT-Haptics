@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+import { request } from "./api.js";
 import { readProfileFromForm } from "./channels.js";
 import { buildGameProfile, gameLevels, gameMixes } from "./game-presets.js";
 import { readDualSenseFromForm } from "./profile.js";
 import { $, activeSession, state } from "./state.js";
 
-// Illustrative envelopes only. No worker or profile writes.
+// Illustration stays local. Engine mode renders a fixed, device-free Rust trace.
 const previewDuration = 2200;
 
 const previewBound = (n, max = 100) => Number.isFinite(n) ? Math.round(Math.min(max, Math.max(0, n))) : 0;
@@ -64,12 +65,17 @@ export function bindSixChannelPreview() {
   const motion = $("previewMotion"), progress = $("previewProgress"), status = $("previewStatus");
   const labels = ["左肩","右肩","左握把","右握把","左扳机","右扳机"];
   let frame = null, elapsed = 0, ds = false, current, dsSettings, profile;
-  let gains = [], bars = [];
+  let gains = [], bars = [], trace = null, pending = null;
+  const engine = $("previewEngine");
+  const useEngine = () => !ds && engine.value === "dsp";
+  const samples = [["background","背景声中快速换侧"],["burst","连续短击"],["ramp","低频渐强"],["release","突然静音"]];
+  for (const [id,label] of samples) signal.add(new Option(label,id));
 
   game.add(new Option("当前音频参数","current"));
   for (const mix of gameMixes) game.add(new Option(mix.name,mix.id));
   function draw(ms) {
     const levels = ms === null ? gains.map(() => 0) :
+      trace ? trace[Math.min(trace.length - 1, Math.floor(ms / 10))] :
       previewSample(gains,signal.value,ms,!ds && profile.adaptiveShoulderEcho);
     bars.forEach(({level, value},i) => {
       if (level.value === levels[i]) return;
@@ -81,6 +87,8 @@ export function bindSixChannelPreview() {
   }
 
   function halt(message, paused = false) {
+    pending?.abort();
+    pending = null;
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
     if (!paused) elapsed = 0;
@@ -95,12 +103,22 @@ export function bindSixChannelPreview() {
 
   function load() {
     halt("就绪");
+    trace = null;
+    $("previewEngineField").hidden = ds;
+    $("previewReset").hidden = useEngine();
+    for (const option of signal.options) {
+      const unavailable = option.value === "sweep" ? useEngine() : !useEngine() && samples.some(([id]) => option.value === id);
+      option.disabled = option.hidden = unavailable;
+    }
+    if (signal.selectedOptions[0]?.disabled) signal.value = "impact";
     $("previewAudio").setAttribute("aria-pressed",String(!ds));
     $("previewDs").setAttribute("aria-pressed",String(ds));
     $("previewGameField").hidden = ds;
     $("previewMotionField").hidden = !ds;
     const mix = gameMixes.find(item => item.id === game.value);
     profile = ds ? dsSettings : mix ? buildGameProfile(mix,gameLevels(mix)) : current;
+    if (useEngine() && profile.audioResponse !== "adaptive")
+      profile = { ...profile, audioResponse:"adaptive", adaptiveTriggers:profile.trigger, adaptiveResistance:false };
     gains = previewLevels(profile,signal.value,ds);
     $("previewMeters").replaceChildren();
     bars = gains.map((gain,i) => {
@@ -125,22 +143,41 @@ export function bindSixChannelPreview() {
         setting.textContent = slider.value;
         if (frame !== null) draw(elapsed);
       });
-      row.append(name,value,level,slider,setting);
+      row.append(name,value,level);
+      if (!useEngine()) row.append(slider,setting);
       $("previewMeters").append(row);
       return {level,value};
     });
-    $("previewHint").textContent = ds
+    $("previewHint").textContent = useEngine()
+      ? "用所选方案运行自适应算法，按键视为按下。每 10 ms 显示指令峰值，未计入硬件扳机力度。"
+      : ds
       ? "四路增益与模拟倾角。未启动桥接，无法验证游戏输入或扳机。"
       : "拖动滑块试调模拟强度。换信号或方案会重置滑块。";
     draw(null);
   }
 
-  function start() {
-    if (frame !== null || !dialog.open) return;
+  async function start() {
+    if (frame !== null || pending || !dialog.open) return;
+    if (useEngine() && !trace) {
+      const controller = pending = new AbortController();
+      play.disabled = true;
+      stop.disabled = false;
+      status.textContent = "引擎计算中…";
+      try {
+        const result = await request("/api/audio/preview", { method: "POST", timeoutMs: 4500,
+          signal: controller.signal, body: JSON.stringify({signal: signal.value, profile}) });
+        if (controller !== pending || !dialog.open) return;
+        trace = result;
+        pending = null;
+      } catch (error) {
+        if (controller === pending) halt("计算失败 · " + error.message);
+        return;
+      }
+    }
     const base = performance.now() - elapsed;
     play.disabled = true;
     pause.disabled = stop.disabled = false;
-    status.textContent = ds ? "正在模拟 DS5 反馈" : "正在模拟六通道反馈";
+    status.textContent = useEngine() ? "正在播放自适应引擎结果" : ds ? "正在模拟 DS5 反馈" : "正在模拟六通道反馈";
     const step = now => {
       if (!dialog.open || document.hidden) return halt("预览已停止");
       elapsed = Math.max(0,now - base);
@@ -164,6 +201,7 @@ export function bindSixChannelPreview() {
     motion.checked = dsSettings.motionEnabled !== false;
     game.options[0].disabled = !current;
     game.value = current && !state.demo ? "current" : "pbz";
+    engine.value = "demo";
     signal.value = "impact";
     load();
     dialog.showModal();
@@ -172,6 +210,7 @@ export function bindSixChannelPreview() {
   $("previewDs").addEventListener("click", () => { ds = true; load(); });
   $("previewReset").addEventListener("click",load);
   game.addEventListener("change",load);
+  engine.addEventListener("change",load);
   signal.addEventListener("change",load);
   motion.addEventListener("change",() => draw(frame === null ? null : elapsed));
   play.addEventListener("click",start);

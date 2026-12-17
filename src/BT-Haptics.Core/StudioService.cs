@@ -120,13 +120,32 @@ public sealed class StudioService : IAsyncDisposable
         return sources.OrderBy(source => source.Name, StringComparer.OrdinalIgnoreCase).ThenBy(source => source.Pid).ToArray();
     }
 
-    private async Task<string?> ReadAudioProbeAsync(string command, CancellationToken token)
+    public async Task<int[][]> PreviewAsync(PreviewRequest request, CancellationToken token)
+    {
+        if (request.Profile is null || request.Signal is not ("impact" or "bass" or "background" or "burst" or "ramp" or "release"))
+            throw new ArgumentException("请选择支持的自适应预览信号。");
+        if (!await sessionStart.WaitAsync(0, token)) throw new InvalidOperationException("请等待设备操作结束。");
+        try
+        {
+            if (session.HasWorker) throw new InvalidOperationException("请先停止当前会话。");
+            string? json = await ReadAudioProbeAsync("--preview " + request.Signal, token,
+                HapticSession.PreviewSettings(request.Profile));
+            if (json is null || System.Text.Json.JsonSerializer.Deserialize<int[][]>(json) is not { Length: 220 } frames
+                || frames.Any(row => row is not { Length: 6 } || row.Any(x => x is < 0 or > 100)))
+                throw new InvalidOperationException("引擎预览未完成，请重试。");
+            return frames;
+        }
+        finally { sessionStart.Release(); }
+    }
+
+    private async Task<string?> ReadAudioProbeAsync(string command, CancellationToken token, byte[]? input = null)
     {
         using var process = new Process
         {
             StartInfo = new ProcessStartInfo(resources.RustEnginePath)
             {
                 Arguments = command,
+                RedirectStandardInput = input is not null,
                 CreateNoWindow = true,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -138,7 +157,15 @@ public sealed class StudioService : IAsyncDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
         Task<string> output = process.StandardOutput.ReadToEndAsync();
-        try { await process.WaitForExitAsync(timeout.Token); }
+        try
+        {
+            if (input is not null)
+            {
+                await process.StandardInput.BaseStream.WriteAsync(input, timeout.Token);
+                process.StandardInput.Close();
+            }
+            await process.WaitForExitAsync(timeout.Token);
+        }
         catch (OperationCanceledException)
         {
             if (!process.HasExited) process.Kill();

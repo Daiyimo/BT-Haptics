@@ -393,6 +393,19 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('#previewStop').click()
             wait_until(page, "document.querySelector('#previewStatus').textContent.includes('预览已停止')", timeout=5000)
             check('preview stop changes status', page.locator('#previewStatus').inner_text() == '预览已停止')
+            page.locator('#previewEngine').select_option('dsp')
+            page.locator('#previewGame').select_option('pbz')
+            page.locator('#previewSignal').select_option('background')
+            with page.expect_response("**/api/audio/preview") as preview:
+                page.locator('#previewPlay').click()
+            rows = preview.value.json()
+            check('Rust preview computes two distinct pulses, then releases without a device',
+                  preview.value.ok and len(rows) == 220 and max(row[0] for row in rows) > 0
+                  and max(row[1] for row in rows) > 0 and rows[-1] == [0]*6)
+            page.locator('#previewPause').click()
+            check('engine preview pause clears meters', page.eval_on_selector_all('#previewMeters meter',
+                  'meters => meters.length === 6 && meters.every(m => !m.value)'))
+            page.locator('#previewPlay').click()
             page.locator('#previewClose').click()
             previous_response = page.locator('#audioResponse').input_value()
             page.locator('#audioResponse').select_option('adaptive')
