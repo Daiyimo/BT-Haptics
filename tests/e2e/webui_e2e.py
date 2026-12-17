@@ -90,7 +90,7 @@ def wait_until(page, expression, timeout=10000):
             raise TimeoutError(expression + " | " + page.locator("body").inner_text()[:350])
         page.wait_for_timeout(50)
 
-def check_706d_ui(page, base, check, native):
+def check_706d_ui(page, base, check, out, native):
     # Persist fixture edits in memory only. Never forward a write to hardware.
     device = dict(id='fixture', pid='5173', modelCode='KP70C', name='706D', art='kunpeng706d.png',
                   details='KP70C · 20BC:5173', input=True, access='ready', shoulders=True, direct=True,
@@ -131,21 +131,20 @@ def check_706d_ui(page, base, check, native):
     scan.update(devices=[device], issue=None)
     page.locator('#setupRefresh').click()
     wait_until(page, "!document.querySelector('#restoreProfile').disabled")
-    diagnostic_text = page.evaluate("""async () => {
-        const {renderSession} = await import('/session-view.js');
-        const {state} = await import('/state.js');
-        const diagnostics = {peaks:[95,0,0,0,0,0], counts:[2,0,0,0,0,0], reasons:[4,1,2,3,5,6],
-            history:[[95,0,0,0,0,0],[0,0,0,0,0,0]]};
-        const panel = document.querySelector('#outputDiagnostics');
-        panel.open = true;
-        renderSession({...state.session, diagnostics});
-        const result = [panel.hidden, panel.querySelectorAll("canvas").length, panel.innerText];
-        panel.open = false;
-        renderSession(state.session);
-        return result;
-    }""")
-    check('six diagnostic traces separate peaks and press gates', diagnostic_text[:2] == [False,6]
-          and '95%' in diagnostic_text[2] and '等待按下' in diagnostic_text[2])
+    # Exercise the normal status poll, including disappearance after a session ends.
+    data['status'] = page.evaluate("""async () => (await import('/api.js')).request('/api/status')""")
+    data['status']['session']['diagnostics'] = dict(
+        peaks=[95,0,0,0,0,0], counts=[2,0,0,0,0,0], reasons=[4,1,2,3,5,6],
+        history=[[95,0,0,0,0,0],[0,0,0,0,0,0]])
+    panel = page.locator('#outputDiagnostics')
+    panel.locator('summary').click(timeout=5000)
+    wait_until(page, "document.querySelector('#outputDiagnostics').innerText.includes('95%')")
+    check('six diagnostic traces separate peaks and press gates', panel.is_visible()
+          and panel.locator('canvas').count() == 6 and '等待按下' in panel.inner_text())
+    panel.screenshot(path=str(out / 'diagnostics.png'))
+    del data['status']
+    panel.wait_for(state='hidden', timeout=5000)
+    check('diagnostics disappear when status has no output data', panel.is_hidden())
     if native:
         page.locator('[data-mode=dualsense]').click()
         wait_until(page, "document.querySelector('#dsDriverCheck').textContent.includes('原生预览')")
@@ -306,6 +305,7 @@ def check_navigation(page, check, out):
                 active: [...document.querySelectorAll('[data-nav][aria-current=page]')].map(n => n.dataset.route),
                 overflow: document.documentElement.scrollWidth - innerWidth,
                 focusVisible: document.activeElement.getBoundingClientRect().top < innerHeight
+                    && document.activeElement.getBoundingClientRect().bottom > 0
             })""")
             check(f'{width}px #{route} navigation, focus and page width',
                   state['pages'] == [expected] and set(state['active']) == {expected}
@@ -588,7 +588,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             if public_only:
                 page = new_page(browser, token, viewport={'width': 1440, 'height': 1000})
                 attach(page, issues)
-                check_706d_ui(page, base, check, native=False)
+                check_706d_ui(page, base, check, out, native=False)
                 page.close()
         with launch(app, [], out, 'restart', data_dir) as (base, token):
             page = new_page(browser, token)
@@ -641,7 +641,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                       and '托盘' in second.stderr.decode('utf-8'), f'exit={second.returncode}, stderr bytes={len(second.stderr)}')
                 page = new_page(browser, token, viewport={'width': 1440, 'height': 1000})
                 attach(page, issues)
-                check_706d_ui(page, base, check, native=True)
+                check_706d_ui(page, base, check, out, native=True)
                 page.close()
             with launch(app, ['--ds-loopback-preview', str(preview)], out, 'bridge', data_dir) as (base, token):
                 page = new_page(browser, token, viewport={'width': 1280, 'height': 900})
