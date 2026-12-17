@@ -731,17 +731,19 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .fx-heading label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .fx-heading select { width: auto; }
 .fx-actions { margin-top: 18px; }
-#rackParams { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px 24px; margin-top: 18px; }
-#rackParams .range-field span { display: flex; justify-content: space-between; }
-#rackParams output { font: 600 13px var(--mono); color: var(--red-ink); }
+:is(#rackParams,#mixParams) { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px 24px; margin-top: 18px; }
+:is(#rackParams,#mixParams) .range-field span { display: flex; justify-content: space-between; }
+:is(#rackParams,#mixParams) output { font: 600 13px var(--mono); color: var(--red-ink); }
 @media(max-width: 800px) {
   .fx-edit { grid-template-columns: minmax(0,1fr); }
   .fx-settings { border-left: 0; padding: 0; }
   #rackList { grid-template-columns: 1fr 1fr; }
   #rackList button { padding: 7px 4px; font-size: 12px; }
-  #rackParams { gap: 12px; }
+  :is(#rackParams,#mixParams) { gap: 12px; }
 }
 @media(max-width: 430px) {
-  #rackParams { grid-template-columns: minmax(0,1fr); }
+  :is(#rackParams,#mixParams) { grid-template-columns: minmax(0,1fr); }
   #effectRack summary { font-size: 13px; }
 }
+
+#mixParams:not([hidden]) { margin-bottom: 22px; }

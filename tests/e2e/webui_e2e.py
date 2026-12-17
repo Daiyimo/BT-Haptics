@@ -542,6 +542,17 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             check('independent node gain and enable', not page.locator('#nodeEnabled').is_checked()
                   and page.locator('#fx-gain').input_value() == '100')
             page.locator('#rackList button').first.click()
+            mix = page.locator('#mixStyle')
+            check('dynamic mix is opt-in',mix.input_value() == 'off' and page.locator('#mixParams').is_hidden())
+            for preset,duck in [('competitive','75'),('immersion','25'),('comfort','55')]:
+                mix.select_option(preset)
+                check(f'{preset} preserves node settings',page.locator('#fx-duck').input_value() == duck
+                      and page.locator('#fx-gain').input_value() == '85')
+            mix.select_option('off')
+            check('compatible mixing hides dynamics', page.locator('#mixParams').is_hidden())
+            mix.select_option('comfort')
+            page.locator('#fx-recovery').fill('511')
+            check('manual mix selects custom',mix.input_value() == 'custom')
             page.locator('#nodeSolo').click()
             with page.expect_response("**/api/audio/preview") as solo_response:
                 page.locator('#previewPlay').click()
@@ -565,6 +576,8 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('#audioResponse').select_option('adaptive')
             check('effect mix survives a mode round trip', page.locator('#mix-impact-value').inner_text() == '45%'
                   and page.locator('#mix-dynamic').is_checked())
+            check('manual dynamic mix survives audio mode switch',mix.input_value() == 'custom'
+                  and page.locator('#fx-recovery').input_value() == '511')
             check('mode round trip restores rack without enabling it elsewhere',
                   page.locator('#rackEnabled').is_checked() and page.locator('#fx-gain').input_value() == '85')
             page.locator('[data-response="forza"]').click()

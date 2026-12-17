@@ -7,6 +7,19 @@ namespace BT_Haptics.Core.Tests;
 public sealed class EffectRackTests
 {
     [Fact]
+    public void DynamicMixUsesOnlyItsReservedHeaderAndIsOptIn()
+    {
+        var profile = new Profile { Rack = new(true) };
+        var off = HapticSession.PreviewSettings(profile);
+        Assert.Equal(new byte[12], off[368..380]);
+        var custom = profile with { Rack = new(true, Mixer: new(150, 2000, -5, 90)) };
+        var on = HapticSession.PreviewSettings(custom);
+        Assert.Equal(new byte[]{1,100,40,85,220,5,0,0,0,0,0,0}, on[368..380]);
+        Assert.Equal(off[380..],on[380..]);
+        Assert.Equal(off[..368],on[..368]);
+    }
+
+    [Fact]
     public void OldProfilesDoNotOptInAndLiveWireLayoutIsBounded()
     {
         var legacy = new Profile();

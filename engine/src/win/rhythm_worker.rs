@@ -33,6 +33,15 @@ impl OutputDsp {
             dsp.shoulder_echo = settings.shoulder_echo;
             dsp.mix = settings.mix;
             dsp.configure_rack(settings.rack);
+            let gains = settings.mix.gains();
+            dsp.active = std::array::from_fn(|side| {
+                [
+                    settings.enabled[side] && gains[0] > 0.,
+                    settings.enabled[side + 2] && gains[1] > 0.,
+                    settings.enabled[side + 4] && settings.trigger[side][1] > 0 && gains[2] > 0.,
+                    settings.enabled[side + 4] && settings.resistance[side] > 0 && gains[3] > 0.,
+                ]
+            });
         }
     }
 

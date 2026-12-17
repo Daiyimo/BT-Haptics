@@ -47,6 +47,7 @@ pub struct AdaptiveDsp {
     dc_alpha: f32,
     channels: [Detector; 2],
     rack: Option<Rack>,
+    pub active: [[bool; 4]; 2],
     effects: [Bank; 2],
     high_power: [f32; 2],
     high_base: [f32; 2],
@@ -84,6 +85,7 @@ impl AdaptiveDsp {
         Self {
             silence: SilenceGate::new(rate),
             rack: None,
+            active: [[true; 4]; 2],
             effects: Default::default(),
             high_power: [0.; 2],
             high_base: [0.; 2],
@@ -158,6 +160,7 @@ impl AdaptiveDsp {
                     },
                     ambient,
                 ],
+                self.active[side],
             );
         }
     }

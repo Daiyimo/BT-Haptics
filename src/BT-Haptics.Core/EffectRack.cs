@@ -15,7 +15,13 @@ public sealed record EffectNode(bool Enabled, int Target, int Priority, int Gain
     };
 }
 
-public sealed record EffectRack(bool Enabled = false, EffectNode[]? Nodes = null)
+public sealed record DynamicMix(int Duck = 45, int Recovery = 240, int Knee = 80, int Fatigue = 25)
+{
+    internal DynamicMix Normalized() => new(Math.Clamp(Duck, 0, 100), Math.Clamp(Recovery, 30, 1500),
+        Math.Clamp(Knee, 40, 100), Math.Clamp(Fatigue, 0, 85));
+}
+
+public sealed record EffectRack(bool Enabled = false, EffectNode[]? Nodes = null, DynamicMix? Mixer = null)
 {
     private static readonly EffectNode[] Defaults =
     [
@@ -26,6 +32,7 @@ public sealed record EffectRack(bool Enabled = false, EffectNode[]? Nodes = null
 
     internal EffectRack Normalized() => this with
     {
+        Mixer = Mixer?.Normalized(),
         Nodes = Defaults.Select((fallback, i) => Nodes?.ElementAtOrDefault(i)?.Normalize(i) ?? fallback).ToArray()
     };
 
@@ -35,6 +42,9 @@ public sealed record EffectRack(bool Enabled = false, EffectNode[]? Nodes = null
     {
         const int start = 364 / 4;
         words[start] = -70701;
+        words[start+1] = Mixer is { } m ? 1 | m.Duck << 8 | m.Knee << 16 | m.Fatigue << 24 : 0;
+        words[start+2] = Mixer?.Recovery ?? 0;
+        words[start+3] = 0;
         for (int i = 0; i < Defaults.Length; i++)
         {
             int offset = start + 4 + i * 4;

@@ -20,6 +20,35 @@ const fields = [
   ["attack","起振",0,100," ms"],["hold","保持",0,200," ms"],["release","释放",0,500," ms"],
   ["cooldown","冷却",0,500," ms"],["priority","优先级",0,100,""]
 ];
+const mixes = {
+  competitive: {duck:75,recovery:140,knee:88,fatigue:15},
+  immersion: {duck:25,recovery:300,knee:85,fatigue:20},
+  comfort: {duck:55,recovery:420,knee:55,fatigue:65}
+};
+const descriptions = {
+  off:"同侧同部位取最强效果，优先级暂不生效。",
+  competitive:"优先保留短击，背景快速恢复。",
+  immersion:"保留更多重叠的细节与余震。",
+  comfort:"提早压缩强峰，减少持续震动。",
+  custom:"按下方参数混合。"
+};
+const mixFields = [
+  ["duck","低优先级压低",0,100,"%"],["recovery","恢复时间",30,1500," ms"],
+  ["knee","软限幅起点",40,100,"%"],["fatigue","持续衰减",0,85,"%"]
+];
+let mixer = null;
+function renderMix() {
+  const preset = mixer ? Object.keys(mixes).find(key =>
+    mixFields.every(([id]) => mixes[key][id] === mixer[id])) || "custom" : "off";
+  $("mixStyle").value = preset;
+  $("mixHint").textContent = descriptions[preset] + (mixer ?
+    " 同侧高优先级效果会暂时压低低优先级效果，安静后逐步恢复。" : "");
+  $("mixParams").hidden = !mixer;
+  if (mixer) for (const [field,,,,unit] of mixFields) {
+    $("fx-"+field).value = mixer[field];
+    $("fx-"+field+"-value").textContent = mixer[field]+unit;
+  }
+}
 function initial(i) {
   const [,target,priority,enabled] = sources[i];
   return {enabled,target,priority,gain:100,sensitivity:100,threshold:0,attack:0,hold:0,release:0,cooldown:0};
@@ -29,13 +58,14 @@ let nodes = sources.map((_,i) => initial(i)), selected = 0, configured = false;
 export function loadRack(rack) {
   if (!$("rackEnabled")) return;
   configured = !!rack;
+  mixer = rack?.mixer ? {...rack.mixer} : null;
   $("rackEnabled").checked = !!rack?.enabled;
   nodes = sources.map((_,i) => ({...initial(i), ...rack?.nodes?.[i]}));
   render();
 }
 export function readRack() {
   if (!configured && !$("rackEnabled")?.checked) return undefined;
-  return {enabled:$("rackEnabled").checked,nodes:nodes.map(n => ({...n}))};
+  return {enabled:$("rackEnabled").checked,mixer:mixer && {...mixer},nodes:nodes.map(n => ({...n}))};
 }
 export function soloRack() {
   return {name:sources[selected][0], signal:sources[selected][4], rack:{
@@ -43,6 +73,7 @@ export function soloRack() {
 }
 
 function render() {
+  renderMix();
   const node = nodes[selected], active = $("rackEnabled").checked;
   $("rackBody").hidden = !active;
   $("rackSummary").textContent = active ? nodes.filter(n => n.enabled).length + " / 10 已启用" : "沿用原算法";
@@ -70,14 +101,21 @@ export function bindRack() {
     button.addEventListener("click",() => { selected=i; render(); });
     $("rackList").append(button);
   });
-  for (const [field,name,min,max] of fields) {
+  $("mixStyle").addEventListener("change", event => {
+    const style = event.target.value;
+    mixer = style === "off" ? null : {...(mixes[style] || mixer || {duck:45,recovery:240,knee:80,fatigue:25})};
+    edit();
+    if (style === "custom") $("mixStyle").value = style;
+  });
+  for (const [field,name,min,max] of [...fields,...mixFields]) {
     const label = document.createElement("label");
     label.className = "range-field";
     label.innerHTML = `<span>${name}<output id="fx-${field}-value"></output></span>
       <input type="range" min="${min}" max="${max}" id="fx-${field}">`;
-    $("rackParams").append(label);
+    const global = mixFields.some(([id]) => id === field);
+    $(global ? "mixParams" : "rackParams").append(label);
     $("fx-"+field).addEventListener("input", event => {
-      nodes[selected][field] = Number(event.target.value);
+      (global ? mixer : nodes[selected])[field] = Number(event.target.value);
       edit();
     });
   }

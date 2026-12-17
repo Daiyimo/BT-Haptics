@@ -284,6 +284,15 @@
               <label class="check-row"><input id="rackEnabled" type="checkbox">启用独立效果</label>
               <p class="panel-hint">根据声音特征分配六路反馈。部位总开关、强度和按压条件仍生效。静音会提前结束保持与释放。</p>
               <div id="rackBody" hidden>
+                <div class="fx-heading">
+                  <label>动态混合 <select id="mixStyle">
+                    <option value="off">兼容 · 取最大值</option><option value="competitive">竞技</option>
+                    <option value="immersion">沉浸</option><option value="comfort">舒适</option>
+                    <option value="custom">自定义</option>
+                  </select></label>
+                </div>
+                <p id="mixHint" class="panel-hint"></p>
+                <div id="mixParams" class="control-grid" hidden></div>
                 <div class="fx-edit">
                   <div id="rackList" role="group" aria-label="选择要编辑的效果"></div>
                   <div class="fx-settings">
