@@ -216,6 +216,7 @@ export function renderSession(session) {
   const running = activeSession();
   const stopUnavailable = state.busy || state.motorTesting || ["stopping", "restoring"].includes(session.state);
   $("previewOpen").disabled = !!running || state.busy || state.loading || state.motorTesting;
+  $("nodeSolo").disabled = $("previewOpen").disabled;
   $("engineTrial").disabled = $("previewOpen").disabled;
   $("previewOpen").title = running ? "请先停止当前会话，再进入离线预览" : "无需连接手柄，单独试调各通道";
   $("livePanel").hidden = state.demo && !running;

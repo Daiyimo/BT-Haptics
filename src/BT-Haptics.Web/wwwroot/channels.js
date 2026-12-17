@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+import { readRack } from "./effect-rack.js";
 import { $, defaultBands, state } from "./state.js";
 import { editableDevice, markDirty, setRange } from "./ui.js";
 
@@ -69,6 +70,7 @@ export function commonChannel(profile, index) {
 export function readProfileFromForm() {
   const profile = cloneProfile(state.profile);
   profile.audioResponse = $("audioResponse").value;
+  profile.rack = readRack();
   profile.effects = Object.fromEntries(effectFields.map(key => [key, Number($("mix-" + key).value)]));
   profile.effects.dynamicFrequency = $("mix-dynamic").checked;
   profile.adaptiveGripCurve = $("adaptiveGripCurve").value;

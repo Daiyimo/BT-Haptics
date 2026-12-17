@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+import { loadRack } from "./effect-rack.js";
 import { readSticks, loadSticks } from "./stick-tuning.js";
 import { request, toast } from "./api.js";
 import { updateGripControls, updateModeAvailability } from "./audio-controls.js";
@@ -37,6 +38,7 @@ export function applyProfileToForm() {
   if (!profile) return;
   $("audioResponse").value = profile.audioResponse || "continuous";
   for (const key of effectFields) setRange("mix-" + key, profile.effects?.[key] ?? 100, "mix-" + key + "-value");
+  loadRack(profile.rack);
   $("mix-dynamic").checked = !!profile.effects?.dynamicFrequency;
   $("adaptiveGripCurve").value = profile.adaptiveGripCurve || "linear";
   $("adaptiveShoulderEcho").checked = !!profile.adaptiveShoulderEcho;

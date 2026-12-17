@@ -70,6 +70,7 @@ function updateAudioResponseControls() {
   $("audioPanels").classList.toggle("adaptive-mode", response === "adaptive" || racing);
   $("mixDampingField").hidden = racing;
   $("audioPanels").classList.toggle("native-audio", response !== "continuous");
+  $("effectRack").hidden = response !== "adaptive";
   $("effectControls").hidden = response !== "adaptive" && !racing;
   $("adaptiveControls").hidden = response !== "adaptive";
   updateResistanceControls();

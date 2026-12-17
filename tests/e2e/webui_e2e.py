@@ -533,6 +533,29 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             check('engine trial opens current settings without saving', page.locator('#previewEngine').input_value() == 'dsp'
                   and page.locator('#previewGame').input_value() == 'current')
             page.locator('#previewClose').click()
+            page.locator('#effectRack summary').click()
+            check('old profiles keep the original DSP', not page.locator('#rackEnabled').is_checked())
+            page.locator('#rackEnabled').check()
+            page.locator('#nodeTarget').select_option('1')
+            page.locator('#fx-gain').fill('85')
+            page.locator('#rackList button').nth(1).click()
+            check('independent node gain and enable', not page.locator('#nodeEnabled').is_checked()
+                  and page.locator('#fx-gain').input_value() == '100')
+            page.locator('#rackList button').first.click()
+            page.locator('#nodeSolo').click()
+            with page.expect_response("**/api/audio/preview") as solo_response:
+                page.locator('#previewPlay').click()
+            solo_rows = solo_response.value.json()
+            check('solo impact routed only to the selected grip pair',
+                  max(row[2] for row in solo_rows) > 0 and all(not any(row[:2]+row[4:]) for row in solo_rows))
+            page.locator('#previewClose').click()
+            check('solo preview preserves the edited rack', page.locator('#fx-gain').input_value() == '85'
+                  and page.locator('#rackList button.on').count() == 4)
+            for width in (390,1024,1440):
+                page.set_viewport_size({'width':width,'height':1000})
+                check(f'no rack overflow at {width}px',page.evaluate('document.documentElement.scrollWidth <= innerWidth+1'))
+                page.locator('#effectRack').screenshot(path=str(out / f'rack-{width}.png'))
+            page.locator('#effectRack summary').click()
             page.locator('#effectControls summary').click()
             page.locator('#mix-impact').fill('45')
             page.locator('#mix-dynamic').check()
@@ -542,7 +565,10 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('#audioResponse').select_option('adaptive')
             check('effect mix survives a mode round trip', page.locator('#mix-impact-value').inner_text() == '45%'
                   and page.locator('#mix-dynamic').is_checked())
+            check('mode round trip restores rack without enabling it elsewhere',
+                  page.locator('#rackEnabled').is_checked() and page.locator('#fx-gain').input_value() == '85')
             page.locator('[data-response="forza"]').click()
+            check('race mode does not expose audio rack', page.locator('#effectRack').is_hidden())
             check('FH5 telemetry is opt-in and independent of audio processes',
                   '5300' in page.locator('#setupPlayback').inner_text()
                   and page.locator('#raceSlot #raceDashboard').is_visible()

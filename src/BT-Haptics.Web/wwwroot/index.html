@@ -279,6 +279,28 @@
                 <label class="check-row"><input type="checkbox" id="mix-dynamic"><span>反冲频率随力度变化，最高为设定值</span></label>
               </div>
             </details>
+            <details id="effectRack" class="advanced-settings" hidden>
+              <summary>独立效果编辑 <span id="rackSummary"></span></summary>
+              <label class="check-row"><input id="rackEnabled" type="checkbox">启用独立效果</label>
+              <p class="panel-hint">根据声音特征分配六路反馈。部位总开关、强度和按压条件仍生效。静音会提前结束保持与释放。</p>
+              <div id="rackBody" hidden>
+                <div class="fx-edit">
+                  <div id="rackList" role="group" aria-label="选择要编辑的效果"></div>
+                  <div class="fx-settings">
+                    <div class="fx-heading">
+                      <label class="check-row"><input type="checkbox" id="nodeEnabled"><strong id="nodeName">瞬态冲击</strong></label>
+                      <label>输出至 <select id="nodeTarget"><option value="0">肩键</option><option value="1">握把</option><option value="2">扳机反冲</option><option value="3" disabled>扳机阻力</option></select></label>
+                    </div>
+                    <p id="nodeHint" class="panel-hint"></p>
+                    <div id="rackParams" class="control-grid"></div>
+                    <div class="fx-actions">
+                      <button type="button" id="nodeReset" class="secondary-button compact-button">重置此效果</button>
+                      <button type="button" id="nodeSolo" class="primary-button compact-button" aria-haspopup="dialog">单独试算</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </details>
             <p id="channelOverrideNotice" class="channel-override-notice" hidden></p>
           </div></section>
           <section class="panel" id="gripPanel">

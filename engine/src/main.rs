@@ -5,6 +5,8 @@ mod adaptive;
 #[cfg(windows)]
 mod dsp;
 #[cfg(windows)]
+mod effect_rack;
+#[cfg(windows)]
 mod protocol;
 #[cfg(windows)]
 mod rhythm;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+import { soloRack } from "./effect-rack.js";
 import { request } from "./api.js";
 import { readProfileFromForm } from "./channels.js";
 import { buildGameProfile, gameLevels, gameMixes } from "./game-presets.js";
@@ -218,21 +219,25 @@ export function bindSixChannelPreview() {
     frame = requestAnimationFrame(step);
   }
 
-  function openPreview(trial) {
+  function openPreview(trial, solo = null) {
     if (activeSession() || state.busy || state.motorTesting || state.loading) return;
     // Snapshot once. No preview control is bound to the real settings form.
     current = state.profile ? readProfileFromForm() : null;
+    if (solo && current) current.rack = solo.rack;
+    game.options[0].textContent = solo ? "单独 · " + solo.name : "当前音频参数";
+    game.disabled = engine.disabled = $("previewDs").disabled = !!solo;
     dsSettings = state.dualSense ? readDualSenseFromForm() : {gains:[65,65,65,65]};
     ds = state.mode === "dualsense";
     motion.checked = dsSettings.motionEnabled !== false;
     game.options[0].disabled = !current;
     game.value = current && (trial || !state.demo) ? "current" : "pbz";
     engine.value = trial ? "dsp" : "demo";
-    signal.value = "impact";
+    signal.value = solo?.signal || "impact";
     load();
     dialog.showModal();
   }
   $("previewOpen").addEventListener("click", () => openPreview(false));
+  $("nodeSolo").addEventListener("click", () => openPreview(true, soloRack()));
   $("engineTrial").addEventListener("click", () => openPreview(true));
   $("previewAudio").addEventListener("click", () => { ds = false; load(); });
   $("previewDs").addEventListener("click", () => { ds = true; load(); });

@@ -80,6 +80,7 @@ public static class WebApi
         app.MapGet("/events.js", (HttpContext context) => WriteResource(context, "events.js", "text/javascript; charset=utf-8"));
         app.MapGet("/gamepad-model.js", (HttpContext context) => WriteResource(context, "gamepad-model.js", "text/javascript; charset=utf-8"));
         app.MapGet("/gamepad-monitor.js", (HttpContext context) => WriteResource(context, "gamepad-monitor.js", "text/javascript; charset=utf-8"));
+        app.MapGet("/effect-rack.js", (HttpContext context) => WriteResource(context, "effect-rack.js", "text/javascript; charset=utf-8"));
         app.MapGet("/stick-tuning.js", (HttpContext context) => WriteResource(context, "stick-tuning.js", "text/javascript; charset=utf-8"));
         app.MapGet("/trigger-tuning.js", (HttpContext context) => WriteResource(context, "trigger-tuning.js", "text/javascript; charset=utf-8"));
         app.MapGet("/game-levels.js", (HttpContext context) => WriteResource(context, "game-levels.js", "text/javascript; charset=utf-8"));

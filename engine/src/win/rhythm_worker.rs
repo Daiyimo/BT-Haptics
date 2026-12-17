@@ -32,6 +32,7 @@ impl OutputDsp {
         } else if let Self::Adaptive(dsp) = self {
             dsp.shoulder_echo = settings.shoulder_echo;
             dsp.mix = settings.mix;
+            dsp.configure_rack(settings.rack);
         }
     }
 
@@ -622,6 +623,57 @@ mod tests {
         d.observe(&settings, [10, 0, 0, 0, 0, 0], &fx, 2, false);
         assert_eq!(d.rises[0], 2);
         assert_eq!(d.reasons[1], 3);
+    }
+
+    #[test]
+    fn solo_nodes_reach_only_the_selected_pair_and_release() {
+        let mut bytes = [0u8; crate::protocol::SETTINGS_SIZE];
+        for offset in [0, 4, 8] {
+            bytes[offset] = 1;
+        }
+        for i in 0..6 {
+            bytes[36 + i * 44] = 100;
+            bytes[40 + i * 44] = 100;
+        }
+        bytes[364..368].copy_from_slice(&(-70701i32).to_le_bytes());
+        for (i, signal) in [
+            "impact",
+            "bass",
+            "bass",
+            "impact",
+            "burst",
+            "bass",
+            "burst",
+            "background",
+            "burst",
+            "ramp",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let k = 380 + 16 * i;
+            bytes[k..k + 4].copy_from_slice(&[1, 1, 100, 100]);
+            let mut settings = Settings::decode(&bytes);
+            settings.resistance = [20; 2];
+            let frames = preview_frames(signal, &settings).unwrap();
+            let start = if i == 5 { 4 } else { 2 };
+            assert!(frames.iter().any(|f| f[start] > 0), "node {i}");
+            assert!(frames.iter().all(|f| {
+                f.iter()
+                    .enumerate()
+                    .all(|(j, x)| j / 2 == start / 2 || *x == 0)
+            }));
+            assert_eq!(frames.last(), Some(&[0; 6]));
+            if i == 4 {
+                assert!(
+                    preview_frames("impact", &settings)
+                        .unwrap()
+                        .iter()
+                        .all(|f| *f == [0; 6])
+                );
+            }
+            bytes[k] = 0;
+        }
     }
 
     #[test]

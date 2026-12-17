@@ -211,7 +211,8 @@ public sealed record Profile(
     string? GamePreset = null,
     bool AdaptiveResistance = false,
     NativeChannels? PreviousChannels = null,
-    EffectMix? Effects = null)
+    EffectMix? Effects = null,
+    EffectRack? Rack = null)
 {
     internal bool GripOnly => Grip && AudioGrip && !Shoulder && !Trigger;
 
@@ -241,6 +242,7 @@ public sealed record Profile(
     {
         AudioResponse = AudioResponse is "rhythm" or "adaptive" or "forza" ? AudioResponse : "continuous",
         Effects = Effects?.Normalized(),
+        Rack = Rack?.Normalized(),
         AdaptiveGripCurve = AdaptiveGripCurve is "soft" or "strong" ? AdaptiveGripCurve : "linear",
         GamePreset = GamePreset is { Length: > 0 and <= 32 }
             && GamePreset.Split('-').All(part => part.Length > 0 && part.All(char.IsAsciiLetterOrDigit)) ? GamePreset : null,

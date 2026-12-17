@@ -186,6 +186,8 @@ public sealed partial class HapticSession
                 values.Add(point is null ? 0 : (int)Math.Round(point[1] * 10_000));
             }
         }
+        if (profile.AudioResponse == "adaptive" && profile.Rack is { Enabled: true } rack)
+            rack.Encode(values);
         return values;
     }
 

@@ -9,6 +9,7 @@ import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
 import { navigateTo, renderRoute } from "./routing.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
+import { bindRack } from "./effect-rack.js";
 import { bindSticks } from "./stick-tuning.js";
 import { bindSixChannelPreview } from "./six-channel-preview.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
@@ -111,6 +112,7 @@ function bindRange(id, outputId, suffix = "%") {
 export function bindEvents() {
   for (const key of effectFields) bindRange("mix-" + key, "mix-" + key + "-value");
   $("mix-dynamic").addEventListener("change", () => markDirty("audio"));
+  bindRack();
   bindSticks();
   bindGameLibrary();
   bindSixChannelPreview();

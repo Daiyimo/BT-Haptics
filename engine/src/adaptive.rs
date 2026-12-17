@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 use crate::dsp::{SilenceGate, percent};
+use crate::effect_rack::{Bank, Rack};
 
 // 2.5 ms decisions. Audio frames, not wall-clock polling, drive every envelope.
 const BLOCKS_PER_SECOND: u32 = 400;
@@ -45,6 +46,13 @@ pub struct AdaptiveDsp {
     low_alpha: f32,
     dc_alpha: f32,
     channels: [Detector; 2],
+    rack: Option<Rack>,
+    effects: [Bank; 2],
+    high_power: [f32; 2],
+    high_base: [f32; 2],
+    high_alpha: f32,
+    since_hit: [u32; 2],
+    interval: [u32; 2],
     pub shoulder_echo: bool,
     pub mix: crate::protocol::EffectMix,
     input: f32,
@@ -75,6 +83,13 @@ impl AdaptiveDsp {
         let alpha = |frequency: f32| 1.0 - (-std::f32::consts::TAU * frequency / rate as f32).exp();
         Self {
             silence: SilenceGate::new(rate),
+            rack: None,
+            effects: Default::default(),
+            high_power: [0.; 2],
+            high_base: [0.; 2],
+            high_alpha: alpha(2200.),
+            since_hit: [u32::MAX; 2],
+            interval: [u32::MAX; 2],
             block_frames: ((rate + BLOCKS_PER_SECOND / 2) / BLOCKS_PER_SECOND).max(1),
             frames: 0,
             broad_power: [0.0; 2],
@@ -94,6 +109,59 @@ impl AdaptiveDsp {
         }
     }
 
+    pub fn configure_rack(&mut self, next: Option<Rack>) {
+        if self.rack != next {
+            self.rack = next;
+            self.effects = Default::default();
+            self.since_hit = [u32::MAX; 2];
+            self.interval = [u32::MAX; 2];
+            self.high_base = [0.; 2];
+            self.high_power = [0.; 2];
+        }
+    }
+
+    fn render_effects(&mut self, broad: [f32; 2], low: [f32; 2], high: [f32; 2]) {
+        let Some(rack) = &self.rack else {
+            return;
+        };
+        let sources = self
+            .channels
+            .each_ref()
+            .map(|c| c.output(true, self.shoulder_echo, [1.; 5]));
+        for side in 0..2 {
+            let c = &self.channels[side];
+            let [hit, tail, recoil] = sources[side];
+            self.since_hit[side] = self.since_hit[side].saturating_add(1);
+            if c.event_age == 0 {
+                self.interval[side] = self.since_hit[side];
+                self.since_hit[side] = 0;
+            }
+            let repeat = self.interval[side];
+            let bass = (low[side] / broad[side].max(0.001)).min(1.);
+            let detail = (high[side] - 0.018).clamp(0., 1.);
+            let ambient = (c.low_envelope - 0.012).clamp(0., 1.);
+            self.effects[side].step(
+                rack,
+                [
+                    hit,
+                    hit * bass,
+                    tail,
+                    recoil,
+                    if repeat <= 80 { recoil } else { 0. },
+                    c.damping,
+                    detail,
+                    (hit - sources[1 - side][0]).max(0.),
+                    if (32..=400).contains(&repeat) {
+                        hit
+                    } else {
+                        0.
+                    },
+                    ambient,
+                ],
+            );
+        }
+    }
+
     pub fn push(&mut self, samples: [f32; 2], gain: f32) {
         for (side, sample) in samples.into_iter().enumerate() {
             let sample = if sample.is_finite() && gain.is_finite() {
@@ -103,8 +171,17 @@ impl AdaptiveDsp {
             };
             if self.silence.released(side, sample) {
                 self.channels[side].release();
+                if self.rack.is_some() {
+                    self.effects[side].release();
+                    self.high_base[side] = 0.;
+                    self.high_power[side] = 0.;
+                }
                 self.low_pass[side] = 0.;
                 self.dc_pass[side] = 0.;
+            }
+            if self.rack.is_some() {
+                self.high_base[side] += self.high_alpha * (sample - self.high_base[side]);
+                self.high_power[side] += (sample - self.high_base[side]).powi(2);
             }
             self.low_pass[side] += self.low_alpha * (sample - self.low_pass[side]);
             self.dc_pass[side] += self.dc_alpha * (sample - self.dc_pass[side]);
@@ -119,17 +196,27 @@ impl AdaptiveDsp {
             let low = self.low_power.map(rms);
             self.broad_power = [0.0; 2];
             self.low_power = [0.0; 2];
+            let high = self.high_power.map(rms);
+            self.high_power = [0.; 2];
             self.frames = 0;
             self.input = broad[0].max(broad[1]);
             for side in 0..2 {
                 self.channels[side].observe(broad[side], low[side]);
             }
+            self.render_effects(broad, low, high);
         }
     }
 
     pub fn output(&self, shoulder_enabled: [bool; 2]) -> [f32; 6] {
         let mut output = [0.0; 6];
         for (side, channel) in self.channels.iter().enumerate() {
+            if self.rack.is_some() {
+                let gains = self.mix.gains();
+                for pair in 0..3 {
+                    output[side + pair * 2] = self.effects[side].output[pair] * gains[pair];
+                }
+                continue;
+            }
             let [shoulder, grip, trigger] =
                 channel.output(shoulder_enabled[side], self.shoulder_echo, self.mix.gains());
             output[side] = shoulder;
@@ -147,6 +234,13 @@ impl AdaptiveDsp {
     }
 
     pub fn resistance(&self) -> [f32; 2] {
+        if self.rack.is_some() {
+            return self.mix.stereo(
+                self.effects
+                    .each_ref()
+                    .map(|fx| fx.output[3] * self.mix.gains()[3]),
+            );
+        }
         self.mix.stereo(
             self.channels
                 .each_ref()

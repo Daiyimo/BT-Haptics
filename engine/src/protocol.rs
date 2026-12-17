@@ -70,6 +70,7 @@ pub struct Settings {
     pub trigger: [[u8; 3]; 2],
     pub resistance: [u8; 2],
     pub mix: EffectMix,
+    pub rack: Option<crate::effect_rack::Rack>,
     pub grip_curve: u8,
     pub shoulder_echo: bool,
     pub playback_generation: i32,
@@ -115,6 +116,7 @@ impl Settings {
         Self {
             channels,
             mix: EffectMix(value(24) as u32),
+            rack: crate::effect_rack::Rack::decode(&bytes[CURVE_BASE..CURVE_BASE + CURVE_STRIDE]),
             grip_curve: (value(24) & 3) as u8,
             shoulder_echo: value(24) & 4 != 0,
             resistance: std::array::from_fn(|i| {
