@@ -177,11 +177,30 @@ def check_706d_ui(page, base, check, out, native):
         device['input'] = True
         page.locator('#setupRefresh').click()
         wait_until(page, "!document.querySelector('#setupRefresh').disabled")
-        page.locator('#stickTuning summary').click()
+        page.evaluate("""() => {
+            window.probePads = [0,1].map(index => ({index, id:"Fixture " + index, connected:true,
+                mapping:"standard", buttons:[], axes:index ? [.5,0,0,-.75] : [0,0,0,0]}));
+            Object.defineProperty(navigator,'getGamepads',{configurable:true,get:()=>()=>window.probePads});
+        }""")
+        page.locator('#stickJump').click()
+        wait_until(page, "document.querySelector('#probePad').options.length === 3")
+        check('stick comparison never guesses a controller', not page.locator('#probePad').input_value())
+        previous_save = page.locator('#saveState').inner_text()
+        page.locator('#probePad').select_option(index=2)
+        wait_until(page, "document.querySelector('#probePair').innerText.includes('50% / 0%')")
+        check('selecting a probe leaves settings untouched', page.locator('#saveState').inner_text() == previous_save)
         check('stick tuning is disabled by default', page.locator('#stick-inner').is_disabled())
         page.locator('#stickEnabled').check()
         page.locator('#stick-limit').fill('80')
         check('static stick probe reflects output ceiling', page.locator('#stickReadout').inner_text() == '50% → 40%')
+        wait_until(page, "document.querySelector('#probePair').innerText.includes('0% / -60%')")
+        check('live stick input is separate from the curve prediction',
+              page.locator('#probePair b').all_text_contents() == ['50% / 0%','40% / 0%','0% / -75%','0% / -60%'])
+        page.locator('#stickCompare').screenshot(path=str(out / 'stick-live.png'))
+        page.evaluate("window.probePads = []")
+        wait_until(page, "document.querySelector('#probePad').disabled")
+        check('unplug clears stick readings', page.locator('#probePair b').all_text_contents() == ['—']*4)
+        page.evaluate("delete navigator.getGamepads")
         page.locator('#stickReset').click()
         page.locator('#stick-inner').fill('12')
         page.locator('#dsGain0').fill('38')

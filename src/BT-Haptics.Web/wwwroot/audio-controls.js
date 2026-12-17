@@ -24,6 +24,7 @@ export function updateModeAvailability() {
   });
   $("audioPanels").hidden = state.mode !== "audio";
   $("dualsensePanel").hidden = state.mode !== "dualsense";
+  $("stickJump").hidden = publicRelease || state.mode !== "dualsense";
   const continuous = $("audioResponse").value === "continuous";
   $("shoulderPanel").hidden = continuous || !device?.shoulders;
   $("triggerPanel").hidden = continuous || !device?.direct;
