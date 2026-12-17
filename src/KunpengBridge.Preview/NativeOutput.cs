@@ -157,7 +157,7 @@ internal sealed class NativeOutput : IDisposable
             feedback.Accept(frame, Stopwatch.GetTimestamp());
             output.Send(feedback, [100, 100, 100, 100], true, motion: true);
             if (output.worker!.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult()
-                != "SAMPLE [50, 100, 100, 200, 255, 255]" || output.Telemetry(true) != "BRIDGE_LEVELS 50 100 100 200 2 2 1")
+                != "SAMPLE [50, 100, 100, 200, 255, 255]" || output.Telemetry(true) != "BRIDGE_LEVELS 50 100 100 200 8 10 1")
                 throw new InvalidDataException("Six-channel feedback mismatch.");
         }
         var stalled = new NativeOutput();

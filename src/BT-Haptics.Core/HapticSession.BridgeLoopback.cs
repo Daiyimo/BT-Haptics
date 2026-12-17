@@ -149,7 +149,7 @@ public sealed partial class HapticSession
         Span<int> values = stackalloc int[7];
         for (int i = 0; i < values.Length; i++)
         {
-            int max = i < 4 ? 255 : i < 6 ? 12 : 1;
+            int max = i < 4 ? 255 : i < 6 ? 80 : 1;
             if (!int.TryParse(fields[i+1], out int value) || value < 0 || value > max) return;
             values[i] = (value * 100 + max / 2) / max;
         }

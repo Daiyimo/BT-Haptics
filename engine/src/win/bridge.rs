@@ -31,7 +31,7 @@ unsafe extern "system" {
 struct Output {
     levels: [u8; 6],
     trigger: [[u8; 3]; 2],
-    damping: [bool; 2],
+    trigger_mode: [u8; 2],
     motion: bool,
 }
 
@@ -48,19 +48,19 @@ fn decode(frame: [u8; 25], now: u64) -> Result<Output> {
     for side in 0..2 {
         let i = 14 + 4 * side;
         let mode = frame[i];
-        let [start, force, hz] = [frame[i + 1], frame[i + 2], frame[i + 3]];
-        if mode > 2
-            || start > 40
-            || force > 12
-            || hz > 63
-            || (mode == 2 && hz == 0)
+        let [start, force, param] = [frame[i + 1], frame[i + 2], frame[i + 3]];
+        if mode > 3
+            || force > 80
+            || (mode <= 1 && param != 0)
+            || (mode == 2 && (param == 0 || param > 63))
+            || (mode == 3 && param == 0)
             || (mode != 0 && force == 0)
             || (mode == 0) != (out.levels[4 + side] == 0)
         {
             return Err("Invalid bridge trigger command".into());
         }
-        out.trigger[side] = [start, force, hz];
-        out.damping[side] = mode == 1;
+        out.trigger[side] = [start, force, param];
+        out.trigger_mode[side] = mode;
     }
     Ok(out)
 }
@@ -111,7 +111,7 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
                 break;
             }
             if let Some(m) = &mut motors {
-                m.drive(out.levels, out.trigger, out.damping)?;
+                m.drive_modes(out.levels, out.trigger, out.trigger_mode)?;
                 let now = unsafe { GetTickCount64() };
                 if out.motion && now >= next_motion {
                     m.query_motion()?;
@@ -144,13 +144,18 @@ mod tests {
         assert!(decode(frame, 200).is_err());
         frame[22..24].copy_from_slice(b"B2");
         assert!(decode(frame, 200).is_err());
-        frame[14..22].copy_from_slice(&[1, 8, 12, 0, 2, 0, 10, 50]);
+        frame[14..22].copy_from_slice(&[1, 8, 80, 0, 2, 0, 10, 50]);
         let out = decode(frame, 319).unwrap();
-        assert_eq!(out.damping, [true, false]);
-        assert_eq!(out.trigger, [[8, 12, 0], [0, 10, 50]]);
-        frame[16] = 13;
+        assert_eq!(out.trigger_mode, [1, 2]);
+        assert_eq!(out.trigger, [[8, 80, 0], [0, 10, 50]]);
+        frame[16] = 81;
         assert!(decode(frame, 200).is_err());
-        frame[16] = 12;
+        frame[16] = 80;
+        frame[14..18].copy_from_slice(&[3, 20, 64, 13]);
+        let step = decode(frame, 319).unwrap();
+        assert_eq!(step.trigger_mode, [3, 2]);
+        assert_eq!(step.trigger[0], [20, 64, 13]);
+        frame[14..18].copy_from_slice(&[1, 8, 80, 0]);
         assert_eq!(decode(frame, 319).unwrap().levels, [1, 2, 3, 4, 5, 6]);
         assert!(decode(frame, 199).is_err());
         assert!(decode(frame, 320).is_err());
@@ -171,7 +176,7 @@ mod tests {
         frame[14] = 1;
         frame[16] = 1;
         assert!(decode(frame, now).is_ok());
-        for (index, value) in [(14, 3), (15, 41), (16, 13), (17, 64)] {
+        for (index, value) in [(14, 4), (16, 81), (17, 64)] {
             let original = frame[index];
             frame[index] = value;
             assert!(decode(frame, now).is_err(), "index {index} value {value}");
