@@ -76,7 +76,24 @@ impl NativeMotors {
         trigger: [[u8; 3]; 2],
         damping: [bool; 2],
     ) -> Result<()> {
-        let packets = packets(levels, trigger, damping);
+        let mut trigger = trigger;
+        for side in 0..2 {
+            trigger[side][0] = trigger[side][0].min(40);
+            trigger[side][1] = trigger[side][1].min(if damping[side] { 36 } else { 60 });
+        }
+        let modes = [
+            if damping[0] { 1 } else { 2 },
+            if damping[1] { 1 } else { 2 },
+        ];
+        self.drive_modes(levels, trigger, modes)
+    }
+    pub fn drive_modes(
+        &mut self,
+        levels: [u8; 6],
+        trigger: [[u8; 3]; 2],
+        trigger_mode: [u8; 2],
+    ) -> Result<()> {
+        let packets = packets_with_modes(levels, trigger, trigger_mode);
         for (i, packet) in packets.iter().enumerate() {
             if let Some(next) = self.schedule.next(i, *packet, Instant::now()) {
                 self.needs_zero = true;
@@ -236,26 +253,50 @@ impl Drop for NativeMotors {
     }
 }
 
-fn packets(levels: [u8; 6], trigger: [[u8; 3]; 2], damping: [bool; 2]) -> [[u8; 64]; 5] {
+// Legacy rhythm/adaptive path keeps its original ceilings (36 damping, 60 pulse, start 40).
+// Only the DualSense bridge uses packets_with_modes directly with the wider 80 range.
+fn packets(levels: [u8; 6], mut trigger: [[u8; 3]; 2], damping: [bool; 2]) -> [[u8; 64]; 5] {
+    for side in 0..2 {
+        trigger[side][0] = trigger[side][0].min(40);
+        trigger[side][1] = trigger[side][1].min(if damping[side] { 36 } else { 60 });
+    }
+    let modes = [
+        if damping[0] { 1 } else { 2 },
+        if damping[1] { 1 } else { 2 },
+    ];
+    packets_with_modes(levels, trigger, modes)
+}
+
+fn packets_with_modes(
+    levels: [u8; 6],
+    trigger: [[u8; 3]; 2],
+    trigger_mode: [u8; 2],
+) -> [[u8; 64]; 5] {
     let mut packets = [[0; 64]; 5];
     for side in 0..2 {
         packets[side][..5].copy_from_slice(&[2, 0x76, 1, 4 + side as u8, levels[side]]);
         let packet = &mut packets[3 + side];
         packet[..3].copy_from_slice(&[2, 0x56, side as u8]);
-        if levels[4 + side] > 0 && trigger[side][1] > 0 {
+        if levels[4 + side] > 0 && trigger[side][1] > 0 && trigger_mode[side] > 0 {
             let force = (u32::from(levels[4 + side]) * u32::from(trigger[side][1]) / 255)
-                .clamp(1, 60) as u8;
-            if damping[side] {
-                packet[3..6].copy_from_slice(&[1, trigger[side][0].min(40), force.min(36)]);
-                continue;
+                .clamp(1, 80) as u8;
+            match trigger_mode[side] {
+                1 => {
+                    packet[3..6].copy_from_slice(&[1, trigger[side][0], force]);
+                }
+                3 => {
+                    packet[3..7].copy_from_slice(&[3, trigger[side][0], force, trigger[side][2]]);
+                }
+                _ => {
+                    packet[3..8].copy_from_slice(&[
+                        2,
+                        trigger[side][0],
+                        force,
+                        force,
+                        trigger[side][2].clamp(1, 63),
+                    ]);
+                }
             }
-            packet[3..8].copy_from_slice(&[
-                2,
-                trigger[side][0].min(40),
-                force,
-                force,
-                trigger[side][2].clamp(1, 63),
-            ]);
         }
     }
     packets[2][..6].copy_from_slice(&[2, 0x16, levels[2], levels[3], 0, 0]);

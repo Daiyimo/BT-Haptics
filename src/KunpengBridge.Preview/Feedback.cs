@@ -11,6 +11,29 @@ internal sealed class Feedback
     private uint sequence;
     private int waveKind;
     private Trigger leftTrigger, rightTrigger;
+    private int lastZoneL = -1, lastZoneR = -1;
+    private string? lastRawL, lastRawR;
+    private readonly byte[] lastOutL = new byte[5], lastOutR = new byte[5];
+    private static readonly bool TriggerLog = Environment.GetEnvironmentVariable("BT_TRIGGER_LOG") == "1";
+
+    // Raw DualSense trigger block exactly as the game sent it (mode, 10 parameter bytes).
+    // Written only when the bytes change, so the session log stays small.
+    private static void LogRaw(string side, ReadOnlySpan<byte> raw, ref string? last)
+    {
+        if (!TriggerLog) return;
+        string hex = Convert.ToHexString(raw);
+        if (hex == last) return;
+        last = hex;
+        Console.WriteLine($"TRIG_RAW side={side} mode=0x{raw[0]:X2} bytes={hex}");
+    }
+
+    // What is actually sent to the controller: active flag, hardware mode, start, force, param.
+    private static void LogOut(string side, byte position, ReadOnlySpan<byte> now, byte[] last)
+    {
+        if (!TriggerLog || now.SequenceEqual(last)) return;
+        now.CopyTo(last);
+        Console.WriteLine($"TRIG_OUT side={side} pos={position} active={now[0]} hw_mode={now[1]} start={now[2]} force={now[3]} param={now[4]}");
+    }
 
     private readonly record struct Sample(int Left, int Right, long At)
     {
@@ -30,8 +53,8 @@ internal sealed class Feedback
                 case 1 when p.Length == 30:
                     if ((p[0] & 1) != 0 || (p[4] & 4) != 0)
                         rumble = new(p[3] * 257, p[2] * 257, now);
-                    if ((p[0] & 8) != 0) leftTrigger = Trigger.Decode(p[16..27], now);
-                    if ((p[0] & 4) != 0) rightTrigger = Trigger.Decode(p[5..16], now);
+                    if ((p[0] & 8) != 0) { leftTrigger = Trigger.Decode(p[16..27], now); lastZoneL = -1; LogRaw("L", p[16..27], ref lastRawL); }
+                    if ((p[0] & 4) != 0) { rightTrigger = Trigger.Decode(p[5..16], now); lastZoneR = -1; LogRaw("R", p[5..16], ref lastRawR); }
                     return true;
                 case 2 when p.Length == 16:
                     energy = Pair(p[4..], now);
@@ -78,36 +101,223 @@ internal sealed class Feedback
         return (Math.Min(65535, (int)(2 * Math.Sqrt(power / (pcm.Length / 4.0)))), delta);
     }
 
-    // ASB zone mask, ten packed three-bit strengths, or a bounded two-zone effect.
-    // Actual force stays capped at 12 on both sides, including after IPC decoding.
-    private readonly record struct Trigger(byte Kind, int Mask, uint Strength, byte Hz, long At)
+    // Decodes DualSense USB HID adaptive trigger blocks (Nielk1 / Sony HID report format)
+    // into Betop Kunpeng native hardware trigger commands (modes 1/2/3, 192-step zone scale),
+    // with hysteresis-stabilized dynamic 10-zone ramping for variable 0x21 / 0x26 curves.
+    private readonly record struct Trigger(byte HardwareMode, byte Start, byte Force, byte Param, int Mask = 0, uint Strength = 0, bool LowFreq = false)
     {
+        private const int ZoneHysteresis = 4; // ±4 raw trigger units (~1.5% travel) prevents boundary chatter.
+
+        // Betop native trigger zone scale: (zone * 192 + 4) / 10 (0..9 => 0,19,38,58,77,96,115,134,154,173).
+        private static byte ScaleZone192(int zone) => (byte)((zone * 192 + 4) / 10);
+
+        private static byte ScaleLegacyForce(byte raw) =>
+            raw == 0 ? (byte)0
+            : raw <= 10 ? (byte)((raw * 64 + 4) / 10)
+            : Math.Min(raw, (byte)80);
+
         public static Trigger Decode(ReadOnlySpan<byte> e, long now)
         {
-            int mask = BinaryPrimitives.ReadUInt16LittleEndian(e[1..]);
-            if (mask is 0 or > 1023 || e[0] is not (0x21 or 0x25 or 0x26)
-                || (e[0] == 0x26 && e[9] == 0)
-                || (e[0] == 0x25 && System.Numerics.BitOperations.PopCount((uint)mask) != 2))
-                return default;
-            return new(e[0], mask, BinaryPrimitives.ReadUInt32LittleEndian(e[3..]), e[9], now);
+            _ = now;
+            if (e.Length < 11) return default;
+            switch (e[0])
+            {
+                case 0x00 or 0x05:
+                    return default;
+
+                case 0x01 or 0x11:
+                {
+                    byte force = ScaleLegacyForce(e[2]);
+                    return force == 0 ? default : new(1, e[1], force, 0);
+                }
+
+                case 0x02 or 0x12:
+                {
+                    if (e[2] < e[1]) return default;
+                    byte force = ScaleLegacyForce(e[3]);
+                    if (force == 0) return default;
+                    byte width = (byte)Math.Max(1, e[2] - e[1]);
+                    return new(3, e[1], force, width);
+                }
+
+                case 0x06:
+                {
+                    if (e[1] == 0 || e[2] == 0) return default;
+                    return new(2, e[3], Math.Min(e[2], (byte)80), Math.Min(e[1], (byte)63));
+                }
+
+                case 0x21:
+                {
+                    int mask = BinaryPrimitives.ReadUInt16LittleEndian(e[1..]);
+                    if (mask is 0 or > 1023) return default;
+                    int first = System.Numerics.BitOperations.TrailingZeroCount((uint)mask);
+                    uint raw = BinaryPrimitives.ReadUInt32LittleEndian(e[3..]) & 0x3FFFFFFFu;
+                    int minLevel = 9, maxLevel = 0;
+                    for (int z = 0; z < 10; z++)
+                    {
+                        if ((mask & (1 << z)) == 0) continue;
+                        int lvl = 1 + (int)((raw >> (3 * z)) & 7);
+                        if (lvl < minLevel) minLevel = lvl;
+                        if (lvl > maxLevel) maxLevel = lvl;
+                    }
+                    if (maxLevel == 0) return default;
+                    byte start = ScaleZone192(first);
+                    // Uniform curve => single static packet.
+                    // Variable 10-zone slope => store mask & strength for live hysteresis-stabilized ramping.
+                    return minLevel == maxLevel
+                        ? new(1, start, (byte)(maxLevel * 8), 0)
+                        : new(1, start, (byte)(maxLevel * 8), 0, mask, raw);
+                }
+
+                case 0x22:
+                {
+                    int mask = BinaryPrimitives.ReadUInt16LittleEndian(e[1..]);
+                    if (mask is 0 or > 1023) return default;
+                    int first = System.Numerics.BitOperations.TrailingZeroCount((uint)mask);
+                    int last = System.Numerics.BitOperations.Log2((uint)mask);
+                    byte start = ScaleZone192(first);
+                    byte force = (byte)(8 + (e[3] & 7) * 8);
+                    // High snap force with distinct end < 9 uses hardware detent mode 3; otherwise mode 1.
+                    if (first < last && last < 9 && (e[3] & 0x30) == 0x30)
+                    {
+                        byte width = (byte)Math.Max(1, ScaleZone192(last) - start);
+                        return new(3, start, force, width);
+                    }
+                    return new(1, start, force, 0);
+                }
+
+                case 0x23:
+                {
+                    int mask = BinaryPrimitives.ReadUInt16LittleEndian(e[1..]);
+                    if (mask is 0 or > 1023 || e[4] == 0) return default;
+                    int first = System.Numerics.BitOperations.TrailingZeroCount((uint)mask);
+                    return new(2, ScaleZone192(first), 60, Math.Min(e[4], (byte)63));
+                }
+
+                case 0x25:
+                {
+                    int mask = BinaryPrimitives.ReadUInt16LittleEndian(e[1..]);
+                    if (mask is 0 or > 1023 || System.Numerics.BitOperations.PopCount((uint)mask) < 2)
+                        return default;
+                    int first = System.Numerics.BitOperations.TrailingZeroCount((uint)mask);
+                    int last = System.Numerics.BitOperations.Log2((uint)mask);
+                    if (first == last) { first = Math.Min(first, 8); last = first + 1; }
+                    byte start = ScaleZone192(first);
+                    byte width = (byte)Math.Max(1, ScaleZone192(last) - start);
+                    byte force = (byte)(8 + (e[3] & 7) * 8);
+                    return new(3, start, force, width);
+                }
+
+                case 0x26:
+                {
+                    int mask = BinaryPrimitives.ReadUInt16LittleEndian(e[1..]);
+                    if (mask is 0 or > 1023 || e[9] == 0) return default;
+                    uint raw = BinaryPrimitives.ReadUInt32LittleEndian(e[3..]) & 0x3FFFFFFFu;
+                    Span<int> levels = stackalloc int[10];
+                    int minLevel = 9, maxLevel = 0;
+                    for (int z = 0; z < 10; z++)
+                    {
+                        if ((mask & (1 << z)) == 0) continue;
+                        int lvl = 1 + (int)((raw >> (3 * z)) & 7);
+                        levels[z] = lvl;
+                        if (lvl < minLevel) minLevel = lvl;
+                        if (lvl > maxLevel) maxLevel = lvl;
+                    }
+                    if (maxLevel == 0) return default;
+                    int first = System.Numerics.BitOperations.TrailingZeroCount((uint)mask);
+                    int startZone = first;
+                    while (startZone < 9 && levels[startZone] * 2 < maxLevel) startZone++;
+                    int sum = 0, count = 0;
+                    for (int z = startZone; z < 10; z++)
+                    {
+                        if (levels[z] == 0) continue;
+                        sum += levels[z];
+                        count++;
+                    }
+                    if (count == 0) return default;
+                    int force = (sum * 10 + count / 2) / count;
+                    bool lowFreq = e[9] < 10;
+                    if (lowFreq) force >>= 1;
+                    force = Math.Clamp(force, 1, 80);
+                    byte hz = Math.Min(e[9], (byte)63);
+                    return minLevel == maxLevel
+                        ? new(2, ScaleZone192(startZone), (byte)force, hz)
+                        : new(2, ScaleZone192(startZone), (byte)force, hz, mask, raw, lowFreq);
+                }
+
+                case 0x27:
+                {
+                    int mask = BinaryPrimitives.ReadUInt16LittleEndian(e[1..]);
+                    if (mask is 0 or > 1023 || e[4] == 0) return default;
+                    int first = System.Numerics.BitOperations.TrailingZeroCount((uint)mask);
+                    int ampA = e[3] & 7, ampB = (e[3] >> 3) & 7;
+                    int avg = (ampA + ampB) >> 1;
+                    byte force = (byte)Math.Clamp(10 + avg * 10, 1, 80);
+                    return new(2, ScaleZone192(first), force, Math.Min(e[4], (byte)63));
+                }
+
+                default:
+                    return default;
+            }
         }
 
-        public byte Write(Span<byte> dst, byte position, long now)
+        private static int ResolveZone(byte position, ref int lastZone)
         {
-            dst.Clear();
-            if (Mask == 0 || !Fresh(At, now)) return 0;
-            int zone = position * 10 >> 8;
-            int first = System.Numerics.BitOperations.TrailingZeroCount((uint)Mask);
-            if (Kind == 0x25)
+            int rawZone = Math.Min(9, (position * 10) >> 8);
+            if (lastZone < 0)
             {
-                if (zone < first || zone >= System.Numerics.BitOperations.Log2((uint)Mask)) return 0;
+                lastZone = rawZone;
+                return rawZone;
             }
-            else if ((Mask & (1 << zone)) == 0) return 0;
-            int strength = 1 + (int)((Strength >> (Kind == 0x25 ? 0 : 3 * zone)) & 7);
-            dst[0] = (byte)(Kind == 0x26 ? 2 : 1);
-            dst[1] = (byte)(first * 4);
-            dst[2] = (byte)((strength * 12 + 7) / 8);
-            dst[3] = Kind == 0x26 ? Math.Min(Hz, (byte)63) : (byte)0;
+            if (rawZone > lastZone)
+            {
+                int boundary = (rawZone * 256 + 9) / 10;
+                if (position >= boundary + ZoneHysteresis) lastZone = rawZone;
+            }
+            else if (rawZone < lastZone)
+            {
+                int boundary = (lastZone * 256 + 9) / 10;
+                if (position <= boundary - ZoneHysteresis) lastZone = rawZone;
+            }
+            return lastZone;
+        }
+
+        public byte Write(Span<byte> dst, byte position, ref int lastZone, long now)
+        {
+            _ = now;
+            dst.Clear();
+            // DualSense adaptive trigger effects are stateful (latching) until 0x00/0x05 or a new mode.
+            if (HardwareMode == 0 || Force == 0) return 0;
+            byte outForce = Force;
+            if (Mask != 0)
+            {
+                int zone = ResolveZone(position, ref lastZone);
+                int first = System.Numerics.BitOperations.TrailingZeroCount((uint)Mask);
+                int sampleZone = first;
+                if (zone >= first)
+                {
+                    // Never drop to 0 across an empty intermediate gap: hold nearest active zone at or before current zone.
+                    for (int z = zone; z >= first; z--)
+                    {
+                        if ((Mask & (1 << z)) != 0) { sampleZone = z; break; }
+                    }
+                }
+                int level = 1 + (int)((Strength >> (3 * sampleZone)) & 7);
+                if (HardwareMode == 1)
+                {
+                    outForce = (byte)(level * 8);
+                }
+                else if (HardwareMode == 2)
+                {
+                    int f = level * 10;
+                    if (LowFreq) f >>= 1;
+                    outForce = (byte)Math.Clamp(f, 1, 80);
+                }
+            }
+            dst[0] = HardwareMode;
+            dst[1] = Start;
+            dst[2] = outForce;
+            dst[3] = Param;
             return 255;
         }
     }
@@ -138,8 +348,16 @@ internal sealed class Feedback
             levels[4..14].Clear();
             if (triggers)
             {
-                levels[4] = leftTrigger.Write(levels[6..10], lt, now);
-                levels[5] = rightTrigger.Write(levels[10..14], rt, now);
+                levels[4] = leftTrigger.Write(levels[6..10], lt, ref lastZoneL, now);
+                levels[5] = rightTrigger.Write(levels[10..14], rt, ref lastZoneR, now);
+                if (TriggerLog)
+                {
+                    Span<byte> o = stackalloc byte[5];
+                    o[0] = levels[4]; levels[6..10].CopyTo(o[1..]);
+                    LogOut("L", lt, o, lastOutL);
+                    o[0] = levels[5]; levels[10..14].CopyTo(o[1..]);
+                    LogOut("R", rt, o, lastOutR);
+                }
             }
         }
     }
@@ -173,16 +391,80 @@ internal sealed class Feedback
         Check(state.Grips(now - 1) == default);
         hid[19] = 0x25; hid[20] = 0b10000100; hid[22] = 7;
         state.Accept(hid, now);
-        state.WriteLevels(levels, [0,0,0,0], true, now, 80);
-        Check(levels[4] == 255 && levels[6] == 1 && levels[7] == 8 && levels[8] == 12);
+        // 0x25 Weapon maps to hardware step mode 3 with 192-scale (start=38, force=64, width=96)
+        // and stays latched across time and trigger travel until the game sends 0x00/0x05 or a new mode.
+        state.WriteLevels(levels, [0,0,0,0], true, now, 0);
+        Check(levels[4] == 255 && levels[6] == 3 && levels[7] == 38 && levels[8] == 64 && levels[9] == 96);
+        state.WriteLevels(levels, [0,0,0,0], true, now + Stopwatch.Frequency, 0);
+        Check(levels[4] == 255 && levels[6] == 3 && levels[7] == 38 && levels[8] == 64 && levels[9] == 96);
         state.WriteLevels(levels, [0,0,0,0], true, now, 190);
-        Check(levels[4] == 0 && levels[6] == 0);
+        Check(levels[4] == 255 && levels[6] == 3 && levels[7] == 38 && levels[8] == 64 && levels[9] == 96);
+        // Multi-bit 0x25 mask (3 bits set) is also accepted
+        hid[20] = 0b10010100;
+        state.Accept(hid, now);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 100);
+        Check(levels[4] == 255 && levels[6] == 3 && levels[7] == 38 && levels[8] == 64 && levels[9] == 96);
+        // 0x21 variable slope (zone 0=lvl1 -> 8, zone 1=lvl8 -> 64) ramps dynamically with hysteresis
         hid[19] = 0x21; hid[20] = 3; hid[22] = 56;
         state.Accept(hid, now);
         state.WriteLevels(levels, [0,0,0,0], true, now, 0);
-        Check(levels[8] == 2);
-        state.WriteLevels(levels, [0,0,0,0], true, now, 26);
-        Check(levels[8] == 12);
+        Check(levels[6] == 1 && levels[7] == 0 && levels[8] == 8);
+        // Crossing boundary (zone 1 starts at 26) + hysteresis (+4 => 30) transitions to 64
+        state.WriteLevels(levels, [0,0,0,0], true, now, 27);
+        Check(levels[8] == 8);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 32);
+        Check(levels[8] == 64);
+        // Star Wars Racer L2 brake curve (21 E4 03 00 00 44 1A): holds across empty zones 3 & 4 without dropping to 0
+        Array.Clear(hid, 19, 11);
+        hid[19] = 0x21; hid[20] = 0xE4; hid[21] = 0x03; hid[24] = 0x44; hid[25] = 0x1A;
+        state.Accept(hid, now);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 0);
+        Check(levels[6] == 1 && levels[7] == 38 && levels[8] == 8);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 85); // empty zone 3 -> holds zone 2 (8), never 0
+        Check(levels[4] == 255 && levels[8] == 8);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 165); // zone 6 -> level 2 (16)
+        Check(levels[8] == 16);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 220); // zone 8 -> level 3 (24)
+        Check(levels[8] == 24);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 245); // zone 9 -> level 4 (32)
+        Check(levels[8] == 32);
+        // 0x11 Limited_Feedback & 0x12 Limited_Weapon compatibility
+        Array.Clear(hid, 19, 11);
+        hid[19] = 0x11; hid[20] = 40; hid[21] = 8;
+        state.Accept(hid, now);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 0);
+        Check(levels[6] == 1 && levels[7] == 40 && levels[8] == 51);
+        Array.Clear(hid, 19, 11);
+        hid[19] = 0x12; hid[20] = 40; hid[21] = 120; hid[22] = 10;
+        state.Accept(hid, now);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 0);
+        Check(levels[6] == 3 && levels[7] == 40 && levels[8] == 64 && levels[9] == 80);
+        // 0x22 Bow with high snap (0x30 bits set) and end < 9 maps to hardware step mode 3
+        hid[19] = 0x22; hid[20] = 0b10000100; hid[21] = 0; hid[22] = (7 << 3) | 3;
+        state.Accept(hid, now);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 60);
+        Check(levels[4] == 255 && levels[6] == 3 && levels[7] == 38 && levels[8] == 32 && levels[9] == 96);
+        // 0x27 Machine: 10 + ((ampA+ampB)/2)*10, start=ScaleZone192(first)
+        hid[19] = 0x27; hid[20] = 0b10000100; hid[22] = (7 << 3) | 5; hid[23] = 40;
+        state.Accept(hid, now);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 100);
+        Check(levels[4] == 255 && levels[6] == 2 && levels[7] == 38 && levels[8] == 70 && levels[9] == 40);
+        // 0x01 Simple Feedback & 0x02 Simple Weapon (mode 3) & 0x06 Simple Vibration
+        Array.Clear(hid, 19, 11);
+        hid[19] = 0x01; hid[20] = 64; hid[21] = 255;
+        state.Accept(hid, now);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 0);
+        Check(levels[4] == 255 && levels[6] == 1 && levels[7] == 64 && levels[8] == 80);
+        Array.Clear(hid, 19, 11);
+        hid[19] = 0x02; hid[20] = 64; hid[21] = 160; hid[22] = 255;
+        state.Accept(hid, now);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 100);
+        Check(levels[4] == 255 && levels[6] == 3 && levels[7] == 64 && levels[8] == 80 && levels[9] == 96);
+        Array.Clear(hid, 19, 11);
+        hid[19] = 0x06; hid[20] = 35; hid[21] = 63; hid[22] = 64;
+        state.Accept(hid, now);
+        state.WriteLevels(levels, [0,0,0,0], true, now, 120);
+        Check(levels[4] == 255 && levels[6] == 2 && levels[7] == 64 && levels[8] == 63 && levels[9] == 35);
         state = new Feedback();
         foreach (int size in new[] {36, 64, 96})
         {
