@@ -7,9 +7,11 @@ param(
     [string]$OutputRoot,
     [string]$DotNet = 'dotnet',
     [ValidatePattern('^10\.0\.[0-9]+$')][string]$RuntimeVersion = '10.0.16',
+    [switch]$DesktopCandidate,
     [switch]$InstallRoot
 )
 $ErrorActionPreference = 'Stop'
+if ($DesktopCandidate -and $InstallRoot) { throw 'Choose either -DesktopCandidate or -InstallRoot.' }
 function Get-LauncherZone([string]$FilePath) {
     # Ask Windows about the installed file. Checking Zone.Identifier alone
     # misses files in directories with an inherited low integrity label.
@@ -76,11 +78,14 @@ try {
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
     $exe = Join-Path $player 'BT-Haptics.exe'
     $hash = (Get-FileHash -LiteralPath $exe).Hash
-    if ($InstallRoot) {
+    if ($DesktopCandidate -or $InstallRoot) {
         # A checkout may carry an inherited low integrity label. Create the new
         # file beside it and rename on the same volume, preserving normal desktop
         # file metadata. Never change the checkout ACL or the user's TEMP folder.
-        $target = Join-Path $PWD 'BT-Haptics.exe'
+        $target = if ($DesktopCandidate) { $exe } else { Join-Path $PWD 'BT-Haptics.exe' }
+        if ([IO.Path]::GetPathRoot($target) -ne [IO.Path]::GetPathRoot($PWD.Path)) {
+            throw 'For desktop staging choose an OutputRoot on the same drive as the checkout.'
+        }
         $stage = Join-Path (Split-Path -Parent $PWD.Path) ("BT-Haptics-$([guid]::NewGuid().ToString('N')).tmp")
         [IO.File]::Copy($exe, $stage)
         try {
@@ -89,6 +94,7 @@ try {
         } finally {
             if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
         }
+        if ((Get-FileHash -LiteralPath $target).Hash -ne $hash) { throw 'Desktop launcher hash mismatch.' }
         Write-Host "Installed 706D desktop launcher (audio + DualSense): $target"
         if ($IsWindows) {
             try {

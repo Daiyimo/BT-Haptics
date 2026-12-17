@@ -10,6 +10,7 @@ param(
     [string]$OutputRoot,
     [switch]$AudioOnly,
     [string]$ViiperDll,
+    [switch]$DesktopCandidate,
     [switch]$InstallRoot
 )
 $ErrorActionPreference='Stop'
@@ -26,10 +27,10 @@ if (!$AudioOnly) {
     if (!(Test-Path -LiteralPath $ViiperDll -PathType Leaf)) {
         throw 'DualSense requires libVIIPER.dll. See third_party/libviiper/README.md and pass -ViiperDll. For the audio-only archive use -AudioOnly.'
     }
-    & "$PSScriptRoot/publish-local.ps1" -ViiperDll $ViiperDll -Version $Version -OutputRoot $OutputRoot -DotNet $DotNet -RuntimeVersion $RuntimeVersion -InstallRoot:$InstallRoot
+    & "$PSScriptRoot/publish-local.ps1" -ViiperDll $ViiperDll -Version $Version -OutputRoot $OutputRoot -DotNet $DotNet -RuntimeVersion $RuntimeVersion -DesktopCandidate:$DesktopCandidate -InstallRoot:$InstallRoot
     return
 }
-if ($InstallRoot -or $ViiperDll) { throw 'The audio-only package cannot replace the desktop launcher or embed a bridge.' }
+if ($DesktopCandidate -or $InstallRoot -or $ViiperDll) { throw 'The audio-only package cannot replace the desktop launcher or embed a bridge.' }
 if (!$Version) {
     $Version = ([xml](Get-Content -LiteralPath "$root/Directory.Build.props" -Raw)).Project.PropertyGroup.Version
     if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') { throw 'Invalid product version' }

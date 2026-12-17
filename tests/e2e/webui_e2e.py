@@ -284,6 +284,40 @@ def check_706d_ui(page, base, check, out, native):
     check('images on the connected device page decode',
           page.evaluate("Array.from(document.images).filter(i => i.hasAttribute('src')).every(i => i.complete && i.naturalWidth > 0)"))
 
+def check_ds_art(browser, base, token, out, check, issues):
+    # A stale launcher tab or a blocked alias must not leave only the control labels.
+    for scenario in ('late', 'alias'):
+        page = new_page(browser, token, viewport={'width': 1280, 'height': 900})
+        attach(page, issues)
+        blocked = []
+        def unavailable(route):
+            blocked.append(route.request.url.split('/')[-1])
+            route.fulfill(status=200, content_type='image/png', body=b'')
+        if scenario == 'alias':
+            page.route('**/ps5.png', unavailable)
+        page.goto(base + '/release/')
+        wait_until(page, "document.querySelector('#deviceCount').textContent.trim() === '0 台'")
+        if scenario == 'late':
+            page.route('**/*s5.png', unavailable)
+        page.locator('[data-nav][data-route=gamepad-test]:visible').first.click()
+        for mode in ('dualsense', 'native', 'dualsense'):
+            page.locator(f'button[data-test-mode="{mode}"]').click()
+        art = page.locator('#testController .test-ds-photo image')
+        art.wait_for(state='visible', timeout=3000)
+        decoded = """() => {
+            const image = document.querySelector('#testController .test-ds-photo image');
+            const ctx = document.createElement('canvas').getContext('2d');
+            try { ctx.drawImage(image, 0, 0, 100, 100); } catch { return false; }
+            return ctx.getImageData(0,0,100,100).data.filter((v,i) => i%4 === 3 && v > 128).length > 1500;
+        }"""
+        for _ in range(30):
+            if page.evaluate(decoded): break
+            page.wait_for_timeout(50)
+        page.locator('#testController').screenshot(path=str(out / f'ds-{scenario}.png'))
+        check(f'DualSense SVG has decoded pixels after repeated switching ({scenario})',
+              page.evaluate(decoded) and blocked == ([] if scenario == 'late' else ['ps5.png']), str(blocked))
+        page.close()
+
 def check_navigation(page, check, out):
     routes = {'presets': 'presetsTitle', 'gamepad-test': 'gamepadTestTitle',
               'drivers': 'driversTitle', 'workspace': 'deviceTitle', 'tuning': 'tuning'}
@@ -626,6 +660,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                       page.request.get(base + '/ps5.png').body() == page.request.get(base + '/ds5.png').body())
                 page.screenshot(path=str(out / '06-gamepad-ds5.png'))
                 page.close()
+                check_ds_art(browser, base, token, out, check, issues)
                 # Both invocations belong to this isolated test profile. Never consult player data.
                 launch_env = {**os.environ, 'BT_HAPTICS_DATA_DIR': str(data_dir)}
                 repeated = subprocess.run([str(app), '--no-browser', '--port', base.rsplit(':',1)[1]],

@@ -22,6 +22,10 @@ python tests/e2e/desktop_launcher.py
 python tests/e2e/desktop_launcher.py --startup
 ```
 
+在需要保留根目录原版时，可运行 `./tools/publish.ps1 -DesktopCandidate -OutputRoot "$PWD/artifacts/desktop-check"`。它只为当次完整版候选使用与根目录安装相同的同盘暂存和哈希校验，不替换根目录 EXE。仓库父目录应位于普通用户可写位置。桌面测试还需确认 Python 和 .NET 测试宿主自身没有继承低完整性标记。可通过 `-Python` 指定系统 Python 的绝对路径。测试脚本退出时会停止临时服务，请关闭遗留测试标签页，实际使用时从启动器重新打开。
+
+手柄测试的原生图和 DS 兼容图随完整版页面一起加载。浏览器门禁模拟两种异常，包括页面载入后图片请求不可用和 PS5 图片主路径返回空内容，反复切换模式后检查 SVG 中手柄图片的实际解码像素。此检查只覆盖示意图，联网状态、测试数据与设备连接请分别确认。
+
 若双击无反应，先运行 `icacls .\BT-Haptics.exe`。继承低完整性标签的程序可能在进入启动器之前就无法写入 .NET 解包目录，或无法与当前桌面交互。请将已核验的完整版放到普通用户目录。仓库父目录为普通目录时，也可用 PowerShell 7 执行 `./tools/publish.ps1 -InstallRoot` 后重测。不要更改整个仓库、系统临时目录或资源管理器的权限。
 
 在有资源管理器和交互桌面的 Windows 会话中，可单独运行托盘测试。测试会短暂创建托盘图标，通过 Windows 查询图标注册和移除结果。

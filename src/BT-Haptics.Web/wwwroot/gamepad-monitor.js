@@ -118,14 +118,20 @@ export function bindGamepadMonitor() {
     pressedSignature = null;
     el("testSampleRate").textContent = "— FPS";
   }
+  // Keep both SVG images mounted. Switching modes must work after the launcher
+  // disconnects and must not issue a new no-store image request on every click.
+  const diagrams = new Map();
   function diagram() {
-    const ds = mode === "dualsense";
+    for (const [name, svg] of diagrams) svg.toggleAttribute("hidden", name !== mode);
+  }
+  function buildDiagram(name) {
+    const ds = name === "dualsense";
     const stick = (index, x, y, r = 38) => `<g class="test-svg-button test-stick" data-test-button="${index}"><circle cx="${x}" cy="${y}" r="${r}"/><circle class="test-stick-knob" data-stick="${index === 10 ? 0 : 1}" cx="${x}" cy="${y}" r="${r * .68}"/></g>`;
     const round = (index, x, y, text, r = 19) => `<g class="test-svg-button" data-test-button="${index}"><circle cx="${x}" cy="${y}" r="${r}"/><text x="${x}" y="${y + 5}">${text}</text></g>`;
     const rect = (index, x, y, w, h, text) => `<g class="test-svg-button" data-test-button="${index}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/><text x="${x + w / 2}" y="${y + h / 2 + 5}">${text}</text></g>`;
     const mkey = (index, x, y) => `<g class="test-native-mkey" data-mkey-overlay="${index}"><title>背部多功能键 M${index + 1}</title><rect x="${x}" y="${y}" width="52" height="30" rx="4"/><text x="${x + 26}" y="${y + 20}">M${index + 1}</text></g>`;
     if (!ds) {
-      el("testController").innerHTML = `<svg class="test-native-art" viewBox="0 0 900 650" role="img" aria-label="北通鲲鹏70 6D升级款官方机型图与按键高亮">
+      return `<svg class="test-native-art" viewBox="0 0 900 650" role="img" aria-label="北通鲲鹏70 6D升级款官方机型图与按键高亮">
         <defs><linearGradient id="nativeDpad" x2=".8" y2="1"><stop stop-color="#f8f8f7"/><stop offset=".45" stop-color="#d9dbdd"/><stop offset="1" stop-color="#afb3b7"/></linearGradient></defs>
         <image href="/kunpeng706d.png" x="81" y="76" width="738" height="552"/>
         <g transform="translate(15 0)"><path class="test-native-dpad" d="M329 298 H366 L403 336 V373 L366 410 H329 L292 373 V336 Z" fill="url(#nativeDpad)" stroke="#d4d6d8"/>
@@ -139,13 +145,12 @@ export function bindGamepadMonitor() {
         <g class="test-native-shoulders">${rect(6,168,20,127,34,"LT")}${rect(7,606,20,127,34,"RT")}${rect(4,168,62,127,30,"LB")}${rect(5,606,62,127,30,"RB")}</g>
         <g class="test-native-extra" aria-label="背部多功能键状态">${mkey(0,334,514)}${mkey(1,394,514)}${mkey(2,454,514)}${mkey(3,514,514)}${mkey(4,394,552)}${mkey(5,454,552)}</g>
       </svg>`;
-      return;
     }
     const callout = (i, x, y, w, tx, ty) => `<g class="test-callout" data-callout="${i}">
       <line x1="${x}" y1="${y}" x2="${tx}" y2="${ty}"/><circle cx="${tx}" cy="${ty}" r="4"/>
       <rect x="${x-w/2}" y="${y-16}" width="${w}" height="32" rx="9"/>
-      <text x="${x}" y="${y+6}">${M.label(i, mode)}</text></g>`;
-    el("testController").innerHTML = `<svg class="test-ds-photo" viewBox="170 90 860 620" role="img" aria-label="PlayStation 官网 DualSense 白色手柄正视图与实时按键高亮">
+      <text x="${x}" y="${y+6}">${M.label(i, name)}</text></g>`;
+    return `<svg class="test-ds-photo" viewBox="170 90 860 620" role="img" aria-label="PlayStation 官网 DualSense 白色手柄正视图与实时按键高亮">
       <image href="/ps5.png" x="0" y="0" width="1200" height="800"/>
       <g class="test-native-overlay">
         ${stick(10,490,396,55)}${stick(11,712,396,55)}
@@ -250,7 +255,7 @@ export function bindGamepadMonitor() {
       });
       el("testPressed").replaceChildren(...(badges.length ? badges : [document.createTextNode("—")]));
     }
-    document.querySelectorAll("[data-test-button], [data-callout]").forEach(node => {
+    diagrams.get(mode).querySelectorAll("[data-test-button], [data-callout]").forEach(node => {
       const i = Number(node.dataset.testButton ?? node.dataset.callout), button = standard ? pad?.buttons[i] : null;
       const mappedFaceOnly = mode === "native" && i < 4;
       node.classList.toggle("pressed", physical ? !!(nativeDiagramButtons(input) & (1 << i))
@@ -259,7 +264,7 @@ export function bindGamepadMonitor() {
         : !mappedFaceOnly && standard && seen.has(i));
     });
     const axes = physical ? input?.axes : standard ? pad.axes : null;
-    document.querySelectorAll("[data-stick]").forEach(node => {
+    diagrams.get(mode).querySelectorAll("[data-stick]").forEach(node => {
       const offset = Number(node.dataset.stick) * 2;
       const x = M.axis(axes?.[offset]), y = M.axis(axes?.[offset + 1]);
       node.classList.toggle("moved", Math.hypot(x, y) > .03);
@@ -322,6 +327,7 @@ export function bindGamepadMonitor() {
     }
   }
   document.querySelectorAll("[data-test-mode]").forEach(button => button.addEventListener("click", () => {
+    if (!diagrams.has(button.dataset.testMode)) return;
     stopRumble(); clearPhysicalInput(); mode = button.dataset.testMode; selected = ""; signature = ""; reset(); diagram();
     document.querySelectorAll("[data-test-mode]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
     el("testModeLabel").textContent = mode === "dualsense" ? "DUALSENSE · COMPATIBILITY" : "BEITONG · NATIVE";
@@ -387,5 +393,16 @@ export function bindGamepadMonitor() {
     signature = ""; stopRumble();
     if (event.gamepad && M.key(event.gamepad) === selected) { selected = ""; reset(); }
   });
+  for (const name of ["native", "dualsense"]) {
+    if (name === "dualsense" && !document.documentElement.classList.contains("bridge-native")) continue;
+    const host = el("testController");
+    host.insertAdjacentHTML("beforeend", buildDiagram(name));
+    const svg = host.lastElementChild;
+    diagrams.set(name, svg);
+    if (name === "dualsense") {
+      const photo = svg.querySelector("image");
+      photo.addEventListener("error", () => photo.setAttribute("href", "/ds5.png"), { once: true });
+    }
+  }
   diagram(); render(null);
 }
