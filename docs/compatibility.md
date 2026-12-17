@@ -33,6 +33,10 @@
 
 内置方案是音频频段与触觉参数调校，不代表支持游戏原生触觉协议，也不表示获得游戏官方适配。《影之刃零》方案使用 `PBZ.exe` 音频。
 
+### 地平线 5 遥测（实验）
+
+仅面向同机 FH5 的 324 字节 Dash 数据。参考 [Forza Motorsport 字段说明](https://support.forza.net/hc/en-us/articles/21742934024211-Forza-Motorsport-Data-Out-Documentation) 与 [FH5 报文偏移记录](https://github.com/bebulli/fh5-telemetry#packet-format)。当前没有启用其它赛车协议。暂停或无效数据清除状态，200 ms 未收到有效新帧后进入退振处理。换挡和悬架冲击驱动肩键、握把，刹车及油门滑移估算驱动 LT/RT，无法直接确认 ABS 是否介入。真实游戏及马达效果需实机核验。
+
 ## 验证记录
 
 当前自动化验证范围：

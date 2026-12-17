@@ -33,6 +33,13 @@ def registered(pid):
     return found
 
 
+def activation_state(proc, log):
+    output = Path(log.name).read_bytes()
+    return (f'exit={proc.poll()}, tray={registered(proc.pid)}, '
+            f'browser_reached={b"Desktop browser reached" in output}, '
+            f'tray_registration_failed={"Windows 未能添加托盘图标".encode() in output}')
+
+
 def check_desktop(exe, startup):
     if not ct.windll.shell32.ExtractIconExW(str(exe), -1, None, None, 0):
         raise RuntimeError('EXE has no icon')
@@ -50,7 +57,7 @@ def check_desktop(exe, startup):
                 while proc.poll() is None and not registered(proc.pid) and time.monotonic() < deadline:
                     time.sleep(0.2)
                 if not registered(proc.pid):
-                    raise RuntimeError('No tray on login')
+                    raise RuntimeError('No tray on login. ' + activation_state(proc, log))
                 subprocess.run(command, env=env, check=True, timeout=10)
             deadline = time.monotonic() + 25
             while proc.poll() is None and time.monotonic() < deadline:
@@ -64,7 +71,7 @@ def check_desktop(exe, startup):
                     print('PASS: cold start, Explorer tray, default browser, icon, DualSense bridge')
                     return
                 time.sleep(0.2)
-            raise RuntimeError(f'Launcher exit={proc.poll()}, tray={registered(proc.pid)}. Check extraction and desktop integrity levels.')
+            raise RuntimeError('Launcher did not pass desktop checks. ' + activation_state(proc, log))
         finally:
             if proc.poll() is None:
                 proc.terminate()
