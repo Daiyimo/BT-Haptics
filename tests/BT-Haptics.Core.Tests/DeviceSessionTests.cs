@@ -20,6 +20,20 @@ public sealed class DeviceSessionTests
     }
 
     [Fact]
+    public void BatteryRequiresAValidBeitongReplyAndPreservesZero()
+    {
+        Assert.Equal(new BatteryReading(90, false), NativeButtonInput.DecodeBattery([2, 0x15, 0x5a, 0, 0x50]));
+        Assert.Equal(new BatteryReading(0, true), NativeButtonInput.DecodeBattery([2, 0x15, 0, 0, 0x51]));
+        Assert.Equal(new BatteryReading(100, false), NativeButtonInput.DecodeBattery([2, 0x15, 100, 0, 0x50, 0]));
+        Assert.Null(NativeButtonInput.DecodeBattery([]));
+        Assert.Null(NativeButtonInput.DecodeBattery([2, 0x15, 42, 0]));
+        Assert.Null(NativeButtonInput.DecodeBattery([1, 0x15, 42, 0, 0x50]));
+        Assert.Null(NativeButtonInput.DecodeBattery([2, 0x25, 42, 0, 0x50]));
+        Assert.Null(NativeButtonInput.DecodeBattery([2, 0x15, 101, 0, 0x50]));
+        Assert.Null(NativeButtonInput.DecodeBattery([2, 0x15, 42, 0, 0]));
+    }
+
+    [Fact]
     public void ReportRateRequiresMatchingPhysicalController()
     {
         var id = Guid.NewGuid();

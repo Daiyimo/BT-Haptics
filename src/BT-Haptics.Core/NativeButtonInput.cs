@@ -14,10 +14,32 @@ internal static class NativeButtonInput
     // Do not accumulate native buffers if a disconnected driver never completes cancellation.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Id, IntPtr Request), byte> Draining = new();
     private const byte ReportId = 2;
+    private const byte QueryBattery = 0x15;
     private const byte QueryKeys = 0x25;
     private const byte QueryStatus = 0x21;
     private const int OutputReportSize = 64;
     private const int PhysicalReportLength = 12;
+
+    // Beitong 0x02/0x15 status report, also used by Octans (engine/family_request.c).
+    // Only query the verified control collection, never a generic XInput slot.
+    internal static BatteryReading? ReadBattery(DeviceInfo device, CancellationToken token)
+    {
+        if (!device.NativeButtons || device.Access != "ready" || device.SessionAttached) return null;
+        try
+        {
+            using var handle = Open(device, out int inputLength);
+            var report = Exchange(handle, device.Id, inputLength, QueryBattery, 180, token);
+            return DecodeBattery(report);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    internal static BatteryReading? DecodeBattery(ReadOnlySpan<byte> report)
+    {
+        if (!HasHeader(report, QueryBattery, 5) || report[2] > 100 || report[4] is not (0x50 or 0x51))
+            return null;
+        return new(report[2], report[4] == 0x51);
+    }
 
     internal static Task<NativeButtonState> ReadAsync(DeviceInfo device, CancellationToken token) =>
         Task.Run(() => Read(device, token), token);

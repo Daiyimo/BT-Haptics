@@ -349,7 +349,9 @@ def check_706d_ui(page, base, check, out, native):
     scan['devices'].append(second)
     data['status'] = page.request.get(base + '/api/status', headers={
         'X-BT-Haptics-Token': page.evaluate("sessionStorage.getItem('bth-api-token')")}).json()
-    data['status']['inputRates'] = [dict(deviceId='second', hertz=500), dict(deviceId='fixture', hertz=1000)]
+    data['status']['inputRates'] = [
+        dict(deviceId='second', hertz=500, battery=dict(percent=0, charging=False)),
+        dict(deviceId='fixture', hertz=1000, battery=dict(percent=73, charging=True))]
     for target, mask in [(device, 2), (second, 16)]:
         pid, key = target['pid'], target['id']
         data[f'test/buttons/{pid}?deviceId={key}'] = dict(deviceId=key, available=True, mask=mask, buttons=1)
@@ -383,6 +385,17 @@ def check_706d_ui(page, base, check, out, native):
           page.locator('#testButtons .pressed strong').inner_text() == 'A')
     check('HID readings match device IDs and stay separate from browser FPS',
           page.locator('.input-rate-value').all_text_contents() == ['1,000 Hz', '500 Hz'])
+    check('each controller shows its own charge state, including a real zero',
+          page.locator('.battery-value').all_text_contents() == ['73%', '0%']
+          and page.locator('.battery-state').all_text_contents() == ['充电中', '低电量'])
+    page.locator('.device-section').screenshot(path=str(out / 'device-batteries.png'))
+    data['status']['inputRates'][0]['battery'] = None
+    data['status']['inputRates'][1]['battery'] = dict(percent=90, charging=False)
+    wait_until(page, "document.querySelector('.battery-value').textContent === '90%'")
+    check('missing battery clears the old level without losing the input rate',
+          page.locator('.battery-value').all_text_contents() == ['90%', '暂不可读']
+          and page.locator('.battery-state').all_text_contents() == ['', '']
+          and page.locator('.input-rate-value').last.inner_text() == '500 Hz')
     page.locator('#deviceList .device-row').nth(1).click()
     wait_until(page, "document.querySelectorAll('[data-mkey-overlay]')[4]?.classList.contains('pressed')")
     check('switching targets clears M2 and selects the second mapped gamepad',

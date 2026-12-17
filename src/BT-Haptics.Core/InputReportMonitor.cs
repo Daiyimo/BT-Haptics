@@ -6,7 +6,9 @@ using Microsoft.Win32.SafeHandles;
 
 namespace KP70Studio.Core;
 
-public sealed record DeviceInputRate(string DeviceId, double? Hertz, string State, string Message);
+public sealed record BatteryReading(int Percent, bool Charging);
+public sealed record DeviceInputRate(string DeviceId, double? Hertz, string State, string Message,
+    BatteryReading? Battery = null);
 
 // Counts completed HID input reports, independently of browser frames, XInput polling
 // and haptic output. Each reader owns a shared, asynchronous handle and input queue.
@@ -15,6 +17,7 @@ internal sealed class InputReportMonitor : IAsyncDisposable
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private readonly Dictionary<string, Reader> readers = new();
+    private readonly Dictionary<string, (long SampledAt, BatteryReading? Value)> batteries = new();
     private readonly Task loop;
     private IReadOnlyList<DeviceInfo> devices = [];
     private DeviceInputRate[] status = [];
@@ -34,6 +37,9 @@ internal sealed class InputReportMonitor : IAsyncDisposable
                 IReadOnlyList<DeviceInfo> current;
                 lock (gate) current = devices;
                 IReadOnlyList<InputInterface> inputs = current.Count == 0 ? [] : Enumerate();
+                foreach (string id in batteries.Keys.Where(id => current.All(d => d.Id != id)).ToArray())
+                    batteries.Remove(id);
+                bool? vendorRunning = null;
                 foreach (string id in readers.Keys.Where(id => current.All(d => d.Id != id)).ToArray())
                 {
                     await readers[id].DisposeAsync();
@@ -42,6 +48,20 @@ internal sealed class InputReportMonitor : IAsyncDisposable
                 List<DeviceInputRate> next = [];
                 foreach (DeviceInfo device in current)
                 {
+                    string id = device.Id;
+                    if (device.SessionAttached || device.Access != "ready")
+                        batteries.Remove(id);
+                    else if (!batteries.TryGetValue(id, out var cached)
+                        || Stopwatch.GetElapsedTime(cached.SampledAt) >= TimeSpan.FromSeconds(15))
+                    {
+                        // A shared control handle has its own queue. Keep the query off the
+                        // status HTTP path and out of the gamepad report count.
+                        stop.Token.ThrowIfCancellationRequested();
+                        vendorRunning ??= DeviceScanner.VendorAppRunning();
+                        var value = vendorRunning.Value ? null : NativeButtonInput.ReadBattery(device, stop.Token);
+                        batteries[id] = (Stopwatch.GetTimestamp(), value);
+                    }
+                    var battery = batteries.GetValueOrDefault(id).Value;
                     InputInterface? input = Match(device, current, inputs);
                     // Some XInput drivers omit the gamepad from the Raw Input list.
                     // Use only a verified gamepad collection from this same scan.
@@ -50,7 +70,7 @@ internal sealed class InputReportMonitor : IAsyncDisposable
                     readers.TryGetValue(device.Id, out Reader? reader);
                     if (reader is not null && reader.Finished)
                     {
-                        next.Add(reader.Sample());
+                        next.Add(reader.Sample() with { Battery = battery });
                         await reader.DisposeAsync();
                         readers.Remove(device.Id);
                         continue;
@@ -63,8 +83,9 @@ internal sealed class InputReportMonitor : IAsyncDisposable
                     }
                     if (reader is null && input is not null)
                         readers[device.Id] = reader = new Reader(device.Id, input.Path, stop.Token);
-                    next.Add(reader?.Sample() ?? new DeviceInputRate(device.Id, null, "unavailable",
-                        "未找到可读取的原生手柄输入接口；设备隐藏或当前驱动可能未公开 HID 输入。"));
+                    var rate = reader?.Sample() ?? new DeviceInputRate(device.Id, null, "unavailable",
+                        "未找到可读取的原生手柄输入接口；设备隐藏或当前驱动可能未公开 HID 输入。");
+                    next.Add(rate with { Battery = battery });
                 }
                 lock (gate) status = next.ToArray();
                 await Task.Delay(1000, stop.Token);

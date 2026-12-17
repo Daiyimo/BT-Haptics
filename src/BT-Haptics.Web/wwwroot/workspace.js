@@ -149,9 +149,13 @@ function renderDevices() {
     button.addEventListener("click", () => selectDevice(device));
     const item = document.createElement("div");
     item.className = "device-item";
+    item.dataset.deviceId = device.id;
+    const battery = document.createElement("div");
+    battery.className = "device-battery";
+    battery.innerHTML = `<span>手柄电量</span><span class="battery-state"></span>
+      <span class="battery-icon" aria-hidden="true"><i></i></span><strong class="battery-value"></strong>`;
     const rate = document.createElement("div");
     rate.className = "device-input-rate";
-    rate.dataset.deviceId = device.id;
     const label = document.createElement("span");
     label.textContent = "输入回报率";
     const value = document.createElement("strong");
@@ -160,17 +164,35 @@ function renderDevices() {
     const note = document.createElement("small");
     note.className = "input-rate-note";
     rate.append(label, value, note);
-    item.append(button, rate);
+    item.append(button, battery, rate);
     list.append(item);
   }
   if (!selectedDevice()) select.prepend(new Option("请选择手柄", ""));
   select.value = state.selectedId;
-  renderInputRates();
+  renderDeviceReadings(state.serviceDisconnected);
 }
 
-function renderInputRates(disconnected = false) {
-  for (const element of document.querySelectorAll(".device-input-rate")) {
-    const reading = state.inputRates.find(rate => rate.deviceId === element.dataset.deviceId);
+function renderBattery(row, reading, disconnected) {
+  const battery = disconnected ? null : reading?.battery;
+  const percent = battery?.percent;
+  const valid = Number.isInteger(percent) && percent >= 0 && percent <= 100;
+  const state = !valid ? "unknown" : battery.charging ? "charging" : percent <= 20 ? "low" : "normal";
+  const value = valid ? `${percent}%` : disconnected ? "—" : reading ? "暂不可读" : "读取中…";
+  const number = row.querySelector(".battery-value");
+  if (row.dataset.state === state && number.textContent === value) return;
+  row.dataset.state = state;
+  number.textContent = value;
+  row.querySelector(".battery-state").textContent = state === "charging" ? "充电中" : state === "low" ? "低电量" : "";
+  row.querySelector(".battery-icon i").style.width = valid ? value : "0%";
+  row.title = disconnected ? "服务连接中断" : valid ? "手柄上报电量，约每 15 秒更新"
+    : reading ? "未收到有效电量，手柄可能休眠或接口被占用" : "正在读取手柄电量";
+}
+
+function renderDeviceReadings(disconnected = false) {
+  for (const item of document.querySelectorAll(".device-item")) {
+    const reading = state.inputRates.find(rate => rate.deviceId === item.dataset.deviceId);
+    renderBattery(item.querySelector(".device-battery"), reading, disconnected);
+    const element = item.querySelector(".device-input-rate");
     const measured = !disconnected && Number.isFinite(reading?.hertz);
     element.querySelector(".input-rate-value").textContent = disconnected ? "— Hz"
       : measured ? `${Math.round(reading.hertz).toLocaleString("en-US")} Hz`
@@ -329,7 +351,7 @@ export async function pollStatus() {
     if (wasActive && !activeSession()) refreshSetupAudio();
     state.activeDevice = status.activeDevice ?? null;
     state.inputRates = status.inputRates ?? [];
-    renderInputRates();
+    renderDeviceReadings();
     state.drivers = status.drivers;
     const warning = $("configurationWarning");
     if (warning.textContent !== (status.configurationWarning || "")) {
@@ -358,7 +380,7 @@ export async function pollStatus() {
     // or a successful USB restore from a failed request.
     renderSession(state.session);
     renderDsChecks(null, null);
-    renderInputRates(true);
+    renderDeviceReadings(true);
     $("outputRefreshRate").textContent = "— Hz";
     $("outputRefreshRate").title = "服务连接中断";
     $("topbarServiceState").textContent = "连接中断";
