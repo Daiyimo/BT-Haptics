@@ -558,3 +558,73 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 #stickReset { margin-top: 12px; }
 @media (max-width: 980px) { .stick-editor { grid-template-columns: minmax(0,1fr); } }
 @media (max-width: 520px) { .stick-editor .control-grid { grid-template-columns: minmax(0,1fr); } }
+
+/* The native select stays in the form as the single response value. */
+.response-select { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hero-product, .demo-product {
+  background: radial-gradient(circle, #d8dbe180 1px, transparent 1px) 50% 50% / 15px 15px,
+    linear-gradient(135deg, #fdfdfd, #f3f4f7);
+}
+.hero-product img, .demo-product img { filter: drop-shadow(0 10px 8px #2623371a); }
+.demo-product figcaption { background: var(--panel); border: 1px solid var(--line); padding: 3px 10px; border-radius: 20px; }
+#responsePicker { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
+#responsePicker button {
+  position: relative; text-align: left; min-width: 0; padding: 14px 16px;
+  border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line-strong); color: var(--ink);
+}
+#responsePicker button::after {
+  content: ""; width: 14px; height: 14px; border-radius: 50%; position: absolute; top: 16px; right: 14px;
+  box-sizing: border-box; border: 1px solid var(--line-strong); background: var(--panel);
+}
+#responsePicker svg { display: block; width: 76px; height: 28px; margin-bottom: 10px; stroke: var(--muted); fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+#responsePicker button strong { display: block; font-size: 15px; }
+#responsePicker button span, #effectControls small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; font-weight: 400; }
+#responsePicker button:enabled:hover { border-color: var(--red); }
+#responsePicker button[aria-pressed=true] { background: var(--red-softer); border-color: var(--red); color: var(--red-ink); box-shadow: inset 0 0 0 .5px currentColor; }
+#responsePicker button[aria-pressed=true]::after { border: 4px solid var(--red); }
+#responsePicker button[aria-pressed=true] svg { stroke: var(--red); }
+#responsePicker button:disabled[aria-pressed=true] { opacity: 1; }
+.response-select:focus-within + #responsePicker { outline: 2px solid var(--red); outline-offset: 3px; }
+#engineTrial { color: var(--red-ink); border-color: #ebc7c9; }
+#engineTrial svg { fill: currentColor; width: 14px; height: 14px; }
+#effectControls, #stickTuning, #outputDiagnostics { padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }
+:is(#effectControls,#stickTuning,#outputDiagnostics) summary {
+  border-radius: inherit; background: var(--panel-2); color: var(--ink); font-size: 14px; padding: 14px 16px;
+}
+:is(#effectControls,#stickTuning,#outputDiagnostics)[open] summary { border-bottom: 1px solid var(--line); border-radius: 9px 9px 0 0; }
+:is(#effectControls,#stickTuning,#outputDiagnostics) summary::marker { color: var(--red); }
+#mixSummary { float: right; font-size: 12px; color: var(--red-ink); font-weight: 500; }
+#effectControls > :not(summary), #stickTuning > :not(summary) { margin: 14px 16px; }
+#effectControls .control-grid { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px 24px; align-items: start; }
+#effectControls input[type=range] { appearance: none; height: 20px; background: linear-gradient(to right,var(--red) var(--amount),var(--line) var(--amount)) 0 50% / 100% 5px no-repeat; }
+#effectControls input[type=range]::-webkit-slider-thumb { appearance: none; width: 15px; height: 15px; border-radius: 50%; background: white; border: 3px solid var(--red); box-shadow: 0 1px 4px #2222; }
+#effectControls .range-field > span { display: flex; align-items: center; justify-content: space-between; }
+#effectControls output { font: bold 13px var(--mono); color: var(--red-ink); }
+#effectControls .check-row { align-self: center; }
+@media (max-width: 1100px) {
+  #responsePicker, #effectControls .control-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 600px) {
+  #responsePicker { gap: 8px; }
+  #responsePicker button { padding: 12px 10px; }
+  #responsePicker button strong { font-size: 13px; }
+  #responsePicker button span { font-size: 11px; }
+  #responsePicker svg { width: 58px; height: 23px; }
+  #audioResponsePanel .panel-head { align-items: center; gap: 8px; }
+  #audioResponsePanel .panel-actions { gap: 6px; flex-wrap: wrap; }
+  #audioResponsePanel .panel-actions button { padding-inline: 9px; font-size: 12px; }
+  #effectControls .control-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 600px) {
+  .mode-bar { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; align-items: center; }
+  .save-bar { display: contents; }
+  .save-bar #saveState { text-align: right; }
+  .save-bar #saveState { grid-column: span 2; }
+  .save-bar button { min-width: 0; padding: 0 5px; font-size: 12px; }
+  .save-bar button svg { display: none; }
+  #audioResponsePanel .panel-body, #audioResponsePanel .panel-head { padding: 14px; }
+  .setup-buttons { display: grid; grid-template-columns: 1fr 1fr; }
+  .setup-buttons #sessionButton:last-child { grid-column: 1/-1; }
+  .setup-buttons button { padding-inline: 8px; }
+}

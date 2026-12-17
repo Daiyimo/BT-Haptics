@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { download, request, toast } from "./api.js";
-import { updateGripControls, updateResistanceControls } from "./audio-controls.js";
+import { renderMixSummary, updateGripControls, updateResistanceControls } from "./audio-controls.js";
 import { effectFields, commonChannel, loadChannel, readProfileFromForm, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
 import { checkRenderFormats } from "./dualsense.js";
 import { bindGameLibrary } from "./game-library.js";
@@ -186,6 +186,14 @@ export function bindEvents() {
     bindRange(id, output);
     $(id).addEventListener("input", () => syncGroupChannelField(id));
   }
+  $("effectControls").addEventListener("input", renderMixSummary);
+  $("responsePicker").addEventListener("click", event => {
+    const tile = event.target.closest("[data-response]");
+    const select = $("audioResponse");
+    if (!tile || tile.disabled || select.disabled || !state.profile || tile.dataset.response === select.value) return;
+    select.value = tile.dataset.response;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
   $("audioResponse").addEventListener("change", () => {
     const response = $("audioResponse").value;
     // Read the switches using the old mode, especially the two trigger toggles.

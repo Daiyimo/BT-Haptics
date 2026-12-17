@@ -64,6 +64,8 @@ function updateAudioResponseControls() {
   const response = $("audioResponse").value;
   const device = editableDevice();
   const racing = response === "forza";
+  syncResponsePicker();
+  renderMixSummary();
   $("audioPanels").classList.toggle("adaptive-mode", response === "adaptive" || racing);
   $("mixDampingField").hidden = racing;
   $("audioPanels").classList.toggle("native-audio", response !== "continuous");
@@ -88,4 +90,21 @@ function updateAudioResponseControls() {
     : response === "rhythm"
     ? "默认按左右声道分六路输出。肩键表现短促细节，握把保留低频余震，扳机响应冲击。可在通道设置中分别调整频段。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回六通道时恢复原来的开关。";
+}
+
+export function renderMixSummary() {
+  const spread = +$("mix-separation").value;
+  $("mixSummary").textContent = spread ? `左右分离 ${spread}%` : "左右居中";
+  for (const field of document.querySelectorAll("#effectControls input[type=range]"))
+    field.style.setProperty("--amount", field.value + "%");
+}
+
+export function syncResponsePicker() {
+  const select = $("audioResponse");
+  for (const tile of document.querySelectorAll("[data-response]")) {
+    const disabled = select.disabled || select.querySelector(`[value="${tile.dataset.response}"]`).disabled;
+    if (tile.disabled !== disabled) tile.disabled = disabled;
+    const pressed = String(tile.dataset.response === select.value);
+    if (tile.getAttribute("aria-pressed") !== pressed) tile.setAttribute("aria-pressed", pressed);
+  }
 }

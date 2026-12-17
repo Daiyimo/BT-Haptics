@@ -211,8 +211,32 @@
         </div>
 
         <div id="audioPanels">
-          <section class="panel" id="audioResponsePanel"><header class="panel-head"><div><h3>音频响应</h3></div></header><div class="panel-body">
-            <div class="audio-response-controls"><label class="field"><span>响应方式</span><select id="audioResponse"><option value="continuous">连续音量 · 仅音频握把</option><option value="rhythm">节奏脉冲 · 跟随音频突起</option><option value="adaptive">自适应游戏触觉 · 按进程采集</option><option value="forza">地平线 5 · 本机遥测（实验）</option></select></label><button id="applyMusicRhythm" class="secondary-button compact-button music-preset-button" type="button"><svg aria-hidden="true"><use href="#i-tune"></use></svg>音乐节奏预设</button></div>
+          <section class="panel" id="audioResponsePanel">
+            <header class="panel-head"><h3>响应方式</h3>
+              <div class="panel-actions"><button id="applyMusicRhythm" class="secondary-button compact-button music-preset-button" type="button"><svg aria-hidden="true"><use href="#i-tune"></use></svg>音乐节奏预设</button>
+                <button type="button" class="secondary-button compact-button" id="engineTrial" aria-haspopup="dialog" aria-controls="offlinePreview"><svg aria-hidden="true"><use href="#i-play"></use></svg>引擎试算</button>
+              </div>
+            </header>
+            <div class="panel-body">
+            <label class="response-select" aria-hidden="true">响应方式<select id="audioResponse" tabindex="-1"><option value="continuous">连续音量 · 仅音频握把</option><option value="rhythm">节奏脉冲 · 跟随音频突起</option><option value="adaptive">自适应游戏触觉 · 按进程采集</option><option value="forza">地平线 5 · 本机遥测（实验）</option></select></label>
+            <div id="responsePicker" role="group" aria-label="选择响应方式">
+              <button type="button" data-response="continuous" aria-pressed="false">
+                <svg viewBox="0 0 84 32" aria-hidden="true"><path d="M2 16 C10 16 10 6 18 6 S26 26 34 26 S42 6 50 6 S58 26 66 26 S74 16 82 16"/></svg>
+                <strong>连续音量</strong><span>随音量变化 · 双握把</span>
+              </button>
+              <button type="button" data-response="rhythm" aria-pressed="false">
+                <svg viewBox="0 0 84 32" aria-hidden="true"><path d="M2 16H7M12 13V19M17 7V25M22 3V29M27 10V22M32 14V18M37 16H44M49 13V19M54 9V23M59 5V27M64 11V21M69 14V18M74 16H82"/></svg>
+                <strong>节奏脉冲</strong><span>音乐节拍 · 六通道</span>
+              </button>
+              <button type="button" data-response="adaptive" aria-pressed="false">
+                <svg viewBox="0 0 84 32" aria-hidden="true"><path d="M2 17H14L18 14L22 19L27 3L32 29L37 9L42 22L47 12L52 20L57 15L62 18L67 17H82"/></svg>
+                <strong>自适应游戏触觉</strong><span>指定游戏 · 分离冲击与余震</span>
+              </button>
+              <button type="button" data-response="forza" aria-pressed="false">
+                <svg viewBox="0 0 84 32" aria-hidden="true"><path d="M2 26H13V22H25V17H37V11H49V5H61V15H73V10H82"/></svg>
+                <strong>地平线 5</strong><span>本机遥测 · 实验功能</span>
+              </button>
+            </div>
             <p class="panel-hint" id="audioResponseHint">肩键、握把和扳机是三个输出部位，频段由各通道曲线决定，并非自动固定为高、中、低三分频。</p>
             <div class="control-grid" id="adaptiveControls" hidden>
               <label class="field"><span>握把响应曲线</span><select id="adaptiveGripCurve"><option value="linear">均匀</option><option value="strong">强震 · 放大小幅震动</option><option value="soft">柔和 · 减弱背景震动</option></select></label>
@@ -221,14 +245,14 @@
             </div>
             <p class="panel-hint" id="adaptiveResistanceHint" hidden></p>
             <details class="advanced-settings" id="effectControls" hidden>
-              <summary>效果混合与方向</summary>
+              <summary>效果混合与方向 <span id="mixSummary"></span></summary>
               <p class="panel-hint">100% 保留原效果，0% 关闭该效果。左右分离度降至 0% 时两侧信号居中。通道强度和按压条件仍然生效。</p>
               <div class="control-grid">
-                <label class="range-field"><span>肩键冲击 <output id="mix-impact-value">100%</output></span><input id="mix-impact" type="range" min="0" max="100" step="5" value="100"></label>
-                <label class="range-field"><span>握把余震 <output id="mix-tail-value">100%</output></span><input id="mix-tail" type="range" min="0" max="100" step="5" value="100"></label>
-                <label class="range-field"><span>扳机反冲 <output id="mix-recoil-value">100%</output></span><input id="mix-recoil" type="range" min="0" max="100" step="5" value="100"></label>
-                <label class="range-field" id="mixDampingField"><span>持续阻力 <output id="mix-damping-value">100%</output></span><input id="mix-damping" type="range" min="0" max="100" step="5" value="100"></label>
-                <label class="range-field"><span>左右分离度 <output id="mix-separation-value">100%</output></span><input id="mix-separation" type="range" min="0" max="100" step="5" value="100"></label>
+                <label class="range-field"><span>肩键冲击 <output id="mix-impact-value">100%</output></span><input id="mix-impact" type="range" min="0" max="100" step="5" value="100"><small>调低可减轻短促撞击感</small></label>
+                <label class="range-field"><span>握把余震 <output id="mix-tail-value">100%</output></span><input id="mix-tail" type="range" min="0" max="100" step="5" value="100"><small>调低可减弱冲击后的握把振动</small></label>
+                <label class="range-field"><span>扳机反冲 <output id="mix-recoil-value">100%</output></span><input id="mix-recoil" type="range" min="0" max="100" step="5" value="100"><small>调低可减轻扳机回弹</small></label>
+                <label class="range-field" id="mixDampingField"><span>持续阻力 <output id="mix-damping-value">100%</output></span><input id="mix-damping" type="range" min="0" max="100" step="5" value="100"><small>需启用上方的低频阻力</small></label>
+                <label class="range-field"><span>左右分离度 <output id="mix-separation-value">100%</output></span><input id="mix-separation" type="range" min="0" max="100" step="5" value="100"><small>从居中到保留原始方向</small></label>
                 <label class="check-row"><input type="checkbox" id="mix-dynamic"><span>反冲频率随力度变化，最高为设定值</span></label>
               </div>
             </details>

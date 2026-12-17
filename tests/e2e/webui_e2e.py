@@ -481,7 +481,13 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('#previewPlay').click()
             page.locator('#previewClose').click()
             previous_response = page.locator('#audioResponse').input_value()
-            page.locator('#audioResponse').select_option('adaptive')
+            page.locator('[data-response="adaptive"]').press('Enter')
+            check('response tiles update the form from the keyboard', page.locator('#audioResponse').input_value() == 'adaptive'
+                  and page.locator('[data-response][aria-pressed=true]').get_attribute('data-response') == 'adaptive')
+            page.locator('#engineTrial').click()
+            check('engine trial opens current settings without saving', page.locator('#previewEngine').input_value() == 'dsp'
+                  and page.locator('#previewGame').input_value() == 'current')
+            page.locator('#previewClose').click()
             page.locator('#effectControls summary').click()
             page.locator('#mix-impact').fill('45')
             page.locator('#mix-dynamic').check()
@@ -491,7 +497,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('#audioResponse').select_option('adaptive')
             check('effect mix survives a mode round trip', page.locator('#mix-impact-value').inner_text() == '45%'
                   and page.locator('#mix-dynamic').is_checked())
-            page.locator('#audioResponse').select_option('forza')
+            page.locator('[data-response="forza"]').click()
             check('FH5 telemetry is opt-in and independent of audio processes',
                   '5300' in page.locator('#setupPlayback').inner_text()
                   and not page.locator('#setupProcessRow').is_visible()

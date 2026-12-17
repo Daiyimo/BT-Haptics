@@ -192,7 +192,7 @@ export function bindSixChannelPreview() {
     frame = requestAnimationFrame(step);
   }
 
-  $("previewOpen").addEventListener("click", () => {
+  function openPreview(trial) {
     if (activeSession() || state.busy || state.motorTesting || state.loading) return;
     // Snapshot once. No preview control is bound to the real settings form.
     current = state.profile ? readProfileFromForm() : null;
@@ -200,12 +200,14 @@ export function bindSixChannelPreview() {
     ds = state.mode === "dualsense";
     motion.checked = dsSettings.motionEnabled !== false;
     game.options[0].disabled = !current;
-    game.value = current && !state.demo ? "current" : "pbz";
-    engine.value = "demo";
+    game.value = current && (trial || !state.demo) ? "current" : "pbz";
+    engine.value = trial ? "dsp" : "demo";
     signal.value = "impact";
     load();
     dialog.showModal();
-  });
+  }
+  $("previewOpen").addEventListener("click", () => openPreview(false));
+  $("engineTrial").addEventListener("click", () => openPreview(true));
   $("previewAudio").addEventListener("click", () => { ds = false; load(); });
   $("previewDs").addEventListener("click", () => { ds = true; load(); });
   $("previewReset").addEventListener("click",load);

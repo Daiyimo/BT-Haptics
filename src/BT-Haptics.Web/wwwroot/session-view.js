@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
-import { updateModeAvailability } from "./audio-controls.js";
+import { syncResponsePicker, updateModeAvailability } from "./audio-controls.js";
 import { bridgeReady, dsStartIssue, renderDsChecks } from "./dualsense.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
@@ -215,6 +215,7 @@ export function renderSession(session) {
   const running = activeSession();
   const stopUnavailable = state.busy || state.motorTesting || ["stopping", "restoring"].includes(session.state);
   $("previewOpen").disabled = !!running || state.busy || state.loading || state.motorTesting;
+  $("engineTrial").disabled = $("previewOpen").disabled;
   $("previewOpen").title = running ? "请先停止当前会话，再进入离线预览" : "无需连接手柄，单独试调各通道";
   $("livePanel").hidden = state.demo && !running;
   const target = selectedDevice();
@@ -251,6 +252,7 @@ export function renderSession(session) {
     item.disabled = unsupported || running || ["starting", "stopping"].includes(session.state);
   });
   $("audioResponse").disabled = running || state.loading;
+  syncResponsePicker();
   $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !hasModeProfile();
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   $("applyMusicRhythm").disabled = running || state.loading || (!state.demo && !device?.nativeRhythm);
