@@ -533,22 +533,6 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .public-release:not(.bridge-native) .bridge-only{display:none}
 .public-release:not(.bridge-native) [data-mode="dualsense"],.public-release:not(.bridge-native) [data-test-mode="dualsense"]{display:none!important}
 
-#diagnosticRows > div {
-  display: grid;
-  grid-template-columns: 4em minmax(48px,1fr) minmax(10em,auto) 9em;
-  gap: 12px;
-  align-items: center;
-  padding: 8px 0;
-  font-size: 12px;
-  border-bottom: 1px solid var(--line);
-}
-#diagnosticRows canvas { color: var(--red); background: var(--panel-2); width: 100%; height: 24px; }
-#diagnosticRows output { font-variant-numeric: tabular-nums; }
-#diagnosticRows span { color: var(--muted); }
-@media (max-width: 760px) {
-  #diagnosticRows > div { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 5px; }
-}
-
 #stickFields { border: 0; min-width: 0; margin: 10px 0; padding: 0; }
 #stickFields:disabled { opacity: .65; }
 .stick-editor { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; margin-top: 12px; }
@@ -627,4 +611,72 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
   .setup-buttons { display: grid; grid-template-columns: 1fr 1fr; }
   .setup-buttons #sessionButton:last-child { grid-column: 1/-1; }
   .setup-buttons button { padding-inline: 8px; }
+}
+
+#outputDiagnostics { margin: 0 20px 16px; }
+#outputDiagnostics .panel-hint { margin: 12px 16px; }
+#diagnosticSummary { float: right; color: var(--red-ink); font-size: 12px; }
+#diagnosticRows {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 16px; padding: 0 16px 16px;
+}
+#diagnosticRows > div {
+  display: grid; grid-template-columns: 1fr auto; gap: 5px; padding: 12px 14px;
+  background: var(--panel-2); border-radius: 8px; font-size: 13px; align-items: center;
+  font-variant-numeric: tabular-nums; border: 1px solid var(--line);
+}
+#diagnosticRows strong::before {
+  content: "L"; display: inline-grid; place-content: center; width: 20px; height: 20px;
+  font: bold 12px var(--mono); color: var(--body); background: var(--panel-3); border-radius: 5px; margin-right: 8px;
+}
+#diagnosticRows > div:nth-child(even) strong::before { content: "R"; }
+#diagnosticRows output { grid-area: 1/2; text-align: right; font-weight: 700; }
+#diagnosticRows canvas { grid-column: 1/-1; display: block; color: var(--muted); width: 100%; height: 36px; }
+#diagnosticRows :is(span,small) { font-size: 12px; color: var(--muted); }
+#diagnosticRows small { text-align: right; }
+#diagnosticRows .has-signal { background: var(--red-softer); border-color: #eed0d1; }
+#diagnosticRows .has-signal :is(canvas,output) { color: var(--red-ink); }
+#diagnosticRows .has-signal strong::before { background: var(--red); color: white; }
+
+#raceDashboard {
+  background: linear-gradient(115deg,#262b39,#151822); color: white;
+  margin: 16px 0; padding: 16px 22px 18px; border-radius: 12px; font-size: 13px;
+}
+#liveRaceSlot #raceDashboard { margin: 16px 20px 0; }
+#raceDashboard header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 15px; }
+#raceDashboard strong { font: italic 800 19px var(--mono); letter-spacing: -.04em; }
+#raceDashboard strong span { font: normal 600 14px var(--font); margin-left: 6px; }
+#raceDashboard code { margin-left: auto; color: #c1c6d6; font: 12px var(--mono); }
+#raceState { color: #c5cbdb; font-size: 12px; }
+#raceState::before { content: ""; display: inline-block; width: 7px; height: 7px; background: currentColor; border-radius: 50%; margin-right: 6px; }
+.receiving #raceState { color: var(--green-bright); }
+.race-values { display: grid; grid-template-columns: 1.4fr .8fr 2fr; align-items: center; gap: 25px; margin: 12px 0 0; }
+.race-speed { position: relative; width: min(100%,196px); margin: auto; }
+.race-speed svg { width: 100%; height: auto; stroke-linecap: butt; display: block; fill: none; stroke-width: 12; }
+#speedSweep { stroke: #ff6164; }
+.race-speed span { position: absolute; inset: 15% 0 0; display: grid; align-content: end; text-align: center; color: #c5cbdb; font: 13px var(--mono); }
+.race-values b { font: 700 44px/1.1 var(--mono); color: white; }
+.race-gear { padding: 4px; display: grid; gap: 6px; text-align: center; color: #c5cbdb; border-inline: 1px solid #ffffff29; }
+.race-pedals { display: grid; gap: 6px; }
+.race-pedals label { display: flex; align-items: center; justify-content: space-between; color: #e6e8ef; }
+.race-pedals b { font-size: 15px; }
+.race-pedals progress { display: block; appearance: none; width: 100%; height: 8px; border: 0; margin: 0 0 6px; border-radius: 4px; overflow: hidden; background: #3f4553; }
+.race-pedals progress::-webkit-progress-bar { background: #3f4553; }
+#raceThrottle::-webkit-progress-value { background: #64dfb7; }
+#raceBrake::-webkit-progress-value { background: #ff686b; }
+@media (max-width: 1040px) {
+  .race-values b { font-size: 32px; }
+  .race-pedals b { font-size: 13px; }
+}
+@media (max-width: 680px) {
+  #raceDashboard { padding: 14px; }
+  #raceDashboard code { margin-left: 0; }
+  .race-values { grid-template-columns: 1.5fr 1fr; gap: 14px; }
+  .race-gear { border-right: 0; }
+  .race-pedals { grid-column: 1/-1; }
+  #outputDiagnostics { margin-inline: 10px; }
+  #diagnosticRows { padding: 0 8px 8px; gap: 8px; }
+  #diagnosticRows > div { grid-template-columns: minmax(0,1fr); padding: 9px; }
+  #diagnosticRows output { grid-area: auto; text-align: left; }
+  #diagnosticRows small { text-align: left; }
+  #diagnosticRows canvas { height: 28px; }
 }

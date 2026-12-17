@@ -58,6 +58,17 @@ impl Race {
         self.last.is_some()
     }
 
+    // Dashboard only. The haptic path continues to use the original floats.
+    pub(super) fn dashboard(&self) -> Option<[u16; 4]> {
+        let (frame, _) = self.last?;
+        Some([
+            (frame.speed * 3.6).round() as u16,
+            u16::from(frame.gear),
+            (frame.throttle * 100.).round() as u16,
+            (frame.brake * 100.).round() as u16,
+        ])
+    }
+
     fn stop(&mut self) {
         self.last = None;
         self.shift = None;
@@ -155,6 +166,20 @@ mod tests {
         b[256..260].copy_from_slice(&30f32.to_le_bytes());
         b[319] = gear;
         b
+    }
+
+    #[test]
+    fn dashboard_reads_only_valid_frames() {
+        let mut r = Race::default();
+        assert_eq!(r.dashboard(), None);
+        let mut b = sample(2, 4);
+        b[315] = 128;
+        b[316] = 255;
+        r.accept(&b, Instant::now());
+        assert_eq!(r.dashboard(), Some([108, 4, 50, 100]));
+        b[0] = 0;
+        r.accept(&b, Instant::now());
+        assert_eq!(r.dashboard(), None);
     }
 
     #[test]

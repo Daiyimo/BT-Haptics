@@ -142,7 +142,7 @@ export function renderSession(session) {
     renderSaveState();
   }
   const virtual = sessionActive ? runningMode === "dualsense" : state.mode === "dualsense";
-  const nativeRhythm = ["Rust · 六通道节奏", "Rust · 自适应游戏触觉"].includes(session.engine);
+  const nativeRhythm = ["Rust · 六通道节奏", "Rust · 自适应游戏触觉", "Rust · FH5 遥测"].includes(session.engine);
   $("refreshRateLabel").textContent = virtual ? "虚拟手柄刷新率" : nativeRhythm ? "触觉指令发送率" : "触觉输出刷新率";
   const hz = virtual ? session.virtualReportRateHz : session.outputRefreshRateHz;
   const dsReady = virtual && bridgeReady(session);
@@ -192,6 +192,7 @@ export function renderSession(session) {
     $("playbackGainValue").textContent = session.playbackGainPending ? "正在恢复增益…" : `${session.playbackGain} dB`;
   }
 
+  renderRace(session, virtual, racing && sessionActive);
   renderDiagnostics(session, virtual, racing);
   const values = {
     shoulderLeft: session.shoulderLeft,
@@ -300,13 +301,38 @@ function drawWaveform(history) {
   context.stroke();
 }
 
+function renderRace(session, virtual, live) {
+  const dashboard = $("raceDashboard");
+  const visible = !virtual && (live || (!activeSession(session) && $("audioResponse").value === "forza"));
+  dashboard.hidden = !visible;
+  if (!visible) return;
+  const slot = $(live ? "liveRaceSlot" : "raceSlot");
+  if (dashboard.parentElement !== slot) slot.append(dashboard);
+  const data = live && !state.serviceDisconnected && session.running && session.state === "running"
+    ? session.diagnostics?.race : null;
+  dashboard.classList.toggle("receiving", !!data);
+  $("raceState").textContent = state.serviceDisconnected ? "服务已断开" : data ? "正在接收" :
+    !live ? "尚未启动" : session.state === "stopping" ? "停止中" : "等待有效数据";
+  $("raceSpeed").textContent = data?.speedKmh ?? "—";
+  $("raceGear").textContent = data ? (data.gear === 0 ? "R" : data.gear === 11 ? "N" : data.gear) : "—";
+  const sweep = Math.min(100, (data?.speedKmh ?? 0) / 4);
+  $("speedSweep").setAttribute("stroke-dasharray", sweep + " 100");
+  for (const key of ["throttle", "brake"]) {
+    $(key === "throttle" ? "raceThrottle" : "raceBrake").value = data?.[key] ?? 0;
+    $(key + "Value").textContent = data ? data[key] + "%" : "—";
+  }
+}
+
 const channelNames = ["左肩", "右肩", "左握把", "右握把", "左扳机", "右扳机"];
 
 function renderDiagnostics(session, virtual, racing) {
   const data = session.diagnostics;
   const panel = $("outputDiagnostics");
   panel.hidden = virtual || !data || state.serviceDisconnected;
-  if (panel.hidden || !panel.open) return;
+  if (panel.hidden) return;
+  const peak = Math.max(...data.peaks);
+  $("diagnosticSummary").textContent = peak ? channelNames[data.peaks.indexOf(peak)] + " · 峰值 " + peak + "%" : "当前静默";
+  if (!panel.open) return;
   const rows = $("diagnosticRows");
   if (!rows.children.length) {
     for (const label of channelNames) {
@@ -314,26 +340,29 @@ function renderDiagnostics(session, virtual, racing) {
       const name = document.createElement("strong");
       name.textContent = label;
       const graph = document.createElement("canvas");
-      graph.width = 192; graph.height = 36;
+      graph.width = 480; graph.height = 60;
       graph.setAttribute("aria-label", label + "输出趋势");
-      row.append(name, graph, document.createElement("output"), document.createElement("span"));
+      row.append(name, graph, document.createElement("output"), document.createElement("span"), document.createElement("small"));
       rows.append(row);
     }
   }
   const adaptive = session.engine === "Rust · 自适应游戏触觉";
   for (const [i, row] of Array.from(rows.children).entries()) {
-    const [, graph, value, reason] = row.children;
-    value.textContent = "峰值 " + data.peaks[i] + "% · " + data.counts[i] + " 次";
+    const [, graph, value, reason, count] = row.children;
+    value.textContent = "峰值 " + data.peaks[i] + "%";
+    count.textContent = "触发 " + data.counts[i] + " 次";
+    row.classList.toggle("has-signal", data.peaks[i] > 0);
     const source = racing ? (i < 2 ? "换挡或路面冲击" : "悬架冲击") :
       adaptive ? (i < 2 ? "瞬态冲击" : "余震或短击") : "节奏脉冲";
     reason.textContent = ["无有效信号", "已关闭或强度为零", "等待按下", "未绑定手柄", source,
       "持续阻力", racing ? "滑移估算" : "扳机反冲"][data.reasons[i]];
     const ctx = graph.getContext("2d");
-    ctx.clearRect(0, 0, 192, 36);
+    ctx.clearRect(0, 0, 480, 60);
     ctx.fillStyle = getComputedStyle(graph).color;
-    data.history.forEach((levels, k) => {
-      const h = Math.round(levels[i] * 0.36);
-      ctx.fillRect((48 - data.history.length + k) * 4, 36 - h, 3, h);
-    });
+    for (let k = 0; k < 48; k++) {
+      const height = Math.round((data.history[k + data.history.length - 48]?.[i] ?? 0) * .56);
+      ctx.globalAlpha = height ? .55 + .45 * k / 47 : .24;
+      ctx.fillRect(k * 10 + 1, 58 - Math.max(2,height), 7, Math.max(2,height));
+    }
   }
 }

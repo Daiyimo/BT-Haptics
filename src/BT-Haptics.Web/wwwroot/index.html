@@ -180,6 +180,7 @@
             <div><span>虚拟手柄刷新率</span><strong id="dsLiveRate">— Hz</strong><small>桥接上报的输入报告频率</small></div>
             <a class="secondary-button" id="dsLiveTest" href="#gamepad-test" data-route="gamepad-test">进入 DS 兼容测试<svg aria-hidden="true"><use href="#i-arrow"></use></svg></a>
           </div>
+          <div id="liveRaceSlot"></div>
           <div class="live-grid" id="liveAudioGrid">
             <div class="wave-wrap">
               <canvas id="waveform" width="960" height="180" aria-label="最近音频输入电平"></canvas>
@@ -195,7 +196,7 @@
             </div>
           </div>
           <details class="advanced-settings" id="outputDiagnostics" hidden>
-            <summary>六路输出诊断</summary>
+            <summary>六路输出诊断 <span id="diagnosticSummary"></span></summary>
             <p class="panel-hint">显示门控后的指令。峰值取近 250 ms，趋势保留约 1.5 秒，次数按从零开始的输出计算。读数不代表马达实测力度。</p>
             <div id="diagnosticRows"></div>
           </details>
@@ -236,6 +237,27 @@
                 <svg viewBox="0 0 84 32" aria-hidden="true"><path d="M2 26H13V22H25V17H37V11H49V5H61V15H73V10H82"/></svg>
                 <strong>地平线 5</strong><span>本机遥测 · 实验功能</span>
               </button>
+            </div>
+            <div id="raceSlot">
+              <section id="raceDashboard" hidden aria-label="地平线 5 实时仪表">
+                <header><strong>FH5 <span>遥测仪表</span></strong><span id="raceState">尚未启动</span><code>UDP · 127.0.0.1:5300</code></header>
+                <div class="race-values">
+                  <div class="race-speed">
+                    <svg viewBox="0 0 196 112" aria-hidden="true">
+                      <path d="M12 98a86 86 0 1 1 172 0" stroke="#474d5a" pathLength="100" stroke-dasharray="1 1"/>
+                      <path id="speedSweep" d="M12 98a86 86 0 1 1 172 0" pathLength="100" stroke-dasharray="0 100"/>
+                    </svg>
+                    <span><b id="raceSpeed">—</b>km/h</span>
+                  </div>
+                  <div class="race-gear"><span>挡位</span><b id="raceGear">—</b></div>
+                  <div class="race-pedals">
+                    <label for="raceThrottle">油门 <b id="throttleValue">—</b></label>
+                    <progress id="raceThrottle" max="100" value="0"></progress>
+                    <label for="raceBrake">制动 <b id="brakeValue">—</b></label>
+                    <progress id="raceBrake" max="100" value="0"></progress>
+                  </div>
+                </div>
+              </section>
             </div>
             <p class="panel-hint" id="audioResponseHint">肩键、握把和扳机是三个输出部位，频段由各通道曲线决定，并非自动固定为高、中、低三分频。</p>
             <div class="control-grid" id="adaptiveControls" hidden>

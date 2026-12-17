@@ -133,15 +133,34 @@ def check_706d_ui(page, base, check, out, native):
     wait_until(page, "!document.querySelector('#restoreProfile').disabled")
     # Exercise the normal status poll, including disappearance after a session ends.
     data['status'] = page.evaluate("""async () => (await import('/api.js')).request('/api/status')""")
-    data['status']['session']['diagnostics'] = dict(
-        peaks=[95,0,0,0,0,0], counts=[2,0,0,0,0,0], reasons=[4,1,2,3,5,6],
-        history=[[95,0,0,0,0,0],[0,0,0,0,0,0]])
+    session = data['status']['session']
+    session.update(state='running', running=True, engine='Rust · FH5 遥测', padBound=True)
+    session['diagnostics'] = dict(
+        peaks=[95,52,0,37,0,67], counts=[8,6,0,4,0,5], reasons=[4,4,2,4,1,6],
+        race=dict(speedKmh=148, gear=4, throttle=76, brake=0),
+        history=[[max(0, height-abs(i%13-6)*18) for height in [95,52,0,37,0,67]] for i in range(48)])
     panel = page.locator('#outputDiagnostics')
     panel.locator('summary').click(timeout=5000)
-    wait_until(page, "document.querySelector('#outputDiagnostics').innerText.includes('95%')")
+    wait_until(page, "document.querySelector('#diagnosticRows').innerText.includes('95%')")
     check('six diagnostic traces separate peaks and press gates', panel.is_visible()
           and panel.locator('canvas').count() == 6 and '等待按下' in panel.inner_text())
     panel.screenshot(path=str(out / 'diagnostics.png'))
+    dash = page.locator('#raceDashboard')
+    check('live telemetry and disabled response controls', dash.is_visible()
+          and page.locator('#raceSpeed').inner_text() == '148'
+          and page.locator('#raceGear').inner_text() == '4'
+          and page.locator('#raceThrottle').evaluate('el => el.value') == 76
+          and page.locator('[data-response]:disabled').count() == 4)
+    dash.screenshot(path=str(out / 'telemetry.png'))
+    page.set_viewport_size({'width':390,'height':844})
+    check('mobile dashboard and traces fit viewport', page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
+          and page.locator('.race-speed svg').bounding_box()['height'] > 65)
+    dash.screenshot(path=str(out / 'telemetry-390.png'))
+    page.set_viewport_size({'width':1440,'height':1000})
+    session['diagnostics']['race'] = None
+    wait_until(page, "document.querySelector('#raceSpeed').textContent === '—'")
+    check('stale telemetry clears pedals and gear', page.locator('#raceGear').inner_text() == '—'
+          and page.locator('#raceThrottle').evaluate('el => el.value') == 0)
     del data['status']
     panel.wait_for(state='hidden', timeout=5000)
     check('diagnostics disappear when status has no output data', panel.is_hidden())
@@ -500,6 +519,8 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('[data-response="forza"]').click()
             check('FH5 telemetry is opt-in and independent of audio processes',
                   '5300' in page.locator('#setupPlayback').inner_text()
+                  and page.locator('#raceSlot #raceDashboard').is_visible()
+                  and page.locator('#raceSpeed').inner_text() == '—'
                   and not page.locator('#setupProcessRow').is_visible()
                   and not page.locator('#mixDampingField').is_visible()
                   and page.locator('#sessionButton').is_disabled())

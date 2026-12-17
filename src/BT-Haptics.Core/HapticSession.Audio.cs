@@ -254,7 +254,8 @@ public sealed partial class HapticSession
             return;
         }
         if (stopping || stopTimedOut) return;
-        if (line.StartsWith("D6 ", StringComparison.Ordinal))
+        if (line.StartsWith("D6 ", StringComparison.Ordinal)
+            || (forzaLive && line.StartsWith("FH5 ", StringComparison.Ordinal)))
         {
             diagnostics.Accept(line, Environment.TickCount64);
             return;

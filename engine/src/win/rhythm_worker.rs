@@ -402,7 +402,8 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
             motors.drive(output, effects.parameters, effects.damping)?;
         }
         if now.duration_since(report) >= Duration::from_millis(30) {
-            if active {
+            if let Some([speed, gear, throttle, brake]) = race.dashboard() {
+                println!("FH5 {speed} {gear} {throttle} {brake}");
                 diagnostics.emit();
             }
             report_levels(
