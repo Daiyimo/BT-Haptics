@@ -512,11 +512,18 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             check('Rust preview computes two distinct pulses, then releases without a device',
                   trace_response.value.ok and len(rows) == 220 and max(row[0] for row in rows) > 0
                   and max(row[1] for row in rows) > 0 and rows[-1] == [0]*6)
+            wait_until(page, "document.querySelectorAll('#previewMeters canvas').length === 6")
+            check('each preview trace shows its actual engine peak',
+                  page.locator('#previewMeters small').all_text_contents() ==
+                  [f'全程峰值 {max(row[i] for row in rows)}%' for i in range(6)])
             page.locator('#offlinePreview').screenshot(path=str(out / 'rust-preview.png'))
             page.locator('#previewPause').click()
             check('engine preview pause clears meters', page.eval_on_selector_all('#previewMeters meter',
                   'meters => meters.length === 6 && meters.every(m => !m.value)'))
+            check('pausing preserves the completed graph', page.locator('#previewMeters canvas').count() == 6)
             page.locator('#previewPlay').click()
+            page.locator('#previewSignal').select_option('ramp')
+            check('changing inputs clears the previous graph', not page.locator('#previewMeters canvas').count())
             page.locator('#previewClose').click()
             previous_response = page.locator('#audioResponse').input_value()
             page.locator('[data-response="adaptive"]').press('Enter')

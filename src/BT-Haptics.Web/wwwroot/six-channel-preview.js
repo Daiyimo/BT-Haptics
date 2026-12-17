@@ -73,7 +73,32 @@ export function bindSixChannelPreview() {
 
   game.add(new Option("当前音频参数","current"));
   for (const mix of gameMixes) game.add(new Option(mix.name,mix.id));
+  // Paint once per engine response. Only the cursor moves during playback.
+  function showTrace() {
+    bars.forEach(({level}, i) => {
+      const plot = document.createElement("div");
+      plot.className = "trial-plot";
+      const canvas = document.createElement("canvas");
+      canvas.width = trace.length * 3;
+      canvas.height = 80;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = getComputedStyle(dialog).getPropertyValue("--red").trim();
+      let peak = 0;
+      trace.forEach((levels, t) => {
+        peak = Math.max(peak, levels[i]);
+        const height = Math.ceil(.76 * levels[i]);
+        if (height) ctx.fillRect(t*3, 79-height, 3, height);
+      });
+      canvas.setAttribute("aria-label", labels[i] + "全程强度轨迹");
+      plot.append(canvas);
+      const caption = document.createElement("small");
+      caption.textContent = "全程峰值 " + peak + "%";
+      level.after(plot, caption);
+    });
+  }
+
   function draw(ms) {
+    if (trace) $("previewMeters").style.setProperty("--playhead", 100 * (ms ?? elapsed) / previewDuration + "%");
     const levels = ms === null ? gains.map(() => 0) :
       trace ? trace[Math.min(trace.length - 1, Math.floor(ms / 10))] :
       previewSample(gains,signal.value,ms,!ds && profile.adaptiveShoulderEcho);
@@ -149,7 +174,7 @@ export function bindSixChannelPreview() {
       return {level,value};
     });
     $("previewHint").textContent = useEngine()
-      ? "用所选方案运行自适应算法，按键视为按下。每 10 ms 显示指令峰值，未计入硬件扳机力度。"
+      ? "红色轨迹记录整段试算，竖线标出播放位置。每 10 ms 取一次峰值，按键视为按下，未计入硬件扳机力度。"
       : ds
       ? "四路增益与模拟倾角。未启动桥接，无法验证游戏输入或扳机。"
       : "拖动滑块试调模拟强度。换信号或方案会重置滑块。";
@@ -168,6 +193,7 @@ export function bindSixChannelPreview() {
           signal: controller.signal, body: JSON.stringify({signal: signal.value, profile}) });
         if (controller !== pending || !dialog.open) return;
         trace = result;
+        showTrace();
         pending = null;
       } catch (error) {
         if (controller === pending) halt("计算失败 · " + error.message);
