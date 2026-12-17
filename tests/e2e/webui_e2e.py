@@ -261,6 +261,40 @@ def check_706d_ui(page, base, check, native):
     check('images on the connected device page decode',
           page.evaluate("Array.from(document.images).filter(i => i.hasAttribute('src')).every(i => i.complete && i.naturalWidth > 0)"))
 
+def check_navigation(page, check, out):
+    routes = {'presets': 'presetsTitle', 'gamepad-test': 'gamepadTestTitle',
+              'drivers': 'driversTitle', 'workspace': 'deviceTitle', 'tuning': 'tuning'}
+    check('unique document IDs', page.evaluate("""() => {
+        const ids = Array.from(document.querySelectorAll('[id]'), n => n.id);
+        return new Set(ids).size === ids.length;
+    }"""))
+    for width, height in [(1440, 1000), (1024, 768), (390, 844)]:
+        page.set_viewport_size({'width': width, 'height': height})
+        for route, focus in routes.items():
+            expected = 'workspace' if route == 'tuning' else route
+            link = ('[data-route=tuning]' if route == 'tuning'
+                    else f'[data-nav][data-route="{route}"]')
+            page.locator(link + ':visible').first.click(timeout=5000)
+            page.wait_for_function("id => document.activeElement.id === id", arg=focus, timeout=3000)
+            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            state = page.evaluate("""() => ({
+                pages: [...document.querySelectorAll('[data-page]:not([hidden])')].map(n => n.id),
+                active: [...document.querySelectorAll('[data-nav][aria-current=page]')].map(n => n.dataset.route),
+                overflow: document.documentElement.scrollWidth - innerWidth,
+                focusVisible: document.activeElement.getBoundingClientRect().top < innerHeight
+            })""")
+            check(f'{width}px #{route} navigation, focus and page width',
+                  state['pages'] == [expected] and set(state['active']) == {expected}
+                  and state['focusVisible'] and state['overflow'] <= 1, str(state))
+            page.screenshot(path=str(out / f'route-{width}-{route}.png'))
+        page.go_back()
+        check(f'{width}px browser back', page.url.endswith('#workspace'))
+        page.go_forward()
+        check(f'{width}px browser forward', page.url.endswith('#tuning'))
+        page.locator('[data-nav][data-route=workspace]:visible').first.click()
+    page.set_viewport_size({'width': 1440, 'height': 1000})
+
+
 def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False):
     app = app_dir / 'BT-Haptics.exe'
     preview = app_dir / 'KunpengBridge.Preview.exe'
@@ -346,6 +380,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             demo_w = page.evaluate("document.querySelector('#demoProductImage').naturalWidth")
             check('706D demo product image renders', demo_w > 100, f'naturalWidth={demo_w}')
             page.screenshot(path=str(out / '01-release-no-device.png'))
+            check_navigation(page, check, out)
 
             check("demo uses 706D force trigger limits", page.locator('#triggerKick').get_attribute('max') == '60')
             page.locator('#previewOpen').click()

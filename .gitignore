@@ -12,6 +12,7 @@ engine/target/
 *.tmp
 
 # Workstation and runtime data
+/BT-Haptics-SPEC.md
 /PROJECT-CARDS.md
 /BT-Haptics.ini
 *.user
