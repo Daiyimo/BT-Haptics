@@ -227,11 +227,20 @@ internal static class Protocol
         {
             short AxisSample() => (short)random.Next(-32768, 32768);
             var raw = new Pad.Controls { Lx = AxisSample(), Ly = AxisSample(), Rx = AxisSample(), Ry = AxisSample(),
-                Buttons = (ushort)random.Next(65536), Lt = 93, Rt = 44 };
+                Buttons = (ushort)random.Next(65536), Lt = (byte)i, Rt = (byte)(255-i) };
             WriteInput(original, raw);
             ManagedLoopback.WriteMapped(frame, raw, disabled, disabled, 0.004, false);
             Check(frame.SequenceEqual(original));
         }
+        var split = new BTHaptics.BridgeProtocol.StickTuning(true, ScaleX: 50,
+            Right: new(true, ScaleX: 25), Lt: new(Inner: 30), Rt: new(Limit: 50));
+        var left = new BTHaptics.BridgeProtocol.StickFilter(split);
+        var right = new BTHaptics.BridgeProtocol.StickFilter(split.Right!);
+        var test = new Pad.Controls { Lx = short.MaxValue, Rx = short.MaxValue, Lt = 70, Rt = 255 };
+        ManagedLoopback.WriteMapped(frame, test, left, right, .004, false);
+        Check(frame[0] == 192 && frame[2] == 160 && frame[4] == 0 && frame[5] == 128 && (frame[8] & 12) == 8);
+        ManagedLoopback.WriteMapped(frame, touch, left, right, .004, true);
+        Check(frame[2] == 128 && frame[3] == 128 && frame[13] == 1);
         var filtered = new BTHaptics.BridgeProtocol.StickFilter(new(Enabled: true, Limit: 50));
         ManagedLoopback.WriteMapped(frame, touch, filtered, filtered, 0.004, true);
         Check(frame[2] == 128 && frame[3] == 128 && frame[13] == 1);

@@ -28,3 +28,23 @@ test("live stick prediction preserves direction, neutral and independent axes", 
   assert.deepEqual(predictedStick(smooth,[1,0],[0,0],150), [.9,0]);
   assert.deepEqual(predictedStick({enabled:false},[NaN,-2]), [0,-1]);
 });
+
+test("uneven knots and One Euro match the bridge's 10 ms input vector", () => {
+  const cfg = {enabled:true, axial:true, inner:0, outer:0, anti:0, limit:100, curve:"pchip",
+    quarter:10, middle:32, upper:65, point3:23, point7:86, dynamic:true, cutoff:15, beta:6};
+  const history = [];
+  let prior;
+  const values = [0,3200,5000,9000,20000,25500,0,1000].map(x => {
+    prior = predictedStick(cfg,[x/32767,0],prior,10,history);
+    return Math.round(prior[0]*32767);
+  });
+  assert.deepEqual(values,[0,78,298,1240,8148,17090,0,6]);
+  for (const curve of ["linear","exp","s","pchip"]) {
+    let last = 0;
+    for (let i=0;i<=1000;i++) {
+      const y = stickResponse({...cfg,curve},i/1000);
+      assert.ok(y >= last-1e-12 && y <= 1);
+      last = y;
+    }
+  }
+});

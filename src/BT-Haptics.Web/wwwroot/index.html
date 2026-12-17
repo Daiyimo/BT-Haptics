@@ -451,17 +451,41 @@
             <p class="panel-hint">体感轴向与比例尚待实测。手柄无响应时会自动停止转发过期数据。</p>
             <details class="advanced-settings bridge-only" id="stickTuning">
               <summary>摇杆响应曲线 · DualSense</summary>
-              <p class="panel-hint">仅影响虚拟手柄。左右摇杆共用曲线，保存后下次启动桥接生效。原生测试仍显示原始输入。</p>
-              <label class="check-row"><input type="checkbox" id="stickEnabled"><span>启用摇杆调校</span></label>
+              <p class="panel-hint">仅影响虚拟手柄。保存后下次启动桥接生效，原生测试仍显示原始输入。</p>
+              <label class="check-row"><input type="checkbox" id="stickEnabled"><span>启用摇杆和扳机输入调校</span></label>
               <fieldset id="stickFields" disabled>
-                <legend class="panel-hint">沿竖直方向拖动红点或调整滑块。灰线代表线性输入，黑点表示静态试算值。</legend>
+                <legend class="panel-hint">左右联动时共用左侧设置。重新联动并保存后会覆盖右侧设置。</legend>
+                <div class="stick-toolbar">
+                  <label class="check-row"><input id="stickLinked" type="checkbox" checked>左右联动</label>
+                  <label class="field">编辑摇杆<select id="stickSide" disabled><option value="0">左摇杆</option><option value="1">右摇杆</option></select></label>
+                  <label class="field">参数预设<select id="stickPreset">
+                    <option value="original">原始线性</option><option value="aim">精准瞄准</option>
+                    <option value="turn">快速转身</option><option value="action">动作</option>
+                    <option value="fight">格斗</option><option value="jump">平台跳跃</option>
+                    <option value="drift">漂移抑制</option><option value="custom">自定义</option>
+                  </select></label>
+                  <label class="field">响应曲线<select id="stickShape"><option value="pchip">PCHIP · 可编辑</option>
+                    <option value="linear">线性</option><option value="exp">指数</option><option value="s">S 型</option></select></label>
+                </div>
                 <div class="stick-editor">
                   <div>
                     <canvas id="stickCurve" width="600" height="260" aria-label="横轴为输入幅度，纵轴为输出幅度"></canvas>
-                    <label class="range-field"><span>单轴试算（不含平滑）<output id="stickReadout">50% → 50%</output></span><input id="stickProbe" type="range" min="0" max="100" value="50"></label>
-                    <button class="secondary-button compact-button" type="button" id="stickReset">恢复线性参数</button>
+                    <label class="range-field"><span>曲线试算（不含轴增益及滤波）<output id="stickReadout">50% → 50%</output></span><input id="stickProbe" type="range" min="0" max="100" value="50"></label>
+                    <button class="secondary-button compact-button" type="button" id="stickReset">重置当前摇杆</button>
+                    <div id="stickKnots">
+                      <p class="panel-hint">沿竖直方向拖动曲线节点，或在两个节点之间插入新点。位置按死区之外的有效行程计算。</p>
+                      <div class="stick-knot">
+                        <label class="field">插入位置<select id="knotPosition"><option value="1">12.5%</option>
+                          <option value="3">37.5%</option><option value="5">62.5%</option><option value="7">87.5%</option></select></label>
+                        <button type="button" class="secondary-button compact-button" id="knotToggle">插入节点</button>
+                      </div>
+                      <label class="range-field" hidden><span>节点输出 <output id="knotValueText"></output></span>
+                        <input id="knotValue" type="range" min="0" max="100"></label>
+                    </div>
                   </div>
                   <div class="control-grid">
+                    <label class="range-field"><span>X 灵敏度 <output id="stick-scaleX-value"></output></span><input type="range" id="stick-scaleX" min="25" max="200" value="100"></label>
+                    <label class="range-field"><span>Y 灵敏度 <output id="stick-scaleY-value"></output></span><input type="range" id="stick-scaleY" min="25" max="200" value="100"></label>
                     <label class="field">死区形状<select id="stickMode"><option value="radial">圆形 · 保持方向</option><option value="axial">轴向 · 分别处理</option></select></label>
                     <label class="range-field"><span>内死区 <output id="stick-inner-value"></output></span><input type="range" id="stick-inner" min="0" max="40" value="0"></label>
                     <label class="range-field"><span>外死区 <output id="stick-outer-value"></output></span><input type="range" id="stick-outer" min="0" max="40" value="0"></label>
@@ -470,7 +494,24 @@
                     <label class="range-field"><span>曲线 · 25% <output id="stick-quarter-value"></output></span><input type="range" id="stick-quarter" min="0" max="100" value="25"></label>
                     <label class="range-field"><span>曲线 · 50% <output id="stick-middle-value"></output></span><input type="range" id="stick-middle" min="0" max="100" value="50"></label>
                     <label class="range-field"><span>曲线 · 75% <output id="stick-upper-value"></output></span><input type="range" id="stick-upper" min="0" max="100" value="75"></label>
+                    <label class="field">滤波方式<select id="stickFilter"><option value="off">无滤波</option><option value="ema">固定平滑</option><option value="euro">One Euro · 自适应</option></select></label>
+                    <label class="range-field"><span>最低截止频率 <output id="stick-cutoff-value"></output></span><input type="range" id="stick-cutoff" min="5" max="100" value="15"></label>
+                    <label class="range-field"><span>速度系数 <output id="stick-beta-value"></output></span><input type="range" id="stick-beta" min="0" max="30" value="6"></label>
                     <label class="range-field"><span>平滑时间 <output id="stick-smoothing-value"></output></span><input type="range" id="stick-smoothing" min="0" max="100" value="0"></label>
+                  </div>
+                </div>
+                <h4>扳机输入</h4>
+                <p class="panel-hint">LT 和 RT 单独设置。这里只调整虚拟按压量，扳机震动和阻力保持原设置。</p>
+                <div class="stick-triggers">
+                  <div>
+                    <label class="field">LT 输入曲线<select id="lt-curve"><option value="linear">线性</option><option value="exp">精细</option><option value="quick">快速</option></select></label>
+                    <label class="range-field"><span>LT 死区 <output id="lt-inner-value"></output></span><input type="range" id="lt-inner" min="0" max="40" value="0"></label>
+                    <label class="range-field"><span>LT 上限 <output id="lt-limit-value"></output></span><input type="range" id="lt-limit" min="15" max="100" value="100"></label>
+                  </div>
+                  <div>
+                    <label class="field">RT 输入曲线<select id="rt-curve"><option value="linear">线性</option><option value="exp">精细</option><option value="quick">快速</option></select></label>
+                    <label class="range-field"><span>RT 死区 <output id="rt-inner-value"></output></span><input type="range" id="rt-inner" min="0" max="40" value="0"></label>
+                    <label class="range-field"><span>RT 上限 <output id="rt-limit-value"></output></span><input type="range" id="rt-limit" min="15" max="100" value="100"></label>
                   </div>
                 </div>
               </fieldset>
@@ -479,7 +520,7 @@
                   <h4>实时摇杆对照</h4>
                   <label class="field"><span>输入手柄</span><select id="probePad"><option value="">按下手柄按键后选择设备</option></select></label>
                 </div>
-                <p id="probeHint">选取实体手柄，避免重复处理虚拟手柄的输入。预测值使用当前表单参数，不会向手柄发送指令。</p>
+                <p id="probeHint">选取实体手柄，避免重复处理虚拟手柄的输入。预测值使用当前参数和浏览器采样间隔，可能与桥接报告有差异。这里不会向手柄发送指令。</p>
                 <div class="probe-pair" id="probePair"></div>
               </section>
             </details>

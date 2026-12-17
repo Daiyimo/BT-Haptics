@@ -31,7 +31,7 @@ test("an error does not release the controller test lock while the worker is ali
 test("DS settings round trip and older profiles leave experimental controls off", () => {
   const nodes = new Map();
   globalThis.document = { getElementById(id) {
-    if (!nodes.has(id)) nodes.set(id, {});
+    if (!nodes.has(id)) nodes.set(id, {closest: () => ({})});
     return nodes.get(id);
   }};
   try {

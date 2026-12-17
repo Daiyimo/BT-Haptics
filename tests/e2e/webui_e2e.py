@@ -197,12 +197,42 @@ def check_706d_ui(page, base, check, out, native):
         check('live stick input is separate from the curve prediction',
               page.locator('#probePair b').all_text_contents() == ['50% / 0%','40% / 0%','0% / -75%','0% / -60%'])
         page.locator('#stickCompare').screenshot(path=str(out / 'stick-live.png'))
+        page.locator('#stickLinked').uncheck()
+        page.locator('#stickSide').select_option('1')
+        page.locator('#stick-scaleY').fill('50')
+        wait_until(page, "document.querySelector('#probePair').innerText.includes('0% / -30%')")
+        check('split stick preview only changes right side',
+              page.locator('#probePair b').all_text_contents() == ['50% / 0%','40% / 0%','0% / -75%','0% / -30%'])
+        page.locator('#stickLinked').check()
+        check('relink uses left side',page.locator('#stickSide').is_disabled()
+              and page.locator('#stick-scaleY').input_value() == '100')
         page.evaluate("window.probePads = []")
         wait_until(page, "document.querySelector('#probePad').disabled")
         check('unplug clears stick readings', page.locator('#probePair b').all_text_contents() == ['—']*4)
         page.evaluate("delete navigator.getGamepads")
         page.locator('#stickReset').click()
         page.locator('#stick-inner').fill('12')
+        page.locator('#stickLinked').uncheck()
+        page.locator('#stickSide').select_option('1')
+        check('split restores unsaved right settings',page.locator('#stick-scaleY').input_value() == '50')
+        for preset in ['original','turn','action','fight','jump','drift','aim']:
+            page.locator('#stickPreset').select_option(preset)
+            check(f'stick preset {preset} loaded',page.locator('#stickPreset').input_value() == preset)
+        check('aim selects adaptive filter',page.locator('#stickFilter').input_value() == 'euro')
+        page.locator('#knotPosition').select_option('3')
+        page.locator('#knotToggle').click()
+        page.locator('#knotValue').fill('90')
+        check('optional point clamped to next knot',page.locator('#knotValue').input_value() == '32')
+        page.locator('#knotToggle').click()
+        check('deleting a point restores segment', page.locator('#knotValue').is_hidden())
+        page.locator('#knotToggle').click()
+        page.locator('#knotValue').fill('23')
+        page.locator('#lt-inner').fill('15')
+        page.locator('#rt-curve').select_option('quick')
+        page.locator('#rt-limit').fill('75')
+        page.locator('#stickSide').select_option('0')
+        check('switching sides preserves both profiles',page.locator('#stick-inner').input_value() == '12'
+              and page.locator('#stickFilter').input_value() == 'off')
         page.locator('#dsGain0').fill('38')
         page.locator('#dsMotion').check()
         page.locator('#saveProfile').click()
@@ -212,6 +242,17 @@ def check_706d_ui(page, base, check, out, native):
               and data['devices/5173/dualsense']['gains'] == [38, 65, 65, 65]
               and data['devices/5173/dualsense']['sticks']['inner'] == 12
               and data['devices/5173/dualsense']['sticks']['limit'] == 100)
+        sticks = data['devices/5173/dualsense']['sticks']
+        check('independent triggers and right knots persisted',sticks['lt']['inner'] == 15
+              and sticks['rt']['curve'] == 'quick' and sticks['rt']['limit'] == 75
+              and sticks['right']['point3'] == 23 and sticks['right']['dynamic'])
+        page.evaluate("async () => (await import('/profile.js')).applyDualSenseToForm()")
+        page.locator('#stickSide').select_option('1')
+        page.locator('#knotPosition').select_option('3')
+        page.locator('#stickProbe').fill('55')
+        check('saved side readback and probe do not dirty the profile',
+              page.locator('#knotValue').input_value() == '23' and page.locator('#rt-limit').input_value() == '75'
+              and page.locator('#saveState').inner_text() == '配置已保存')
         page.locator('[data-mode=audio]').click()
         # Simulate a partial load, then retry without losing the unsaved audio edit.
         page.locator('#gripGain').fill('61')
@@ -460,6 +501,8 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                 page.locator('#stickTuning summary').click()
                 page.locator('#stickEnabled').check()
                 page.locator('#stick-quarter').fill('12')
+                page.locator('#stickFilter').select_option('euro')
+                page.locator('#knotToggle').click()
                 for width in (1440,390):
                     page.set_viewport_size({'width':width,'height':1000})
                     check(f'{width}px expanded DS curve fits page', page.evaluate(

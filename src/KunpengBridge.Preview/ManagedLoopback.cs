@@ -20,7 +20,7 @@ internal static class ManagedLoopback
             args = args[..^2];
         }
         var left = new StickFilter(tuning);
-        var right = new StickFilter(tuning);
+        var right = new StickFilter(tuning.Right ?? tuning);
         bool isolate = args is ["--web-native-v1", _, _, _, _, _, _, _, "--isolate"];
         bool native = isolate || args is ["--web-native-v1", _, _, _, _, _, _, _];
         if ((!native && args is not ["--web-loopback-v1", _, _, _, _])
@@ -184,6 +184,7 @@ internal static class ManagedLoopback
     {
         var pad = raw;
         (pad.Lx, pad.Ly) = left.Apply(raw.Lx, raw.Ly, dt);
+        (pad.Lt, pad.Rt) = left.Triggers(raw.Lt, raw.Rt);
         bool gesture = touch && Protocol.TouchActive(raw);
         (pad.Rx, pad.Ry) = gesture ? right.Apply(0, 0, dt) : right.Apply(raw.Rx, raw.Ry, dt);
         Protocol.WriteInput(input, pad);
