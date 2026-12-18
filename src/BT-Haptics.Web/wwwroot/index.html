@@ -160,7 +160,8 @@
           </div>
           <div class="preview-controls">
             <label class="field" id="previewGameField">游戏方案<select id="previewGame"></select></label>
-            <label class="field" id="previewEngineField">计算方式<select id="previewEngine"><option value="demo">强度示意</option><option value="dsp">自适应引擎 · 0 dB</option></select></label>
+            <label class="field" id="previewEngineField">计算方式<select id="previewEngine"><option value="demo">强度示意</option><option value="dsp">引擎试算 · 0 dB</option></select></label>
+            <label class="field" id="previewWavField" hidden>WAV · 最长 8 秒<input type="file" id="previewWav" accept=".wav"></label>
             <label class="field">演示信号<select id="previewSignal"><option value="impact">左右交替短击</option><option value="bass">左右持续低频</option><option value="sweep">逐通道检查</option></select></label>
             <label id="previewMotionField" class="check-row compact" hidden><input type="checkbox" id="previewMotion">模拟体感 <output id="previewTilt">0°</output></label>
           </div>
@@ -168,6 +169,7 @@
           <div class="preview-hints">
             <span id="previewHint"></span>
             <button type="button" id="previewReset">还原强度</button>
+            <button type="button" id="previewExport" hidden>导出 CSV</button>
           </div>
           <div class="preview-actions">
             <button type="button" class="primary-button" id="previewPlay">播放预览</button>
@@ -269,6 +271,22 @@
               </section>
             </div>
             <p class="panel-hint" id="audioResponseHint">肩键、握把和扳机是三个输出部位，频段由各通道曲线决定，并非自动固定为高、中、低三分频。</p>
+            <div id="soundControls" hidden>
+              <div class="control-grid">
+                <label class="field"><span>六通道人声过滤</span><select id="voiceFilter"><option value="off">关闭</option><option value="balanced">均衡 · 保留动作</option><option value="strict">强力 · 优先对白静默</option></select></label>
+                <label class="check-row"><input type="checkbox" id="impactProtection" checked><span>保护冲击与持续低频</span></label>
+              </div>
+              <p class="panel-hint" id="soundStatus"></p>
+              <details class="advanced-settings">
+                <summary>频谱、增益与独立音源</summary>
+                <div class="control-grid">
+                  <label class="check-row"><input type="checkbox" id="harmonicSuppression"><span>减弱持续谐波</span></label>
+                  <label class="check-row"><input type="checkbox" id="autoGain"><span>自动增益 · ±6 dB</span></label>
+                  <label class="check-row"><input type="checkbox" id="adapterInput"><span>允许本机游戏适配器</span></label>
+                </div>
+                <p class="panel-hint">启用适配器后，本机程序可通过 UDP 5301 发送音轨或六路触觉。仅在信任发送端时开启，断流后恢复普通采集。</p>
+              </details>
+            </div>
             <div class="control-grid" id="adaptiveControls" hidden>
               <label class="field"><span>握把响应曲线</span><select id="adaptiveGripCurve"><option value="linear">均匀</option><option value="strong">强震 · 放大小幅震动</option><option value="soft">柔和 · 减弱背景震动</option></select></label>
               <label class="check-row"><input type="checkbox" id="adaptiveShoulderEcho"><span>三段肩键回弹 · 110 ms</span></label>

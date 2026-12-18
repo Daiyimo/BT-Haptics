@@ -64,6 +64,9 @@ export function applyProfileToForm() {
   setRange("dialogueStrength", profile.dialogueStrength ?? (profile.dialogue ? 60 : 0), "dialogueStrengthValue");
   $("bgmSuppression").checked = profile.bgm ?? (profile.gripBgm || profile.shoulderBgm) ?? false;
   $("dialogueLowLatency").checked = !!profile.lowLatencyDialogue;
+  $("voiceFilter").value = profile.voiceFilter ?? "off";
+  $("impactProtection").checked = profile.impactProtection !== false;
+  for (const key of ["harmonicSuppression","autoGain","adapterInput"]) $(key).checked = !!profile[key];
   updateModeAvailability();
   loadChannel();
 }

@@ -44,6 +44,7 @@ export const demoDevice = {
 };
 export const demoProfile = {
   audioResponse: "rhythm",
+  voiceFilter: "balanced", impactProtection: true,
   shoulder: true, shoulderGain: 42, grip: true, audioGrip: true, gripGain: 52, trigger: true, adaptiveTriggers: true,
   base: 0, kick: 16, start: 3, frequency: 20, sensitivity: 100, shoulderThreshold: 2,
   gripThreshold: 5, triggerThreshold: 14

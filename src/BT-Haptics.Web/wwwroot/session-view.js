@@ -129,6 +129,13 @@ function renderSetupPlayback() {
 export function renderSession(session) {
   if (!session) return;
   const otherTarget = activeSession() && state.activeDevice && state.activeDevice.id !== state.selectedId;
+  const sound = !otherTarget && !state.serviceDisconnected && session.sound;
+  const sides = ["无","左","右","双侧"];
+  const sources = ["系统或进程","等待适配器 · 普通采集","独立音轨","原生触觉","端口不可用 · 普通采集"];
+  $("soundStatus").textContent = sound
+    ? [sources[sound.source], sound.unavailable ? "语音模型不可用，已放行" : "语音概率 " + sound.voice + "%",
+        "保护 " + sides[sound.protected], "抑制 " + sides[sound.muted], "补偿 " + sound.gainDb + " dB"].join(" · ")
+    : "本地识别对白，建议开启冲击保护。强力档可能减弱对白中的细小动作。";
   $("sessionTargetNotice").hidden = !otherTarget;
   $("sessionTargetNotice").textContent = otherTarget
     ? `当前会话使用 ${state.activeDevice.name}。此页未保存的修改已保留；停止按钮控制正在运行的会话。`

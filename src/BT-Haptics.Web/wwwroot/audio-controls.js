@@ -73,6 +73,7 @@ function updateAudioResponseControls() {
   $("effectRack").hidden = response !== "adaptive";
   $("effectControls").hidden = response !== "adaptive" && !racing;
   $("adaptiveControls").hidden = response !== "adaptive";
+  $("soundControls").hidden = !["rhythm","adaptive"].includes(response);
   updateResistanceControls();
   $("triggerPressRow").hidden = !device?.linear && !(device?.nativeRhythm && response !== "continuous");
   for (const option of $("channelSelect").options) {

@@ -112,6 +112,8 @@ export function readProfileFromForm() {
   profile.gripBgm = false;
   profile.shoulderBgm = false;
   profile.lowLatencyDialogue = $("dialogueLowLatency").checked;
+  profile.voiceFilter = $("voiceFilter").value;
+  for (const key of ["impactProtection","harmonicSuppression","autoGain","adapterInput"]) profile[key] = $(key).checked;
   profile.sensitivity = 100;
   return profile;
 }

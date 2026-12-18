@@ -60,7 +60,32 @@ export function previewFrame(profile, signal, ms) {
   return previewSample(previewLevels(profile,signal), signal, ms, profile.adaptiveShoulderEcho);
 }
 
+async function decodeWav(file) {
+  if (!file || file.size > 16 * 1024 * 1024 || !/\.wav$/i.test(file.name)) throw Error("请选择 16 MB 以内的 WAV 文件");
+  const buffer = await new OfflineAudioContext(2,1,48000).decodeAudioData(await file.arrayBuffer());
+  if (buffer.length > 384000 || buffer.numberOfChannels > 2) throw Error("请选择 8 秒以内的单声道或立体声 WAV");
+  const l = buffer.getChannelData(0), r = buffer.getChannelData(buffer.numberOfChannels - 1);
+  const stereo = new Float32Array(2 * buffer.length);
+  for (let i=0; i<buffer.length; i++) { stereo[2*i]=l[i]; stereo[2*i+1]=r[i]; }
+  const bytes = new Uint8Array(stereo.buffer);
+  let data = "";
+  for (let i=0; i<bytes.length; i+=16384) data += String.fromCharCode(...bytes.subarray(i,i+16384));
+  return btoa(data);
+}
+
+export function replayBins(csv) {
+  const bins = [];
+  csv.trim().split(/\r?\n/).slice(1).forEach((row,i) => {
+    if (i % 4 === 0) bins.push(Array(6).fill(0));
+    const peak = bins.at(-1);
+    row.split(",").slice(1,7).forEach((v,j) => { peak[j] = Math.max(peak[j],previewBound(Number(v)*100/255)); });
+  });
+  if (!bins.length) throw Error("无有效指令");
+  return bins;
+}
+
 export function bindSixChannelPreview() {
+  let duration = previewDuration, csv = "";
   const dialog = $("offlinePreview"), game = $("previewGame"), signal = $("previewSignal");
   const play = $("previewPlay"), pause = $("previewPause"), stop = $("previewStop");
   const motion = $("previewMotion"), progress = $("previewProgress"), status = $("previewStatus");
@@ -70,6 +95,7 @@ export function bindSixChannelPreview() {
   const engine = $("previewEngine");
   const useEngine = () => !ds && engine.value === "dsp";
   const samples = [["background","背景声中快速换侧"],["burst","连续短击"],["ramp","低频渐强"],["release","突然静音"]];
+  samples.push(["wav","本地 WAV 回放"]);
   for (const [id,label] of samples) signal.add(new Option(label,id));
 
   game.add(new Option("当前音频参数","current"));
@@ -99,7 +125,7 @@ export function bindSixChannelPreview() {
   }
 
   function draw(ms) {
-    if (trace) $("previewMeters").style.setProperty("--playhead", 100 * (ms ?? elapsed) / previewDuration + "%");
+    if (trace) $("previewMeters").style.setProperty("--playhead", 100 * (ms ?? elapsed) / duration + "%");
     const levels = ms === null ? gains.map(() => 0) :
       trace ? trace[Math.min(trace.length - 1, Math.floor(ms / 10))] :
       previewSample(gains,signal.value,ms,!ds && profile.adaptiveShoulderEcho);
@@ -137,13 +163,17 @@ export function bindSixChannelPreview() {
       option.disabled = option.hidden = unavailable;
     }
     if (signal.selectedOptions[0]?.disabled) signal.value = "impact";
+    $("previewWavField").hidden = signal.value !== "wav";
+    $("previewExport").hidden = true;
+    csv = "";
+    progress.max = duration = previewDuration;
     $("previewAudio").setAttribute("aria-pressed",String(!ds));
     $("previewDs").setAttribute("aria-pressed",String(ds));
     $("previewGameField").hidden = ds;
     $("previewMotionField").hidden = !ds;
     const mix = gameMixes.find(item => item.id === game.value);
     profile = ds ? dsSettings : mix ? buildGameProfile(mix,gameLevels(mix)) : current;
-    if (useEngine() && profile.audioResponse !== "adaptive")
+    if (useEngine() && profile.audioResponse !== "adaptive" && !(signal.value === "wav" && profile.audioResponse === "rhythm"))
       profile = { ...profile, audioResponse:"adaptive", adaptiveTriggers:profile.trigger, adaptiveResistance:false };
     gains = previewLevels(profile,signal.value,ds);
     $("previewMeters").replaceChildren();
@@ -190,10 +220,18 @@ export function bindSixChannelPreview() {
       stop.disabled = false;
       status.textContent = "引擎计算中…";
       try {
-        const result = await request("/api/audio/preview", { method: "POST", timeoutMs: 4500,
-          signal: controller.signal, body: JSON.stringify({signal: signal.value, profile}) });
+        const wav = signal.value === "wav";
+        const body = wav ? {profile, pcm:await decodeWav($("previewWav").files[0])} : {signal:signal.value, profile};
+        if (controller !== pending) return;
+        const result = await request(wav ? "/api/audio/replay" : "/api/audio/preview", { method: "POST", timeoutMs: 8500,
+          signal: controller.signal, body: JSON.stringify(body) });
         if (controller !== pending || !dialog.open) return;
-        trace = result;
+        trace = wav ? replayBins(result.csv) : result;
+        if (wav) {
+          csv = result.csv;
+          $("previewExport").hidden = false;
+          progress.max = duration = trace.length * 10;
+        }
         showTrace();
         pending = null;
       } catch (error) {
@@ -204,13 +242,13 @@ export function bindSixChannelPreview() {
     const base = performance.now() - elapsed;
     play.disabled = true;
     pause.disabled = stop.disabled = false;
-    status.textContent = useEngine() ? "正在播放自适应引擎结果" : ds ? "正在模拟 DS5 反馈" : "正在模拟六通道反馈";
+    status.textContent = useEngine() ? (profile.audioResponse === "rhythm" ? "正在播放节奏引擎结果" : "正在播放自适应引擎结果") : ds ? "正在模拟 DS5 反馈" : "正在模拟六通道反馈";
     const step = now => {
       if (!dialog.open || document.hidden) return halt("预览已停止");
       elapsed = Math.max(0,now - base);
-      if (elapsed >= previewDuration) {
+      if (elapsed >= duration) {
         if (!$("previewLoop").checked) return halt("预览结束");
-        elapsed %= previewDuration;
+        elapsed %= duration;
       }
       progress.value = elapsed;
       draw(elapsed);
@@ -245,6 +283,15 @@ export function bindSixChannelPreview() {
   game.addEventListener("change",load);
   engine.addEventListener("change",load);
   signal.addEventListener("change",load);
+  $("previewWav").addEventListener("change",load);
+  $("previewExport").addEventListener("click", () => {
+    if (!csv) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([csv],{type:"text/csv"}));
+    link.download = "haptics-" + profile.audioResponse + ".csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href),1000);
+  });
   motion.addEventListener("change",() => draw(frame === null ? null : elapsed));
   play.addEventListener("click",start);
   pause.addEventListener("click",() => halt("已暂停，模拟输出已清零",true));

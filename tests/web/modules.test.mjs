@@ -4,7 +4,17 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { gameMixes, gameLevels, buildGameProfile } from "../../src/BT-Haptics.Web/wwwroot/game-presets.js";
 import { buildMusicRhythmProfile } from "../../src/BT-Haptics.Web/wwwroot/trigger-tuning.js";
-import { previewLevels } from "../../src/BT-Haptics.Web/wwwroot/six-channel-preview.js";
+import { previewLevels, replayBins } from "../../src/BT-Haptics.Web/wwwroot/six-channel-preview.js";
+
+test("WAV replay bins keep peak, ordering and partial final block", () => {
+  const rows = ["ms,lb,rb,left,right,lt,rt,speech","2.5,255,0,0,0,0,0,100","5,0,0,128,0,0,0,100",
+    "7.5,0,0,0,0,0,0,100","10,0,0,0,0,0,255,100","12.5,0,0,0,0,51,0,100"];
+  assert.deepEqual(replayBins(rows.join("\r\n")), [[100,0,50,0,0,100],[0,0,0,0,20,0]]);
+  const profile = buildGameProfile(gameMixes[0],gameLevels(gameMixes[0]));
+  assert.equal(profile.voiceFilter,"balanced");
+  assert.equal(profile.impactProtection,true);
+  assert.ok(!profile.adapterInput);
+});
 
 test("one module entry and no cyclic imports or window helpers", async () => {
   const root = new URL("../../src/BT-Haptics.Web/wwwroot/", import.meta.url);

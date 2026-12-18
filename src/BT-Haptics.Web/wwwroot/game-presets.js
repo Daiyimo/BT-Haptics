@@ -81,7 +81,8 @@ export function buildGameProfile(game, levels, current = {}) {
     trigger:false, kick:Math.max(...strengths), base:Math.max(...resistance), start:4, frequency:game.frequency,
     sensitivity:100, triggerThreshold:10, triggerPress:false, shoulderPress:false,
     triggers:{left:side(0),right:side(1)},
-    channels:channels.some(Boolean) ? channels : null, dialogueStrength:0, bgm:false
+    channels:channels.some(Boolean) ? channels : null, dialogueStrength:0, bgm:false,
+    voiceFilter:"balanced", impactProtection:true
   };
 }
 

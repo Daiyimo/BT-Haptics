@@ -5,6 +5,7 @@ import argparse, hashlib, json, os, re, socket, subprocess, sys, tempfile, time,
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+import wave
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -638,6 +639,21 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page.locator('#previewPlay').click()
             page.locator('#previewSignal').select_option('ramp')
             check('changing inputs clears the previous graph', not page.locator('#previewMeters canvas').count())
+            wav = out / 'trial.wav'
+            with wave.open(str(wav), 'wb') as f:
+                f.setparams((1, 2, 48000, 0, 'NONE', ''))
+                f.writeframes(bytes(24000) + b'\x00\x40\x00\xc0' * 480 + bytes(24000))
+            page.locator('#previewSignal').select_option('wav')
+            page.locator('#previewWav').set_input_files(wav)
+            with page.expect_response("**/api/audio/replay") as replay:
+                page.locator('#previewPlay').click()
+            page.locator('#previewExport').wait_for(state='visible', timeout=8000)
+            with page.expect_download() as download:
+                page.locator('#previewExport').click()
+            lines = download.value.path().read_text().splitlines()
+            check('WAV replay and raw six-channel CSV agree', replay.value.ok and len(lines) == 209
+                  and lines == replay.value.json()['csv'].splitlines() and 'attackL' in lines[0]
+                  and page.locator('#previewMeters canvas').count() == 6)
             page.locator('#previewClose').click()
             previous_response = page.locator('#audioResponse').input_value()
             page.locator('[data-response="adaptive"]').press('Enter')
