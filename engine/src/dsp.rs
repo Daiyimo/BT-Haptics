@@ -79,8 +79,9 @@ impl Band {
 // Attenuate sustained energy and center-panned speech-band content in the
 // haptic signal only. The original playback stream is never modified.
 pub(crate) struct Suppression {
-    low: f32,
-    high: f32,
+    low: [f32; 2],
+    high: [f32; 2],
+    coherence: [f32; 2],
     slow: f32,
     fast: f32,
     coeff: [f32; 4],
@@ -90,8 +91,9 @@ impl Suppression {
     pub fn new(rate: u32) -> Self {
         let k = |hz: f32| 1.0 - (-TAU * hz / rate.max(1) as f32).exp();
         Self {
-            low: 0.,
-            high: 0.,
+            low: [0.; 2],
+            high: [0.; 2],
+            coherence: [0.; 2],
             slow: 0.,
             fast: 0.,
             coeff: [k(180.), k(3600.), k(0.6), k(32.)],
@@ -100,10 +102,12 @@ impl Suppression {
 
     pub fn apply(&mut self, frame: [f32; 2], settings: &crate::protocol::Settings) -> [f32; 2] {
         let samples = frame.map(|v| if v.is_finite() { v.clamp(-4., 4.) } else { 0. });
-        let mid = (samples[0] + samples[1]) * 0.5;
         let [bass, treble, slow, fast] = self.coeff;
-        self.low += bass * (mid - self.low);
-        self.high += treble * (mid - self.high);
+        // Only the confidence is shared. Never subtract a left waveform from the right.
+        let [l, r] = samples;
+        self.coherence[0] += fast * (2. * l * r - self.coherence[0]);
+        self.coherence[1] += fast * (l * l + r * r - self.coherence[1]);
+        let center = (self.coherence[0] / self.coherence[1].max(1e-10)).clamp(0., 1.);
         let level = samples[0].abs().max(samples[1].abs());
         self.slow += slow * (level - self.slow);
         self.fast += fast * (level - self.fast);
@@ -119,7 +123,12 @@ impl Suppression {
             } else {
                 1. - 0.65 * attack
             };
-        samples.map(|x| (x - strength * (self.high - self.low)) * bed)
+        std::array::from_fn(|i| {
+            let x = samples[i];
+            self.low[i] += bass * (x - self.low[i]);
+            self.high[i] += treble * (x - self.high[i]);
+            (x - center * strength * (self.high[i] - self.low[i])) * bed
+        })
     }
 }
 
@@ -204,6 +213,24 @@ pub fn percent(level: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialogue_does_not_create_energy_in_a_silent_channel() {
+        for rate in [44100, 48000, 96000] {
+            for pan in [[0., 1.], [1., 0.], [1., -1.]] {
+                let mut filter = Suppression::new(rate);
+                let settings = crate::protocol::Settings {
+                    dialogue: 1.,
+                    low_latency: true,
+                    ..Default::default()
+                };
+                for n in 0..rate / 4 {
+                    let x = pan.map(|v| v * (TAU * 370. * n as f32 / rate as f32).sin());
+                    assert_eq!(filter.apply(x, &settings), x);
+                }
+            }
+        }
+    }
 
     #[test]
     fn continuous_filters_preserve_stereo_and_reduce_sustained_center() {
