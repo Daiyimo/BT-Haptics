@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod adaptive;
 #[cfg(windows)]
+mod conditioning;
+#[cfg(windows)]
 mod dsp;
 #[cfg(windows)]
 mod effect_rack;
@@ -10,6 +12,10 @@ mod effect_rack;
 mod protocol;
 #[cfg(windows)]
 mod rhythm;
+#[cfg(windows)]
+mod sound;
+#[cfg(windows)]
+mod voice;
 #[cfg(windows)]
 mod win;
 

@@ -56,16 +56,6 @@ impl OutputDsp {
         }
     }
 
-    fn advance_silence(&mut self, elapsed: Duration, rate: u32) {
-        // A paused endpoint can stop delivering buffers mid-pulse. Advance the
-        // envelope on audio time, bounding work after a long scheduler stall.
-        let elapsed = elapsed.min(Duration::from_millis(100));
-        let frames = (elapsed.as_secs_f64() * f64::from(rate)).round() as u32;
-        for _ in 0..frames {
-            self.push([0.0; 2], 1.0);
-        }
-    }
-
     fn output(&self, settings: &Settings) -> [u8; 6] {
         match self {
             Self::Rhythm(dsp) => dsp.output(),
@@ -87,6 +77,71 @@ impl OutputDsp {
         match self {
             Self::Rhythm(dsp) => dsp.level(),
             Self::Adaptive(dsp) => dsp.level(),
+        }
+    }
+}
+
+pub(super) struct Pipeline {
+    dsp: OutputDsp,
+    front: Option<Box<crate::sound::Sound>>,
+    live: bool,
+    rate: u32,
+    adaptive: bool,
+}
+impl Pipeline {
+    pub(super) fn new(rate: u32, adaptive: bool, live: bool) -> Self {
+        Self {
+            dsp: OutputDsp::new(rate, adaptive),
+            front: None,
+            live,
+            rate,
+            adaptive,
+        }
+    }
+    pub(super) fn configure(&mut self, s: &Settings) {
+        let options =
+            (s.sound.voice != 0 || s.sound.harmonic || s.sound.auto_gain).then_some(s.sound);
+        if options != self.front.as_ref().map(|f| f.options) {
+            self.front =
+                options.map(|o| Box::new(crate::sound::Sound::new(self.rate, o, self.live)));
+            self.dsp = OutputDsp::new(self.rate, self.adaptive);
+        }
+        self.dsp.configure(s);
+    }
+    pub(super) fn push(&mut self, frame: [f32; 2], gain: f32) {
+        if let Some(f) = &mut self.front {
+            f.push(frame, |x, muted| {
+                if let OutputDsp::Adaptive(d) = &mut self.dsp {
+                    d.set_suppression(muted);
+                }
+                self.dsp.push(x, gain);
+            });
+            if let OutputDsp::Adaptive(d) = &mut self.dsp {
+                d.sub_support = f.status.sub_support.map(|v| (v * gain).clamp(0., 1.));
+            }
+        } else {
+            self.dsp.push(frame, gain);
+        }
+    }
+    fn analysis(&self) -> crate::sound::Analysis {
+        self.front.as_ref().map(|f| f.status).unwrap_or_default()
+    }
+    fn output(&self, s: &Settings) -> [u8; 6] {
+        self.dsp.output(s)
+    }
+    fn level(&self) -> u8 {
+        self.dsp.level()
+    }
+    fn resistance(&self) -> [f32; 2] {
+        self.dsp.resistance()
+    }
+    fn advance_silence(&mut self, elapsed: Duration, rate: u32) {
+        // A paused endpoint can stop delivering buffers mid-pulse. Advance the
+        // envelope on audio time, bounding work after a long scheduler stall.
+        let elapsed = elapsed.min(Duration::from_millis(100));
+        let frames = (elapsed.as_secs_f64() * f64::from(rate)).round() as u32;
+        for _ in 0..frames {
+            self.push([0.0; 2], 1.0);
         }
     }
 }
@@ -223,10 +278,88 @@ fn gate_buttons(settings: &Settings, output: &mut [u8; 6], buttons: Option<(u16,
     blocked
 }
 
+// Device-free replay. A settings snapshot followed by interleaved f32le stereo at
+// 48 kHz. Return the raw six commands every 2.5 ms, including the final partial block.
+pub fn replay(mode: &str) -> Result<()> {
+    use std::io::{Read, Write};
+    let live = mode.ends_with("-live");
+    let mode = mode.strip_suffix("-live").unwrap_or(mode);
+    let adaptive = match mode {
+        "adaptive" => true,
+        "rhythm" => false,
+        _ => return Err("Unknown replay mode".into()),
+    };
+    let mut input = std::io::stdin().lock();
+    let mut snapshot = [0; crate::protocol::SETTINGS_SIZE];
+    input.read_exact(&mut snapshot)?;
+    let settings = Settings::decode(&snapshot);
+    let mut pcm = Vec::new();
+    const LIMIT: usize = 48000 * 8 * 60;
+    input.take(LIMIT as u64 + 1).read_to_end(&mut pcm)?;
+    if pcm.is_empty() || pcm.len() > LIMIT || !pcm.len().is_multiple_of(8) {
+        return Err("Invalid stereo PCM length".into());
+    }
+    let mut dsp = Pipeline::new(48000, adaptive, live);
+    dsp.configure(&settings);
+    let mut stream = std::io::BufWriter::new(std::io::stdout().lock());
+    let gain = settings.playback_gain(settings.playback_generation, true);
+    writeln!(
+        stream,
+        "ms,lb,rb,left,right,lt,rt,speech,protect,mute,lowL,lowR,highL,highR,gainDb,attackL,attackR,tentative,echo,blocked,ltMode,rtMode,unavailable"
+    )?;
+    let begin = Instant::now();
+    for (i, block) in pcm.chunks(8 * 120).enumerate() {
+        if live && i % 4 == 0 {
+            std::thread::sleep(
+                Duration::from_millis(i as u64 / 4 * 10).saturating_sub(begin.elapsed()),
+            );
+        }
+        for frame in block.as_chunks::<8>().0 {
+            dsp.push(
+                [0, 4].map(|j| f32::from_le_bytes(frame[j..j + 4].try_into().unwrap())),
+                gain,
+            );
+        }
+        for _ in block.len() / 8..120 {
+            dsp.push([0.; 2], gain);
+        }
+        let mut out = dsp.output(&settings);
+        let effects = TriggerEffects::route(&settings, &mut out, dsp.resistance());
+        let blocked = gate_buttons(&settings, &mut out, Some((0x300, [255; 2])));
+        let echo = match &dsp.dsp {
+            OutputDsp::Adaptive(d) => d.echo_mask(),
+            _ => 0,
+        };
+        let [a, b, c, d, e, f] = out;
+        let z = dsp.analysis();
+        writeln!(
+            stream,
+            "{},{a},{b},{c},{d},{e},{f},{},{},{},{},{},{},{},{},{},{},{},{echo},{blocked},{},{},{}",
+            (i + 1) as f64 * 2.5,
+            z.probability,
+            z.protected,
+            z.muted,
+            z.low[0],
+            z.low[1],
+            z.high[0],
+            z.high[1],
+            z.gain_db,
+            z.attack[0],
+            z.attack[1],
+            z.tentative,
+            effects.mode(&out, 0),
+            effects.mode(&out, 1),
+            u8::from(z.unavailable)
+        )?;
+    }
+    stream.flush()?;
+    Ok(())
+}
+
 // Deterministic 2.2 s at 48 kHz. Maximum command per 10 ms bin, before HID force scaling.
 // Never open capture, a gamepad, or a session. Press gates assume a held button.
 fn preview_frames(signal: &str, settings: &Settings) -> Result<Vec<[u8; 6]>> {
-    let mut dsp = OutputDsp::new(48000, true);
+    let mut dsp = Pipeline::new(48000, true, false);
     dsp.configure(settings);
     let mut frames = Vec::with_capacity(220);
     for bin in 0..220 {
@@ -479,7 +612,8 @@ pub fn run(
             super::field(&capture.name)
         );
         println!("READY");
-        let mut dsp = OutputDsp::new(capture.rate(), target.is_some());
+        let mut dsp = Pipeline::new(capture.rate(), target.is_some(), true);
+        let mut adapter = super::adapter::Adapter::default();
         let mut diagnostics = Diagnostics::default();
         let mut report = Instant::now();
         let stable_at = report + super::RECONNECT_LIMIT;
@@ -521,11 +655,20 @@ pub fn run(
                 && last_audio
                     .is_some_and(|last| now.duration_since(last) >= Duration::from_millis(100))
             {
-                dsp = OutputDsp::new(capture.rate(), target.is_some());
+                dsp = Pipeline::new(capture.rate(), target.is_some(), true);
                 last_audio = None;
             }
             dsp.configure(&settings);
             let gain = settings.playback_gain(generation, dry_run);
+            let previous_source = adapter.source();
+            adapter.poll(now, &settings, target.is_some(), gain);
+            if previous_source != adapter.source() {
+                diagnostics = Diagnostics::default();
+                if let Some(motors) = &mut motors {
+                    motors.discard_pending();
+                    motors.silence()?;
+                }
+            }
             let capture_begin = Instant::now();
             let captured = capture.drain(|frame| dsp.push(frame, gain));
             capture_dsp_timing.add(capture_begin.elapsed());
@@ -551,14 +694,27 @@ pub fn run(
                 }
             }
             let map_begin = Instant::now();
-            let mut output = if target.is_some() || last_audio.is_some() {
-                dsp.output(&settings)
+            let selected = adapter.pcm.as_ref().unwrap_or(&dsp);
+            let (mut output, resistance, level, analysis) = if let Some(native) = adapter.native {
+                (
+                    map_levels(&settings, native),
+                    [0.; 2],
+                    crate::dsp::percent(native.into_iter().fold(0., f32::max)),
+                    Default::default(),
+                )
+            } else if adapter.pcm.is_some() || target.is_some() || last_audio.is_some() {
+                (
+                    selected.output(&settings),
+                    selected.resistance(),
+                    selected.level(),
+                    selected.analysis(),
+                )
             } else {
-                [0; 6]
+                ([0; 6], [0.; 2], 0, Default::default())
             };
             // Resolve both effect types before press gating, so unbound or
             // released triggers cannot be reactivated by a damping fallback.
-            let effects = TriggerEffects::route(&settings, &mut output, dsp.resistance());
+            let effects = TriggerEffects::route(&settings, &mut output, resistance);
             let needs_buttons = needs_buttons(&settings);
             let buttons = if needs_buttons {
                 input.as_ref().and_then(Motors::read_buttons)
@@ -591,7 +747,17 @@ pub fn run(
             }
             if now.duration_since(report) >= Duration::from_millis(30) {
                 diagnostics.emit();
-                report_levels(bound, dsp.level(), output, &effects);
+                let z = analysis;
+                println!(
+                    "SOUND {} {} {} {} {} {}",
+                    z.probability,
+                    z.protected,
+                    z.muted,
+                    z.gain_db,
+                    u8::from(z.unavailable),
+                    adapter.source()
+                );
+                report_levels(bound, level, output, &effects);
                 report = now;
             }
             if target.is_none() && now.duration_since(endpoint) >= Duration::from_secs(1) {
@@ -687,6 +853,20 @@ mod tests {
             }
             bytes[k] = 0;
         }
+    }
+
+    #[test]
+    fn balanced_filter_keeps_both_pitched_hits_on_a_quiet_background() {
+        let mut settings = Settings {
+            enabled: [true; 6],
+            trigger: [[4, 20, 24]; 2],
+            ..Default::default()
+        };
+        settings.sound.voice = 1;
+        let frames = preview_frames("background", &settings).unwrap();
+        assert!(frames[30][0] > 0);
+        assert!(frames[32][1] > 0);
+        assert_eq!(frames.last(), Some(&[0; 6]));
     }
 
     #[test]

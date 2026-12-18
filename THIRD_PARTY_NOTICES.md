@@ -2,6 +2,33 @@
 
 BT-Haptics 的整体源码按 GPL-3.0（项目根目录 LICENSE，桥接实验包 BT-Haptics-LICENSE.txt） 发布。以下历史组件保留各自的版权与许可；仓库根目录的 GPL 许可证不会覆盖第三方权利人的专有权利。
 
+## 六通道本地语音检测
+
+使用 [silero-vad-crs 0.4.0](https://crates.io/crates/silero-vad-crs/0.4.0) 提供的静态 C 实现、内嵌权重和 Rust 接口，构建依赖为 cc、find-msvc-tools 和 shlex。版本见 engine/Cargo.lock。以下许可来自依赖包的 native/SILERO_VAD_C_LICENSE。
+
+MIT License
+
+Copyright (c) 2020-present Silero Team
+Copyright (c) 2026 github.com/nipponjo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## 1.3.0-rc.7 随包范围
 
 GitHub 发布的 Windows 单文件完整版包含 BT-Haptics、Rust 音频引擎、.NET 10 运行时、DualSense 桥接及 libVIIPER。运行时与 Rust 依赖许可见同版本 runtime-licenses.zip。项目许可证见对应源码包的 LICENSE，Rust 依赖源码位于 engine/vendor/，libVIIPER 源码、补丁、Go 依赖和许可位于 third_party/libviiper/。单独构建的纯音频包不含桥接。发布附件 BUILD-INFO.json 记录产品版本和构建提交。

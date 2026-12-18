@@ -58,6 +58,7 @@ impl EffectMix {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Settings {
+    pub sound: SoundOptions,
     pub grip_enabled: bool,
     pub needs_compatibility_worker: bool,
     pub dialogue: f32,
@@ -75,6 +76,17 @@ pub struct Settings {
     pub shoulder_echo: bool,
     pub playback_generation: i32,
     pub playback_gain_db: i32,
+}
+
+// Upper bits of the old continuous-suppression flags at byte 360.
+// Zero still selects the original six-channel algorithm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoundOptions {
+    pub voice: u8,
+    pub bypass_protection: bool,
+    pub harmonic: bool,
+    pub auto_gain: bool,
+    pub adapter: bool,
 }
 
 impl Settings {
@@ -115,6 +127,13 @@ impl Settings {
         });
         Self {
             channels,
+            sound: SoundOptions {
+                voice: ((value(360) >> 4) & 3).min(2) as u8,
+                bypass_protection: value(360) & 64 != 0,
+                harmonic: value(360) & 128 != 0,
+                auto_gain: value(360) & 256 != 0,
+                adapter: value(360) & 512 != 0,
+            },
             mix: EffectMix(value(24) as u32),
             rack: crate::effect_rack::Rack::decode(&bytes[CURVE_BASE..CURVE_BASE + CURVE_STRIDE]),
             grip_curve: (value(24) & 3) as u8,

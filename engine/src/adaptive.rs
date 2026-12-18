@@ -55,6 +55,7 @@ pub struct AdaptiveDsp {
     since_hit: [u32; 2],
     interval: [u32; 2],
     pub shoulder_echo: bool,
+    pub sub_support: [f32; 2],
     pub mix: crate::protocol::EffectMix,
     input: f32,
 }
@@ -62,6 +63,7 @@ pub struct AdaptiveDsp {
 // A hit on one side must never consume the opposite side's retrigger window.
 #[derive(Default)]
 struct Detector {
+    freeze_background: bool,
     background: Background,
     low_background: Background,
     low_envelope: f32,
@@ -107,6 +109,7 @@ impl AdaptiveDsp {
             }),
             mix: Default::default(),
             shoulder_echo: false,
+            sub_support: [0.; 2],
             input: 0.0,
         }
     }
@@ -165,6 +168,22 @@ impl AdaptiveDsp {
         }
     }
 
+    pub fn set_suppression(&mut self, muted: u8) {
+        for (i, channel) in self.channels.iter_mut().enumerate() {
+            channel.freeze_background = muted & (1 << i) != 0;
+        }
+    }
+    pub fn echo_mask(&self) -> u8 {
+        let mut mask = 0;
+        if self.shoulder_echo && self.rack.is_none() {
+            for (i, c) in self.channels.iter().enumerate() {
+                if (32..44).contains(&c.event_age) {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        mask
+    }
     pub fn push(&mut self, samples: [f32; 2], gain: f32) {
         for (side, sample) in samples.into_iter().enumerate() {
             let sample = if sample.is_finite() && gain.is_finite() {
@@ -244,11 +263,9 @@ impl AdaptiveDsp {
                     .map(|fx| fx.output[3] * self.mix.gains()[3]),
             );
         }
-        self.mix.stereo(
-            self.channels
-                .each_ref()
-                .map(|c| c.damping * self.mix.gains()[3]),
-        )
+        self.mix.stereo(std::array::from_fn(|i| {
+            self.channels[i].damping.max(self.sub_support[i]) * self.mix.gains()[3]
+        }))
     }
 }
 
@@ -336,8 +353,10 @@ impl Detector {
             }
         }
         let impact = self.event_age < 48;
-        self.background.observe(level, calibrating, impact);
-        self.low_background.observe(low, calibrating, impact);
+        if !self.freeze_background {
+            self.background.observe(level, calibrating, impact);
+            self.low_background.observe(low, calibrating, impact);
+        }
     }
 
     fn output(&self, shoulder_enabled: bool, echo: bool, gains: [f32; 5]) -> [f32; 3] {

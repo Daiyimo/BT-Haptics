@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+mod adapter;
 mod audio;
 mod bridge;
 mod forza;
@@ -30,6 +31,11 @@ const RECONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [cmd, mode] = args.as_slice()
+        && cmd == "--replay"
+    {
+        return rhythm_worker::replay(mode);
+    }
     if let [command, signal] = args.as_slice()
         && command == "--preview"
     {
