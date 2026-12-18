@@ -70,7 +70,8 @@ def source_files(root):
     exact = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
              "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml", "src/BT-Haptics.Web/tray.ico",
              "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/public_release.py",
-             "tools/test-public-release.ps1")
+             "tools/test-public-release.ps1", "tools/haptics_replay.py", "tools/haptics_adapter.py",
+             "docs/spec-voice-haptics.md")
     for name in exact:
         if name not in tracked:
             raise SystemExit(f"required source file is not tracked: {name}")
