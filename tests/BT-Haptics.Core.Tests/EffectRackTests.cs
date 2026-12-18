@@ -7,6 +7,27 @@ namespace BT_Haptics.Core.Tests;
 public sealed class EffectRackTests
 {
     [Fact]
+    public void SoundOptionsStayInReservedBitsAndOldProfilesAreTransparent()
+    {
+        var old = JsonSerializer.Deserialize<Profile>("{}")!;
+        Assert.Equal("off", old.VoiceFilter);
+        Assert.True(old.ImpactProtection);
+        var bytes = HapticSession.PreviewSettings(old);
+        var changed = old with { VoiceFilter = "strict", ImpactProtection = false, AutoGain = true,
+            HarmonicSuppression = true, AdapterInput = true, LowLatencyDialogue = true };
+        foreach (string mode in new[] { "adaptive", "rhythm" })
+        {
+            var output = HapticSession.PreviewSettings(changed, mode);
+            Assert.Equal(1552, output.Length);
+            Assert.Equal(1000, BitConverter.ToInt32(output,360));
+            Assert.Equal(bytes[364..],output[364..]);
+        }
+        Assert.Equal(0, changed.SoundFlags);
+        Assert.Equal(0, (changed with { AudioResponse = "forza" }).SoundFlags);
+        Assert.Equal("off", (changed with { VoiceFilter = "bogus" }).Normalized().VoiceFilter);
+    }
+
+    [Fact]
     public void DynamicMixUsesOnlyItsReservedHeaderAndIsOptIn()
     {
         var profile = new Profile { Rack = new(true) };

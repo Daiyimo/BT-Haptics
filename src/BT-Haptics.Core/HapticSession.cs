@@ -21,6 +21,8 @@ public sealed partial class HapticSession
     private readonly object gate = new();
     private readonly SemaphoreSlim operation = new(1, 1);
     private readonly OutputDiagnostics diagnostics = new();
+    private SoundStatus? sound;
+    private long soundAt;
     private readonly Queue<double> history = new();
     private readonly Queue<long> historyTimes = new();
 
@@ -119,7 +121,8 @@ public sealed partial class HapticSession
                 running && Stopwatch.GetElapsedTime(outputRateReceivedAt).TotalSeconds < 3 ? outputRefreshRateHz : null,
                 running && Stopwatch.GetElapsedTime(virtualRateReceivedAt).TotalSeconds < 3 ? virtualReportRateHz : null,
                 historyTimes.Count > 1 ? Stopwatch.GetElapsedTime(historyTimes.Peek(), historyTimes.Last()).TotalSeconds : 0,
-                dsStage, dsAudioWarning, worker is not null, running ? diagnostics.Read(Environment.TickCount64) : null);
+                dsStage, dsAudioWarning, worker is not null, running ? diagnostics.Read(Environment.TickCount64) : null,
+                running && Environment.TickCount64 - soundAt < 500 ? sound : null);
         }
     }
 
@@ -489,6 +492,7 @@ public sealed partial class HapticSession
     private void ResetLevels()
     {
         diagnostics.Clear();
+        sound = null;
         outputRefreshRateHz = null;
         outputRateReceivedAt = 0;
         virtualReportRateHz = null;

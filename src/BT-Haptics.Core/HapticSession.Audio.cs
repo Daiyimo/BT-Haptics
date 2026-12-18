@@ -171,7 +171,7 @@ public sealed partial class HapticSession
             linearEffects ? 100 : left.Frequency,
             linearEffects ? 100 : right.Frequency,
             profile.EffectiveDialogueStrength(),
-            (profile.EffectiveBgm() ? 7 : 0) | (profile.LowLatencyDialogue ? 8 : 0)
+            (profile.EffectiveBgm() ? 7 : 0) | (profile.LowLatencyDialogue ? 8 : 0) | profile.SoundFlags
         ]);
         foreach (ChannelTuning? tuning in profile.Channels ?? new ChannelTuning?[ChannelCount])
         {
@@ -191,11 +191,11 @@ public sealed partial class HapticSession
         return values;
     }
 
-    internal static byte[] PreviewSettings(Profile profile)
+    internal static byte[] PreviewSettings(Profile profile, string mode = "adaptive")
     {
         // No device access. Model the six force-trigger channels used by the 706D.
         DeviceInfo model = new("5173", "usb", "ready", true, "", true);
-        var values = BuildSettings(model, (profile with { AudioResponse = "adaptive" }).Normalized(model));
+        var values = BuildSettings(model, (profile with { AudioResponse = mode }).Normalized(model));
         byte[] bytes = new byte[StudioSettingsSize];
         Buffer.BlockCopy(values.ToArray(), 0, bytes, 0, values.Count * sizeof(int));
         return bytes;
@@ -256,6 +256,17 @@ public sealed partial class HapticSession
             return;
         }
         if (stopping || stopTimedOut) return;
+        if (line.StartsWith("SOUND ", StringComparison.Ordinal))
+        {
+            if (line.Split(' ') is [_, var p, var a, var b, var g, var u, var s]
+                && int.TryParse(p, out int voice) && int.TryParse(a, out int protect)
+                && int.TryParse(b, out int muted) && int.TryParse(g, out int gain) && int.TryParse(s, out int source))
+            {
+                sound = new(voice, protect, muted, gain, u == "1", source);
+                soundAt = Environment.TickCount64;
+            }
+            return;
+        }
         if (line.StartsWith("D6 ", StringComparison.Ordinal)
             || (forzaLive && line.StartsWith("FH5 ", StringComparison.Ordinal)))
         {
@@ -283,6 +294,7 @@ public sealed partial class HapticSession
         }
         if (line.StartsWith("AUDIO_ENDPOINT ", StringComparison.Ordinal))
         {
+            sound = null;
             string[] fields = line["AUDIO_ENDPOINT ".Length..].Split('\t', 3);
             if (fields.Length == 3 && int.TryParse(fields[0], out int generation) && generation > 0)
             {

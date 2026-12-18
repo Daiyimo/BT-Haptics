@@ -212,8 +212,18 @@ public sealed record Profile(
     bool AdaptiveResistance = false,
     NativeChannels? PreviousChannels = null,
     EffectMix? Effects = null,
-    EffectRack? Rack = null)
+    EffectRack? Rack = null,
+    string VoiceFilter = "off",
+    bool ImpactProtection = true,
+    bool HarmonicSuppression = false,
+    bool AutoGain = false,
+    bool AdapterInput = false)
 {
+    internal int SoundFlags => AudioResponse is "rhythm" or "adaptive"
+        ? (VoiceFilter switch { "balanced" => 16, "strict" => 32, _ => 0 })
+          | (ImpactProtection ? 0 : 64) | (HarmonicSuppression ? 128 : 0)
+          | (AutoGain ? 256 : 0) | (AdapterInput ? 512 : 0)
+        : 0;
     internal bool GripOnly => Grip && AudioGrip && !Shoulder && !Trigger;
 
     internal void ValidateOutput()
@@ -241,6 +251,7 @@ public sealed record Profile(
     public Profile Normalized(DeviceInfo? device = null) => this with
     {
         AudioResponse = AudioResponse is "rhythm" or "adaptive" or "forza" ? AudioResponse : "continuous",
+        VoiceFilter = VoiceFilter is "balanced" or "strict" ? VoiceFilter : "off",
         Effects = Effects?.Normalized(),
         Rack = Rack?.Normalized(),
         AdaptiveGripCurve = AdaptiveGripCurve is "soft" or "strong" ? AdaptiveGripCurve : "linear",
@@ -369,6 +380,8 @@ public sealed record DriverStatus(
     bool PreviewReady = false,
     bool HidHideCliAvailable = false);
 
+public sealed record SoundStatus(int Voice, int Protected, int Muted, int GainDb, bool Unavailable, int Source);
+
 public sealed record SessionStatus(
     string State,
     string Message,
@@ -398,7 +411,8 @@ public sealed record SessionStatus(
     string? DualSenseStage = null,
     bool DualSenseAudioWarning = false,
     bool WorkerActive = false,
-    OutputSnapshot? Diagnostics = null);
+    OutputSnapshot? Diagnostics = null,
+    SoundStatus? Sound = null);
 
 public sealed record RuntimeStatus(
     string Version,
@@ -414,6 +428,7 @@ public sealed record RuntimeStatus(
     string? ConfigurationWarning = null);
 
 public sealed record PreviewRequest(string Signal, Profile? Profile);
+public sealed record ReplayRequest(Profile? Profile, byte[]? Pcm);
 public sealed record AudioProcess(string Id, uint Pid, string Name);
 public sealed record RenderFormat(string Name, int? Channels, int? RateHz);
 public sealed record StartSessionRequest(string Pid, string Mode, string? DeviceId = null, string? AudioProcessId = null);

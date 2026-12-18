@@ -10,6 +10,26 @@ public sealed class ProfileStoreTests : IDisposable
     private readonly DeviceInfo device = new("5177", "usb", "ready", true, @"\\?\USB#VID_20BC", true);
 
     [Fact]
+    public void LocalAudioOptionsRoundTripButImportsCannotOptIntoLoopback()
+    {
+        var pad = device with { Pid = "5173" };
+        var store = new ProfileStore(directory);
+        var factory = ProfileStore.DefaultProfile(pad);
+        Assert.Equal("balanced", factory.VoiceFilter);
+        Assert.True(factory.ImpactProtection);
+        Assert.False(factory.AdapterInput);
+        var custom = factory with { VoiceFilter = "strict", AdapterInput = true, AutoGain = true };
+        store.SaveProfile(pad, custom);
+        var local = store.LoadProfile(pad);
+        Assert.True(local.AdapterInput && local.AutoGain);
+        var json = System.Text.Json.JsonSerializer.Serialize(new[] { new NamedPreset("本机", local) });
+        var copy = Assert.Single(store.ImportPresets(pad, json).Presets).Settings;
+        Assert.False(copy.AdapterInput);
+        Assert.Equal("strict", copy.VoiceFilter);
+        Assert.True(copy.AutoGain);
+    }
+
+    [Fact]
     public void AudioAndSplitInputsRestoreFromIndependentBackups()
     {
         var pad = device with { Pid = "5173" };

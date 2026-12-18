@@ -18,7 +18,7 @@ public sealed class ProfileStore
         (device.NativeRhythm
             ? new Profile(Shoulder: true, ShoulderGain: 42, Grip: true, GripGain: 52, AudioGrip: true,
                 Trigger: true, Base: 0, Start: 3, Kick: 16, TriggerThreshold: 14,
-                AdaptiveTriggers: true, AudioResponse: "rhythm")
+                AdaptiveTriggers: true, AudioResponse: "rhythm", VoiceFilter: "balanced")
             : new Profile(Shoulder: false, Grip: true, AudioGrip: true)).Normalized(device);
     public static DualSenseProfile DefaultDualSense() => new([65, 65, 65, 65], [true, true, true, true]);
 
@@ -148,7 +148,8 @@ public sealed class ProfileStore
                 string name = preset.Name.Trim();
                 if (!names.Add(name)) continue;
                 if (merged.Count >= MaxPresets) throw new InvalidDataException("预设数量过多，请先删除部分预设。");
-                merged.Add(preset with { Name = name });
+                // A shared preset cannot grant a local sender access to the motors.
+                merged.Add(preset with { Name = name, Settings = preset.Settings with { AdapterInput = false } });
                 added++;
             }
             if (added == 0) throw new InvalidDataException("同名预设已存在。");

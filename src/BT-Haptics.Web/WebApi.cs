@@ -111,6 +111,8 @@ public static class WebApi
         app.MapGet("/api/status", (StudioService studio) => Results.Ok(studio.GetRuntimeStatus(port, LauncherIdentity.Version, LauncherIdentity.Build)));
         app.MapPost("/api/audio/preview", async (StudioService studio, PreviewRequest request, CancellationToken token) =>
             Results.Ok(await studio.PreviewAsync(request, token)));
+        app.MapPost("/api/audio/replay", async (StudioService studio, ReplayRequest request, CancellationToken token) =>
+            Results.Ok(new { csv = await studio.ReplayAsync(request, token) }));
         app.MapGet("/api/audio/default-playback", async (StudioService studio, CancellationToken token) =>
             Results.Ok(new { name = await studio.GetDefaultPlaybackNameAsync(token) }));
         app.MapGet("/api/audio/processes", async (StudioService studio, CancellationToken token) =>

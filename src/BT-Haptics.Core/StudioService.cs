@@ -138,6 +138,24 @@ public sealed class StudioService : IAsyncDisposable
         finally { sessionStart.Release(); }
     }
 
+    public async Task<string> ReplayAsync(ReplayRequest request, CancellationToken token)
+    {
+        if (request.Profile is not { AudioResponse: "adaptive" or "rhythm" } profile
+            || request.Pcm is not { Length: > 0 and <= 3072000 } pcm || pcm.Length % 8 != 0)
+            throw new ArgumentException("请选择不超过 8 秒的音频。");
+        if (!await sessionStart.WaitAsync(0, token)) throw new InvalidOperationException("请等待设备操作结束。");
+        try
+        {
+            if (session.HasWorker) throw new InvalidOperationException("请先停止当前会话。");
+            var csv = await ReadAudioProbeAsync("--replay " + profile.AudioResponse, token,
+                [.. HapticSession.PreviewSettings(profile, profile.AudioResponse), .. pcm]);
+            if (csv?.StartsWith("ms,lb,rb,", StringComparison.Ordinal) != true)
+                throw new InvalidOperationException("引擎回放未完成，请重试。");
+            return csv;
+        }
+        finally { sessionStart.Release(); }
+    }
+
     private async Task<string?> ReadAudioProbeAsync(string command, CancellationToken token, byte[]? input = null)
     {
         using var process = new Process
@@ -155,7 +173,7 @@ public sealed class StudioService : IAsyncDisposable
         token.ThrowIfCancellationRequested();
         if (!process.Start()) return null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        timeout.CancelAfter(TimeSpan.FromSeconds(command.StartsWith("--replay ", StringComparison.Ordinal) ? 6 : 2));
         Task<string> output = process.StandardOutput.ReadToEndAsync();
         try
         {
