@@ -780,3 +780,22 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
   .stick-triggers, .stick-toolbar { grid-template-columns: minmax(0,1fr); }
   .stick-triggers > div { min-width: 0; }
 }
+
+/* Device identity and optional five-step guide */
+.serial-link, #guideClose { border: 0; background: transparent; color: var(--red-dark); font: inherit; cursor: pointer; padding: 0 3px; overflow-wrap: anywhere; }
+.serial-link:hover { text-decoration: underline; }
+#guideClose { font-size: 23px; line-height: 1; }
+#quickGuide { width: min(450px, 92vw); border: 0; border-radius: 20px; padding: 24px; color: inherit; box-shadow: 0 18px 60px #25191f33; }
+#quickGuide::backdrop { background: #16192570; }
+.guide-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+#guideStep { color: var(--red-dark); }
+#quickGuide progress { width: 100%; height: 6px; margin: 14px 0 20px; accent-color: var(--red); }
+#guideTitle { font-size: 20px; }
+#guideText { font-size: 14px; line-height: 1.85; margin: 10px 0 24px; min-height: 6em; }
+#brandModel { max-width: 216px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.illustrated .product-art { width: min(225px, 100%); }
+.illustrated .product-art svg, .four-channel .meter:has(#meterShoulderLeft, #meterShoulderRight),
+.four-channel label:has(#adaptiveShoulderEcho), .four-channel .game-mix span:first-child,
+.rumble-triggers label:has(#adaptiveResistance, #mix-dynamic), .rumble-triggers [data-travel],
+.rumble-triggers [data-travel-preview] { display: none; }
+@media(max-width: 720px) { #brandModel { max-width: 108px; } }

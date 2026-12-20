@@ -12,6 +12,15 @@ function isPlayStation(id) {
 function candidates(pads, mode) {
   return Array.from(pads || []).filter(pad => pad?.connected && (mode === "dualsense" ? isDualSense(pad.id) : !isPlayStation(pad.id)));
 }
+export function displayName(pad, devices, count) {
+  const native = devices.filter(d => /20bc/i.test(pad.id) && pad.id.toUpperCase().includes(d.pid));
+  if (native.length) return native[0].name + (native.length > 1 ? " · 按键确认" : "");
+  if (pad.mapping === "standard" && /xinput|xbox\s*360/i.test(pad.id) && !/vendor:/i.test(pad.id) && devices.length) {
+    if (count === 1 && devices.length === 1 && devices[0].input && !devices[0].sessionAttached) return devices[0].name;
+    return "XInput 手柄 " + (pad.index + 1) + " · 按键确认";
+  }
+  return pad.id;
+}
 function key(pad) { return `${pad.index}:${pad.id}`; }
 function label(index, mode, standard = true) {
   return standard ? (mode === "dualsense" ? dsLabels : nativeLabels)[index] || `B${index}` : `B${index}`;

@@ -104,9 +104,9 @@ export async function resetProfile(backup = false) {
   state.resetting = true; renderSaveState();
   try {
     const defaults = backup
-      ? { [mode === "audio" ? "profile" : "dualSense"]: await request('/api/devices/' + selectedDevice().pid + '/backup/' + mode, {cache:"no-store"}) }
+      ? { [mode === "audio" ? "profile" : "dualSense"]: await request('/api/devices/' + (selectedDevice().settingsKey ?? selectedDevice().pid) + '/backup/' + mode, {cache:"no-store"}) }
       : state.demo ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true]}}
-      : await request(`/api/devices/${selectedDevice().pid}/defaults`);
+      : await request(`/api/devices/${selectedDevice().settingsKey ?? selectedDevice().pid}/defaults`);
     if (selection !== state.loadRevision || edit !== state.editRevision || mode !== state.mode || activeSession()) return;
     if (mode === "audio") {
       state.audioProcessId = "";
@@ -129,7 +129,7 @@ export async function saveProfile() {
   if (!hasModeProfile(mode) || !device || state.loading || state.saving || state.resetting) return false;
   const edit = state.editRevision;
   const selection = state.loadRevision;
-  const path = `/api/devices/${device.pid}/${mode === "audio" ? "profile" : "dualsense"}`;
+  const path = `/api/devices/${device.settingsKey ?? device.pid}/${mode === "audio" ? "profile" : "dualsense"}`;
   const tag = state.profileTags[mode];
   const payload = mode === "audio" ? readProfileFromForm() : readDualSenseFromForm();
   state.saving = true;

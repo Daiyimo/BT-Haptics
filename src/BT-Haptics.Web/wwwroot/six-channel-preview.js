@@ -175,11 +175,14 @@ export function bindSixChannelPreview() {
     profile = ds ? dsSettings : mix ? buildGameProfile(mix,gameLevels(mix)) : current;
     if (useEngine() && profile.audioResponse !== "adaptive" && !(signal.value === "wav" && profile.audioResponse === "rhythm"))
       profile = { ...profile, audioResponse:"adaptive", adaptiveTriggers:profile.trigger, adaptiveResistance:false };
+    const four = !ds && document.documentElement.classList.contains("four-channel");
+    if (four) profile = { ...profile, shoulder: false, shoulderPress: false };
     gains = previewLevels(profile,signal.value,ds);
     $("previewMeters").replaceChildren();
     bars = gains.map((gain,i) => {
       const row = document.createElement("div");
       const name = document.createElement("strong");
+      row.hidden = four && i < 2;
       name.textContent = labels[i];
       const value = document.createElement("span");
       value.textContent = "0%";
@@ -242,7 +245,7 @@ export function bindSixChannelPreview() {
     const base = performance.now() - elapsed;
     play.disabled = true;
     pause.disabled = stop.disabled = false;
-    status.textContent = useEngine() ? (profile.audioResponse === "rhythm" ? "正在播放节奏引擎结果" : "正在播放自适应引擎结果") : ds ? "正在模拟 DS5 反馈" : "正在模拟六通道反馈";
+    status.textContent = useEngine() ? (profile.audioResponse === "rhythm" ? "正在播放节奏引擎结果" : "正在播放自适应引擎结果") : ds ? "正在模拟 DS5 反馈" : "正在模拟分区反馈";
     const step = now => {
       if (!dialog.open || document.hidden) return halt("预览已停止");
       elapsed = Math.max(0,now - base);

@@ -36,3 +36,14 @@ test("activeSession keeps a retained worker stoppable after an error", () => {
     state.session = previous;
   }
 });
+
+test("browser XInput aliases use a uniquely matched device and never guess between pads", async () => {
+  const { displayName } = await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
+  const pad = { index:0, mapping:"standard", id:"支持 Windows 的 XBOX 360 手柄 (XInput STANDARD GAMEPAD)" };
+  const device = {pid:"5174", name:"北通鲲鹏70 6D升级款", input:true};
+  assert.equal(displayName(pad, [device], 1), device.name);
+  assert.match(displayName(pad, [device, device], 2), /按键确认/);
+  assert.match(displayName(pad, [{...device, sessionAttached:true}], 1), /按键确认/);
+  assert.equal(displayName({...pad, id:"20BC:5174"}, [device], 2), device.name);
+  assert.equal(displayName({...pad, id:"DualSense"}, [device], 1), "DualSense");
+});

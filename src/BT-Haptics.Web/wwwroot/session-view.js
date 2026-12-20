@@ -138,18 +138,18 @@ export function renderSession(session) {
     : "本地识别对白，建议开启冲击保护。强力档可能减弱对白中的细小动作。";
   $("sessionTargetNotice").hidden = !otherTarget;
   $("sessionTargetNotice").textContent = otherTarget
-    ? `当前会话使用 ${state.activeDevice.name}。此页未保存的修改已保留；停止按钮控制正在运行的会话。`
+    ? `${state.activeDevice.name} 正在运行。修改只保存到当前所选设备，停止按钮控制正在运行的手柄。`
     : "";
   const rate = $("outputRefreshRate");
   const sessionActive = activeSession(session);
   const runningMode = session.engine === "DualSense 桥接" ? "dualsense" : "audio";
-  if (sessionActive && state.mode !== runningMode) {
+  if (sessionActive && !otherTarget && state.mode !== runningMode) {
     state.mode = runningMode;
     updateModeAvailability();
     renderSaveState();
   }
   const virtual = sessionActive ? runningMode === "dualsense" : state.mode === "dualsense";
-  const nativeRhythm = ["Rust · 六通道节奏", "Rust · 自适应游戏触觉", "Rust · FH5 遥测"].includes(session.engine);
+  const nativeRhythm = ["Rust · 四通道节奏", "Rust · 六通道节奏", "Rust · 自适应游戏触觉", "Rust · FH5 遥测"].includes(session.engine);
   $("refreshRateLabel").textContent = virtual ? "虚拟手柄刷新率" : nativeRhythm ? "触觉指令发送率" : "触觉输出刷新率";
   const hz = virtual ? session.virtualReportRateHz : session.outputRefreshRateHz;
   const dsReady = virtual && bridgeReady(session);
@@ -187,11 +187,11 @@ export function renderSession(session) {
   $("dsLiveRate").textContent = virtual && reporting ? `${hz.toFixed(1)} Hz` : "— Hz";
   $("liveMessage").textContent = state.serviceDisconnected ? "服务连接中断，无法确认当前会话状态。" : session.message || (virtual
     ? dsReady ? "桥接报告已就绪。请在手柄测试确认游戏输入，并在游戏内分别测试触觉和扳机。" : "启动兼容后可检查虚拟手柄连接和报告刷新率。"
-    : session.running ? "音频触觉输出正在运行。" : "启动后可查看音频输入与六通道输出。");
+    : session.running ? "音频触觉输出正在运行。" : "启动后可查看音频输入与各通道输出。");
   $("engineLabel").textContent = session.engine;
   renderSetupPlayback();
   const gain = $("playbackGain");
-  gain.disabled = !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
+  gain.disabled = otherTarget || !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
   $("audioGainWarning").hidden = virtual || !session.running || session.playbackGain <= 6;
   $("resetPlaybackGain").disabled = gain.disabled;
   if (state.gainEditRevision === null || state.gainEditRevision !== session.playbackRevision) {
@@ -217,7 +217,7 @@ export function renderSession(session) {
   const historySeconds = Number.isFinite(session.historyDurationSeconds) ? Math.max(0, session.historyDurationSeconds) : 0;
   $("waveHistoryStart").textContent = historySeconds ? `−${historySeconds.toFixed(1)} 秒` : "—";
   $("waveHistoryMiddle").textContent = historySeconds ? `−${(historySeconds / 2).toFixed(1)} 秒` : "—";
-  renderTriggerOutput(session);
+  renderTriggerOutput(otherTarget ? {} : session);
 
   const button = $("sessionButton");
   const running = activeSession();
@@ -226,7 +226,7 @@ export function renderSession(session) {
   $("nodeSolo").disabled = $("previewOpen").disabled;
   $("engineTrial").disabled = $("previewOpen").disabled;
   $("previewOpen").title = running ? "请先停止当前会话，再进入离线预览" : "无需连接手柄，单独试调各通道";
-  $("livePanel").hidden = state.demo && !running;
+  $("livePanel").hidden = otherTarget || (state.demo && !running);
   const target = selectedDevice();
   updateGameAvailability();
   const presetLocked = savedMixLocked();
@@ -234,7 +234,7 @@ export function renderSession(session) {
     if (apply.disabled !== presetLocked) apply.disabled = presetLocked;
   }
   const quickMotor = !!target?.nativeRhythm && target.access === "ready" && !target.sessionAttached && !running;
-  $("setupDevice").disabled = !state.devices.length || running || state.loading || stopUnavailable || state.saving || state.presetsBusy;
+  $("setupDevice").disabled = !state.devices.length || state.loading || stopUnavailable || state.saving || state.presetsBusy;
   const ds = state.mode === "dualsense";
   $("setupMotorTest").hidden = ds || (!!target && !quickMotor);
   $("setupMotorTest").disabled = !quickMotor || stopUnavailable || state.loading;
@@ -257,7 +257,7 @@ export function renderSession(session) {
   const device = editableDevice();
   document.querySelectorAll(".segmented button[data-mode]").forEach((item) => {
     const unsupported = item.dataset.mode === "dualsense" &&
-      (!document.documentElement.classList.contains("bridge-native") || !device?.forceTriggers);
+      (!document.documentElement.classList.contains("bridge-native") || !(device?.forceTriggers && device.shoulders));
     item.disabled = unsupported || running || ["starting", "stopping"].includes(session.state);
   });
   $("audioResponse").disabled = running || state.loading;
@@ -356,6 +356,7 @@ function renderDiagnostics(session, virtual, racing) {
   }
   const adaptive = session.engine === "Rust · 自适应游戏触觉";
   for (const [i, row] of Array.from(rows.children).entries()) {
+    row.hidden = i < 2 && selectedDevice()?.shoulders === false;
     const [, graph, value, reason, count] = row.children;
     value.textContent = "峰值 " + data.peaks[i] + "%";
     count.textContent = "触发 " + data.counts[i] + " 次";

@@ -52,6 +52,7 @@ export function dsStartIssue(device, devices, drivers) {
   if (state.serviceDisconnected) return "本地服务连接中断，请从托盘重新打开。";
   if (!device) return "接入一台鲲鹏 70 6D，切换至 XInput 后刷新。";
   if (devices.filter(d => d.pid === device.pid).length !== 1) return "相同 PID 的手柄请只连接一台，以便识别 XInput 输入。";
+  if (device.shoulders === false) return "当前 DS 桥接仅支持鲲鹏 70 6D 系列。";
   if (!device.input) return "未匹配唯一的 XInput 输入，请检查手柄模式后刷新。";
   if (!device.nativeRhythm || device.access !== "ready" || device.sessionAttached)
     return "控制接口不可用。请退出北通智控后刷新。";

@@ -16,9 +16,9 @@ export function updateModeAvailability() {
   updateAudioResponseControls();
   const dualSenseButton = document.querySelector('.segmented button[data-mode="dualsense"]');
   const publicRelease = !document.documentElement.classList.contains("bridge-native");
-  dualSenseButton.disabled = publicRelease || !device?.forceTriggers;
-  dualSenseButton.title = device?.forceTriggers ? "" : "当前设备不支持 DualSense 兼容";
-  if (state.mode === "dualsense" && (publicRelease || !device?.forceTriggers) && !(activeSession() && state.session.engine === "DualSense 桥接")) state.mode = "audio";
+  dualSenseButton.disabled = publicRelease || !(device?.forceTriggers && device.shoulders);
+  dualSenseButton.title = device?.forceTriggers && device.shoulders ? "" : "当前设备不支持 DualSense 兼容";
+  if (state.mode === "dualsense" && (publicRelease || !(device?.forceTriggers && device.shoulders)) && !(activeSession() && state.activeDevice?.id === state.selectedId && state.session.engine === "DualSense 桥接")) state.mode = "audio";
   document.querySelectorAll(".segmented button[data-mode]").forEach((button) => {
     button.setAttribute("aria-pressed", button.dataset.mode === state.mode ? "true" : "false");
   });
@@ -50,12 +50,12 @@ export function updateGripControls() {
 
 export function updateResistanceControls() {
   const adaptive = $("audioResponse").value === "adaptive";
-  const enabled = adaptive && $("triggerEnabled").checked && editableDevice()?.nativeRhythm;
+  const enabled = adaptive && $("triggerEnabled").checked && editableDevice()?.forceTriggers;
   const resistance = $("adaptiveResistance");
   resistance.disabled = !enabled;
   $("audioPanels").classList.toggle("bass-resistance", !!enabled && resistance.checked);
   const hint = $("adaptiveResistanceHint");
-  hint.hidden = !adaptive;
+  hint.hidden = !adaptive || !!editableDevice()?.linear;
   hint.textContent = !enabled ? "开启下方的扳机输出后，可选低频阻力。"
     : resistance.checked ? "短击先反冲，持续低频再增加阻力，静音后释放。请在扳机卡片或共用参数中调节基础阻力，设为 0 即不施力。"
     : "低频阻力已关闭，扳机只响应短击。";
@@ -68,14 +68,14 @@ function updateAudioResponseControls() {
   syncResponsePicker();
   renderMixSummary();
   $("audioPanels").classList.toggle("adaptive-mode", response === "adaptive" || racing);
-  $("mixDampingField").hidden = racing;
+  $("mixDampingField").hidden = racing || !!device?.linear;
   $("audioPanels").classList.toggle("native-audio", response !== "continuous");
   $("effectRack").hidden = response !== "adaptive";
   $("effectControls").hidden = response !== "adaptive" && !racing;
   $("adaptiveControls").hidden = response !== "adaptive";
   $("soundControls").hidden = !["rhythm","adaptive"].includes(response);
   updateResistanceControls();
-  $("triggerPressRow").hidden = !device?.linear && !(device?.nativeRhythm && response !== "continuous");
+  $("triggerPressRow").hidden = response === "continuous" || !device?.nativeRhythm;
   for (const option of $("channelSelect").options) {
     const index = Number(option.value);
     option.hidden = index < 2 ? response === "continuous" || !device?.shoulders

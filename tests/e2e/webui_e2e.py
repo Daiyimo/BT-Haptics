@@ -418,6 +418,7 @@ def check_706d_ui(page, base, check, out, native):
         buttons:Array.from({length:17}, (_,i) => ({pressed: down.includes(i), value: +down.includes(i)}))}];""")
     page.goto(base + '/release/?test=busy#gamepad-test')
     wait_until(page, "document.querySelectorAll('.test-native-art [data-test-button].pressed').length === 3")
+    check('generic Xbox name resolves to selected Kunpeng', page.locator('#testDeviceName').inner_text() == device['name'])
     page.evaluate("window.down = []")
     wait_until(page, "!document.querySelector('.test-native-art .pressed')")
     check('running session shows mapped A, LB and Down history and live stick movement',
@@ -544,7 +545,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                   and unauth.json().get('error') == '缺少或无效的本地访问令牌，请从托盘菜单重新打开配置页面。',
                   f'{health.status}/{unauth.status}/{wrong_token.status}/{authed.status}')
             check('release page loads (HTTP 200)', resp is not None and resp.status == 200, f'{title}')
-            check('706D header uses the tray icon', '鲲鹏 70 6D' in title and
+            check('Kunpeng header uses the tray icon', '北通鲲鹏' in title and
                   page.locator('.brand img').get_attribute('src') == '/app-icon.ico'
                   and page.locator('.brand img').evaluate('img => img.naturalWidth > 0'))
             check('header logo has no white backing or inset', page.locator('.brand img').evaluate(
@@ -613,7 +614,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             check('offline preview dialog opens', '不保存改动' in page.locator('#previewNote').inner_text())
             page.locator('#previewPlay').click()
             wait_until(page, "document.querySelector('#previewStatus').textContent.includes('正在模拟')", timeout=5000)
-            check('preview play changes status', '正在模拟六通道反馈' in page.locator('#previewStatus').inner_text(), page.locator('#previewStatus').inner_text())
+            check('preview play changes status', '正在模拟分区反馈' in page.locator('#previewStatus').inner_text(), page.locator('#previewStatus').inner_text())
             page.screenshot(path=str(out / '02-preview-playing.png'))
             page.locator('#previewStop').click()
             wait_until(page, "document.querySelector('#previewStatus').textContent.includes('预览已停止')", timeout=5000)

@@ -49,7 +49,7 @@ async function toggleSession() {
     await pollStatus();
   } catch (error) {
     if (error.status === 412 && selection === state.loadRevision && edit === state.editRevision && !activeSession()) {
-      const path = `/api/devices/${device.pid}/${mode === "audio" ? "profile" : "dualsense"}`;
+      const path = `/api/devices/${device.settingsKey ?? device.pid}/${mode === "audio" ? "profile" : "dualsense"}`;
       try {
         const latest = await request(path, {}, true);
         if (selection === state.loadRevision && edit === state.editRevision && !activeSession()) {
@@ -145,7 +145,7 @@ export function bindEvents() {
     const device = selectedDevice(), revision = state.loadRevision, tag = state.presetTag;
     if (!device || !tag || state.presetsBusy || state.resetting) return;
     try {
-      const presets = await request('/api/devices/' + device.pid + '/backup/presets', {cache:"no-store"});
+      const presets = await request('/api/devices/' + (device.settingsKey ?? device.pid) + '/backup/presets', {cache:"no-store"});
       if (revision !== state.loadRevision || state.presetsBusy || tag !== state.presetTag) return;
       if (confirm("将当前预设列表替换为上一版（" + presets.length + " 个预设）？")) await savePresetList(presets);
     } catch (error) { toast(error.message, true); }
@@ -298,7 +298,7 @@ export function bindEvents() {
   $("exportPresets").addEventListener("click", async () => {
     const device = selectedDevice();
     if (!device || state.resetting) return;
-    try { await download(`/api/devices/${device.pid}/presets/export`, "bt-haptics-presets.json"); }
+    try { await download(`/api/devices/${device.settingsKey ?? device.pid}/presets/export`, "bt-haptics-presets.json"); }
     catch (error) { toast(error.message, true); }
   });
 

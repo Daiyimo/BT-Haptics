@@ -10,16 +10,18 @@ import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio 
 import { $, activeSession, demoProfile, state } from "./state.js";
 import { renderSaveState, selectedDevice } from "./ui.js";
 
-function productImage() {
+function productImage(device) {
+  if (device?.art?.startsWith("pad/")) return "/" + device.art;
   return document.documentElement.classList.contains("local-art") ? "/device-kp70c.jpg" : "/kunpeng706d.png";
 }
+let browsingSession = null;
 let statusRequest = 0;
 
 let statusApplied = 0;
 
 let statusPolling = false;
 
-export async function refreshDevices(event) {
+export async function refreshDevices(event, background = false) {
   const buttons = [$("refreshDevices"), $("setupRefresh")];
   if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting) return;
   for (const button of buttons) button.disabled = true;
@@ -34,6 +36,10 @@ export async function refreshDevices(event) {
     const revision = state.loadRevision;
     const scan = await request("/api/devices?details=true");
     if (revision !== state.loadRevision || state.motorTesting || state.resetting || state.saving) return;
+    if (background && (activeSession() || state.dirty.size || state.loading || state.busy ||
+        (scan.issue === state.scanIssue && scan.devices.length === previousDevices.length &&
+         scan.devices.every((d,i) => d.id === previousDevices[i].id && d.input === previousDevices[i].input &&
+           d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status)))) return;
     state.devices = scan.devices;
     state.scanIssue = scan.issue;
     if (previous && selectedDevice() && (state.profile || state.dualSense || state.presetTag)) {
@@ -73,7 +79,7 @@ async function retryMissingData(device) {
   const revision = state.loadRevision;
   const retry = async (section, apply) => {
     try {
-      const result = await request(`/api/devices/${device.pid}/${section}`, {}, true);
+      const result = await request(`/api/devices/${device.settingsKey ?? device.pid}/${section}`, {}, true);
       if (revision === state.loadRevision) apply(result);
     } catch (error) {
       if (revision === state.loadRevision) toast(error.message, true);
@@ -92,7 +98,7 @@ async function retryMissingData(device) {
       applyDualSenseToForm();
     }),
     !state.presetTag && !state.presetsBusy && retry("presets", ({data, tag}) => {
-      state.presets = data;
+      state.presets = data ?? [];
       state.presetTag = tag;
       renderPresets();
     })
@@ -126,9 +132,10 @@ function renderDevices() {
     const icon = document.createElement("span");
     icon.className = "device-icon product-art";
     const image = document.createElement("img");
-    image.src = productImage();
+    image.src = productImage(device);
     image.alt = "";
-    icon.append(image, document.querySelector("#liveProduct .product-art svg").cloneNode(true));
+    icon.append(image);
+    if (!device.art?.startsWith("pad/")) icon.append(document.querySelector("#liveProduct .product-art svg").cloneNode(true));
     const copy = document.createElement("span");
     copy.className = "device-copy";
     const name = document.createElement("span");
@@ -137,14 +144,15 @@ function renderDevices() {
     meta.className = "device-meta";
     copy.append(name, meta);
     const dot = document.createElement("span");
-    dot.className = "status-dot " + (device.input && device.access === "ready" ? "on" : "warn");
+    dot.className = "status-dot " + (device.input && (device.access === "ready" || device.access === "grip") ? "on" : "warn");
     button.append(icon, copy, dot);
     const sameModel = state.devices.filter(item => item.pid === device.pid);
     const unit = sameModel.length > 1 ? ` · 设备 ${sameModel.indexOf(device) + 1}` : "";
     const transport = device.transport === "receiver" ? "USB 接收器" : device.transport === "bluetooth" ? "蓝牙" : device.transport === "usb" ? "USB" : "";
-    select.add(new Option(`${device.name} · ${transport || device.pid}${unit}`, device.id));
-    meta.textContent = device.details;
-    name.textContent = unit ? "鲲鹏 70 6D" + unit : device.name;
+    select.add(new Option(`${device.name} · ${transport || device.modelCode || "HID"}${unit}`, device.id));
+    meta.textContent = [device.modelCode, transport, device.channelCount && device.channelCount + " 通道"].filter(Boolean).join(" · ");
+    button.title = device.name + unit;
+    name.textContent = (unit ? "设备 " + (sameModel.indexOf(device) + 1) + " · " : "") + device.name.replace(/^北通/, "");
     button.title = name.textContent + " · " + meta.textContent;
     button.addEventListener("click", () => selectDevice(device));
     const item = document.createElement("div");
@@ -207,16 +215,47 @@ function renderDeviceReadings(disconnected = false) {
 
 export async function selectDevice(device) {
   if (state.selectedId === device.id) return;
-  if (activeSession() || state.busy || state.motorTesting || state.saving || state.presetsBusy || state.resetting) {
+  if (state.busy || state.motorTesting || state.saving || state.presetsBusy || state.resetting || state.serviceDisconnected) {
     toast("请等待当前操作结束再切换设备。", true);
     return;
   }
   if (state.dirty.size && !confirm("切换设备会放弃当前未保存的修改。继续切换？")) return;
+  browsingSession = activeSession() ? state.session.sessionId : null;
   await loadDeviceData(device);
+}
+
+let serialRevision = 0;
+let serialExpiry;
+function renderSerial(device) {
+  clearTimeout(serialExpiry);
+  const revision = ++serialRevision;
+  const button = $("deviceSerial");
+  button.hidden = !device;
+  button.textContent = "查看 SN";
+  button.setAttribute("aria-expanded", "false");
+  button.onclick = async () => {
+    if (button.getAttribute("aria-expanded") === "true") return renderSerial(device);
+    button.setAttribute("aria-expanded", "true");
+    button.textContent = "读取中…";
+    try {
+      const { serial } = await request('/api/devices/' + device.id + '/serial', { cache: "no-store" });
+      if (revision !== serialRevision) return;
+      button.textContent = serial ? "SN " + serial + " · 隐藏" : "设备未提供 SN · 收起";
+    } catch {
+      if (revision !== serialRevision) return;
+      button.textContent = "SN 暂不可读 · 收起";
+    }
+    serialExpiry = setTimeout(() => renderSerial(device), 15000);
+  };
 }
 
 function renderDevicePresentation(device) {
   document.dispatchEvent(new CustomEvent("bth:device", { detail: device }));
+  renderSerial(device);
+  $("previewAudio").textContent = device?.channelCount === 2 ? "握把音频" : device?.shoulders === false ? "四通道音频" : "六通道音频";
+  $("brandModel").textContent = device?.name ?? "北通鲲鹏系列";
+  document.documentElement.classList.toggle("four-channel", device?.shoulders === false);
+  document.documentElement.classList.toggle("rumble-triggers", !!device?.linear);
   $("deviceDetails").textContent = device ? device.status : state.scanIssue || "接上手柄或接收器后，点击刷新检测。";
   $("demoActions").hidden = !!device;
   $("demoProduct").hidden = !!device;
@@ -224,7 +263,8 @@ function renderDevicePresentation(device) {
   $("livePanel").hidden = !device && !activeSession();
   if (!device && !$("demoProductImage").hasAttribute("src")) $("demoProductImage").src = productImage();
   if (device) {
-    $("deviceImage").src = productImage();
+    $("deviceImage").src = productImage(device);
+    $("liveProduct").classList.toggle("illustrated", !!device.art?.startsWith("pad/"));
     $("deviceImage").alt = device.name;
   }
   updateModeAvailability();
@@ -234,6 +274,9 @@ async function loadDeviceData(device) {
   const revision = ++state.loadRevision;
   if (state.selectedId !== device?.id) $("setupFeedback").hidden = true;
   state.selectedId = device?.id ?? "";
+  $("quickMix").value = "";
+  state.channelIndex = device?.shoulders === false ? 2 : 0;
+  $("channelSelect").value = String(state.channelIndex);
   state.demo = !device;
   state.loading = !!device;
   state.dirty.clear();
@@ -251,9 +294,9 @@ async function loadDeviceData(device) {
   renderSession(state.session);
   try {
     const results = device ? await Promise.allSettled([
-      request(`/api/devices/${device.pid}/profile`, {}, true),
-      request(`/api/devices/${device.pid}/presets`, {}, true),
-      request(`/api/devices/${device.pid}/dualsense`, {}, true)
+      request(`/api/devices/${device.settingsKey ?? device.pid}/profile`, {}, true),
+      request(`/api/devices/${device.settingsKey ?? device.pid}/presets`, {}, true),
+      request(`/api/devices/${device.settingsKey ?? device.pid}/dualsense`, {}, true)
     ]) : [
       { status: "fulfilled", value: { data: cloneProfile(demoProfile), tag: null } },
       { status: "fulfilled", value: { data: [], tag: null } },
@@ -266,7 +309,7 @@ async function loadDeviceData(device) {
       state.profileTags.audio = profile.value.tag;
     }
     if (presetList.status === "fulfilled") {
-      state.presets = presetList.value.data;
+      state.presets = presetList.value.data ?? [];
       state.presetTag = presetList.value.tag;
     }
     if (dualSense.status === "fulfilled") {
@@ -348,7 +391,11 @@ export async function pollStatus() {
         state.session?.dualSenseStage !== status.session.dualSenseStage) resetFormatScan();
     state.serviceDisconnected = false;
     state.session = status.session;
-    if (wasActive && !activeSession()) refreshSetupAudio();
+    if (wasActive && !activeSession()) {
+      refreshSetupAudio();
+      // HidHide has released the physical interface. Clear cached attached-only entries.
+      if (state.devices.some(d => d.sessionAttached)) setTimeout(() => refreshDevices(), 350);
+    }
     state.activeDevice = status.activeDevice ?? null;
     state.inputRates = status.inputRates ?? [];
     renderDeviceReadings();
@@ -399,6 +446,7 @@ export async function pollStatus() {
 
 function ownerWithoutLoadedProfile() {
   const owner = state.activeDevice;
+  if (browsingSession && browsingSession === state.session?.sessionId && selectedDevice()) return null;
   return activeSession() && owner && owner.id !== state.selectedId && !state.dirty.size
     && !state.loading && !state.saving && !state.presetsBusy && !state.motorTesting && !state.busy && !state.resetting
     ? owner : null;

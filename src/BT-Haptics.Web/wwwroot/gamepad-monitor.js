@@ -42,7 +42,7 @@ export function bindGamepadMonitor() {
 
   function renderMultiKeys() {
     const panel = el("testMultiKeys");
-    panel.hidden = mode !== "native";
+    panel.hidden = mode !== "native" || nativeTarget?.nativeButtons === false;
     const input = currentPhysicalInput();
     rawCombo.parentElement.hidden = !input;
     panel.classList.toggle("unavailable", !input);
@@ -132,7 +132,7 @@ export function bindGamepadMonitor() {
     const rect = (index, x, y, w, h, text) => `<g class="test-svg-button" data-test-button="${index}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/><text x="${x + w / 2}" y="${y + h / 2 + 5}">${text}</text></g>`;
     const mkey = (index, x, y) => `<g class="test-native-mkey" data-mkey-overlay="${index}"><title>背部多功能键 M${index + 1}</title><rect x="${x}" y="${y}" width="52" height="30" rx="4"/><text x="${x + 26}" y="${y + 20}">M${index + 1}</text></g>`;
     if (!ds) {
-      return `<svg class="test-native-art" viewBox="0 0 900 650" role="img" aria-label="北通鲲鹏70 6D升级款官方机型图与按键高亮">
+      return `<svg class="test-native-art" viewBox="0 0 900 650" role="img" aria-label="北通手柄与按键高亮">
         <image href="/kunpeng706d.png" x="81" y="76" width="738" height="552"/>
         <use href="#kp70-dpad" x="81" y="76"/>
         <g class="test-native-overlay">
@@ -178,22 +178,22 @@ export function bindGamepadMonitor() {
   }
   function updateDevices() {
     const list = pads();
-    const nextSignature = mode + list.map(pad => `${M.key(pad)}:${pad.mapping}:${pad.buttons.length}:${pad.axes.length}`).join("|");
+    const nextSignature = mode + state.devices.map(d => d.id + d.input).join() + list.map(pad => `${M.key(pad)}:${pad.mapping}:${pad.buttons.length}:${pad.axes.length}`).join("|");
     if (nextSignature === signature) return;
     signature = nextSignature;
     if (selected && !list.some(pad => M.key(pad) === selected)) { selected = ""; stopRumble(); reset(); }
     if (!selected) {
       const matches = nativeTarget && mode === "native"
         ? list.filter(pad => /20bc/i.test(pad.id) && pad.id.toUpperCase().includes(nativeTarget.pid)) : [];
-      if (matches.length === 1) selected = M.key(matches[0]);
+      if (matches.length === 1 && state.devices.filter(d => d.pid === nativeTarget.pid).length === 1) selected = M.key(matches[0]);
       // Chromium often exposes a single receiver only as "Xbox ... (XInput STANDARD GAMEPAD)".
       else if (list.length === 1 && (mode === "dualsense" || (!nativeTarget && /20bc|beitong|betop|北通/i.test(list[0].id))
-        || (nativeTarget?.input && state.devices.length === 1 && list[0].mapping === "standard" && /xinput/i.test(list[0].id))))
+        || (nativeTarget?.input && !nativeTarget.sessionAttached && state.devices.length === 1 && list[0].mapping === "standard" && /xinput|xbox\s*360/i.test(list[0].id) && !/vendor:/i.test(list[0].id))))
         selected = M.key(list[0]);
     }
     const select = el("testDeviceSelect"); select.replaceChildren();
     select.add(new Option(list.length ? "请选择要测试的手柄" : "尚未识别到设备", ""));
-    for (const pad of list) select.add(new Option(`${pad.index + 1} · ${pad.id}`, M.key(pad)));
+    for (const pad of list) select.add(new Option(`${pad.index + 1} · ${M.displayName(pad, state.devices, list.length)}`, M.key(pad)));
     select.value = selected;
   }
   function drawStick(index, x, y, valid) {
@@ -234,7 +234,7 @@ export function bindGamepadMonitor() {
     const shape = `${selected}:${pad?.mapping}:${pad?.buttons.length}`;
     if (shape !== layout) { layout = shape; buildButtons(pad); }
     el("testConnectionState").textContent = pad ? "手柄已连接" : "等待手柄输入";
-    el("testDeviceName").textContent = pad?.id || (pads().length ? "从右侧选择设备，按一下手柄确认对应关系。" : mode === "dualsense"
+    el("testDeviceName").textContent = (pad && M.displayName(pad, state.devices, pads().length)) || (pads().length ? "从右侧选择设备，按一下手柄确认对应关系。" : mode === "dualsense"
       ? "先启动 DualSense 兼容，再按一下手柄按键。此处仅检测 DualSense 设备。"
       : "按一下手柄让浏览器识别；若 DS 兼容正在运行，请先停止并等待实体手柄恢复。若被 Steam 隐藏，请检查 Steam Input。" );
     if (!navigator.getGamepads) el("testDeviceName").textContent = "当前浏览器不支持 Gamepad API，请使用最新版 Chrome / Edge。";
@@ -292,17 +292,18 @@ export function bindGamepadMonitor() {
     ].join("    ") : "等待设备输入";
     const supportsRumble = typeof pad?.vibrationActuator?.playEffect === "function"
       && (!pad.vibrationActuator.effects || pad.vibrationActuator.effects.includes("dual-rumble"));
-    document.querySelectorAll("[data-test-rumble]").forEach(button => { button.disabled = !supportsRumble || rumbling || nativeMotorBusy; });
-    el("testRumbleHint").textContent = rumbleMessage || (supportsRumble ? "点击测试普通双马达反馈。左/右对应低频/高频通道，实际位置取决于手柄；音频触觉可能覆盖测试震动。" : pad ? "此设备或浏览器未提供普通双马达震动接口。" : "连接后检查浏览器是否支持震动。");
+    document.querySelectorAll("[data-test-rumble]").forEach(button => { button.disabled = !supportsRumble || rumbling || nativeMotorBusy || (mode === "native" && nativeSessionActive); });
+    el("testRumbleHint").textContent = mode === "native" && nativeSessionActive ? "请先停止当前会话再测试实体马达。" : rumbleMessage || (supportsRumble ? "点击测试普通双马达反馈。左/右对应低频/高频通道，实际位置取决于手柄；音频触觉可能覆盖测试震动。" : pad ? "此设备或浏览器未提供普通双马达震动接口。" : "连接后检查浏览器是否支持震动。");
   }
   function renderNativeMotors() {
     document.querySelectorAll("[data-test-mode]").forEach(button => { button.disabled = nativeMotorBusy; });
-    el("testNativeMotorPanel").hidden = mode !== "native";
+    el("testNativeMotorPanel").hidden = mode !== "native" || nativeTarget?.direct === false;
     el("testNativeTarget").textContent = nativeTarget ? `输出目标：${nativeTarget.name} · ${nativeTarget.details}` : "输出目标：请先在侧栏选择北通设备";
     document.querySelectorAll("[data-native-motor]").forEach(button => {
       const channel = Number(button.dataset.nativeMotor);
       const supported = !!nativeTarget?.nativeRhythm && (channel < 2 ? nativeTarget.shoulders : nativeTarget.direct);
       const ready = nativeTarget?.access === "ready" && !nativeTarget.sessionAttached;
+      button.hidden = channel < 2 && nativeTarget?.shoulders === false;
       button.disabled = !supported || !ready || nativeSessionActive || nativeMotorBusy || rumbling;
       button.title = !supported ? "所选设备的此通道不可用" : nativeSessionActive ? "请先停止当前会话"
         : !ready ? "控制接口尚未就绪，请重新检测手柄" : "直接向手柄发送短脉冲，不播放声音";
@@ -354,7 +355,15 @@ export function bindGamepadMonitor() {
       }
       el("testNativeMotorHint").textContent = "输出目标已更新，请先停止其他会话再选择通道。";
     }
-    nativeTarget = event.detail; renderNativeMotors();
+    nativeTarget = event.detail;
+    const svg = diagrams.get("native");
+    const image = svg.querySelector("image");
+    const illustrated = /^pad\/[0-9A-F]{4}\.svg$/.test(nativeTarget?.art);
+    const art = illustrated ? "/" + nativeTarget.art : "/kunpeng706d.png";
+    if (image.getAttribute("href") !== art) image.setAttribute("href", art);
+    svg.querySelector("use").setAttribute("visibility", illustrated ? "hidden" : "visible");
+    svg.querySelector(".test-native-extra").toggleAttribute("hidden", nativeTarget?.nativeButtons === false);
+    renderNativeMotors();
   });
   document.addEventListener("bth:session", event => {
     const active = activeSession(event.detail);
@@ -378,7 +387,7 @@ export function bindGamepadMonitor() {
   });
   document.querySelectorAll("[data-test-rumble]").forEach(button => button.addEventListener("click", async () => {
     const pad = currentPad(), actuator = pad?.vibrationActuator;
-    if (!actuator?.playEffect || rumbling || nativeMotorBusy) return;
+    if (!actuator?.playEffect || rumbling || nativeMotorBusy || (mode === "native" && nativeSessionActive)) return;
     const captured = selected; rumbling = true; lastActuator = actuator; render(pad);
     rumbleMessage = "正在测试…";
     try {

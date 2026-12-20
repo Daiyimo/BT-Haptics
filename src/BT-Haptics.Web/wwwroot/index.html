@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>BT-Haptics · 鲲鹏 70 6D</title>
+  <title>BT-Haptics · 北通鲲鹏</title>
   <link rel="icon" href="/app-icon.ico" type="image/x-icon" sizes="any">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -34,9 +34,9 @@
   </svg>
 
   <header class="topbar">
-    <a class="brand" href="#workspace" data-route="workspace" aria-label="BT-Haptics 鲲鹏 70 6D 首页">
+    <a class="brand" href="#workspace" data-route="workspace" aria-label="BT-Haptics 鲲鹏首页">
       <img class="community-mark" src="/app-icon.ico" alt="" width="40" height="40">
-      <span class="brand-copy"><strong>BT-Haptics</strong><small>北通鲲鹏 70 6D</small></span>
+      <span class="brand-copy"><strong>BT-Haptics</strong><small id="brandModel">北通鲲鹏系列</small></span>
     </a>
     <nav class="topnav" aria-label="页面导航">
       <a href="#workspace" data-route="workspace" data-nav aria-current="page">触觉调节</a>
@@ -45,12 +45,24 @@
       <a href="#drivers" data-route="drivers" data-nav>环境与设置</a>
     </nav>
     <div class="topbar-status">
+      <button class="topbar-stop" type="button" id="guideOpen" aria-haspopup="dialog">新手引导</button>
       <button class="topbar-stop" id="topbarStop" type="button" hidden><svg aria-hidden="true"><use href="#i-stop"></use></svg><span id="topbarStopLabel">停止音频震动</span></button>
       <span class="local-service">本地服务</span>
       <span class="status-dot" id="serviceDot"></span>
       <span id="topbarServiceState">正在连接</span>
     </div>
   </header>
+
+  <dialog id="quickGuide" aria-labelledby="guideTitle" aria-describedby="guideText">
+    <div class="guide-row"><strong id="guideStep"></strong><button type="button" id="guideClose" aria-label="关闭新手引导">×</button></div>
+    <progress id="guideProgress" max="5" value="1" aria-label="引导进度"></progress>
+    <div aria-live="polite"><h2 id="guideTitle"></h2><p id="guideText"></p></div>
+    <div class="guide-row">
+      <button id="guideVisit" class="serial-link" type="button"></button>
+      <div><button class="secondary-button" type="button" id="guideBack">上一步</button>
+      <button class="primary-button" type="button" id="guideNext">下一步</button></div>
+    </div>
+  </dialog>
 
   <div class="app-layout">
     <aside class="sidebar" aria-label="设备与导航">
@@ -98,7 +110,7 @@
                   <select id="setupDevice" aria-describedby="deviceDetails" disabled><option value="">正在检测手柄…</option></select>
                   <button class="secondary-button compact-button setup-refresh" id="setupRefresh" type="button" aria-label="重新检测手柄" title="重新检测手柄"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
                 </div>
-                <small id="deviceDetails">正在扫描兼容手柄</small>
+                <small><span id="deviceDetails">正在扫描兼容手柄</span> <button id="deviceSerial" class="serial-link" type="button" hidden>查看 SN</button></small>
               </div>
               <div class="setup-field">
                 <span id="setupPlaybackLabel">音源</span>
@@ -183,7 +195,7 @@
 
         <section class="live-panel" id="livePanel" aria-labelledby="liveTitle">
           <div class="live-head">
-            <div><h2 id="liveTitle">实时触觉状态</h2><p id="liveMessage">启动后可查看音频输入与六通道输出。</p></div>
+            <div><h2 id="liveTitle">实时触觉状态</h2><p id="liveMessage">启动后可查看音频输入与各通道输出。</p></div>
             <div class="engine-label" id="engineLabel">音频引擎 · 自动选择</div>
           </div>
           <div id="liveDualSense" class="ds-session-overview" hidden>
@@ -238,7 +250,7 @@
               </button>
               <button type="button" data-response="rhythm" aria-pressed="false">
                 <svg viewBox="0 0 84 32" aria-hidden="true"><path d="M2 16H7M12 13V19M17 7V25M22 3V29M27 10V22M32 14V18M37 16H44M49 13V19M54 9V23M59 5V27M64 11V21M69 14V18M74 16H82"/></svg>
-                <strong>节奏脉冲</strong><span>音乐节拍 · 六通道</span>
+                <strong>节奏脉冲</strong><span>音乐节拍 · 分区振动</span>
               </button>
               <button type="button" data-response="adaptive" aria-pressed="false">
                 <svg viewBox="0 0 84 32" aria-hidden="true"><path d="M2 17H14L18 14L22 19L27 3L32 29L37 9L42 22L47 12L52 20L57 15L62 18L67 17H82"/></svg>
@@ -645,12 +657,12 @@
         <section class="panel"><header class="panel-head"><div><h3>按键检查 · 映射后输入</h3><span>绿色边框表示已按过，红色表示正在按下</span></div></header><div id="testButtons" class="test-buttons"></div></section>
         <div class="test-bottom-grid">
           <section class="panel"><header class="panel-head"><div><h3>马达与扳机测试</h3><span>按设备能力测试输出通道</span></div></header><div class="panel-body">
-            <div id="testNativeMotorPanel"><h4>北通原生六通道</h4><p class="panel-hint" id="testNativeTarget">输出目标：侧栏所选的北通设备</p><div class="test-motor-grid">
+            <div id="testNativeMotorPanel"><h4>北通原生马达</h4><p class="panel-hint" id="testNativeTarget">输出目标：侧栏所选的北通设备</p><div class="test-motor-grid">
               <button class="secondary-button" data-native-motor="0" type="button" disabled>左肩键</button><button class="secondary-button" data-native-motor="1" type="button" disabled>右肩键</button>
               <button class="secondary-button" data-native-motor="2" type="button" disabled>左握把</button><button class="secondary-button" data-native-motor="3" type="button" disabled>右握把</button>
               <button class="secondary-button" data-native-motor="4" type="button" disabled>左扳机</button><button class="secondary-button" data-native-motor="5" type="button" disabled>右扳机</button>
-            </div><p class="panel-hint">直接向所选手柄发送两次短脉冲，不播放测试音，不使用音响。扳机力反馈请轻扣扳机感受；测试结束自动清零，不改动保存的配置。</p><p id="testNativeMotorHint" class="panel-hint" aria-live="polite">请先停止音频触觉和 DS 兼容，再测试原生六通道。</p></div>
-            <div class="test-browser-rumble"><h4>浏览器普通双马达</h4><div class="panel-actions test-rumble"><button class="secondary-button" data-test-rumble="left" type="button" disabled>左握把／低频</button><button class="secondary-button" data-test-rumble="right" type="button" disabled>右握把／高频</button><button class="secondary-button" data-test-rumble="both" type="button" disabled>双握把</button></div><p id="testRumbleHint" class="panel-hint" aria-live="polite">连接后检查浏览器是否支持震动。</p><p class="panel-hint">此接口只提供普通双马达反馈；DS 模式下不能从这里单独指定北通肩键。需要逐个测试六通道时，请停止兼容并切到北通原生测试。</p></div>
+            </div><p class="panel-hint">直接向所选手柄发送两次短脉冲，不播放测试音，不使用音响。扳机力反馈请轻扣扳机感受；测试结束自动清零，不改动保存的配置。</p><p id="testNativeMotorHint" class="panel-hint" aria-live="polite">请先停止音频触觉和 DS 兼容，再测试各通道。</p></div>
+            <div class="test-browser-rumble"><h4>浏览器普通双马达</h4><div class="panel-actions test-rumble"><button class="secondary-button" data-test-rumble="left" type="button" disabled>左握把／低频</button><button class="secondary-button" data-test-rumble="right" type="button" disabled>右握把／高频</button><button class="secondary-button" data-test-rumble="both" type="button" disabled>双握把</button></div><p id="testRumbleHint" class="panel-hint" aria-live="polite">连接后检查浏览器是否支持震动。</p><p class="panel-hint">此接口只提供普通双马达反馈；DS 模式下不能从这里单独指定北通肩键。需要逐个测试马达时，请停止兼容并切到北通原生测试。</p></div>
           </div></section>
           <section class="panel"><header class="panel-head"><div><h3>原始输入</h3><span id="testRawInfo">0 键 · 0 轴</span></div></header><div class="panel-body"><div id="testRaw" class="test-raw">等待设备输入</div></div></section>
         </div>

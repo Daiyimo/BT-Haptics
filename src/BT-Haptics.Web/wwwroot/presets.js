@@ -132,7 +132,7 @@ async function persistPresets(send) {
   if (!device || state.loading || state.presetsBusy || state.resetting) return;
   if (!state.presetTag) return toast("请先重新读取最新预设后再修改。", true);
   const selection = state.loadRevision;
-  const path = `/api/devices/${device.pid}/presets`;
+  const path = `/api/devices/${device.settingsKey ?? device.pid}/presets`;
   state.presetsBusy = true;
   renderPresets();
   renderSaveState();

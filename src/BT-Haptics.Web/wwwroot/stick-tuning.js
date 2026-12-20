@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { axis, key } from "./gamepad-model.js";
-import { $ } from "./state.js";
+import { axis, key, displayName } from "./gamepad-model.js";
+import { $, state } from "./state.js";
 import { markDirty, setRange } from "./ui.js";
 
 const defaults = {inner:0, outer:0, anti:0, limit:100, quarter:25, middle:50, upper:75, smoothing:0,
@@ -294,11 +294,12 @@ function bindStickComparison() {
     if (!visible()) { select.value = ""; return; }
     const list = pads();
     select.replaceChildren(new Option(list.length ? "请选择实体手柄" : "按下手柄按键后选择设备", ""));
-    for (const pad of list) select.add(new Option(`${pad.index + 1} · ${pad.id}`, key(pad)));
+    for (const pad of list) select.add(new Option(`${pad.index + 1} · ${displayName(pad, state.devices, list.length)}`, key(pad)));
     select.disabled = !list.length;
     if (list.some(pad => key(pad) === selected)) select.value = selected;
     if (select.value) frame = requestAnimationFrame(tick);
   }
+  document.addEventListener("bth:device", () => { select.value = ""; refresh(); });
   select.addEventListener("change", refresh);
   for (const event of ["gamepadconnected","gamepaddisconnected"]) window.addEventListener(event, refresh);
   document.addEventListener("visibilitychange", refresh);

@@ -33,7 +33,7 @@ function renderChannelOverrides() {
     : fixed.length ? `共用灵敏度和门限只影响${fixed[0] === 4 ? "右" : "左"}扳机。`
     : "左右扳机均跟随共用灵敏度和门限。";
   const names = ["左肩键", "右肩键", "左握把", "右握把", "左扳机", "右扳机"];
-  const overrides = names.filter((_,i) => state.profile?.channels?.[i]);
+  const overrides = names.filter((_,i) => (i >= 2 || editableDevice()?.shoulders !== false) && state.profile?.channels?.[i]);
   const note = $("channelOverrideNotice");
   note.hidden = !overrides.length;
   note.textContent = `独立通道已启用：${overrides.join("、")}。肩键／握把的整组调节会同步到左右独立通道；频段曲线保留。扳机独立强度请在左右扳机卡片调节。`;

@@ -76,7 +76,7 @@ export function readProfileFromForm() {
   profile.adaptiveGripCurve = $("adaptiveGripCurve").value;
   profile.adaptiveShoulderEcho = $("adaptiveShoulderEcho").checked;
   profile.adaptiveResistance = $("adaptiveResistance").checked;
-  profile.shoulder = $("shoulderEnabled").checked;
+  profile.shoulder = !!editableDevice()?.shoulders && $("shoulderEnabled").checked;
   profile.shoulderGain = Number($("shoulderGain").value);
   profile.shoulderPress = $("shoulderPress").checked;
   profile.shoulderSensitivity = Number($("shoulderSensitivity").value);
