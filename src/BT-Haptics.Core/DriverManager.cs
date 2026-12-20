@@ -25,15 +25,20 @@ public sealed class DriverManager(LaunchMode mode = LaunchMode.Standard)
         }
     }
 
+    public static bool HasHidHideCli()
+    {
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "Nefarius Software Solutions", "HidHide");
+        return File.Exists(Path.Combine(dir, "HidHideCLI.exe"))
+            || File.Exists(Path.Combine(dir, "x64", "HidHideCLI.exe"));
+    }
+
     public DriverStatus GetStatus()
     {
         if (EngineResources.BridgeLabEnabled && mode is LaunchMode.Native or LaunchMode.Isolated)
         {
             int? count = UsbControllerProbe.ActiveCount();
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "Nefarius Software Solutions", "HidHide");
-            bool hasCli = File.Exists(Path.Combine(dir, "HidHideCLI.exe"))
-                || File.Exists(Path.Combine(dir, "x64", "HidHideCLI.exe"));
+            bool hasCli = HasHidHideCli();
             return PreviewStatus(count, mode == LaunchMode.Isolated, hasCli,
                 DriverRegistered("usbip2_ude"), DriverRegistered("HidHide"));
         }

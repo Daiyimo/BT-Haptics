@@ -47,10 +47,10 @@ public static class Launcher
         }
 
 #if LOCAL_BRIDGE
-        // The local single-file build defaults to the non-isolating bridge.
+        // Keep the physical XInput endpoint out of Steam during bundled DS sessions.
         // Starting the launcher never starts a virtual controller.
         if (options.LoopbackTool is null)
-            options = options with { NativePreview = true };
+            options = options with { NativePreview = true, Isolated = DriverManager.HasHidHideCli() };
 #endif
         using Mutex instance = new(false, InstanceMutexName, out bool createdNew);
         if (!createdNew)
@@ -75,11 +75,23 @@ public static class Launcher
         using EventWaitHandle show = OpenShowEvent();
 
         StudioService studio;
+        string? recoveryWarning = null;
         try
         {
             if (options.NativePreview && options.LoopbackTool is null)
-                options = options with { LoopbackTool = EngineResources.ExtractBundledBridge() };
-            studio = new StudioService(options.Mode);
+            {
+                var bridge = EngineResources.ExtractBundledBridge();
+                if (options.Isolated && File.Exists(Path.Combine(AppPaths.ProfileDirectory, "isolation.json")))
+                {
+                    try { RecoverIsolation(bridge); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                    {
+                        recoveryWarning = "上次的手柄隔离尚未恢复。请关闭 HidHide 配置窗口并退出其他桥接程序后重启。";
+                    }
+                }
+                options = options with { LoopbackTool = bridge };
+            }
+            studio = new StudioService(options.Mode) { StartupWarning = recoveryWarning };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -159,6 +171,18 @@ public static class Launcher
     }
 
     // Shutdown must attempt every step even when an earlier one fails, and must never hide the original Run result.
+    // The independent guard normally restores on pipe closure. A power loss
+    // can leave the physical controller hidden before we can even scan it.
+    private static void RecoverIsolation(string bridge)
+    {
+        using var recovery = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(bridge)
+        {
+            UseShellExecute = false, CreateNoWindow = true, Arguments = "--recover-isolation"
+        }) ?? throw new IOException("无法启动手柄恢复工具。");
+        if (!recovery.WaitForExit(18000) || recovery.ExitCode != 0)
+            throw new IOException("未能恢复上次的手柄隔离。请关闭 HidHide 配置窗口并退出其他桥接程序后重试。");
+    }
+
     internal static async Task RunCleanupAsync(IEnumerable<(string Step, Func<Task> Action)> steps, Action<string> report)
     {
         foreach (var (step, action) in steps)

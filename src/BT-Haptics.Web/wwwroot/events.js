@@ -24,13 +24,16 @@ async function toggleSession() {
   const audioProcessId = usesGameAudio() ? state.audioProcessId : "";
   if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !hasModeProfile(mode) || state.loading || state.saving
       || (usesGameAudio() && (!audioProcessId || state.audioProcessesLoading))))) return;
+  if (!activeSession() && mode === "dualsense" && !document.documentElement.classList.contains("bridge-isolated")
+      && !confirm("当前未隔离实体手柄，Steam 可能在 Xbox 和 DS 之间切换。建议安装 HidHide 并重启完整版。仍要启动双输入模式吗？")) return;
   state.busy = true;
   $("setupFeedback").hidden = true;
   renderSession(state.session);
   try {
     if (activeSession()) {
       await request("/api/session/stop", {
-        method: "POST", body: JSON.stringify({ sessionId: state.session.sessionId })
+        method: "POST", timeoutMs: state.session.engine === "DualSense 桥接" ? 50000 : 15000,
+        body: JSON.stringify({ sessionId: state.session.sessionId })
       });
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;

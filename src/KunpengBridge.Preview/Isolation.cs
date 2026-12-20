@@ -3,10 +3,11 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-// The isolated preview alone opts in. Keep this process independent of the
+// Only isolated DS sessions change HidHide. Keep this process independent of the
 // Web watchdog so a killed bridge also closes the lease pipe and rolls back.
 internal sealed class Isolation : IDisposable
 {
@@ -94,9 +95,6 @@ internal sealed class Isolation : IDisposable
 
     private record Delta(string Pid, string[] Devices, string[] Apps, bool Enable, string? PreviewHash = null);
     private record State(bool On, HashSet<string> Devices, HashSet<string> Apps);
-    private record Node(bool present, bool gamingDevice, string deviceInstancePath,
-        string baseContainerDeviceInstancePath, string? xusbDeviceInstancePath, string? symbolicLink);
-    private record Group(Node[] devices);
 
     private static State Parse(string output)
     {
@@ -122,23 +120,77 @@ internal sealed class Isolation : IDisposable
         Regex.IsMatch(id, @"\A(HID|USB)\\VID_20BC&PID_" + pid + @"(&[A-Z0-9_]+)*\\[A-Z0-9&_.-]+\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static string[] Select(string json, string pid, string path)
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint CM_Locate_DevNodeW(out uint node, string id, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint CM_Get_Device_IDW(uint node, StringBuilder id, int size, uint flags);
+    [DllImport("cfgmgr32.dll")] private static extern uint CM_Get_Parent(out uint parent, uint node, uint flags);
+    [DllImport("cfgmgr32.dll")] private static extern uint CM_Get_Child(out uint child, uint node, uint flags);
+    [DllImport("cfgmgr32.dll")] private static extern uint CM_Get_Sibling(out uint sibling, uint node, uint flags);
+
+    private static string Instance(uint node)
     {
-        var all = JsonSerializer.Deserialize<Group[]>(json)!.SelectMany(g => g.devices)
-            .Where(n => n.present).ToArray();
-        var matches = all.Where(n => Eq.Equals(n.symbolicLink, path)).ToArray();
-        if (matches.Length != 1) throw new InvalidDataException("Selected interface missing or ambiguous.");
-        var target = matches[0];
-        string parent = target.baseContainerDeviceInstancePath;
-        if (!ValidId(target.deviceInstancePath, pid) || !ValidId(parent, pid)
-            || !parent.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Unexpected HID container.");
-        var games = all.Where(n => n.gamingDevice && Eq.Equals(parent, n.baseContainerDeviceInstancePath)).ToArray();
-        var ids = games.SelectMany(n => new[] { n.deviceInstancePath, n.xusbDeviceInstancePath })
-            .OfType<string>().Where(s => s.Length != 0).Append(parent).Distinct(Eq).ToArray();
-        if (games.Length == 0 || ids.Any(id => !ValidId(id, pid)))
-            throw new InvalidDataException("No unambiguous gaming interfaces.");
+        var id = new StringBuilder(256);
+        if (CM_Get_Device_IDW(node, id, id.Capacity, 0) != 0)
+            throw new InvalidDataException("Controller changed during isolation.");
+        return id.ToString();
+    }
+
+    // HidHideCLI --dev-all can truncate JSON at a localized device description.
+    // Walk only the live USB composite parent of the exact selected HID path.
+    private static string[] Select(string pid, string path)
+    {
+        var parts = path.Split('#');
+        if (parts.Length != 4 || !Eq.Equals(parts[0], @"\\?\hid"))
+            throw new InvalidDataException("Invalid controller path.");
+        string selected = $@"HID\{parts[1]}\{parts[2]}";
+        if (!ValidId(selected, pid) || CM_Locate_DevNodeW(out uint node, selected, 0) != 0)
+            throw new InvalidDataException("Selected interface missing.");
+        for (int depth = 0; depth < 5; depth++)
+        {
+            if (CM_Get_Parent(out uint parent, node, 0) != 0) break;
+            string id = Instance(parent);
+            if (!ValidId(id, pid)) break;
+            if (Eq.Equals(id.Split('\\')[1], "VID_20BC&PID_" + pid)
+                && id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase))
+            {
+                List<string> tree = [];
+                void Visit(uint current)
+                {
+                    if (tree.Count >= 128) throw new InvalidDataException("Unexpected controller tree.");
+                    tree.Add(Instance(current));
+                    if (CM_Get_Child(out uint child, current, 0) != 0) return;
+                    do { Visit(child); } while (CM_Get_Sibling(out child, child, 0) == 0);
+                }
+                Visit(parent);
+                return SelectInputs(tree, selected, pid);
+            }
+            node = parent;
+        }
+        throw new InvalidDataException("Unexpected HID container.");
+    }
+
+    private static string[] SelectInputs(List<string> tree, string selected, string pid)
+    {
+        // Include the XUSB function, its input groups and HID gamepad collections.
+        // Leave the vendor control, keyboard and mouse collections untouched.
+        var ids = tree.Where(id => ValidId(id, pid) &&
+            (id.Contains("&IG_", StringComparison.OrdinalIgnoreCase) ||
+             id.StartsWith($@"USB\VID_20BC&PID_{pid}&MI_00\", StringComparison.OrdinalIgnoreCase)))
+            .Append(tree[0]).Distinct(Eq).ToArray();
+        if (!tree.Contains(selected, Eq) || !ValidId(tree[0], pid)
+            || !ids.Any(id => id.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase))
+            || !ids.Any(id => id.Contains(@"&MI_00\", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("No unambiguous XInput interface.");
         return ids;
+    }
+
+    private static void Verify(State state, string[] devices, string engine)
+    {
+        if (!state.On || !state.Devices.IsSupersetOf(devices) || !state.Apps.Contains(engine)
+            || !state.Apps.Contains(Environment.ProcessPath!)) throw new IOException("HidHide isolation lost.");
+        if (state.Apps.Any(app => Eq.Equals(Path.GetFileName(app), "steam.exe")))
+            throw new InvalidDataException("请先将 Steam 从 HidHide 的应用白名单移除，再启动 DS 兼容。");
     }
 
     private static Delta Plan(State before, string pid, string[] devices, string[] apps)
@@ -251,8 +303,10 @@ internal sealed class Isolation : IDisposable
             || !Eq.Equals(Path.GetFileName(Environment.ProcessPath), "KunpengBridge.Preview.exe"))
             throw new ArgumentException("Invalid guard parameters.");
         if (File.Exists(Journal)) throw new IOException("First run Recover-Isolation.cmd.");
-        var devices = Select(Invoke(["--dev-all"]), pid, path);
+        var devices = Select(pid, path);
         var before = Snapshot();
+        if (before.Apps.Any(app => Eq.Equals(Path.GetFileName(app), "steam.exe")))
+            throw new InvalidDataException("请先将 Steam 从 HidHide 的应用白名单移除，再启动 DS 兼容。");
         var delta = Plan(before, pid, devices, [Environment.ProcessPath!, engine]);
         Directory.CreateDirectory(Root);
         using (var file = new FileStream(Journal, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -263,11 +317,10 @@ internal sealed class Isolation : IDisposable
         try
         {
             Invoke(Changes(delta, before, false));
-            var after = Snapshot();
-            if (!after.On || !after.Devices.IsSupersetOf(devices) || !after.Apps.Contains(engine)
-                || !after.Apps.Contains(Environment.ProcessPath!)) throw new IOException("Isolation verification failed.");
+            Verify(Snapshot(), devices, engine);
             Console.WriteLine("ISOLATED");
-            Console.ReadLine();
+            var closed = Task.Run(Console.ReadLine);
+            while (!closed.Wait(TimeSpan.FromSeconds(5))) Verify(Snapshot(), devices, engine);
         }
         finally
         {
@@ -281,12 +334,13 @@ internal sealed class Isolation : IDisposable
     {
         const string hid = @"HID\VID_20BC&PID_5173&IG_00\1&2";
         const string usb = @"USB\VID_20BC&PID_5173\1&3";
-        var json = JsonSerializer.Serialize(new[] { new Group([
-            new(true, true, hid, usb, "", "target"), new(true, true, "other", "elsewhere", "", "other")]) });
-        var ids = Select(json, "5173", "TARGET");
+        const string xusb = @"USB\VID_20BC&PID_5173&MI_00\1&4";
+        const string target = @"HID\VID_20BC&PID_5173&MI_01&COL01\1&5";
+        List<string> tree = [usb, hid, xusb, target, @"HID\VID_20BC&PID_5173&MI_01&COL02\1&6"];
+        var ids = SelectInputs(tree, target, "5173");
         var before = Parse("--cloak-off\n--inv-off\n--app-reg \"old\"");
         var d = Plan(before, "5173", ids, ["old", "new"]);
-        if (!Changes(d, before, false).SequenceEqual(["--app-reg","new","--dev-hide",hid,"--dev-hide",usb,"--cloak-on"]))
+        if (!Changes(d, before, false).SequenceEqual(["--app-reg","new","--dev-hide",hid,"--dev-hide",xusb,"--dev-hide",usb,"--cloak-on"]))
             throw new InvalidDataException("Unexpected isolation changes.");
         var partial = Parse($"--cloak-on\n--inv-off\n--app-reg \"old\"\n--dev-hide \"{hid}\"");
         Restore(d, () => partial, args =>
@@ -303,9 +357,10 @@ internal sealed class Isolation : IDisposable
         }
         Reject(() => Parse("--cloak-on\n--inv-on"));
         Reject(() => Parse("--inv-off"));
-        Reject(() => Select(json, "5174", "target"));
-        Reject(() => Select(json, "5173", "missing"));
-        Reject(() => Select(json.Replace("other", "target"), "5173", "target"));
+        Reject(() => SelectInputs(tree, target, "5174"));
+        Reject(() => SelectInputs(tree, "missing", "5173"));
+        Reject(() => SelectInputs([usb, hid, target], target, "5173"));
+        Reject(() => Verify(new(true, new(ids, Eq), new(["steam.exe", "engine", Environment.ProcessPath!], Eq)), ids, "engine"));
         Reject(() => Plan(foreign with { On = false }, "5173", ids, []));
         string previewHash = CurrentPreviewHash();
         if (!RecoverableApp(@"C:\moved\KunpengBridge.Preview.exe", null)

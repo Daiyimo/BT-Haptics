@@ -38,6 +38,7 @@ public sealed class StudioService : IAsyncDisposable
         this.inputReports = inputReports;
     }
 
+    public string? StartupWarning { get; init; }
     public EngineResources Resources => resources;
     public ProfileStore Profiles => profiles;
     public DriverManager Drivers => drivers;
@@ -383,7 +384,7 @@ public sealed class StudioService : IAsyncDisposable
             drivers.GetPollingStatus(),
             session.ActiveDevice,
             inputReports.Snapshot(),
-            build, JsonStore.LastWarning);
+            build, StartupWarning ?? JsonStore.LastWarning);
     }
 
     public AppOptions GetOptions()

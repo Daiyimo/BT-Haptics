@@ -119,7 +119,7 @@ public sealed partial class HapticSession
                                 padBound = !software;
                                 dsStage = software ? "loopback-ready" : "native-ready";
                                 message = software ? "软件回环已就绪。未连接虚拟或实体手柄。"
-                                    : isolated ? "已应用隔离设置，请确认游戏只识别一个手柄。" : "原生输出已就绪。实体手柄仍可见，游戏可能收到重复输入。";
+                                    : isolated ? "实体手柄已隔离。现在可打开 Steam，建议在游戏属性中禁用 Steam 输入。" : "原生输出已就绪。实体手柄仍可见，游戏可能收到重复输入。";
                             }
                         }
                     };
@@ -253,8 +253,8 @@ public sealed partial class HapticSession
                     message = stopped ? (software ? "已确认软件回环退出。未操作任何手柄。" : "桥接已关闭，输出进程已确认清零。")
                         : monitorError ?? (stderr.Length > 0 ? "桥接实验异常退出：" + stderr
                             : "桥接实验异常退出，未确认桥接清理。");
-                    if (!stopped && isolated)
-                        message += " 退出程序后运行 Recover-Isolation.cmd 检查临时隔离设置。";
+                    if (!stopped && isolated && File.Exists(Path.Combine(AppPaths.ProfileDirectory, "isolation.json")))
+                        message += " 隔离恢复尚未确认，请从托盘退出并重启完整版以恢复实体手柄。";
                 }
             }
         }
