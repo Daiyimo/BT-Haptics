@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { betopLevels } from "./public-game-levels.js";
 import { $, activeSession, state } from "./state.js";
-import { selectedDevice } from "./ui.js";
+import { liveMixIssue, selectedDevice } from "./ui.js";
 
 // Community tunings for KP70C. Import only the vibration levels.
 export const gameMixes = [
@@ -106,7 +106,7 @@ export function suggestedProcess(game, sources) {
 
 export function gameBusy() {
   return !state.profile || state.loading || state.saving || state.presetsBusy || state.motorTesting ||
-    state.busy || state.resetting || activeSession();
+    state.busy || state.resetting || state.serviceDisconnected || !!liveMixIssue();
 }
 
 export function updateGameAvailability() {
@@ -114,11 +114,12 @@ export function updateGameAvailability() {
   const busy = gameBusy();
   $("gameQuick").hidden = !supported || state.mode !== "audio";
   $("quickMix").disabled = !!busy;
+  $("quickMix").title = $("applyQuickMix").title = liveMixIssue();
   $("applyQuickMix").disabled = !!busy || !$("quickMix").value;
   $("gameHelp").textContent = !supported && !state.demo ? "连接支持直驱的鲲鹏手柄后可套用。"
     : state.demo ? "离线试调只更改演示参数。"
-    : activeSession() ? "停止当前会话后可更换游戏方案。"
-    : "节奏脉冲采集系统声音，自适应方案需选择游戏进程。套用后点击启动即可保存。";
+    : liveMixIssue() || (activeSession() ? "套用后立即生效并保存，沿用当前音源。要更换采集的游戏进程，请停止后重新选择。"
+    : "节奏脉冲采集系统声音，自适应方案需选择游戏进程。套用后点击启动即可保存。");
   for (const button of $("gameCards").querySelectorAll("button")) {
     button.disabled = !!busy || (!state.demo && !supported);
   }

@@ -3,7 +3,7 @@
 import { request, toast } from "./api.js";
 import { cloneProfile, readProfileFromForm } from "./channels.js";
 import { updateGameAvailability } from "./game-presets.js";
-import { applyProfileToForm, setMode } from "./profile.js";
+import { applyLiveMix, applyProfileToForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";
 import { $, activeSession, state } from "./state.js";
 import { refreshTriggerPresets } from "./trigger-tuning.js";
@@ -42,9 +42,12 @@ export function renderPresets() {
       const response = preset.settings.audioResponse || "continuous";
       if (response !== "continuous" && !device.nativeRhythm)
         return toast("此预设需要支持六通道直驱的手柄，当前配置已保留。", true);
-      if (activeSession() && (state.mode !== "audio" || response !== state.profile.audioResponse))
+      const live = activeSession() && ["rhythm","adaptive"].includes(response)
+        && ["rhythm","adaptive"].includes(state.profile.audioResponse);
+      if (activeSession() && !live && (state.mode !== "audio" || response !== state.profile.audioResponse))
         return toast("请先停止当前会话，再应用此音频预设。", true);
       if (!confirmDiscardUnsaved(`应用预设「${preset.name}」会替换未保存的音频参数。继续吗？`, "audio")) return;
+      if (live) return applyLiveMix(preset.settings, preset.name);
       if (state.mode !== "audio") setMode("audio");
       if (state.mode !== "audio" || state.saving || state.busy || state.resetting) return;
       state.profile = cloneProfile(preset.settings);

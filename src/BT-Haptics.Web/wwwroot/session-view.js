@@ -118,7 +118,10 @@ function renderSetupPlayback() {
     $("setupPlaybackHint").textContent = running ? state.session.message : "启动后等待游戏数据，无需选择音频进程。";
     return;
   }
-  const adaptive = running ? state.session.engine === "Rust · 自适应游戏触觉" : usesGameAudio();
+  // Live presets switch the DSP without changing the captured endpoint.
+  const adaptive = running ? (state.session.playbackEndpoint
+    ? state.session.playbackEndpoint.startsWith("game-process:")
+    : state.session.engine === "Rust · 自适应游戏触觉") : usesGameAudio();
   const picking = adaptive && !running && !state.demo;
   const current = running && state.session.playbackEndpointName;
   $("setupProcessRow").hidden = !picking;

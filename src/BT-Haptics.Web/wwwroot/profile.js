@@ -9,7 +9,7 @@ import { gameMixes } from "./game-presets.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { $, activeSession, hasModeProfile, demoProfile, state } from "./state.js";
 import { setSharedTriggerFields } from "./trigger-tuning.js";
-import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
+import { confirmDiscardUnsaved, editableDevice, liveMixIssue, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
 
 // Save six-channel switches across a continuous-mode save and reload.
 export function changeResponse(profile, response) {
@@ -162,6 +162,40 @@ export async function saveProfile() {
       }
     } else toast(error.message, true);
     return false;
+  } finally {
+    state.saving = false;
+    renderSaveState();
+    renderSession(state.session);
+  }
+}
+
+// Do not stage an unsaved replacement over a working session. The host checks
+// device, session and profile revision together before writing to the worker.
+export async function applyLiveMix(settings, name) {
+  const device = selectedDevice(), tag = state.profileTags.audio;
+  const sessionId = state.session?.sessionId;
+  if (!device || !tag || !sessionId || liveMixIssue() || state.saving || state.busy) return;
+  const revision = state.loadRevision, edit = state.editRevision;
+  state.saving = true;
+  renderSaveState();
+  renderSession(state.session);
+  try {
+    const path = "/api/devices/" + (device.settingsKey ?? device.pid) + "/profile?deviceId=" +
+      encodeURIComponent(device.id) + "&sessionId=" + encodeURIComponent(sessionId);
+    const saved = await request(path, {
+      method:"PUT", headers:{ "If-Match":tag }, body:JSON.stringify(settings)
+    }, true);
+    if (revision !== state.loadRevision || device.id !== state.selectedId) return;
+    state.profileTags.audio = saved.tag;
+    if (edit !== state.editRevision) return toast("方案已保存，保留了随后在页面上的修改。");
+    applySavedProfile("audio", saved);
+    if (state.session?.sessionId !== sessionId || !activeSession())
+      return toast("方案已保存，原音频会话已结束。");
+    toast("「" + name + "」已生效并保存，继续采集" + (state.session.playbackEndpointName || "当前音源") + "。");
+  } catch (error) {
+    if (revision === state.loadRevision && edit === state.editRevision && device.id === state.selectedId)
+      $("quickMix").value = state.profile?.gamePreset || "";
+    toast(error.status === 412 ? "配置已在其他窗口更新，请刷新页面后再套用。" : error.message, true);
   } finally {
     state.saving = false;
     renderSaveState();

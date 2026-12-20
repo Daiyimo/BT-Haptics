@@ -107,6 +107,8 @@ def check_706d_ui(page, base, check, out, native):
                                      sensitivity=100, threshold=0), None]}
     writes = []
     ds_writes = []
+    live_writes = []
+    live_id = '11111111-1111-1111-1111-111111111111'
     fail_audio = False
     def handle(route):
         path = route.request.url.split('/api/')[1]
@@ -114,6 +116,15 @@ def check_706d_ui(page, base, check, out, native):
             ds_writes.append(route.request.headers.get('if-match'))
             data['devices/5173/dualsense'] = route.request.post_data_json
             return route.fulfill(json=data['devices/5173/dualsense'], headers={'ETag':'"ds-saved"'})
+        if route.request.method == 'PUT' and path == 'devices/5173/profile?deviceId=fixture&sessionId=' + live_id:
+            live_writes.append(route.request.headers.get('if-match'))
+            if len(live_writes) == 3:
+                return route.fulfill(body='{', content_type='application/json')
+            payload = route.request.post_data_json
+            data['devices/5173/profile'] = payload
+            data['status']['session']['engine'] = ('Rust · 自适应游戏触觉'
+                if payload['audioResponse'] == 'adaptive' else 'Rust · 六通道节奏')
+            return route.fulfill(json=payload, headers={'ETag':'"live"'})
         if route.request.method == 'PUT' and path == 'devices/5173/profile?deviceId=fixture':
             writes.append(route.request.headers.get('if-match'))
             data['devices/5173/profile'] = route.request.post_data_json
@@ -487,7 +498,9 @@ def check_706d_ui(page, base, check, out, native):
 
     scan['devices'] = [device]
     data['status']['activeDevice'] = device
-    data['status']['session'].update(state='running', running=True, engine='Rust · 六通道节奏')
+    data['devices/5173/profile'] = dict(profile, audioGrip=False, mixGrip=True)
+    data['status']['session'].update(state='running', running=True, engine='Rust · 六通道节奏',
+        sessionId=live_id, playbackEndpoint='system-endpoint', playbackEndpointName='模拟音源')
     page.add_init_script("""window.down = [0,4,13];
         navigator.getGamepads = () => [{id:'Xbox Controller (XInput STANDARD GAMEPAD)',index:0,
         mapping:'standard',connected:true,axes:[0.5,0,0,0],
@@ -501,6 +514,26 @@ def check_706d_ui(page, base, check, out, native):
           page.locator('.test-native-art [data-test-button].tested').count() == 3
           and page.locator('.test-native-art [data-stick="0"].moved').count() == 1)
     page.locator('#testController').screenshot(path=str(out / 'native-mapped.png'))
+    page.locator('[data-nav][data-route=presets]:visible').first.click()
+    page.locator('[data-game=dead-cells]').click()
+    wait_until(page, "document.querySelector('#audioResponse').value === 'adaptive'")
+    check('live game card switches to adaptive with session ID and profile revision',
+          live_writes == ['"fixture"'] and page.locator('#quickMix').input_value() == 'dead-cells')
+    page.locator('[data-nav][data-route=workspace]:visible').first.click()
+    page.locator('#quickMix').select_option('hollow-knight')
+    page.locator('#applyQuickMix').click()
+    wait_until(page, "document.querySelector('#audioResponse').value === 'rhythm'")
+    check('live quick mix switches back to rhythm and keeps the original source',
+          live_writes == ['"fixture"', '"live"'] and page.locator('#setupPlayback').inner_text() == '模拟音源')
+    check('live game mixes preserve native grip ownership in mixed mode',
+          page.locator('#gripSource').input_value() == 'mixed' and not data['devices/5173/profile']['audioGrip'])
+    page.locator('#quickMix').select_option('dead-cells')
+    with page.expect_response(lambda r: 'sessionId=' + live_id in r.url):
+        page.locator('#applyQuickMix').click()
+    wait_until(page, "!document.querySelector('[data-game=dead-cells]').disabled")
+    check('failed live preset response leaves the active form intact',
+          page.locator('#audioResponse').input_value() == 'rhythm'
+          and page.locator('#quickMix').input_value() == 'hollow-knight')
     data['status']['drivers'].update(usbInstalled=True, usbControllerCount=0, hidHideInstalled=True,
                                      hidHideCliAvailable=True)
     page.locator('[data-nav][data-route=drivers]:visible').first.click()

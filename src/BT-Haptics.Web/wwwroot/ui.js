@@ -2,10 +2,25 @@
 // Copyright (c) 2026 Daiyimo
 import { $, activeSession, hasModeProfile, demoDevice, state } from "./state.js";
 
+export function liveMixIssue() {
+  if (!activeSession()) return "";
+  if (state.mode !== "audio" || state.session.engine === "DualSense 桥接")
+    return "DS 兼容使用游戏原生反馈。请停止 DS 兼容后切换到音频触觉。";
+  if (!state.activeDevice || state.activeDevice.id !== state.selectedId)
+    return "请在左侧选择正在输出的手柄，再切换方案。";
+  if (!state.session.running || !state.session.sessionId || !["running","waiting"].includes(state.session.state))
+    return "请等待音频触觉就绪后再切换方案。";
+  if (state.session.engine === "Rust · FH5 遥测")
+    return "赛车遥测使用独立数据源，请先停止遥测。";
+  if (state.session.engine === "Rust · XInput")
+    return "连续模式仅输出握把，请停止后切换到节奏脉冲或自适应游戏触觉。";
+  return "";
+}
+
 export function savedMixLocked() {
   return !!(state.presetsBusy || state.busy || state.saving || state.motorTesting || state.resetting ||
-    (activeSession() && (state.mode !== "audio" || state.profile?.audioResponse === "adaptive" ||
-      state.session.engine === "Rust · 自适应游戏触觉")));
+    state.serviceDisconnected || (activeSession() && (state.mode !== "audio" ||
+      (state.session.engine !== "Rust · XInput" && liveMixIssue()))));
 }
 
 export function selectedDevice() {

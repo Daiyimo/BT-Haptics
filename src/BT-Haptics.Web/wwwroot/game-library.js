@@ -3,17 +3,27 @@
 import { toast } from "./api.js";
 import { buildGameProfile, gameBusy, gameLevels, gameMixes, readBetopLevels, updateGameAvailability } from "./game-presets.js";
 import { presetNameError, savePresetList } from "./presets.js";
-import { applyProfileToForm, setMode } from "./profile.js";
+import { applyLiveMix, applyProfileToForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";
 import { renderSession } from "./session-view.js";
-import { $, state } from "./state.js";
+import { $, activeSession, state } from "./state.js";
 import { confirmDiscardUnsaved, markDirty, selectedDevice } from "./ui.js";
 
 function useGameMix(game) {
   if (!game || gameBusy() || !(state.demo || selectedDevice()?.nativeRhythm)) return;
   if (!confirmDiscardUnsaved("套用游戏方案会替换未保存的音频参数。继续吗？", "audio")) return;
+  const settings = buildGameProfile(game, gameLevels(game), state.profile);
+  if (activeSession()) {
+    // Applying a game tuning must not take the grips away from the game.
+    const current = state.profile;
+    if (selectedDevice()?.forceTriggers && current.grip && !current.audioGrip &&
+        (current.mixGrip || current.shoulder || (current.audioResponse === "adaptive" ? current.adaptiveTriggers : current.trigger))) {
+      Object.assign(settings, { grip:true, audioGrip:false, mixGrip:true });
+    }
+    return applyLiveMix(settings, game.name);
+  }
   if (state.mode !== "audio") setMode("audio");
-  state.profile = buildGameProfile(game, gameLevels(game), state.profile);
+  state.profile = settings;
   state.audioProcessId = "";
   state.suggestGame = !state.demo && state.profile.audioResponse === "adaptive";
   applyProfileToForm();

@@ -122,7 +122,7 @@ function updateAudioResponseControls() {
   for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = response !== "continuous";
   $("audioResponseHint").textContent = racing
     ? "在《地平线 5》中打开数据输出，地址填 127.0.0.1，端口填 5300。换挡和路面冲击作用于肩键与握把，LT / RT 按刹车和油门滑移估算。失联 200 ms 后退振。"
-    : response === "adaptive" ? "在首页选择游戏进程。开启音效优先可减少配乐误震，轻击不明显时可关闭。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
+    : response === "adaptive" ? "启动前在首页选择游戏进程，运行中套用方案会沿用当前音源。开启音效优先可减少配乐误震，轻击不明显时可关闭。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
     : response === "rhythm"
     ? "开启音效优先可减弱居中的歌声，保留鼓点。轻击过弱时可关闭。冲刺后仍有余震时，可开启扳机「按住才输出」。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回原生模式时恢复原来的开关。";
