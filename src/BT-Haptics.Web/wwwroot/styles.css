@@ -101,6 +101,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .icon-button:disabled { opacity: .45; cursor: wait; }
 .device-list { margin-top: 14px; overflow-y: auto; min-height: 0; }
 .device-item { margin-bottom: 14px; }
+.device-serial { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 5px 10px 0; font-size: 11px; color: var(--muted); }
+.device-serial span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.device-serial small { display: block; margin-top: 3px; color: var(--ink); font: 11px/1.4 var(--mono); }
+.device-serial .serial-link { flex: none; min-height: 24px; padding: 0; }
 .device-battery { display: flex; align-items: center; gap: 8px; margin: 10px 10px 0; color: var(--muted); font-size: 11px; }
 .battery-state { margin-left: auto; color: var(--green-ink); }
 .battery-value { color: var(--ink); font: 12px/1.4 var(--mono); }

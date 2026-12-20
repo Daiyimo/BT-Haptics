@@ -119,9 +119,21 @@ internal static class NativeDeviceDiscovery
     // Read only on explicit request. Never substitute a Windows path or PID for a serial.
     internal static string? ReadSerial(DeviceInfo device)
     {
-        using var handle = CreateFileW(device.Path, 0, 3, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
-        byte[] buffer = new byte[256];
-        if (handle.IsInvalid || HidD_GetSerialNumberString(handle, buffer, buffer.Length) == 0) return null;
+        var serial = ReadHidSerial(device.Path, device.Pid);
+        // A composite receiver can expose the USB string on the input collection only.
+        // Never enumerate by PID here, there may be two identical receivers.
+        if (serial is not null || device.ReportPath is not { } input || input == device.Path) return serial;
+        return ReadHidSerial(input, device.Pid);
+    }
+
+    private static string? ReadHidSerial(string path, string pid)
+    {
+        using var handle = CreateFileW(path, 0, 3, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        var ids = new HidAttributes { Size = (uint)Marshal.SizeOf<HidAttributes>() };
+        if (handle.IsInvalid || HidD_GetAttributes(handle, ref ids) == 0 || ids.Vendor != 0x20BC ||
+            ids.Product.ToString("X4", CultureInfo.InvariantCulture) != pid) return null;
+        byte[] buffer = new byte[512];
+        if (HidD_GetSerialNumberString(handle, buffer, buffer.Length) == 0) return null;
         string serial = System.Text.Encoding.Unicode.GetString(buffer).Split('\0')[0].Trim();
         return serial.Length == 0 || serial.All(c => c == '0') || serial.Any(char.IsControl) ? null : serial;
     }

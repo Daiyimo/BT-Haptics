@@ -172,7 +172,7 @@ function renderDevices() {
     const note = document.createElement("small");
     note.className = "input-rate-note";
     rate.append(label, value, note);
-    item.append(button, battery, rate);
+    item.append(button, battery, rate, serialRow(device, name.textContent));
     list.append(item);
   }
   if (!selectedDevice()) select.prepend(new Option("请选择手柄", ""));
@@ -224,34 +224,57 @@ export async function selectDevice(device) {
   await loadDeviceData(device);
 }
 
-let serialRevision = 0;
-let serialExpiry;
-function renderSerial(device) {
-  clearTimeout(serialExpiry);
-  const revision = ++serialRevision;
-  const button = $("deviceSerial");
-  button.hidden = !device;
-  button.textContent = "查看 SN";
-  button.setAttribute("aria-expanded", "false");
+function serialRow(device, name) {
+  const row = document.createElement("div");
+  row.className = "device-serial";
+  const value = document.createElement("span");
+  value.setAttribute("aria-live", "polite");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "serial-link";
+  row.append(value, button);
+  let pending, expiry;
+  function hide() {
+    clearTimeout(expiry);
+    pending?.abort();
+    pending = null;
+    value.textContent = "设备序列号";
+    value.removeAttribute("title");
+    button.textContent = "查看 SN";
+    button.setAttribute("aria-label", name + " · 查看 SN");
+    button.setAttribute("aria-expanded", "false");
+  }
+  hide();
   button.onclick = async () => {
-    if (button.getAttribute("aria-expanded") === "true") return renderSerial(device);
+    if (pending) return hide();
+    const controller = pending = new AbortController();
     button.setAttribute("aria-expanded", "true");
-    button.textContent = "读取中…";
+    button.setAttribute("aria-label", name + " · 收起 SN");
+    button.textContent = "收起";
+    value.textContent = "正在读取…";
     try {
-      const { serial } = await request('/api/devices/' + device.id + '/serial', { cache: "no-store" });
-      if (revision !== serialRevision) return;
-      button.textContent = serial ? "SN " + serial + " · 隐藏" : "设备未提供 SN · 收起";
+      const { serial } = await request('/api/devices/' + device.id + '/serial',
+        { cache: "no-store", signal: controller.signal, timeoutMs: 3000 });
+      if (pending !== controller || !row.isConnected) return;
+      value.textContent = serial ? "SN " + serial
+        : device.transport === "receiver" ? "接收器未提供 SN" : "设备未提供 SN";
+      if (!serial && /^[0-9a-f]{64}$/i.test(device.id)) {
+        const local = document.createElement("small");
+        local.textContent = "本机编号 " + device.id.slice(0, 8);
+        value.title = "编号用于区分本机设备，换接口或接收器后可能变化。";
+        value.append(local);
+      }
     } catch {
-      if (revision !== serialRevision) return;
-      button.textContent = "SN 暂不可读 · 收起";
+      if (pending !== controller || !row.isConnected) return;
+      value.textContent = "SN 暂不可读";
     }
-    serialExpiry = setTimeout(() => renderSerial(device), 15000);
+    expiry = setTimeout(hide, 15000);
   };
+  return row;
 }
 
 function renderDevicePresentation(device) {
   document.dispatchEvent(new CustomEvent("bth:device", { detail: device }));
-  renderSerial(device);
   $("previewAudio").textContent = device?.channelCount === 2 ? "握把音频" : device?.shoulders === false ? "四通道音频" : "六通道音频";
   $("brandModel").textContent = device?.name ?? "北通鲲鹏系列";
   document.documentElement.classList.toggle("four-channel", device?.shoulders === false);
