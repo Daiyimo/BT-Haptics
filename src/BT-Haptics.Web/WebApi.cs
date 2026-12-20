@@ -122,7 +122,7 @@ public static class WebApi
             Results.Ok(await studio.GetRenderFormatsAsync(token)));
         app.MapGet("/api/devices", async (StudioService studio, bool? details, CancellationToken cancellationToken) =>
         {
-            var scan = await studio.InspectDevicesAsync(cancellationToken);
+            var scan = await studio.InspectDevicesAsync(cancellationToken, forDisplay: true);
             return details == true ? Results.Ok(scan) : Results.Ok(scan.Devices);
         });
         app.MapGet("/api/devices/{pid}/serial", (StudioService studio, string pid, HttpContext context) =>
@@ -219,6 +219,8 @@ public static class WebApi
         });
 
         app.MapGet("/api/drivers", (StudioService studio) => Results.Ok(studio.Drivers.GetStatus()));
+        app.MapGet("/api/test/input/{pid}", (StudioService studio, string pid, string deviceId) =>
+            Results.Ok(studio.ReadTestInput(pid, deviceId)));
         app.MapGet("/api/test/buttons/{pid}", async (StudioService studio, string pid, string deviceId, CancellationToken token) =>
             Results.Ok(await studio.ReadNativeButtonsAsync(pid, deviceId, token)));
 

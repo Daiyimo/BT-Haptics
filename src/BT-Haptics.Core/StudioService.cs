@@ -54,12 +54,12 @@ public sealed class StudioService : IAsyncDisposable
         return scan.Devices;
     }
 
-    public async Task<DeviceScan> InspectDevicesAsync(CancellationToken cancellationToken)
+    public async Task<DeviceScan> InspectDevicesAsync(CancellationToken cancellationToken, bool forDisplay = false)
     {
         await scanGate.WaitAsync(cancellationToken);
         try
         {
-            var scan = await DeviceScanner.InspectAsync(cancellationToken);
+            var scan = await DeviceScanner.InspectAsync(cancellationToken, forDisplay);
             devices = PreserveActiveDevice(scan.Devices, session.ActiveDevice);
             inputReports.Observe(devices);
             return new(devices, devices.Count == 0 ? scan.Issue : null);
@@ -366,6 +366,14 @@ public sealed class StudioService : IAsyncDisposable
     }
 
     public Task StopSessionAsync(Guid? sessionId = null) => session.StopAsync(sessionId);
+
+    public NativeButtonState? ReadTestInput(string pid, string deviceId)
+    {
+        var snapshot = devices;
+        var target = ResolveSessionDevice(snapshot, pid, deviceId);
+        if (target.SessionAttached || snapshot.Count(d => d.Pid == target.Pid) != 1) return null;
+        return XInputInterop.ReadTestInput(target);
+    }
 
     public async Task<NativeButtonState> ReadNativeButtonsAsync(string pid, string deviceId, CancellationToken token)
     {

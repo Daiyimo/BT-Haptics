@@ -17,6 +17,7 @@ export function bindGamepadMonitor() {
   let pressedSignature = null;
   let nativeTarget = null, nativeSessionActive = false, nativeMotorBusy = false;
   let keyRequest = null, physicalInput = null, physicalInputAt = 0, nativeKeyRetryAt = 0;
+  let gameRequest = null, gameInput = null, gameInputAt = 0, gameRetryAt = 0;
   let nativeSeen = 0, diagramSeen = 0, extraSeen = 0;
   const extras = el("testExtraButtons");
   let nativeKeyMessage = "正在读取物理按键。";
@@ -26,16 +27,19 @@ export function bindGamepadMonitor() {
   const currentPhysicalInput = () => canReadNativeKeys() && performance.now() - physicalInputAt < 250 ? physicalInput : null;
   // Preserve face buttons already held before M. A face bit first seen with
   // M can be ambiguous on some firmware. Raw inspection is display-only.
-  let heldFaces = 0;
+  let heldFaces = 0, mappedFromM = 0, heldBeforeM = 0;
   const rawCombo = el("testRawCombo");
   const nativeDiagramButtons = input => (input?.buttons ?? 0) &
     (input?.mask && !rawCombo.checked ? ~0x0f | heldFaces : -1);
 
   function clearPhysicalInput() {
     keyRequest?.abort();
+    gameRequest?.abort();
+    gameInput = null;
+    gameRetryAt = 0;
     physicalInput = null;
     physicalInputAt = 0;
-    heldFaces = 0;
+    heldFaces = mappedFromM = heldBeforeM = 0;
     nativeKeyRetryAt = 0;
     nativeKeyMessage = "正在读取物理按键。";
   }
@@ -70,6 +74,33 @@ export function bindGamepadMonitor() {
       : !nativeTarget.nativeButtons ? "所选型号尚未支持独立 M1–M6 物理输入。"
       : `${nativeTarget.name} · ${nativeTarget.details}。${nativeSessionActive ? "停止触觉或 DS 会话后可读取物理按键。" : nativeKeyMessage}`;
   }
+  async function pollGameInput() {
+    if (mode !== "native" || !nativeTarget || selected || page.hidden || document.hidden ||
+        nativeSessionActive || nativeMotorBusy || nativeTarget.sessionAttached ||
+        gameRequest || performance.now() < gameRetryAt ||
+        state.devices.filter(d => d.pid === nativeTarget.pid).length !== 1) return;
+    const target = nativeTarget;
+    const controller = gameRequest = new AbortController();
+    try {
+      const report = await request("/api/test/input/" + target.pid + "?deviceId=" + encodeURIComponent(target.id),
+        { cache:"no-store", signal:controller.signal, timeoutMs:800 });
+      if (controller.signal.aborted || target.id !== nativeTarget?.id || selected) return;
+      gameInput = report?.deviceId === target.id ? M.reportPad(report, target.name) : null;
+      gameInputAt = performance.now();
+      gameRetryAt = gameInput ? 0 : gameInputAt + 120;
+    } catch {
+      if (!controller.signal.aborted) {
+        gameInput = null;
+        gameRetryAt = performance.now() + 250;
+      }
+    } finally { gameRequest = null; }
+  }
+
+  function pollInputs() {
+    pollGameInput();
+    pollMultiKeys();
+  }
+
   async function pollMultiKeys() {
     if (keyRequest || performance.now() < nativeKeyRetryAt || !canReadNativeKeys()) return;
     const target = nativeTarget;
@@ -86,14 +117,14 @@ export function bindGamepadMonitor() {
       physicalInputAt = performance.now();
       nativeKeyMessage = input.deviceId !== target.id ? "未收到当前手柄的物理按键。"
         : input.message || input.error || "物理按键接口不可用。";
-      nativeKeyRetryAt = physicalInput ? 0 : physicalInputAt + 500;
+      nativeKeyRetryAt = physicalInput ? 0 : physicalInputAt + 120;
       nativeSeen |= physicalInput?.mask ?? 0;
       diagramSeen |= nativeDiagramButtons(physicalInput);
       extraSeen |= physicalInput?.extraButtons ?? 0;
     } catch (error) {
       if (controller.signal.aborted) return;
       physicalInput = null;
-      nativeKeyRetryAt = performance.now() + 500;
+      nativeKeyRetryAt = performance.now() + 250;
       nativeKeyMessage = error?.status ? (error.message || "物理按键接口不可用。")
         : (error?.message?.includes("请求超时") || error?.message?.includes("访问令牌")) ? error.message
         : "原生输入读取中断，请检查服务与手柄连接。";
@@ -191,8 +222,13 @@ export function bindGamepadMonitor() {
         || (nativeTarget?.input && !nativeTarget.sessionAttached && state.devices.length === 1 && list[0].mapping === "standard" && /xinput|xbox\s*360/i.test(list[0].id) && !/vendor:/i.test(list[0].id))))
         selected = M.key(list[0]);
     }
+    if (selected || !nativeTarget || state.devices.filter(d => d.pid === nativeTarget.pid).length !== 1) {
+      gameRequest?.abort();
+      gameInput = null;
+    }
     const select = el("testDeviceSelect"); select.replaceChildren();
-    select.add(new Option(list.length ? "请选择要测试的手柄" : "尚未识别到设备", ""));
+    const direct = mode === "native" && nativeTarget && !nativeSessionActive;
+    select.add(new Option(direct ? nativeTarget.name + " · 本机输入" : list.length ? "请选择要测试的手柄" : "尚未识别到设备", ""));
     for (const pad of list) select.add(new Option(`${pad.index + 1} · ${M.displayName(pad, state.devices, list.length)}`, M.key(pad)));
     select.value = selected;
   }
@@ -219,30 +255,41 @@ export function bindGamepadMonitor() {
   function render(pad) {
     renderNativeMotors();
     renderMultiKeys();
-    const standard = pad?.mapping === "standard";
     const input = currentPhysicalInput();
+    const local = !pad && !selected && mode === "native" && nativeTarget && !nativeSessionActive;
+    const xinput = local && !nativeMotorBusy && performance.now() - gameInputAt < 200 && gameInput;
+    if (local) pad = xinput || M.reportPad(input, nativeTarget.name, nativeDiagramButtons(input));
+    const standard = pad?.mapping === "standard";
     // Wait for the initial HID reply before interpreting a mapped M-button as ABXY.
-    const mapped = standard && (!!input || !canReadNativeKeys() || physicalInputAt > 0 || nativeKeyRetryAt > 0);
+    const mapped = standard && (local || !!input || !canReadNativeKeys() || physicalInputAt > 0 || nativeKeyRetryAt > 0);
     el("testController").classList.toggle("unmapped", !input && !standard);
-    el("testLayoutHint").textContent = input ? (rawCombo.checked
+    el("testLayoutHint").textContent = input && local && !xinput
+      ? "正在显示映射前的物理按键、摇杆和扳机。按任意键可让浏览器识别游戏输入。"
+      : input ? (rawCombo.checked
       ? "显示原始组合键。与 M 同时出现的 ABXY 位可能来自固件联动。"
-      : "图中 M1–M6 对应物理按键，下方「按键检查」显示映射结果。先按住 ABXY 再按 M 可核对组合键。")
+      : "图中显示普通按键和物理 M1–M6。M 键产生的映射结果可在下方「按键检查」查看。")
       : mode === "dualsense" && standard ? "按下时对应位置亮起，绿色边框表示已测试。"
       : !pad ? "按一下手柄，或从「测试设备」选择手柄。" : mapped ? "图中显示所选手柄映射后的游戏输入，绿色边框表示已测试。M1–M6 需读取物理输入。"
       : standard ? "正在读取物理按键…"
       : "此设备未提供标准布局，请按 B 编号和原始轴值测试。";
     const shape = `${selected}:${pad?.mapping}:${pad?.buttons.length}`;
     if (shape !== layout) { layout = shape; buildButtons(pad); }
-    el("testConnectionState").textContent = pad ? "手柄已连接" : "等待手柄输入";
-    el("testDeviceName").textContent = (pad && M.displayName(pad, state.devices, pads().length)) || (pads().length ? "从右侧选择设备，按一下手柄确认对应关系。" : mode === "dualsense"
-      ? "先启动 DualSense 兼容，再按一下手柄按键。此处仅检测 DualSense 设备。"
-      : "按一下手柄让浏览器识别；若 DS 兼容正在运行，请先停止并等待实体手柄恢复。若被 Steam 隐藏，请检查 Steam Input。" );
-    if (!navigator.getGamepads) el("testDeviceName").textContent = "当前浏览器不支持 Gamepad API，请使用最新版 Chrome / Edge。";
-    el("testMapping").textContent = pad ? standard ? "标准布局" : "原始布局" : "—";
+    el("testConnectionState").textContent = pad ? "手柄已连接" : local ? "正在连接手柄" : "等待手柄输入";
+    el("testDeviceName").textContent = local ? (pad ? nativeTarget.name : nativeTarget.name + " · 请按 Home 唤醒手柄，或按任意键让浏览器识别。")
+      : pad ? M.displayName(pad, state.devices, pads().length)
+      : pads().length ? "从右侧选择设备，按一下手柄确认对应关系。"
+      : mode === "dualsense" ? "先启动 DualSense 兼容，再按一下手柄按键。此处仅检测 DualSense 设备。"
+      : "请接入手柄并按任意键。若 DS 兼容正在运行，请先停止并等待实体手柄恢复。";
+    el("testMapping").textContent = !pad ? "—" : local ? xinput ? "本机 XInput" : "物理输入" : standard ? "标准布局" : "原始布局";
     const pressed = [];
+    let gameButtons = 0;
     [...el("testButtons").children].forEach((node, i) => {
       const value = M.buttonValue(pad.buttons[i]), down = pad.buttons[i].pressed || value > .5;
-      if (down) { seen.add(i); pressed.push(M.label(i, mode, standard)); }
+      if (down) {
+        if (standard && i < 32) gameButtons |= 1 << i;
+        seen.add(i);
+        pressed.push(M.label(i, mode, standard));
+      }
       node.classList.toggle("pressed", down); node.classList.toggle("tested", seen.has(i));
       node.lastElementChild.textContent = value.toFixed(3);
     });
@@ -257,17 +304,26 @@ export function bindGamepadMonitor() {
       });
       el("testPressed").replaceChildren(...(badges.length ? badges : [document.createTextNode("—")]));
     }
+    // A 0x25 reply can contain valid M keys but empty ordinary button bits.
+    // Combine ordinary inputs with the very same sample as the pressed list.
+    // A mapped M action stays excluded until its mapped button is released.
     const physicalButtons = nativeDiagramButtons(input);
+    mappedFromM &= gameButtons;
+    if (input?.mask) {
+      heldBeforeM &= gameButtons;
+      mappedFromM |= gameButtons & ~physicalButtons & ~heldBeforeM;
+    } else if (input) heldBeforeM = gameButtons & ~mappedFromM;
+    else heldBeforeM = 0;
+    const blocked = input && !rawCombo.checked ? mappedFromM : 0;
+    const lit = physicalButtons | (mapped ? gameButtons & ~blocked : 0);
     diagrams.get(mode).querySelectorAll("[data-test-button], [data-callout]").forEach(node => {
       const i = Number(node.dataset.testButton ?? node.dataset.callout), bit = 1 << i;
-      // The physical report omits Home. Never substitute mapped face buttons for a valid report.
-      const button = mapped && (!input || i === 16) ? pad.buttons[i] : null;
-      const down = !!(physicalButtons & bit) || !!button && (button.pressed || M.buttonValue(button) > .5);
+      const down = !!(lit & bit);
       if (down) diagramSeen |= bit;
       node.classList.toggle("pressed", down);
       node.classList.toggle("tested", !!(diagramSeen & bit));
     });
-    const axes = input?.axes ?? (standard ? pad.axes : null);
+    const axes = standard && pad.axes.length >= 4 ? pad.axes : input?.axes;
     diagrams.get(mode).querySelectorAll("[data-stick]").forEach(node => {
       const offset = Number(node.dataset.stick) * 2;
       const x = M.axis(axes?.[offset]), y = M.axis(axes?.[offset + 1]);
@@ -319,13 +375,17 @@ export function bindGamepadMonitor() {
       else samples++;
       if (now - rateStart >= 1000) { el("testSampleRate").textContent = `${(samples * 1000 / (now - rateStart)).toFixed(1)} FPS`; samples = 0; rateStart = now; }
     } else { samples = 0; rateStart = 0; el("testSampleRate").textContent = "— FPS"; }
-    if (now - lastPaint >= 30) { render(pad); lastPaint = now; }
+    if (now - lastPaint >= 25) { render(pad); lastPaint = now; }
     frame = requestAnimationFrame(tick);
   }
   function sync() {
     if (frame) cancelAnimationFrame(frame);
     frame = 0; samples = 0; rateStart = 0;
-    if (!page.hidden && !document.hidden) frame = requestAnimationFrame(tick);
+    if (!page.hidden && !document.hidden) {
+      updateDevices();
+      pollInputs();
+      frame = requestAnimationFrame(tick);
+    }
     else {
       clearPhysicalInput();
       stopRumble();
@@ -338,9 +398,9 @@ export function bindGamepadMonitor() {
     el("testModeLabel").textContent = mode === "dualsense" ? "DUALSENSE · COMPATIBILITY" : "BEITONG · NATIVE";
     el("testModeHint").textContent = mode === "dualsense" ? "先在触觉调节页启动 DS 兼容，再测试虚拟手柄输入。若同时连接了实体 DualSense，请按设备列表选择并按键确认；浏览器无法区分同型号的实体与虚拟手柄。"
       : "在侧栏选择北通手柄以读取物理按键。标准接口可能显示为 Xbox / XInput，可在下方选择要检查的游戏输入设备。";
-    updateDevices(); render(currentPad());
+    updateDevices(); pollInputs(); render(currentPad());
   }));
-  el("testDeviceSelect").addEventListener("change", event => { stopRumble(); selected = event.target.value; reset(); render(currentPad()); });
+  el("testDeviceSelect").addEventListener("change", event => { stopRumble(); selected = event.target.value; mappedFromM = heldBeforeM = 0; reset(); render(currentPad()); });
   el("dsLiveTest").addEventListener("click", () => document.querySelector('[data-test-mode="dualsense"]').click());
   el("testReset").addEventListener("click", () => { reset(); render(currentPad()); });
   document.addEventListener("bth:device", event => {
@@ -356,6 +416,8 @@ export function bindGamepadMonitor() {
       el("testNativeMotorHint").textContent = "输出目标已更新，请先停止其他会话再选择通道。";
     }
     nativeTarget = event.detail;
+    signature = "";
+    pollInputs();
     const svg = diagrams.get("native");
     const image = svg.querySelector("image");
     const illustrated = /^pad\/[0-9A-F]{4}\.svg$/.test(nativeTarget?.art);
@@ -368,6 +430,7 @@ export function bindGamepadMonitor() {
   document.addEventListener("bth:session", event => {
     const active = activeSession(event.detail);
     if (nativeSessionActive !== active) clearPhysicalInput();
+    if (nativeSessionActive !== active) signature = "";
     nativeSessionActive = active;
     renderNativeMotors();
   });
@@ -398,7 +461,7 @@ export function bindGamepadMonitor() {
     finally { rumbling = false; }
   }));
   document.addEventListener("bth:route", sync);
-  setInterval(pollMultiKeys, 50);
+  setInterval(pollInputs, 25);
   document.addEventListener("visibilitychange", sync);
   window.addEventListener("pagehide", () => { clearPhysicalInput(); stopRumble(); });
   window.addEventListener("gamepadconnected", () => { signature = ""; });

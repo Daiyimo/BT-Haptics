@@ -47,3 +47,14 @@ test("browser XInput aliases use a uniquely matched device and never guess betwe
   assert.equal(displayName({...pad, id:"20BC:5174"}, [device], 2), device.name);
   assert.equal(displayName({...pad, id:"DualSense"}, [device], 1), "DualSense");
 });
+
+test("local reports drive buttons, triggers and axes before a browser connection", async () => {
+  const {reportPad} = await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
+  const report = {available:true, buttons:1, axes:[0.5,0,-1,0.3], triggers:[0,128]};
+  const pad = reportPad(report, "北通");
+  assert.equal(pad.buttons[0].pressed, true);
+  assert.equal(pad.buttons[7].value, 128/255);
+  assert.deepEqual(pad.axes, report.axes);
+  assert.equal(reportPad(report, "北通", 0).buttons[0].pressed, false);
+  assert.equal(reportPad({...report, available:false}, "北通"), null);
+});

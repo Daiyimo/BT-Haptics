@@ -26,6 +26,16 @@ public sealed class DeviceSessionTests
     }
 
     [Fact]
+    public void LocalTesterMapsXInputWithoutBrowserOrMotorOutput()
+    {
+        var report = XInputInterop.DecodeTestInput(Pad.Id, 0xFF8031D9, short.MinValue, short.MaxValue, 0, short.MinValue);
+        Assert.Equal(Pad.Id, report.DeviceId);
+        Assert.Equal(new[] { -1d, -1d, 0d, 1d }, report.Axes);
+        Assert.Equal(new[] { 128, 255 }, report.Triggers);
+        Assert.Equal(0x9E13, report.Buttons);
+    }
+
+    [Fact]
     public void LiveUpdatesCannotCrossControllersWithTheSamePid()
     {
         var other = Pad with { Path = "other" };

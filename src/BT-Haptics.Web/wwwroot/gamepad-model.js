@@ -12,6 +12,20 @@ function isPlayStation(id) {
 function candidates(pads, mode) {
   return Array.from(pads || []).filter(pad => pad?.connected && (mode === "dualsense" ? isDualSense(pad.id) : !isPlayStation(pad.id)));
 }
+// Prefer browser game input when available, but a device-specific report
+// is enough to run the tester before the first browser gamepad event.
+export function reportPad(report, name, bits = report?.buttons) {
+  if (!report?.available || !Number.isInteger(bits)) return null;
+  const buttons = Array.from({ length: 16 }, (_, i) => {
+    const digital = !!(bits & (1 << i));
+    const raw = report.triggers?.[i - 6];
+    const value = (i === 6 || i === 7) && Number.isFinite(raw)
+      ? Math.min(255, Math.max(0, raw)) / 255 : Number(digital);
+    return { value, pressed: digital || value >= 10 / 255 };
+  });
+  return { id: name, mapping: "standard", buttons, axes: report.axes?.map(axis) ?? [] };
+}
+
 export function displayName(pad, devices, count) {
   const native = devices.filter(d => /20bc/i.test(pad.id) && pad.id.toUpperCase().includes(d.pid));
   if (native.length) return native[0].name + (native.length > 1 ? " · 按键确认" : "");

@@ -13,16 +13,22 @@ async function init() {
     let scanTimer;
     const scheduleScan = () => {
       clearTimeout(scanTimer);
-      scanTimer = setTimeout(() => refreshDevices(), 650);
+      scanTimer = setTimeout(() => refreshDevices(null, true), 150);
     };
     window.addEventListener("gamepadconnected", scheduleScan);
     window.addEventListener("gamepaddisconnected", scheduleScan);
     setInterval(() => { if (!document.hidden) pollStatus(); }, 100);
     // A sleeping dongle can wake before the browser grants Gamepad API access.
+    let lastScan = performance.now();
     setInterval(() => {
-      if (!document.hidden && !state.dirty.size && !state.loading && !state.busy && !state.saving
-          && !activeSession() && !state.serviceDisconnected) refreshDevices(null, true);
-    }, 5000);
+      if (document.hidden || state.dirty.size || state.loading || state.busy || state.saving ||
+          activeSession() || state.serviceDisconnected || $("offlinePreview").open) return;
+      const waiting = !state.devices.length || state.devices.some(d => !d.input &&
+        state.devices.filter(other => other.pid === d.pid).length === 1);
+      if (performance.now() - lastScan < (waiting ? 700 : 4500)) return;
+      lastScan = performance.now();
+      refreshDevices(null, true);
+    }, 250);
     await loadOptions();
   } catch (error) {
     toast(error.message, true);

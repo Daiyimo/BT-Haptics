@@ -339,14 +339,8 @@ export function bindEvents() {
     if (!activeSession() && !state.busy && !state.loading && !state.saving && !state.dirty.size) refreshDevices();
   };
   window.addEventListener("focus", refreshIdleDevices);
-  // Receivers can connect before the browser sees any button press.
-  setInterval(() => {
-    if (!document.hidden && !state.devices.length && !state.serviceDisconnected) refreshIdleDevices();
-  }, 5000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollStatus(); });
   window.addEventListener("focus", refreshSetupAudio);
-  window.addEventListener("gamepadconnected", refreshIdleDevices);
-  window.addEventListener("gamepaddisconnected", refreshIdleDevices);
 }
 
 function applyTriggerPreset() {

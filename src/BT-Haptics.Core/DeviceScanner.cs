@@ -11,9 +11,12 @@ public sealed class DeviceScanner
     public async Task<IReadOnlyList<DeviceInfo>> ScanAsync(CancellationToken cancellationToken = default) =>
         (await InspectAsync(cancellationToken)).Devices;
 
-    internal static async Task<DeviceScan> InspectAsync(CancellationToken cancellationToken)
+    internal static async Task<DeviceScan> InspectAsync(CancellationToken cancellationToken, bool forDisplay = false)
     {
         DeviceScan current = await ReadScanAsync(cancellationToken);
+        // The device list can use HID immediately while Windows is still binding XInput.
+        // Starting an output session retains the full retry window.
+        if (forDisplay && current.Devices.Count > 0) return current;
         int[] delays = [150, 300, 450];
         foreach (int delay in delays)
         {
