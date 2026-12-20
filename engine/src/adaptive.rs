@@ -54,6 +54,7 @@ pub struct AdaptiveDsp {
     high_alpha: f32,
     since_hit: [u32; 2],
     interval: [u32; 2],
+    pub focus_effects: bool,
     pub shoulder_echo: bool,
     pub sub_support: [f32; 2],
     pub mix: crate::protocol::EffectMix,
@@ -63,6 +64,12 @@ pub struct AdaptiveDsp {
 // A hit on one side must never consume the opposite side's retrigger window.
 #[derive(Default)]
 struct Detector {
+    // Candidate timing is independent of accepted hits so rejected beats
+    // continue to predict the next beat. Each side keeps its own clock.
+    beat_age: u32,
+    beat_period: u32,
+    beat_locked: bool,
+    beat_level: f32,
     freeze_background: bool,
     background: Background,
     low_background: Background,
@@ -108,6 +115,7 @@ impl AdaptiveDsp {
                 ..Detector::default()
             }),
             mix: Default::default(),
+            focus_effects: false,
             shoulder_echo: false,
             sub_support: [0.; 2],
             input: 0.0,
@@ -143,8 +151,16 @@ impl AdaptiveDsp {
             }
             let repeat = self.interval[side];
             let bass = (low[side] / broad[side].max(0.001)).min(1.);
-            let detail = (high[side] - 0.018).clamp(0., 1.);
-            let ambient = (c.low_envelope - 0.012).clamp(0., 1.);
+            let detail = if self.focus_effects && c.event_age >= ATTACK_BLOCKS {
+                0.
+            } else {
+                (high[side] - 0.018).clamp(0., 1.)
+            };
+            let ambient = if self.focus_effects {
+                0.
+            } else {
+                (c.low_envelope - 0.012).clamp(0., 1.)
+            };
             self.effects[side].step(
                 rack,
                 [
@@ -201,7 +217,7 @@ impl AdaptiveDsp {
                 self.low_pass[side] = 0.;
                 self.dc_pass[side] = 0.;
             }
-            if self.rack.is_some() {
+            if self.rack.is_some() || self.focus_effects {
                 self.high_base[side] += self.high_alpha * (sample - self.high_base[side]);
                 self.high_power[side] += (sample - self.high_base[side]).powi(2);
             }
@@ -223,7 +239,7 @@ impl AdaptiveDsp {
             self.frames = 0;
             self.input = broad[0].max(broad[1]);
             for side in 0..2 {
-                self.channels[side].observe(broad[side], low[side]);
+                self.channels[side].observe(broad[side], low[side], high[side], self.focus_effects);
             }
             self.render_effects(broad, low, high);
         }
@@ -264,7 +280,11 @@ impl AdaptiveDsp {
             );
         }
         self.mix.stereo(std::array::from_fn(|i| {
-            self.channels[i].damping.max(self.sub_support[i]) * self.mix.gains()[3]
+            self.channels[i].damping.max(if self.focus_effects {
+                0.
+            } else {
+                self.sub_support[i]
+            }) * self.mix.gains()[3]
         }))
     }
 }
@@ -283,7 +303,29 @@ impl Detector {
         self.recent.fill(0.);
     }
 
-    fn observe(&mut self, level: f32, low: f32) {
+    fn sound_effect(&mut self, level: f32, high: f32, rise: f32, floor: f32) -> bool {
+        // Reject slow swells and narrow bass pulses. A very prominent
+        // impact still passes when it coincides with a regular drum beat.
+        let gap = self.beat_age;
+        let periodic = (48..=400).contains(&self.beat_period)
+            && gap.abs_diff(self.beat_period) <= (self.beat_period / 20).max(3)
+            && level < self.beat_level * 1.65;
+        // Do not let an off-beat game effect shift an established beat grid.
+        let early = self.beat_locked && gap + self.beat_period / 20 < self.beat_period;
+        if gap >= 24 && !early {
+            self.beat_locked = periodic;
+            self.beat_period = gap;
+            self.beat_age = 0;
+            self.beat_level = level;
+        }
+        !periodic
+            && level > floor * 1.18
+            && rise > (0.016 + self.background.level * 0.25).max(level * 0.20)
+            && (high > level * 0.16 || (level > floor * 2.5 && rise > 0.09))
+    }
+
+    fn observe(&mut self, level: f32, low: f32, high: f32, focus: bool) {
+        self.beat_age = self.beat_age.saturating_add(1);
         self.low_envelope += (low - self.low_envelope) * 0.20;
         self.event_age = self.event_age.saturating_add(1);
         self.tail_left = self.tail_left.saturating_sub(1);
@@ -300,6 +342,7 @@ impl Detector {
             && (self.low_blocks < 6 || self.promoted || self.event_age > 48)
             && level > floor
             && rise > (0.011 + self.background.level * 0.12)
+            && (!focus || self.sound_effect(level, high, rise, floor))
         {
             self.event_age = 0;
             self.event_level = 0.0;
@@ -334,13 +377,13 @@ impl Detector {
             if self.low_blocks >= LOW_CONFIRM_BLOCKS {
                 let strength = (0.35 + (self.low_envelope - low_floor) * 2.0).min(1.0);
                 self.tail = strength;
-                self.tail_left = TAIL_BLOCKS;
+                self.tail_left = if focus { TAIL_BLOCKS / 2 } else { TAIL_BLOCKS };
                 self.promoted = true;
                 confirmed_now = true;
             }
         }
         // A confirmed event tolerates up to 20 ms of spectral dropout.
-        if level < 0.005 {
+        if level < 0.005 || (focus && self.event_age >= TAIL_BLOCKS) {
             self.bass_hold = 0;
             self.damping = 0.;
         } else if low > (level * 0.20).max(0.008) && (confirmed_now || self.bass_hold > 0) {
@@ -388,6 +431,37 @@ impl Detector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_rejects_repeating_beats_but_passes_a_louder_offbeat_hit() {
+        for rate in [44100, 48000, 96000] {
+            let mut dsp = AdaptiveDsp::new(rate);
+            dsp.focus_effects = true;
+            let mut hits = Vec::new();
+            for block in 0..1050 {
+                let hit = block == 942;
+                let beat = block % 160 == 80;
+                for frame in 0..dsp.block_frames {
+                    let t = (block * dsp.block_frames + frame) as f32 / rate as f32;
+                    let music = 0.03 * (std::f32::consts::TAU * 110. * t).sin();
+                    let click = if frame % 2 == 0 { 1. } else { -1. };
+                    let amplitude = if hit {
+                        0.55
+                    } else if beat {
+                        0.14
+                    } else {
+                        0.
+                    };
+                    dsp.push([music + click * amplitude, music], 1.);
+                }
+                if dsp.channels[0].event_age == 0 {
+                    hits.push(block);
+                }
+                assert_eq!(dsp.output([true; 2])[1], 0.);
+            }
+            assert_eq!(hits, [80, 240, 942]);
+        }
+    }
 
     fn push_blocks(dsp: &mut AdaptiveDsp, count: usize, sample: f32) {
         for _ in 0..count {

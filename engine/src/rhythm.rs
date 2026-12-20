@@ -2,6 +2,40 @@
 // Copyright (c) 2026 Daiyimo
 use crate::{dsp::Band, protocol::GripChannel};
 
+// A sung syllable can have a strong onset even when speech detection
+// is uncertain. In effects mode require a bass accent, sharp high end
+// or stereo detail before letting a centered midrange note fire a pulse.
+#[derive(Default)]
+struct Accent {
+    width: f32,
+    bass: [f32; 2],
+    treble: [f32; 2],
+}
+
+impl Accent {
+    fn update(
+        &mut self,
+        samples: [f32; 2],
+        bands: &[[Band; 7]; 2],
+        fast: f32,
+        slow: f32,
+    ) -> [bool; 2] {
+        let difference = (samples[0] - samples[1]) * 0.5;
+        self.width += fast * (difference * difference - self.width);
+        std::array::from_fn(|i| {
+            let [sub, low, body, mid, upper, high, air] = bands[i].map(|b| b.power);
+            let bass = sub + low;
+            let voice = body + mid + upper;
+            let treble = high + air;
+            self.bass[i] += slow * (bass - self.bass[i]);
+            self.treble[i] += slow * (treble - self.treble[i]);
+            self.width > 0.14 * voice + 0.00003
+                || (bass > 0.72 * voice && bass > 2.2 * self.bass[i] + 0.00006)
+                || (treble > 0.38 * voice && treble > 2.5 * self.treble[i] + 0.00005)
+        })
+    }
+}
+
 // Fast envelope minus a slow local baseline detects new energy, rather than
 // making a steady note produce a steady motor command. All timing is sample based.
 pub struct RhythmDsp {
@@ -17,6 +51,8 @@ pub struct RhythmDsp {
     release_at: [u32; 3],
     cooldown: [u32; 6],
     rate: u32,
+    pub focus_effects: bool,
+    accent: Accent,
     pub tuning: [GripChannel; 6],
     pub enabled: [bool; 6],
     input: f32,
@@ -37,6 +73,8 @@ impl RhythmDsp {
             pulse_decay: [0.015_f32, 0.036, 0.019].map(|tau| (-1. / (tau * rate as f32)).exp()),
             repeat: [58, 92, 88].map(|ms| rate * ms / 1000),
             release_at: [58 - 10, 92 - 25, 88 - 15].map(|ms| rate * ms / 1000),
+            focus_effects: false,
+            accent: Accent::default(),
             tuning: [GripChannel::default(); 6],
             enabled: [false; 6],
             input: 0.,
@@ -66,6 +104,12 @@ impl RhythmDsp {
                 band.push(sample, self.fast_decay)
             }
         }
+        let accents = if self.focus_effects {
+            self.accent
+                .update(samples, &self.bands, self.fast_decay, self.slow_decay)
+        } else {
+            [true; 2]
+        };
         for channel in 0..6 {
             let tuning = self.tuning[channel];
             let power: f32 = self.bands[channel % 2]
@@ -80,12 +124,12 @@ impl RhythmDsp {
             self.cooldown[channel] = self.cooldown[channel].saturating_sub(1);
             let onset = self.fast[channel] - self.baseline[channel] * 1.35;
             let threshold = 0.008 + tuning.threshold * 0.12;
-            if onset > threshold && self.cooldown[channel] == 0 {
+            if accents[channel % 2] && onset > threshold && self.cooldown[channel] == 0 {
                 self.pulse[channel] = (onset * 7.).clamp(0., 1.);
                 self.cooldown[channel] = self.repeat[channel / 2];
             } else {
                 self.pulse[channel] *= self.pulse_decay[channel / 2];
-                if self.cooldown[channel] > self.release_at[channel / 2] {
+                if accents[channel % 2] && self.cooldown[channel] > self.release_at[channel / 2] {
                     self.pulse[channel] = self.pulse[channel].max((onset * 7.).clamp(0., 1.));
                 }
             }
@@ -109,6 +153,36 @@ impl RhythmDsp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn singing_is_quiet_while_regular_kicks_still_land() {
+        for rate in [44_100, 48_000, 96_000] {
+            let render = |focus, drums| {
+                let mut dsp = RhythmDsp::new(rate);
+                dsp.enabled.fill(true);
+                dsp.focus_effects = focus;
+                let mut hit = [false; 4];
+                for n in 0..rate {
+                    let t = n as f32 / rate as f32;
+                    let phase = std::f32::consts::TAU * t;
+                    let syllable = (phase * 4.).sin().max(0.);
+                    let voice =
+                        0.32 * syllable * ((phase * 320.).sin() + 0.4 * (phase * 640.).sin());
+                    let kick = if drums && t % 0.25 < 0.055 {
+                        0.65 * (phase * 72.).sin()
+                    } else {
+                        0.
+                    };
+                    dsp.push([voice + kick, voice * 0.92 + kick], 1.);
+                    hit[(n * 4 / rate) as usize] |= dsp.output() != [0; 6];
+                }
+                hit
+            };
+            assert_eq!(render(false, false), [true; 4]);
+            assert_eq!(render(true, false), [false; 4]);
+            assert_eq!(render(true, true), [true; 4]);
+        }
+    }
 
     #[test]
     fn disabled_channels_emit_no_output_even_for_loud_input() {

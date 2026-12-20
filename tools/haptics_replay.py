@@ -10,7 +10,7 @@ from pathlib import Path
 ENGINE = Path(__file__).resolve().parents[1] / 'engine/target/release/bt-haptics-engine.exe'
 
 
-def settings(mode, speech=1, protect=True, harmonic=False, auto=False, db=0):
+def settings(mode, speech=1, protect=True, harmonic=False, auto=False, db=0, focus=True):
     """706D factory rhythm and community Wukong. Keep in sync with ProfileStore/game-presets."""
     buf = bytearray(1552)
 
@@ -27,7 +27,7 @@ def settings(mode, speech=1, protect=True, harmonic=False, auto=False, db=0):
         threshold = ([5, 8, 10] if game else [2, 5, 14])[pair]
         put(36+i*44, gain, 100, threshold, int(not game), *(bands[pair] if not game else []))
     put(332, *([16, 22, 4, 4, 24, 24] if game else [16, 16, 3, 3, 20, 20]))
-    put(360, speech << 4 | int(not protect) << 6 | int(harmonic) << 7 | int(auto) << 8)
+    put(360, speech << 4 | int(not protect) << 6 | int(harmonic) << 7 | int(auto) << 8 | int(focus) << 10)
     put(1548, db)
     return buf
 
@@ -47,6 +47,7 @@ if __name__ == '__main__':
     parser.add_argument('--mode', choices=['adaptive', 'rhythm'], default='adaptive')
     parser.add_argument('--voice', choices=['off', 'balanced', 'strict'], default='balanced')
     parser.add_argument('--no-protection', action='store_true')
+    parser.add_argument('--no-focus', action='store_true', help='Disable effects focus for a baseline comparison')
     parser.add_argument('--harmonic', action='store_true')
     parser.add_argument('--auto', action='store_true')
     parser.add_argument('--live', action='store_true', help='Feed the asynchronous worker in real-time 10 ms bursts')
@@ -65,5 +66,6 @@ if __name__ == '__main__':
     gcd = math.gcd(48000, rate)
     audio = resample_poly(data, 48000//gcd, rate//gcd, axis=0)
     result = replay(audio.astype('<f4').tobytes(), args.mode, speech=['off','balanced','strict'].index(args.voice),
-                    protect=not args.no_protection, harmonic=args.harmonic, auto=args.auto, db=args.db, live=args.live)
+                    protect=not args.no_protection, harmonic=args.harmonic, auto=args.auto, db=args.db, live=args.live,
+                    focus=not args.no_focus)
     sys.stdout.buffer.write(result)

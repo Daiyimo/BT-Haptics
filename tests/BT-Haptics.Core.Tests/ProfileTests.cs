@@ -9,6 +9,24 @@ public sealed class ProfileTests
     private static DeviceInfo Device(string pid = "5173") => new(pid, "usb", "ready", true, @"\\?\USB#VID_20BC", true);
 
     [Fact]
+    public void MixedRoutingKeepsIndependentTriggersOnlyAndFocusIsOptional()
+    {
+        var profile = new Profile(AudioResponse: "rhythm", Grip: true, AudioGrip: false,
+            MixGrip: true, Trigger: true, AdaptiveTriggers: true);
+        var mixed = profile.Normalized(Device());
+        var bytes = HapticSession.PreviewSettings(mixed, "rhythm");
+        Assert.Equal(1, BitConverter.ToInt32(bytes, 0));
+        Assert.Equal(0, BitConverter.ToInt32(bytes, 4));
+        Assert.Equal(1, BitConverter.ToInt32(bytes, 8));
+        Assert.Equal(1024, BitConverter.ToInt32(bytes, 360));
+        Assert.Equal(0, (mixed with { FocusEffects = false }).SoundFlags);
+        var four = Device("5194") with { Shoulders = false };
+        var shared = profile.Normalized(four);
+        Assert.False(shared.Trigger || shared.AdaptiveTriggers || shared.Shoulder);
+        Assert.True((profile with { Grip = false }).Normalized(four).Trigger);
+    }
+
+    [Fact]
     public void AdaptiveEffectsPreserveOldFlagsAndNormalizeBeforePacking()
     {
         Profile old = new(AudioResponse: "adaptive", AdaptiveTriggers: true, AdaptiveResistance: true);

@@ -27,9 +27,11 @@ impl OutputDsp {
 
     fn configure(&mut self, settings: &Settings) {
         if let Self::Rhythm(dsp) = self {
+            dsp.focus_effects = settings.focus_effects;
             dsp.tuning = settings.channels;
             dsp.enabled = settings.enabled;
         } else if let Self::Adaptive(dsp) = self {
+            dsp.focus_effects = settings.focus_effects;
             dsp.shoulder_echo = settings.shoulder_echo;
             dsp.mix = settings.mix;
             dsp.configure_rack(settings.rack);
@@ -923,6 +925,42 @@ mod tests {
             }
             bytes[k] = 0;
         }
+    }
+
+    #[test]
+    fn rhythm_focus_filters_modulated_vocals_even_after_the_voice_front_end() {
+        let render = |focus_effects, drums| {
+            let mut settings = Settings {
+                enabled: [true; 6],
+                focus_effects,
+                trigger: [[3, 16, 20]; 2],
+                ..Default::default()
+            };
+            settings.sound.voice = 1;
+            let mut dsp = Pipeline::new(48_000, false, false);
+            dsp.configure(&settings);
+            let mut pulses = [false; 4];
+            for n in 0..48_000 {
+                let phase = std::f32::consts::TAU * n as f32 / 48_000.;
+                let x = 320. * phase + 0.45 * (5. * phase).sin();
+                let envelope = 0.2 + 0.8 * (4. * phase).sin().max(0.).powi(2);
+                let voice =
+                    0.38 * envelope * (x.sin() + 0.4 * (2. * x).sin() + 0.2 * (3. * x).sin());
+                let kick = if drums && n % 24_000 < 2640 {
+                    0.6 * (72. * phase).sin()
+                } else {
+                    0.
+                };
+                dsp.push([voice + kick, 0.92 * voice + kick], 1.);
+                if n % 120 == 119 {
+                    pulses[n / 12_000] |= dsp.output(&settings) != [0; 6];
+                }
+            }
+            pulses
+        };
+        assert!(render(false, false).contains(&true));
+        assert_eq!(render(true, false), [false; 4]);
+        assert_eq!(render(true, true), [true, false, true, false]);
     }
 
     #[test]

@@ -226,12 +226,14 @@ public sealed record Profile(
     bool ImpactProtection = true,
     bool HarmonicSuppression = false,
     bool AutoGain = false,
-    bool AdapterInput = false)
+    bool AdapterInput = false,
+    bool FocusEffects = true)
 {
     internal int SoundFlags => AudioResponse is "rhythm" or "adaptive"
         ? (VoiceFilter switch { "balanced" => 16, "strict" => 32, _ => 0 })
           | (ImpactProtection ? 0 : 64) | (HarmonicSuppression ? 128 : 0)
           | (AutoGain ? 256 : 0) | (AdapterInput ? 512 : 0)
+          | (FocusEffects ? 1024 : 0)
         : 0;
     internal bool GripOnly => Grip && AudioGrip && !Shoulder && !Trigger;
 
