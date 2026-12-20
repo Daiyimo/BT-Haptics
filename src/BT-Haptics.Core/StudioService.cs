@@ -228,7 +228,7 @@ public sealed class StudioService : IAsyncDisposable
             throw new InvalidOperationException("同型号的另一台手柄正在运行。请先停止会话，再保存此设备的配置。");
     }
 
-    public Profile SaveProfile(string pid, Profile profile, string? expectedTag = null, string? deviceId = null)
+    public Profile SaveProfile(string pid, Profile profile, string? expectedTag = null, string? deviceId = null, Guid? sessionId = null)
     {
         DeviceInfo device = ResolveWriteTarget(pid, deviceId);
         pid = deviceId is null ? device.Pid : device.Id;
@@ -238,7 +238,7 @@ public sealed class StudioService : IAsyncDisposable
             ValidateLiveTarget(session.ActiveDevice, pid, deviceId);
             if (expectedTag is not null) RequireCurrentVersion(expectedTag, profiles.LoadProfile(device));
         }
-        if (!session.UpdateProfile(pid, normalized, () => profiles.SaveProfile(device, normalized), Validate))
+        if (!session.UpdateProfile(pid, normalized, () => profiles.SaveProfile(device, normalized), Validate, sessionId))
             throw new TimeoutException("运行中的引擎设置写入超时，配置未保存。");
         return normalized;
     }

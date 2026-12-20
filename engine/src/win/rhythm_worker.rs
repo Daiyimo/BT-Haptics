@@ -100,6 +100,13 @@ impl Pipeline {
             adaptive,
         }
     }
+    fn switch_mode(&mut self, adaptive: bool) {
+        if self.adaptive != adaptive {
+            self.dsp = OutputDsp::new(self.rate, adaptive);
+            self.adaptive = adaptive;
+        }
+    }
+
     pub(super) fn configure(&mut self, s: &Settings) {
         let options =
             (s.sound.voice != 0 || s.sound.harmonic || s.sound.auto_gain).then_some(s.sound);
@@ -648,7 +655,11 @@ pub fn run(
             super::field(&capture.name)
         );
         println!("READY");
-        let mut dsp = Pipeline::new(capture.rate(), target.is_some(), true);
+        let mut dsp = Pipeline::new(
+            capture.rate(),
+            initial.adaptive_mode.unwrap_or(target.is_some()),
+            true,
+        );
         let mut adapter = super::adapter::Adapter::default();
         let mut diagnostics = Diagnostics::default();
         let mut report = Instant::now();
@@ -682,10 +693,24 @@ pub fn run(
                 return Err("AUDIO_PROCESS_EXITED".into());
             }
             let settings = session.settings(0)?;
+            let adaptive = settings.adaptive_mode.unwrap_or(target.is_some());
             if previous_settings != Some(settings) {
                 if let Some(motors) = &mut motors {
                     motors.route_audio(settings.enabled)?;
                     motors.discard_pending();
+                }
+                if dsp.adaptive != adaptive {
+                    // Change processing in place. Keep the WASAPI stream, gain generation
+                    // and controller bound to the same session. Drop old trigger tails.
+                    if let Some(motors) = &mut motors {
+                        motors.silence()?;
+                    }
+                    diagnostics = Diagnostics::default();
+                    guards = Default::default();
+                    dsp.switch_mode(adaptive);
+                    if let Some(pcm) = &mut adapter.pcm {
+                        pcm.switch_mode(adaptive);
+                    }
                 }
                 previous_settings = Some(settings);
             }
@@ -693,13 +718,13 @@ pub fn run(
                 && last_audio
                     .is_some_and(|last| now.duration_since(last) >= Duration::from_millis(100))
             {
-                dsp = Pipeline::new(capture.rate(), target.is_some(), true);
+                dsp = Pipeline::new(capture.rate(), adaptive, true);
                 last_audio = None;
             }
             dsp.configure(&settings);
             let gain = settings.playback_gain(generation, dry_run);
             let previous_source = adapter.source();
-            adapter.poll(now, &settings, target.is_some(), gain);
+            adapter.poll(now, &settings, adaptive, gain);
             if previous_source != adapter.source() {
                 diagnostics = Diagnostics::default();
                 if let Some(motors) = &mut motors {
@@ -754,9 +779,8 @@ pub fn run(
             // released triggers cannot be reactivated by a damping fallback.
             let effects = TriggerEffects::route(&settings, &mut output, resistance);
             let needs_buttons = needs_buttons(&settings);
-            let rhythm = target.is_none()
-                && adapter.native.is_none()
-                && settings.enabled[4..].contains(&true);
+            let rhythm =
+                !adaptive && adapter.native.is_none() && settings.enabled[4..].contains(&true);
             let buttons = if needs_buttons || rhythm {
                 input.as_ref().and_then(Motors::read_buttons)
             } else {
@@ -834,6 +858,30 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_mode_switch_resets_pulses_in_both_directions() {
+        let mut bytes = [0; crate::protocol::SETTINGS_SIZE];
+        assert_eq!(Settings::decode(&bytes).adaptive_mode, None);
+        let mut p = Pipeline::new(48000, false, false);
+        for (flag, adaptive) in [(4096_i32, false), (2048, true), (4096, false)] {
+            bytes[360..364].copy_from_slice(&flag.to_le_bytes());
+            let mut settings = Settings::decode(&bytes);
+            settings.enabled = [true; 6];
+            settings.channels = Default::default();
+            assert_eq!(settings.adaptive_mode, Some(adaptive));
+            p.switch_mode(adaptive);
+            p.configure(&settings);
+            assert_eq!(p.output(&settings), [0; 6]);
+            assert_eq!(matches!(p.dsp, OutputDsp::Adaptive(_)), adaptive);
+            for i in 0..600 {
+                p.push([(i as f32 * 0.015).sin(); 2], 1.);
+            }
+            if !adaptive {
+                assert_ne!(p.output(&settings), [0; 6]);
+            }
+        }
+    }
 
     #[test]
     fn dash_release_cuts_tail_but_allows_a_fresh_press() {

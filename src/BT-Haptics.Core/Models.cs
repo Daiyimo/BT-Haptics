@@ -233,7 +233,7 @@ public sealed record Profile(
         ? (VoiceFilter switch { "balanced" => 16, "strict" => 32, _ => 0 })
           | (ImpactProtection ? 0 : 64) | (HarmonicSuppression ? 128 : 0)
           | (AutoGain ? 256 : 0) | (AdapterInput ? 512 : 0)
-          | (FocusEffects ? 1024 : 0)
+          | (FocusEffects ? 1024 : 0) | (AudioResponse == "adaptive" ? 2048 : 4096)
         : 0;
     internal bool GripOnly => Grip && AudioGrip && !Shoulder && !Trigger;
 

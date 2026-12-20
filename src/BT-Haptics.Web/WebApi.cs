@@ -136,11 +136,11 @@ public static class WebApi
             Results.Ok(studio.GetBackup(pid, mode)));
         app.MapGet("/api/devices/{pid}/defaults", (StudioService studio, string pid) =>
             Results.Ok(new { profile = ProfileStore.DefaultProfile(studio.RequireDevice(pid)), dualSense = ProfileStore.DefaultDualSense() }));
-        app.MapPut("/api/devices/{pid}/profile", (StudioService studio, string pid, string? deviceId, Profile profile, HttpContext context) =>
+        app.MapPut("/api/devices/{pid}/profile", (StudioService studio, string pid, string? deviceId, Guid? sessionId, Profile profile, HttpContext context) =>
         {
             string expectedTag = context.Request.Headers.IfMatch.ToString();
             if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
-            return VersionedResponse(context, studio.SaveProfile(pid, profile, expectedTag, deviceId));
+            return VersionedResponse(context, studio.SaveProfile(pid, profile, expectedTag, deviceId, sessionId));
         });
 
         app.MapGet("/api/devices/{pid}/presets", (StudioService studio, string pid, HttpContext context) =>

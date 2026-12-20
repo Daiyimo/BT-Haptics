@@ -65,6 +65,7 @@ pub struct Settings {
     pub low_latency: bool,
     pub suppress_bgm: bool,
     pub focus_effects: bool,
+    pub adaptive_mode: Option<bool>,
     pub grip: [GripChannel; 2],
     pub channels: [GripChannel; 6],
     pub enabled: [bool; 6],
@@ -167,6 +168,12 @@ impl Settings {
             dialogue: value(356).clamp(0, 100) as f32 / 100.0,
             low_latency: value(360) & 8 != 0,
             focus_effects: value(360) & 1024 != 0,
+            // Legacy hosts choose the DSP from the capture source.
+            adaptive_mode: match value(360) & (2048 | 4096) {
+                2048 => Some(true),
+                4096 => Some(false),
+                _ => None,
+            },
             suppress_bgm: value(360) & 7 != 0,
             grip: GRIP_CHANNELS.map(|i| channels[i]),
             playback_generation: value(1544),

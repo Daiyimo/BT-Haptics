@@ -18,8 +18,8 @@ public sealed class ProfileTests
         Assert.Equal(1, BitConverter.ToInt32(bytes, 0));
         Assert.Equal(0, BitConverter.ToInt32(bytes, 4));
         Assert.Equal(1, BitConverter.ToInt32(bytes, 8));
-        Assert.Equal(1024, BitConverter.ToInt32(bytes, 360));
-        Assert.Equal(0, (mixed with { FocusEffects = false }).SoundFlags);
+        Assert.Equal(4096 | 1024, BitConverter.ToInt32(bytes, 360));
+        Assert.Equal(4096, (mixed with { FocusEffects = false }).SoundFlags);
         var four = Device("5194") with { Shoulders = false };
         var shared = profile.Normalized(four);
         Assert.False(shared.Trigger || shared.AdaptiveTriggers || shared.Shoulder);
@@ -85,6 +85,9 @@ public sealed class ProfileTests
         foreach (var invalid in new[] { valid with { Shoulder = true }, valid with { Trigger = true },
             valid with { Grip = false }, valid with { AudioGrip = false } })
             Assert.Throws<InvalidOperationException>(() => session.UpdateProfile("5173", invalid, () => writes++));
+        Assert.Equal(0, writes);
+        Assert.Throws<InvalidOperationException>(() => session.UpdateProfile("5173", valid, () => writes++,
+            expectedSession: Guid.NewGuid()));
         Assert.Equal(0, writes);
         Assert.True(session.UpdateProfile("5173", valid, () => writes++));
         Assert.Equal(1, writes);

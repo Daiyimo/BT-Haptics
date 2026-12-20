@@ -27,7 +27,7 @@ def settings(mode, speech=1, protect=True, harmonic=False, auto=False, db=0, foc
         threshold = ([5, 8, 10] if game else [2, 5, 14])[pair]
         put(36+i*44, gain, 100, threshold, int(not game), *(bands[pair] if not game else []))
     put(332, *([16, 22, 4, 4, 24, 24] if game else [16, 16, 3, 3, 20, 20]))
-    put(360, speech << 4 | int(not protect) << 6 | int(harmonic) << 7 | int(auto) << 8 | int(focus) << 10)
+    put(360, speech << 4 | int(not protect) << 6 | int(harmonic) << 7 | int(auto) << 8 | int(focus) << 10 | (2048 if game else 4096))
     put(1548, db)
     return buf
 

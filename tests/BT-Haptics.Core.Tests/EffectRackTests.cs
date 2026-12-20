@@ -19,7 +19,7 @@ public sealed class EffectRackTests
         {
             var output = HapticSession.PreviewSettings(changed, mode);
             Assert.Equal(1552, output.Length);
-            Assert.Equal(2024, BitConverter.ToInt32(output,360));
+            Assert.Equal(2024 | (mode == "adaptive" ? 2048 : 4096), BitConverter.ToInt32(output,360));
             Assert.Equal(bytes[364..],output[364..]);
         }
         Assert.Equal(0, changed.SoundFlags);

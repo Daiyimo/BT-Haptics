@@ -52,6 +52,7 @@ public sealed partial class HapticSession
     private int playbackGeneration;
     private Guid? playbackRevision;
     private string playbackId = "";
+    private string captureEndpoint = "";
     private string playbackName = "";
     private double? outputRefreshRateHz;
     private long outputRateReceivedAt;
@@ -158,7 +159,7 @@ public sealed partial class HapticSession
                 playbackGains = ProfileStore.NormalizePlaybackGains(gains ?? profiles.LoadOptions().PlaybackGains);
                 playbackGeneration = 0;
                 playbackRevision = null;
-                playbackId = "";
+                playbackId = captureEndpoint = "";
                 playbackName = "";
                 playbackGain = 0;
                 playbackGainPending = false;
@@ -206,13 +207,16 @@ public sealed partial class HapticSession
 
     public bool UpdateProfile(string pid, Profile updated) => UpdateProfile(pid, updated, null);
 
-    internal bool UpdateProfile(string pid, Profile updated, Action? persist, Action? validate = null)
+    internal bool UpdateProfile(string pid, Profile updated, Action? persist, Action? validate = null, Guid? expectedSession = null)
     {
         lock (gate)
         {
             validate?.Invoke();
             bool matches = device is not null && (device.Id == pid ||
                 string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase));
+            if (expectedSession is not null && (worker is null || !running || stopping || dsSession ||
+                expectedSession != sessionId || device?.Id != pid))
+                throw new InvalidOperationException("运行中的手柄或会话已改变，请刷新后重试。");
             Profile normalized = updated.Normalized(matches ? device : null);
             normalized.ValidateOutput();
             if (!matches)
@@ -220,11 +224,13 @@ public sealed partial class HapticSession
                 persist?.Invoke();
                 return true;
             }
-            if (worker is not null && !dsSession && normalized.AudioResponse != profile.AudioResponse)
+            bool liveMix = expectedSession is not null && profile.AudioResponse is ("rhythm" or "adaptive")
+                && normalized.AudioResponse is ("rhythm" or "adaptive");
+            if (worker is not null && !dsSession && !liveMix && normalized.AudioResponse != profile.AudioResponse)
                 throw new InvalidOperationException("请先停止音频触觉，再切换响应方式。");
-            if (worker is not null && !dsSession && profile.AudioResponse == "adaptive"
+            if (worker is not null && !dsSession && !liveMix && profile.AudioResponse == "adaptive"
                 && normalized.GamePreset != profile.GamePreset)
-                throw new InvalidOperationException("请先停止音频触觉，切换游戏方案后重新选择游戏进程。");
+                throw new InvalidOperationException("请从游戏方案或设备预设中套用新配置。");
             if (dsSession || worker is null)
             {
                 persist?.Invoke();
@@ -233,20 +239,32 @@ public sealed partial class HapticSession
             }
 
             Profile previous = profile;
-            profile = normalized;
+            var previousGain = (playbackId, playbackGain, playbackRevision);
+            bool committed = false;
             try
             {
-                if (!WriteSettingsCore(persist))
+                profile = normalized;
+                string key = ProfileStore.GainKey(captureEndpoint, profile.GamePreset);
+                if (playbackGeneration > 0 && playbackId != key)
+                {
+                    playbackId = key;
+                    playbackGain = ProfileStore.PlaybackGain(playbackGains, key);
+                    playbackRevision = Guid.NewGuid();
+                }
+                committed = WriteSettingsCore(persist);
+                if (!committed) return false;
+            }
+            finally
+            {
+                if (!committed)
                 {
                     profile = previous;
-                    return false;
+                    (playbackId, playbackGain, playbackRevision) = previousGain;
                 }
             }
-            catch
-            {
-                profile = previous;
-                throw;
-            }
+            if (liveMix)
+                engine = profile.AudioResponse == "adaptive" ? "Rust · 自适应游戏触觉"
+                    : device!.Shoulders ? "Rust · 六通道节奏" : "Rust · 四通道节奏";
             if (!stopping) RefreshRunningStatus();
             return true;
         }
@@ -484,7 +502,7 @@ public sealed partial class HapticSession
         engine = "音频引擎 · 自动选择";
         playbackGeneration = 0;
         playbackRevision = null;
-        playbackId = "";
+        playbackId = captureEndpoint = "";
         playbackName = "";
         playbackGain = 0;
         playbackGainPending = false;

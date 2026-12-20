@@ -300,7 +300,8 @@ public sealed partial class HapticSession
             {
                 playbackGeneration = generation;
                 playbackRevision = Guid.NewGuid();
-                playbackId = ProfileStore.GainKey(fields[1], profile.GamePreset);
+                captureEndpoint = fields[1];
+                playbackId = ProfileStore.GainKey(captureEndpoint, profile.GamePreset);
                 playbackName = string.IsNullOrWhiteSpace(fields[2]) ? "Windows 默认播放设备" : fields[2].Trim();
                 playbackGain = ProfileStore.PlaybackGain(playbackGains, playbackId);
                 playbackGainPending = !WriteSettingsCore(waitMilliseconds: 0);
@@ -328,7 +329,7 @@ public sealed partial class HapticSession
                 running = false;
                 playbackGeneration = 0;
                 playbackRevision = null;
-                playbackId = "";
+                playbackId = captureEndpoint = "";
                 playbackName = "";
                 playbackGain = 0;
                 playbackGainPending = false;
