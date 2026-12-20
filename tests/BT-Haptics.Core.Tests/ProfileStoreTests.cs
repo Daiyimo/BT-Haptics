@@ -10,6 +10,29 @@ public sealed class ProfileStoreTests : IDisposable
     private readonly DeviceInfo device = new("5177", "usb", "ready", true, @"\\?\USB#VID_20BC", true);
 
     [Fact]
+    public void SameProductUnitsInheritLegacySettingsThenSaveSeparately()
+    {
+        var store = new ProfileStore(directory);
+        var legacy = device with { Pid = "5173" };
+        var first = legacy with { Path = @"\\?\hid#vid_20bc&pid_5173&mi_01#first" };
+        var second = first with { Path = @"\\?\hid#vid_20bc&pid_5173&mi_01#second" };
+        var defaults = ProfileStore.DefaultProfile(legacy);
+        store.SaveProfile(legacy, defaults with { GripGain = 33 });
+        Assert.Equal(33, store.LoadProfile(first).GripGain);
+        store.SaveProfile(first, defaults with { GripGain = 42 });
+        Assert.Equal(33, store.LoadProfile(second).GripGain);
+        store.SaveProfile(second, defaults with { GripGain = 75 });
+        store.SavePresets(first, [new NamedPreset("one", defaults)]);
+        store.SaveDualSense(first, ProfileStore.DefaultDualSense() with { Gains = [12,13,14,15] });
+        Assert.Empty(store.LoadPresets(second));
+        Assert.Equal(65, store.LoadDualSense(second).Gains[0]);
+        Assert.Equal(12, store.LoadDualSense(first).Gains[0]);
+        Assert.Equal(42, store.LoadProfile(first).GripGain);
+        Assert.Equal(75, store.LoadProfile(second).GripGain);
+        Assert.Equal(33, store.LoadProfile(legacy).GripGain);
+    }
+
+    [Fact]
     public void LocalAudioOptionsRoundTripButImportsCannotOptIntoLoopback()
     {
         var pad = device with { Pid = "5173" };

@@ -102,6 +102,7 @@ public static class WebApi
 #if LOCAL_ART
         app.MapGet("/device-kp70c.jpg", (HttpContext context) => WriteResource(context, "device-kp70c.jpg", "image/jpeg"));
 #endif
+        app.MapGet("/pad/{pid}.svg", (string pid) => ControllerArt.Render(pid));
         app.MapGet("/kunpeng706d.png", (HttpContext context) => WriteResource(context, "kunpeng706d.png", "image/png"));
         // The original PS5 test page and older clients refer to this art by either name.
         foreach (string path in new[] { "/ps5.png", "/ds5.png" })
@@ -123,6 +124,11 @@ public static class WebApi
         {
             var scan = await studio.InspectDevicesAsync(cancellationToken);
             return details == true ? Results.Ok(scan) : Results.Ok(scan.Devices);
+        });
+        app.MapGet("/api/devices/{pid}/serial", (StudioService studio, string pid, HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(new { serial = studio.GetSerial(pid) });
         });
         app.MapGet("/api/devices/{pid}/profile", (StudioService studio, string pid, HttpContext context) =>
             VersionedResponse(context, studio.GetProfile(pid)));

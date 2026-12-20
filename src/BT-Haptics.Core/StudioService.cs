@@ -198,17 +198,28 @@ public sealed class StudioService : IAsyncDisposable
 
     public DeviceInfo RequireDevice(string pid)
     {
-        DeviceInfo? device = devices.FirstOrDefault(item => string.Equals(item.Pid, pid, StringComparison.OrdinalIgnoreCase));
-        if (device is not null) return device;
+        if (pid.Length == 64 && pid.All(Uri.IsHexDigit))
+            return devices.SingleOrDefault(item => item.Id == pid)
+                ?? throw new KeyNotFoundException("设备已断开，请重新检测。");
         string normalized = pid.ToUpperInvariant();
         if (normalized.Length != 4 || !normalized.All(Uri.IsHexDigit))
             throw new ArgumentException("设备 PID 无效。", nameof(pid));
-        throw new KeyNotFoundException("未找到该设备，请刷新设备列表。");
+        return ResolveSessionDevice(devices, normalized, null);
+    }
+
+    public string? GetSerial(string key) => NativeDeviceDiscovery.ReadSerial(RequireDevice(key));
+
+    private DeviceInfo ResolveWriteTarget(string key, string? id)
+    {
+        var device = id is not null && key.Length == 4
+            ? ResolveSessionDevice(devices, key, id) : RequireDevice(key);
+        if (id is not null && device.Id != id) throw new InvalidOperationException("设备已切换，请刷新。");
+        return device;
     }
 
     public Profile GetProfile(string pid) => profiles.LoadProfile(RequireDevice(pid));
 
-    // Profiles are shared per PID, but a live update affects one physical controller.
+    // A live update affects one physical controller.
     // Check under the session gate, before writing either the mapping or the file.
     internal static void ValidateLiveTarget(DeviceInfo? active, string pid, string? deviceId)
     {
@@ -219,7 +230,8 @@ public sealed class StudioService : IAsyncDisposable
 
     public Profile SaveProfile(string pid, Profile profile, string? expectedTag = null, string? deviceId = null)
     {
-        DeviceInfo device = RequireDevice(pid);
+        DeviceInfo device = ResolveWriteTarget(pid, deviceId);
+        pid = deviceId is null ? device.Pid : device.Id;
         Profile normalized = profile.Normalized(device);
         void Validate()
         {
@@ -248,7 +260,8 @@ public sealed class StudioService : IAsyncDisposable
 
     public DualSenseProfile SaveDualSense(string pid, DualSenseProfile profile, string? expectedTag = null, string? deviceId = null)
     {
-        DeviceInfo device = RequireDevice(pid);
+        DeviceInfo device = ResolveWriteTarget(pid, deviceId);
+        pid = deviceId is null ? device.Pid : device.Id;
         DualSenseProfile normalized = ProfileStore.NormalizeDualSense(profile);
         session.UpdateDualSense(pid, normalized, () =>
         {
@@ -291,7 +304,7 @@ public sealed class StudioService : IAsyncDisposable
     {
         // HID identifies a path, but the bridge can distinguish XInput slots only by product ID.
         var targets = devices.Where(d => deviceId is null || d.Id == deviceId).ToArray();
-        if (targets is not [{ NativeRhythm: true, SessionAttached: false, Access: "ready" } target]
+        if (targets is not [{ NativeButtons: true, NativeRhythm: true, SessionAttached: false, Access: "ready" } target]
             || NativeDeviceDiscovery.SupportedPid(target.Path) != target.Pid)
             throw new InvalidOperationException("请选择一台可用的鲲鹏 70 6D，刷新后再试。");
         if (devices.Count(d => d.Pid == target.Pid) != 1 || !target.Input)

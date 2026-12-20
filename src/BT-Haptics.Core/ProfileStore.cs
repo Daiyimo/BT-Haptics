@@ -54,7 +54,7 @@ public sealed class ProfileStore
             string legacy = Path.Combine(DataDirectory, "profile.json");
             if (File.Exists(legacy + ".bak")) return legacy;
         }
-        return new[] { DataPath(device.Pid, suffix) }
+        return new[] { DataPath(device.StorageKey, suffix), DataPath(device.Pid, suffix) }
             .Concat(device.CompatibleProductIds
                 .Where(pid => !string.Equals(pid, device.Pid, StringComparison.OrdinalIgnoreCase))
                 .Select(pid => DataPath(pid, suffix)))
@@ -67,6 +67,8 @@ public sealed class ProfileStore
     private static Profile RestoreSettings(DeviceInfo device, Profile settings)
     {
         var profile = settings.Normalized(device);
+        if (!device.Direct) return profile with { AudioResponse = "continuous", Grip = true, AudioGrip = true,
+            Shoulder = false, Trigger = false, TriggerPress = false, AdaptiveTriggers = false, GamePreset = null };
         // Upgrade old continuous profiles on read without overwriting the user's file.
         if (!device.NativeRhythm || profile.AudioResponse != "continuous" || profile.GripOnly) return profile;
         return profile with
@@ -81,7 +83,7 @@ public sealed class ProfileStore
     {
         var normalized = profile.Normalized(device);
         normalized.ValidateOutput();
-        JsonStore.Write(DataPath(device.Pid, ".json"), normalized);
+        JsonStore.Write(DataPath(device.StorageKey, ".json"), normalized);
     }
 
     public List<NamedPreset> LoadPresets(DeviceInfo device)
@@ -109,7 +111,7 @@ public sealed class ProfileStore
             if (expectedTag is not null && !string.Equals(expectedTag, GetETag(current), StringComparison.Ordinal))
                 return null;
             List<NamedPreset> normalized = NormalizePresets(device, presets, current);
-            JsonStore.Write(DataPath(device.Pid, ".presets.json"), normalized);
+            JsonStore.Write(DataPath(device.StorageKey, ".presets.json"), normalized);
             return normalized;
         }
     }
@@ -154,7 +156,7 @@ public sealed class ProfileStore
             }
             if (added == 0) throw new InvalidDataException("同名预设已存在。");
             merged = NormalizePresets(device, merged, current);
-            JsonStore.Write(DataPath(device.Pid, ".presets.json"), merged);
+            JsonStore.Write(DataPath(device.StorageKey, ".presets.json"), merged);
             return new PresetImportResult(1, device.Name, device.ModelCode, device.Pid, merged, added);
         }
     }
@@ -164,7 +166,10 @@ public sealed class ProfileStore
 
     internal static string TransportProfilePath(DeviceInfo device, string directory, string suffix)
     {
-        string own = Path.Combine(directory, device.Pid + suffix);
+        string own = Path.Combine(directory, device.StorageKey + suffix);
+        if (File.Exists(own)) return own;
+        // Existing per-model settings seed each physical unit until its first save.
+        own = Path.Combine(directory, device.Pid + suffix);
         if (File.Exists(own)) return own;
         return device.CompatibleProductIds.Where(pid => !string.Equals(pid, device.Pid, StringComparison.OrdinalIgnoreCase))
             .Select(pid => Path.Combine(directory, pid + suffix))
@@ -175,7 +180,7 @@ public sealed class ProfileStore
     }
 
     public void SaveDualSense(DeviceInfo device, DualSenseProfile profile) =>
-        JsonStore.Write(DataPath(device.Pid, ".dualsense.json"), NormalizeDualSense(profile));
+        JsonStore.Write(DataPath(device.StorageKey, ".dualsense.json"), NormalizeDualSense(profile));
 
     public AppOptions LoadOptions()
     {

@@ -211,9 +211,11 @@ public sealed partial class HapticSession
         lock (gate)
         {
             validate?.Invoke();
-            Profile normalized = updated.Normalized(device);
+            bool matches = device is not null && (device.Id == pid ||
+                string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase));
+            Profile normalized = updated.Normalized(matches ? device : null);
             normalized.ValidateOutput();
-            if (device is null || !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase))
+            if (!matches)
             {
                 persist?.Invoke();
                 return true;
@@ -257,7 +259,7 @@ public sealed partial class HapticSession
         lock (gate)
         {
             persist?.Invoke();
-            if (device is null || !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase)) return;
+            if (device is null || (device.Id != pid && !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase))) return;
             dualSense = ProfileStore.NormalizeDualSense(updated);
             if (!dsSession || dsLoopback || settings is null) return;
             int[] output = new int[4];
