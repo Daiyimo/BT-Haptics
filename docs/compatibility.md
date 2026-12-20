@@ -8,6 +8,10 @@
 
 ## 设备
 
+「设备接入」缩略图、触觉调节大图和原生测试图共用所选型号，按键位置随图切换。没有接入设备时使用鲲鹏 70 6D 演示图，DS 兼容测试始终显示虚拟 DualSense。手柄换壳或同一型号有多种配色时，程序只能按已识别型号展示代表配色。
+
+标准鲲鹏 70 6D 沿用内置产品图。其他型号优先从本机已安装的北通软件读取匹配的正面 PNG（已核对 BetopGame 2.6.2），无需启动北通软件。未安装、版本不匹配或文件不可读时，使用内置分型号绘图。联名款绘图保留主色和按键布局，不包含联名人物图案。70 4D 与 70 精英版 4D 共用白色正面图。
+
 Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID 和可写的厂商 HID 集合识别手柄。仅有 20DD 待机接收器时需先唤醒手柄。型号参照[北通产品页](https://www.betop-cn.com/productPage/0)，部分 PID 可交叉核对 [xpad 补丁](https://lkml.iu.edu/2607.3/03247.html)和[接收器实测记录](https://github.com/675076143/xpad-beitong-dkms)。完整目录见 [DeviceCatalog.cs](../src/BT-Haptics.Core/DeviceCatalog.cs)。
 
 | 目录型号 | PID（十六进制） | 输出路径 |
