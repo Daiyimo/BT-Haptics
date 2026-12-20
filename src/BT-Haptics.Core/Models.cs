@@ -18,12 +18,16 @@ public sealed record DeviceInfo(string Pid, string Transport, string Access, boo
         System.Text.Encoding.UTF8.GetBytes(Pid + "\0" + Path.ToUpperInvariant())));
     public string? ModelCode => ProductCode ?? Model.Code;
     internal IReadOnlyList<string> CompatibleProductIds => Model.ProductIds;
-    public string? Art => ModelCode switch
+    // Some 20A and 40A units share a PID. Use the resolved product string for
+    // both the image and its hit targets, without changing the device identity.
+    private string FacePid => ProductCode switch
     {
-        "KP70C" => "kunpeng706d.png",
-        "KP20A" => "pad/5126.svg",
-        _ => Model.Kunpeng ? $"pad/{Pid}.svg" : null
+        "KP20A" when Model.Code != "KP20A" => "5126",
+        "KP40A" when Model.Code != "KP40A" => "5125",
+        _ => Pid
     };
+    public string? Art => ModelCode == "KP70C" ? "kunpeng706d.png" : Face is null ? null : $"pad/{FacePid}";
+    public ControllerFace? Face => ControllerFace.ForPid(FacePid);
     public string SettingsKey => Id;
     internal string StorageKey => NativeDeviceDiscovery.SupportedPid(Path) == Pid ? $"{Pid}-{Id}" : Pid;
     public int ChannelCount => !Direct ? 2 : Shoulders ? 6 : 4;

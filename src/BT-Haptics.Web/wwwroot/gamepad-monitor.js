@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
 import { runMotorTest } from "./events.js";
+import { selectDevice } from "./workspace.js";
 import * as M from "./gamepad-model.js";
 import { activeSession, state } from "./state.js";
 
@@ -215,7 +216,7 @@ export function bindGamepadMonitor() {
     if (selected && !list.some(pad => M.key(pad) === selected)) { selected = ""; stopRumble(); reset(); }
     if (!selected) {
       const matches = nativeTarget && mode === "native"
-        ? list.filter(pad => /20bc/i.test(pad.id) && pad.id.toUpperCase().includes(nativeTarget.pid)) : [];
+        ? list.filter(pad => M.matchesProduct(pad, nativeTarget)) : [];
       if (matches.length === 1 && state.devices.filter(d => d.pid === nativeTarget.pid).length === 1) selected = M.key(matches[0]);
       // Chromium often exposes a single receiver only as "Xbox ... (XInput STANDARD GAMEPAD)".
       else if (list.length === 1 && (mode === "dualsense" || (!nativeTarget && /20bc|beitong|betop|北通/i.test(list[0].id))
@@ -400,7 +401,23 @@ export function bindGamepadMonitor() {
       : "在侧栏选择北通手柄以读取物理按键。标准接口可能显示为 Xbox / XInput，可在下方选择要检查的游戏输入设备。";
     updateDevices(); pollInputs(); render(currentPad());
   }));
-  el("testDeviceSelect").addEventListener("change", event => { stopRumble(); selected = event.target.value; mappedFromM = heldBeforeM = 0; reset(); render(currentPad()); });
+  el("testDeviceSelect").addEventListener("change", async event => {
+    const choice = event.target.value;
+    const pad = mode === "native" && pads().find(item => M.key(item) === choice);
+    const matches = pad ? state.devices.filter(device => M.matchesProduct(pad, device)) : [];
+    if (matches.length === 1 && matches[0].id !== nativeTarget?.id) {
+      // Use the same unsaved-edit and busy checks as the sidebar. A declined
+      // switch must keep both the physical test target and the previous image.
+      event.target.value = selected;
+      await selectDevice(matches[0]);
+      return;
+    }
+    stopRumble();
+    selected = choice;
+    mappedFromM = heldBeforeM = 0;
+    reset();
+    render(currentPad());
+  });
   el("dsLiveTest").addEventListener("click", () => document.querySelector('[data-test-mode="dualsense"]').click());
   el("testReset").addEventListener("click", () => { reset(); render(currentPad()); });
   document.addEventListener("bth:device", event => {
@@ -420,10 +437,28 @@ export function bindGamepadMonitor() {
     pollInputs();
     const svg = diagrams.get("native");
     const image = svg.querySelector("image");
-    const illustrated = /^pad\/[0-9A-F]{4}\.svg$/.test(nativeTarget?.art);
-    const art = illustrated ? "/" + nativeTarget.art : "/kunpeng706d.png";
+    const art = M.productImage(nativeTarget, false);
+    const positions = M.nativePositions(nativeTarget?.face);
     if (image.getAttribute("href") !== art) image.setAttribute("href", art);
-    svg.querySelector("use").setAttribute("visibility", illustrated ? "hidden" : "visible");
+    svg.setAttribute("aria-label", (nativeTarget?.name || "北通手柄") + "与按键高亮");
+    svg.querySelector("use").setAttribute("visibility", art.startsWith("/pad/") ? "hidden" : "visible");
+    // The 706D uses the original photo and direction pad. All other faces
+    // occupy the same rectangle as their calibrated button coordinates.
+    image.setAttribute("x", positions ? "47.5" : "81");
+    image.setAttribute("y", positions ? "52.75" : "76");
+    image.setAttribute("width", positions ? "805" : "738");
+    image.setAttribute("height", positions ? "598.5" : "552");
+    for (const node of svg.querySelectorAll(".test-native-overlay [data-test-button]")) {
+      const point = positions?.[node.dataset.testButton];
+      if (!point) {
+        node.removeAttribute("transform");
+        continue;
+      }
+      const shape = node.firstElementChild;
+      const x = shape.cx?.baseVal.value ?? shape.x.baseVal.value + shape.width.baseVal.value / 2;
+      const y = shape.cy?.baseVal.value ?? shape.y.baseVal.value + shape.height.baseVal.value / 2;
+      node.setAttribute("transform", "translate(" + (point[0]-x) + " " + (point[1]-y) + ")");
+    }
     svg.querySelector(".test-native-extra").toggleAttribute("hidden", nativeTarget?.nativeButtons === false);
     renderNativeMotors();
   });

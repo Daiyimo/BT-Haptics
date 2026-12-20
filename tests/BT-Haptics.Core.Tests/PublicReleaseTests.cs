@@ -48,6 +48,37 @@ public sealed class PublicReleaseTests
     }
 
     [Fact]
+    public void EveryCatalogTransportHasMatchingArtAndButtonCenters()
+    {
+        foreach (var model in DeviceCatalog.Models)
+        foreach (string pid in model.ProductIds)
+        {
+            var pad = new DeviceInfo(pid, "usb", "ready", true, "fixture", model.SixChannel);
+            if (model.Code == "KP70C")
+            {
+                Assert.Equal("kunpeng706d.png", pad.Art);
+                Assert.Null(pad.Face);
+                continue;
+            }
+            Assert.Equal($"pad/{pid}", pad.Art);
+            var face = Assert.IsType<ControllerFace>(pad.Face);
+            Assert.Equal(model.Art, face.Key);
+            Assert.True(ControllerFace.HasPhoto(face.Key));
+            Assert.InRange(face.Fx + face.Step, 300, 420);
+            Assert.InRange(face.Fy + face.Step, 100, 190);
+        }
+        var ambiguous = new DeviceInfo("5125", "usb", "ready", true, "fixture", false);
+        var resolved = ambiguous with { ProductCode = "KP20A" };
+        Assert.Equal(ambiguous.Id, resolved.Id);
+        Assert.Equal("pad/5126", resolved.Art);
+        Assert.Equal("kp20", resolved.Face?.Key);
+        Assert.NotEqual(ambiguous.Face, resolved.Face);
+        var forty = ambiguous with { Pid = "5146", ProductCode = "KP40A" };
+        Assert.Equal("pad/5125", forty.Art);
+        Assert.Equal(ambiguous.Face, forty.Face);
+    }
+
+    [Fact]
     public void SilentLinearTriggerStaysSilentWithLegacyKick()
     {
         var device = new DeviceInfo("5194", "receiver", "ready", true, "test", false);

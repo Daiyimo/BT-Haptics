@@ -38,7 +38,7 @@ test("activeSession keeps a retained worker stoppable after an error", () => {
 });
 
 test("browser XInput aliases use a uniquely matched device and never guess between pads", async () => {
-  const { displayName } = await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
+  const { displayName, matchesProduct } = await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
   const pad = { index:0, mapping:"standard", id:"支持 Windows 的 XBOX 360 手柄 (XInput STANDARD GAMEPAD)" };
   const device = {pid:"5174", name:"北通鲲鹏70 6D升级款", input:true};
   assert.equal(displayName(pad, [device], 1), device.name);
@@ -46,6 +46,10 @@ test("browser XInput aliases use a uniquely matched device and never guess betwe
   assert.match(displayName(pad, [{...device, sessionAttached:true}], 1), /按键确认/);
   assert.equal(displayName({...pad, id:"20BC:5174"}, [device], 2), device.name);
   assert.equal(displayName({...pad, id:"DualSense"}, [device], 1), "DualSense");
+  assert.ok(matchesProduct({id:"Gamepad (Vendor: 20bc Product: 5174)"}, device));
+  assert.ok(matchesProduct({id:"VID_20BC&PID_5174"}, device));
+  assert.ok(!matchesProduct({id:"20BC:51740"}, device));
+  assert.ok(!matchesProduct(pad, device));
 });
 
 test("local reports drive buttons, triggers and axes before a browser connection", async () => {
@@ -57,4 +61,18 @@ test("local reports drive buttons, triggers and axes before a browser connection
   assert.deepEqual(pad.axes, report.axes);
   assert.equal(reportPad(report, "北通", 0).buttons[0].pressed, false);
   assert.equal(reportPad({...report, available:false}, "北通"), null);
+});
+
+test("product art and calibrated controls follow the selected controller", async () => {
+  const { productImage, nativePositions } = await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
+  assert.equal(productImage(null), "/kunpeng706d.png");
+  assert.equal(productImage({art:"pad/514A"}), "/pad/514A");
+  assert.equal(productImage({art:"pad/../../private"}), "/kunpeng706d.png");
+  assert.equal(nativePositions(null), null);
+  const points = nativePositions({lx:110, ly:124, rx:283, ry:187, dx:176, dy:186,
+    fx:351, fy:132, step:26, viewX:174, menuX:285, navY:236, homeX:248, homeY:236});
+  assert.deepEqual(points[0], [661.75,329.25]);
+  assert.deepEqual(points[8], [352,465.75]);
+  assert.deepEqual(points[10], [240,269.75]);
+  assert.deepEqual(points[12], [355.5,339.75]);
 });

@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 
+// A single artwork URL drives the list, the selected product and its test diagram.
+export function productImage(device, localArt = globalThis.document?.documentElement?.classList?.contains("local-art")) {
+  if (/^pad\/[0-9a-f]{4}(?:\.svg)?$/i.test(device?.art)) return "/" + device.art;
+  return localArt ? "/device-kp70c.jpg" : "/kunpeng706d.png";
+}
+
+export function nativePositions(face) {
+  if (!face) return null;
+  const {lx,ly,rx,ry,dx,dy,fx,fy,step,viewX,menuX,navY,homeX,homeY} = face;
+  const positions = [
+    [fx,fy+step], [fx+step,fy], [fx-step,fy], [fx,fy-step],
+    null,null,null,null, [viewX,navY], [menuX,navY], [lx,ly], [rx,ry],
+    [dx,dy-22], [dx,dy+22], [dx-22,dy], [dx+22,dy], [homeX,homeY]
+  ];
+  // Match the centered 460 × 342 product image in the 900 × 650 test viewBox.
+  return positions.map(p => p && [450 + (p[0]-230)*1.75, 352 + (p[1]-171)*1.75]);
+}
+
 const nativeLabels = ["A", "B", "X", "Y", "LB", "RB", "LT", "RT", "View", "Menu", "LS", "RS", "↑", "↓", "←", "→", "Home"];
 const dsLabels = ["×", "○", "□", "△", "L1", "R1", "L2", "R2", "Create", "Options", "L3", "R3", "↑", "↓", "←", "→", "PS", "触摸板按下"];
 function isDualSense(id) {
@@ -26,8 +44,14 @@ export function reportPad(report, name, bits = report?.buttons) {
   return { id: name, mapping: "standard", buttons, axes: report.axes?.map(axis) ?? [] };
 }
 
+// A Windows XInput alias alone cannot identify which physical pad was picked.
+export function matchesProduct(pad, device) {
+  const pair = pad.id.match(/(?:^|[^0-9a-f])20bc(?:\s*[:-]\s*|[,\s&]+(?:product|pid)\s*[:_]\s*)([0-9a-f]{4})(?![0-9a-f])/i);
+  return !!pair && pair[1].toUpperCase() === device.pid;
+}
+
 export function displayName(pad, devices, count) {
-  const native = devices.filter(d => /20bc/i.test(pad.id) && pad.id.toUpperCase().includes(d.pid));
+  const native = devices.filter(d => matchesProduct(pad, d));
   if (native.length) return native[0].name + (native.length > 1 ? " · 按键确认" : "");
   if (pad.mapping === "standard" && /xinput|xbox\s*360/i.test(pad.id) && !/vendor:/i.test(pad.id) && devices.length) {
     if (count === 1 && devices.length === 1 && devices[0].input && !devices[0].sessionAttached) return devices[0].name;

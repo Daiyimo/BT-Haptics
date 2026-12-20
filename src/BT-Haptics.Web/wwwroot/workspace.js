@@ -9,11 +9,8 @@ import { applyDualSenseToForm, applyProfileToForm } from "./profile.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { $, activeSession, demoProfile, state } from "./state.js";
 import { renderSaveState, selectedDevice } from "./ui.js";
+import { productImage } from "./gamepad-model.js";
 
-function productImage(device) {
-  if (device?.art?.startsWith("pad/")) return "/" + device.art;
-  return document.documentElement.classList.contains("local-art") ? "/device-kp70c.jpg" : "/kunpeng706d.png";
-}
 let browsingSession = null;
 let statusRequest = 0;
 
@@ -38,7 +35,8 @@ export async function refreshDevices(event, background = false) {
     if (revision !== state.loadRevision || state.motorTesting || state.resetting || state.saving) return;
     if (background && (activeSession() || state.dirty.size || state.loading || state.busy ||
         (scan.issue === state.scanIssue && scan.devices.length === previousDevices.length &&
-         scan.devices.every((d,i) => d.id === previousDevices[i].id && d.input === previousDevices[i].input &&
+         scan.devices.every((d,i) => d.id === previousDevices[i].id && d.art === previousDevices[i].art &&
+           d.name === previousDevices[i].name && d.input === previousDevices[i].input &&
            d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status)))) return;
     state.devices = scan.devices;
     state.scanIssue = scan.issue;
@@ -284,12 +282,12 @@ function renderDevicePresentation(device) {
   $("demoProduct").hidden = !!device;
   $("liveProduct").hidden = !device;
   $("livePanel").hidden = !device && !activeSession();
-  if (!device && !$("demoProductImage").hasAttribute("src")) $("demoProductImage").src = productImage();
-  if (device) {
-    $("deviceImage").src = productImage(device);
-    $("liveProduct").classList.toggle("illustrated", !!device.art?.startsWith("pad/"));
-    $("deviceImage").alt = device.name;
-  }
+  const product = device ? $("liveProduct") : $("demoProduct");
+  const image = device ? $("deviceImage") : $("demoProductImage");
+  const url = productImage(device);
+  if (image.getAttribute("src") !== url) image.src = url;
+  product.classList.toggle("illustrated", !!device?.art?.startsWith("pad/"));
+  if (device) image.alt = device.name;
   updateModeAvailability();
 }
 

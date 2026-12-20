@@ -102,7 +102,8 @@ public static class WebApi
 #if LOCAL_ART
         app.MapGet("/device-kp70c.jpg", (HttpContext context) => WriteResource(context, "device-kp70c.jpg", "image/jpeg"));
 #endif
-        app.MapGet("/pad/{pid}.svg", (string pid) => ControllerArt.Render(pid));
+        app.MapGet("/pad/{pid}", (string pid) => ControllerArt.Render(pid));
+        app.MapGet("/pad/{pid}.svg", (string pid) => ControllerArt.Render(pid, photo: false));
         app.MapGet("/kunpeng706d.png", (HttpContext context) => WriteResource(context, "kunpeng706d.png", "image/png"));
         // The original PS5 test page and older clients refer to this art by either name.
         foreach (string path in new[] { "/ps5.png", "/ds5.png" })

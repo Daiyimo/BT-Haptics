@@ -496,6 +496,43 @@ def check_706d_ui(page, base, check, out, native):
     check('images on the connected device page decode',
           page.evaluate("Array.from(document.images).filter(i => i.hasAttribute('src')).every(i => i.complete && i.naturalWidth > 0)"))
 
+    # The 50 has a display and bottom navigation, unlike the 706D.
+    screen = dict(device, id='screen', pid='5149', modelCode='KP50C', name='鲲鹏50 星穹紫',
+        shoulders=False, forceTriggers=False, nativeButtons=False, art='pad/5149',
+        face=dict(lx=110, ly=124, rx=283, ry=187, dx=176, dy=186, fx=351, fy=132, step=26,
+                  viewX=174, menuX=285, navY=236, homeX=248, homeY=236))
+    scan['devices'] = [device, screen]
+    for section in ('profile', 'dualsense', 'presets'):
+        data['devices/5149/' + section] = data['devices/5173/' + section]
+    data['test/input/5149?deviceId=screen'] = dict(available=False)
+    page.goto(base + '/release/?test=art#gamepad-test')
+    page.locator('#deviceList .device-row').nth(1).click()
+    wait_until(page, """document.querySelector('#deviceImage').getAttribute('src') === '/pad/5149'
+        && document.querySelector('#deviceImage').naturalWidth > 0""")
+    check('device thumbnail, tuning and native test use the same 50 front view',
+          page.locator('.device-icon img').nth(1).get_attribute('src') == '/pad/5149'
+          and page.locator('.test-native-art image').get_attribute('href') == '/pad/5149'
+          and page.locator('.test-native-art use').get_attribute('visibility') == 'hidden')
+    view_key = page.locator('.test-native-art [data-test-button="8"]')
+    check('View moves below the display', view_key.evaluate(
+        'n=>n.transform.baseVal.consolidate().matrix.f > 250'))
+    page.locator('#deviceList .device-row').first.click()
+    wait_until(page, "document.querySelector('.test-native-art image').getAttribute('href') === '/kunpeng706d.png'")
+    check('switching back restores 706D coordinates and direction pad',
+          view_key.get_attribute('transform') is None
+          and page.locator('.test-native-art use').get_attribute('visibility') == 'visible')
+
+    page.evaluate("""() => {
+        const pads = navigator.getGamepads();
+        pads[1].id = 'Gamepad (Vendor: 20bc Product: 5149)';
+        navigator.getGamepads = () => pads;
+    }""")
+    page.locator('#testDeviceSelect').select_option('1:Gamepad (Vendor: 20bc Product: 5149)')
+    wait_until(page, "document.querySelector('.test-native-art image').getAttribute('href') === '/pad/5149'")
+    check('unique native test picker follows the same physical target as the sidebar',
+          page.locator('.device-row').nth(1).get_attribute('aria-current') == 'true'
+          and page.locator('#deviceImage').get_attribute('src') == '/pad/5149')
+
     scan['devices'] = [device]
     data['status']['activeDevice'] = device
     data['devices/5173/profile'] = dict(profile, audioGrip=False, mixGrip=True)
