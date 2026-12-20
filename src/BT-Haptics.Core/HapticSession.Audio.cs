@@ -29,7 +29,7 @@ public sealed partial class HapticSession
             adaptive = profile.AudioResponse == "adaptive";
             nativeRhythm = profile.AudioResponse is "rhythm" or "adaptive" or "forza";
             if (nativeRhythm && !selected.NativeRhythm)
-                throw new InvalidOperationException("当前响应方式需要鲲鹏70 6D系列，并使用自身的音频检测。");
+                throw new InvalidOperationException("当前响应方式需要支持原生振动的鲲鹏手柄。");
             if (adaptive)
             {
                 if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
@@ -49,7 +49,7 @@ public sealed partial class HapticSession
             if (!WriteSettingsCore()) throw new TimeoutException("触觉引擎设置写入超时。");
             state = "starting";
             message = forza ? "正在打开本机遥测端口…" : "正在打开 Windows 音频与手柄输出…";
-            engine = forza ? "Rust · FH5 遥测" : adaptive ? "Rust · 自适应游戏触觉" : nativeRhythm ? "Rust · 六通道节奏" : "Rust · XInput";
+            engine = forza ? "Rust · FH5 遥测" : adaptive ? "Rust · 自适应游戏触觉" : nativeRhythm ? (selected.Shoulders ? "Rust · 六通道节奏" : "Rust · 四通道节奏") : "Rust · XInput";
 
             ProcessStartInfo start = new(resources.RustEnginePath)
             {

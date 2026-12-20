@@ -250,6 +250,36 @@ impl TriggerEffects {
     }
 }
 
+// A rhythm trigger represents one short accent. Limit its wall time even
+// when audio frames keep retriggering or WASAPI stalls between packets.
+#[derive(Default)]
+struct RhythmTrigger {
+    held: bool,
+    started: Option<Instant>,
+    quiet_until: Option<Instant>,
+}
+
+impl RhythmTrigger {
+    fn gate(&mut self, level: &mut u8, position: Option<u8>, now: Instant) {
+        let down = position.is_some_and(|v| v > if self.held { 15 } else { 25 });
+        if self.held && !down {
+            self.quiet_until = Some(now + Duration::from_millis(120));
+        } else if !self.held && down {
+            self.quiet_until = None;
+        }
+        self.held = down;
+        if *level == 0 || self.quiet_until.is_some_and(|t| now < t) {
+            self.started = None;
+            *level = 0;
+        } else if now.duration_since(*self.started.get_or_insert(now)) >= Duration::from_millis(78)
+        {
+            *level = 0;
+            self.started = None;
+            self.quiet_until = Some(now + Duration::from_millis(32));
+        }
+    }
+}
+
 fn needs_buttons(settings: &Settings) -> bool {
     (0..6).any(|i| {
         settings.enabled[i]
@@ -488,14 +518,15 @@ fn report_levels(bound: bool, level: u8, output: [u8; 6], effects: &TriggerEffec
 
 pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()> {
     let mut session = Session::open(name, parent)?;
-    if session.startup_settings()?.is_none() {
+    let Some(initial) = session.startup_settings()? else {
         return Ok(());
-    }
+    };
     let socket = std::net::UdpSocket::bind("127.0.0.1:5300").map_err(|_| "FORZA_PORT_BUSY")?;
     socket.set_nonblocking(true)?;
     let mut buf = vec![0; 65536];
     let mut race = super::forza::Race::default();
     let mut motors = NativeMotors::open(path, product)?;
+    motors.route_audio(initial.enabled)?;
     let input = Motors::open(product).ok();
     let mut diagnostics = Diagnostics::default();
     let mut report = Instant::now();
@@ -507,6 +538,7 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
         let now = Instant::now();
         let settings = session.settings(0)?;
         if previous != Some(settings) {
+            motors.route_audio(settings.enabled)?;
             motors.discard_pending();
             previous = Some(settings);
         }
@@ -583,16 +615,18 @@ pub fn run(
     let mut session = Session::open(name, parent)?;
     // Seed the snapshot before AUDIO_ENDPOINT can cause a concurrent write.
     // Stop or parent exit during the startup wait ends the worker without opening devices.
-    if session.startup_settings()?.is_none() {
+    let Some(initial) = session.startup_settings()? else {
         return Ok(());
-    }
+    };
     let _com = Com::initialize()?;
     let target = source.map(ProcessTarget::open).transpose()?;
     let input = Motors::open(product).ok();
     let mut motors = if dry_run {
         None
     } else {
-        Some(NativeMotors::open(path, product)?)
+        let mut motors = NativeMotors::open(path, product)?;
+        motors.route_audio(initial.enabled)?;
+        Some(motors)
     };
     let mut generation = 0_i32;
     let mut reconnect_until = None;
@@ -624,6 +658,7 @@ pub fn run(
         let mut endpoint = report;
         let mut last_audio = None;
         let mut previous_settings = None;
+        let mut guards = [RhythmTrigger::default(), RhythmTrigger::default()];
         let mut last_dsp_tick = report;
         let mut timing_window = report;
         let mut capture_dsp_timing = Timing::default();
@@ -647,6 +682,7 @@ pub fn run(
             let settings = session.settings(0)?;
             if previous_settings != Some(settings) {
                 if let Some(motors) = &mut motors {
+                    motors.route_audio(settings.enabled)?;
                     motors.discard_pending();
                 }
                 previous_settings = Some(settings);
@@ -716,13 +752,27 @@ pub fn run(
             // released triggers cannot be reactivated by a damping fallback.
             let effects = TriggerEffects::route(&settings, &mut output, resistance);
             let needs_buttons = needs_buttons(&settings);
-            let buttons = if needs_buttons {
+            let rhythm = target.is_none()
+                && adapter.native.is_none()
+                && settings.enabled[4..].contains(&true);
+            let buttons = if needs_buttons || rhythm {
                 input.as_ref().and_then(Motors::read_buttons)
             } else {
                 None
             };
             let bound = !needs_buttons || buttons.is_some();
             let blocked = gate_buttons(&settings, &mut output, buttons);
+            if rhythm {
+                for (side, guard) in guards.iter_mut().enumerate() {
+                    guard.gate(
+                        &mut output[4 + side],
+                        buttons.map(|(_, axes)| axes[side]),
+                        now,
+                    );
+                }
+            } else {
+                guards = Default::default();
+            }
             diagnostics.observe(&settings, output, &effects, blocked, bound);
             map_timing.add(map_begin.elapsed());
             if let Some(motors) = &mut motors {
@@ -782,6 +832,26 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dash_release_cuts_tail_but_allows_a_fresh_press() {
+        let mut rt = RhythmTrigger::default();
+        let start = Instant::now();
+        let mut sample = |ms, position| {
+            let mut level = 160;
+            rt.gate(&mut level, position, start + Duration::from_millis(ms));
+            level
+        };
+        assert_eq!(sample(0, Some(180)), 160);
+        assert_eq!(sample(25, Some(0)), 0);
+        assert_eq!(sample(70, Some(0)), 0);
+        assert_eq!(sample(80, Some(150)), 160);
+        assert_eq!(sample(90, None), 0);
+        assert_eq!(sample(230, None), 160);
+        assert_eq!(sample(310, None), 0);
+        assert_eq!(sample(330, None), 0);
+        assert_eq!(sample(350, None), 160);
+    }
 
     #[test]
     fn diagnostics_keeps_short_peaks_and_counts_edges_only() {

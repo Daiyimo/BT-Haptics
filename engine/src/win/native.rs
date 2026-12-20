@@ -21,14 +21,101 @@ unsafe extern "system" {
 
 // Volatile output commands from the bundled compatibility worker. No flash,
 // configuration, pairing or calibration commands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Layout {
+    Six,
+    Force,
+    Rumble,
+}
+
+impl Layout {
+    fn for_product(product: u16) -> Result<Self> {
+        Ok(match product {
+            0x5173 | 0x5174 | 0x518a..=0x518d | 0x519b..=0x519e => Self::Six,
+            0x512f | 0x5130 | 0x515f | 0x5160 | 0x516d | 0x516e => Self::Force,
+            0x5125..=0x5128
+            | 0x5133
+            | 0x5134
+            | 0x5145
+            | 0x5146
+            | 0x5149
+            | 0x514a
+            | 0x5150..=0x5155
+            | 0x5158
+            | 0x5159
+            | 0x515b..=0x515e
+            | 0x5163..=0x5166
+            | 0x5169
+            | 0x516a
+            | 0x516f
+            | 0x5170
+            | 0x5190
+            | 0x5191
+            | 0x5194
+            | 0x5195 => Self::Rumble,
+            _ => return Err("Unsupported native motor product".into()),
+        })
+    }
+
+    fn reports(self, levels: [u8; 6], trigger: [[u8; 3]; 2], modes: [u8; 2]) -> [[u8; 64]; 5] {
+        let mut data = packets_with_modes(levels, trigger, modes);
+        if self == Self::Rumble {
+            data[2][4..6].copy_from_slice(&levels[4..6]);
+        }
+        data
+    }
+
+    fn audio_reports(self, enabled: [bool; 6]) -> [bool; 5] {
+        let grips = enabled[2] || enabled[3];
+        [
+            enabled[0],
+            enabled[1],
+            grips || (self == Self::Rumble && (enabled[4] || enabled[5])),
+            enabled[4],
+            enabled[5],
+        ]
+    }
+
+    fn indices(self) -> std::ops::Range<usize> {
+        match self {
+            Self::Six => 0..5,
+            Self::Force => 2..5,
+            Self::Rumble => 2..3,
+        }
+    }
+}
+
 pub struct NativeMotors {
+    layout: Layout,
     output: BoundedHid,
     timings: Timing,
     needs_zero: bool,
+    owned: [bool; 5],
     schedule: Schedule,
     writes: u64,
 }
 impl NativeMotors {
+    // In mixed mode the game owns report 0x16. Even a zero there can
+    // cancel the game's rumble, including at startup, reconnect and exit.
+    pub fn route_audio(&mut self, enabled: [bool; 6]) -> Result<()> {
+        let owned = self.layout.audio_reports(enabled);
+        let clear = self.layout.reports([0; 6], [[0; 3]; 2], [0; 2]);
+        for i in self.layout.indices() {
+            if self.owned[i] && !owned[i] {
+                if self.schedule.last[i].is_some_and(|p| !silent(i, &p)) {
+                    self.write_timed(&clear[i])?;
+                    self.writes += 1;
+                }
+                self.schedule.last[i] = None;
+                self.schedule.active_at[i] = None;
+                self.schedule.pending[i] = None;
+                self.schedule.retry_at[i] = None;
+            }
+            self.owned[i] = owned[i];
+        }
+        Ok(())
+    }
+
     pub fn discard_pending(&mut self) {
         self.schedule.pending = [None; 5];
     }
@@ -63,9 +150,11 @@ impl NativeMotors {
             }
         }
         Ok(Self {
+            layout: Layout::for_product(product)?,
             output: BoundedHid::new(file)?,
             timings: Timing::default(),
             needs_zero: true,
+            owned: [true; 5],
             schedule: Schedule::default(),
             writes: 0,
         })
@@ -93,8 +182,12 @@ impl NativeMotors {
         trigger: [[u8; 3]; 2],
         trigger_mode: [u8; 2],
     ) -> Result<()> {
-        let packets = packets_with_modes(levels, trigger, trigger_mode);
-        for (i, packet) in packets.iter().enumerate() {
+        let packets = self.layout.reports(levels, trigger, trigger_mode);
+        for i in self.layout.indices() {
+            if !self.owned[i] {
+                continue;
+            }
+            let packet = &packets[i];
             if let Some(next) = self.schedule.next(i, *packet, Instant::now()) {
                 self.needs_zero = true;
                 self.write_timed(&next)?;
@@ -128,7 +221,12 @@ impl NativeMotors {
             return Ok(());
         }
         let mut error = None;
-        for (i, packet) in packets([0; 6], [[0; 3]; 2], [false; 2]).iter().enumerate() {
+        let clear = self.layout.reports([0; 6], [[0; 3]; 2], [0; 2]);
+        for i in self.layout.indices() {
+            if !self.owned[i] {
+                continue;
+            }
+            let packet = &clear[i];
             match self.write_timed(packet) {
                 Ok(()) => {
                     self.schedule.record(i, *packet, Instant::now());
@@ -157,12 +255,13 @@ struct Schedule {
     last: [Option<[u8; 64]>; 5],
     active_at: [Option<Instant>; 5],
     pending: [Option<[u8; 64]>; 5],
+    retry_at: [Option<Instant>; 5],
 }
 
 fn silent(i: usize, p: &[u8; 64]) -> bool {
     match i {
         0 | 1 => p[4] == 0,
-        2 => p[2] == 0 && p[3] == 0,
+        2 => p[2..6] == [0; 4],
         _ => p[3] == 0,
     }
 }
@@ -177,9 +276,9 @@ impl Schedule {
         if i == 2
             && limited
             && let Some(last) = self.last[i]
-            && (2..=3).any(|j| p[j] == 0 && last[j] != 0)
+            && (2..=5).any(|j| p[j] == 0 && last[j] != 0)
         {
-            for j in 2..=3 {
+            for j in 2..=5 {
                 p[j] = p[j].min(last[j]);
             }
             return Some(p);
@@ -191,7 +290,7 @@ impl Schedule {
                 match i {
                     0 | 1 => p[4] = p[4].max(prev[4]),
                     2 => {
-                        for j in 2..=3 {
+                        for j in 2..=5 {
                             if p[j] > 0 {
                                 p[j] = p[j].max(prev[j]);
                             }
@@ -212,12 +311,12 @@ impl Schedule {
                     let rising = match i {
                         0 | 1 => p[4] > last[4],
                         2 => {
-                            for j in 2..=3 {
+                            for j in 2..=5 {
                                 if p[j] <= last[j] {
                                     p[j] = 0;
                                 }
                             }
-                            p[2] != 0 || p[3] != 0
+                            p[2..6] != [0; 4]
                         }
                         _ => p[5] > last[5],
                     };
@@ -228,16 +327,21 @@ impl Schedule {
                 return None;
             }
         }
-        (self.last[i] != Some(p)).then_some(p)
+        // A successful HID write need not mean the receiver delivered
+        // the stop. Repeat it once, only while the same side is idle.
+        (self.last[i] != Some(p) || self.retry_at[i].is_some_and(|t| now >= t)).then_some(p)
     }
 
     fn record(&mut self, i: usize, p: [u8; 64], now: Instant) {
         self.pending[i] = None;
         let grip_release_only = i == 2
             && self.last[i].is_some_and(|previous| {
-                (2..=3).all(|j| p[j] <= previous[j])
-                    && (2..=3).any(|j| p[j] == 0 && previous[j] != 0)
+                (2..=5).all(|j| p[j] <= previous[j])
+                    && (2..=5).any(|j| p[j] == 0 && previous[j] != 0)
             });
+        self.retry_at[i] =
+            (i >= 3 && silent(i, &p) && self.last[i].is_some_and(|prev| !silent(i, &prev)))
+                .then(|| now + Duration::from_millis(32));
         self.last[i] = Some(p);
         if !silent(i, &p) && !grip_release_only {
             self.active_at[i] = Some(now);
@@ -255,6 +359,7 @@ impl Drop for NativeMotors {
 
 // Legacy rhythm/adaptive path keeps its original ceilings (36 damping, 60 pulse, start 40).
 // Only the DualSense bridge uses packets_with_modes directly with the wider 80 range.
+#[cfg(test)]
 fn packets(levels: [u8; 6], mut trigger: [[u8; 3]; 2], damping: [bool; 2]) -> [[u8; 64]; 5] {
     for side in 0..2 {
         trigger[side][0] = trigger[side][0].min(40);
@@ -304,12 +409,17 @@ fn packets_with_modes(
 }
 
 pub fn test(path: &str, product: u16, channel: usize) -> Result<()> {
-    if channel >= 6 {
+    let layout = Layout::for_product(product)?;
+    if channel >= 6 || (channel < 2 && layout != Layout::Six) {
         return Err("Invalid motor channel".into());
     }
     let mut motors = NativeMotors::open(path, product)?;
     let mut levels = [0; 6];
-    levels[channel] = if channel >= 4 { 255 } else { 45 };
+    levels[channel] = if channel >= 4 && layout != Layout::Rumble {
+        255
+    } else {
+        45
+    };
     for _ in 0..2 {
         motors.drive(levels, [[3, 12, 20]; 2], [false; 2])?;
         std::thread::sleep(std::time::Duration::from_millis(130));
@@ -324,8 +434,65 @@ pub fn test(path: &str, product: u16, channel: usize) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn model_specific_reports_and_release() {
+        let levels = [90, 91, 12, 13, 14, 15];
+        for (pid, indices) in [
+            (0x5174, 0..5),
+            (0x518b, 0..5),
+            (0x515f, 2..5),
+            (0x5195, 2..3),
+            (0x5126, 2..3),
+        ] {
+            let layout = Layout::for_product(pid).unwrap();
+            assert_eq!(layout.indices(), indices);
+            let data = layout.reports(levels, [[3, 12, 20]; 2], [2; 2]);
+            let clear = layout.reports([0; 6], [[0; 3]; 2], [0; 2]);
+            if layout == Layout::Rumble {
+                assert_eq!(data[2][..6], [2, 0x16, 12, 13, 14, 15]);
+            } else {
+                assert_eq!(data[2][..6], [2, 0x16, 12, 13, 0, 0]);
+            }
+            for i in layout.indices() {
+                assert!(!silent(i, &data[i]));
+                assert!(silent(i, &clear[i]));
+            }
+        }
+        assert!(Layout::for_product(0xffff).is_err());
+    }
+
     fn grips(left: u8, right: u8) -> [u8; 64] {
         packets([0, 0, left, right, 0, 0], [[0; 3]; 2], [false; 2])[2]
+    }
+
+    #[test]
+    fn mixed_mode_leaves_grips_to_game_and_native_mode_owns_nothing() {
+        let mixed = [true, true, false, false, true, true];
+        assert_eq!(
+            Layout::Six.audio_reports(mixed),
+            [true, true, false, true, true]
+        );
+        assert_eq!(Layout::Force.audio_reports([false; 6]), [false; 5]);
+        assert!(Layout::Rumble.audio_reports(mixed)[2]);
+    }
+
+    #[test]
+    fn trigger_stop_repeats_once_and_never_interrupts_a_new_hit() {
+        let mut s = Schedule::default();
+        let t = Instant::now();
+        let hit = packets([255; 6], [[4, 16, 20]; 2], [false; 2])[4];
+        let stop = packets([0; 6], [[0; 3]; 2], [false; 2])[4];
+        s.record(4, hit, t);
+        s.record(4, stop, t);
+        assert_eq!(s.next(4, stop, t), None);
+        let later = t + Duration::from_millis(40);
+        assert_eq!(s.next(4, stop, later), Some(stop));
+        s.record(4, stop, later);
+        assert_eq!(s.next(4, stop, later + Duration::from_secs(1)), None);
+        s.record(4, hit, later);
+        s.record(4, stop, later);
+        s.record(4, hit, later);
+        assert_eq!(s.next(4, hit, later + Duration::from_secs(1)), None);
     }
 
     #[test]

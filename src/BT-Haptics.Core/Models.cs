@@ -5,22 +5,31 @@ using System.Text.Json.Serialization;
 
 namespace KP70Studio.Core;
 
-public sealed record DeviceInfo(string Pid, string Transport, string Access, bool Input, string Path, bool Shoulders,
+public sealed record DeviceInfo(string Pid, string Transport, string Access, bool Input, [property: JsonIgnore] string Path, bool Shoulders,
     bool SessionAttached = false)
 {
     private DeviceModel Model => DeviceCatalog.Find(Pid);
 
     // Optional Generic Desktop input collection found while probing the receiver.
     internal string? ReportPath { get; init; }
-    public string Name => Model.Name;
+    internal string? ProductCode { get; init; }
+    public string Name => ProductCode == "KP20A" ? "北通鲲鹏20 智控游戏手柄" : Model.Name;
     public string Id => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
         System.Text.Encoding.UTF8.GetBytes(Pid + "\0" + Path.ToUpperInvariant())));
-    public string? ModelCode => Model.Code;
+    public string? ModelCode => ProductCode ?? Model.Code;
     internal IReadOnlyList<string> CompatibleProductIds => Model.ProductIds;
-    public string? Art => NativeRhythm ? "kunpeng706d.png" : null;
+    public string? Art => ModelCode switch
+    {
+        "KP70C" => "kunpeng706d.png",
+        "KP20A" => "pad/5126.svg",
+        _ => Model.Kunpeng ? $"pad/{Pid}.svg" : null
+    };
+    public string SettingsKey => Id;
+    internal string StorageKey => NativeDeviceDiscovery.SupportedPid(Path) == Pid ? $"{Pid}-{Id}" : Pid;
+    public int ChannelCount => !Direct ? 2 : Shoulders ? 6 : 4;
     public bool Direct => Access != "grip";
-    public bool NativeRhythm => Direct && ModelCode?.StartsWith("KP70C", StringComparison.Ordinal) == true;
-    public bool NativeButtons => ModelCode?.StartsWith("KP70C", StringComparison.Ordinal) == true;
+    public bool NativeRhythm => Direct && Model.Kunpeng;
+    public bool NativeButtons => Model.SixChannel;
 
     public bool SharedTriggers
     {
@@ -35,7 +44,7 @@ public sealed record DeviceInfo(string Pid, string Transport, string Access, boo
     }
 
     public bool LinearEffects => Direct && Pid is "5194" or "5195";
-    public bool Linear => SharedTriggers || LinearEffects;
+    public bool Linear => Direct && (Model.Kunpeng ? !ForceTriggers : SharedTriggers || LinearEffects);
 
     public bool ForceTriggers
     {
@@ -59,7 +68,7 @@ public sealed record DeviceInfo(string Pid, string Transport, string Access, boo
                 "usb" => "USB",
                 _ => "HID"
             };
-            return $"{model}20BC:{Pid}  ·  {transport}";
+            return $"{model}{ChannelCount} 通道  ·  {transport}";
         }
     }
 
@@ -250,6 +259,13 @@ public sealed record Profile(
 
     public Profile Normalized(DeviceInfo? device = null) => this with
     {
+        Shoulder = Shoulder && device?.Shoulders != false,
+        ShoulderPress = ShoulderPress && device?.Shoulders != false,
+        // These models send both pairs in a single report. Writing a trigger
+        // while the game owns the grips would zero the game's feedback.
+        Trigger = Trigger && !(device is { NativeRhythm: true, Linear: true } && Grip && !AudioGrip),
+        AdaptiveTriggers = AdaptiveTriggers && !(device is { NativeRhythm: true, Linear: true } && Grip && !AudioGrip),
+        AdaptiveResistance = AdaptiveResistance && device?.Linear != true,
         AudioResponse = AudioResponse is "rhythm" or "adaptive" or "forza" ? AudioResponse : "continuous",
         VoiceFilter = VoiceFilter is "balanced" or "strict" ? VoiceFilter : "off",
         Effects = Effects?.Normalized(),
@@ -306,7 +322,9 @@ public sealed record Profile(
         // An additional hidden gain of Kick% would square the strength.
         if (device.NativeRhythm && index >= 4 && AudioResponse is "rhythm" or "adaptive" or "forza")
         {
-            channel = channel with { Gain = 100 };
+            channel = device.Linear
+                ? channel with { Kick = channel.Gain }
+                : channel with { Gain = 100 };
             if (channel.FollowTriggerResponse)
                 channel = channel with { Sensitivity = TriggerSensitivity ?? Sensitivity, Threshold = TriggerThreshold };
         }

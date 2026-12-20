@@ -14,11 +14,60 @@ public sealed class PublicReleaseTests
     [Theory]
     [InlineData(@"\\?\hid#vid_20bc&pid_5173&mi_02#1", "5173")]
     [InlineData(@"\\?\HID#VID_20BC&PID_519E#2", "519E")]
-    [InlineData(@"\\?\hid#vid_20bc&pid_5128#3", null)]
+    [InlineData(@"\\?\hid#vid_20bc&pid_5128#3", "5128")]
     [InlineData(@"\\?\hid#vid_054c&pid_5173#4", null)]
     [InlineData(@"\\?\hid#vid_20bc&pid_51730#5", null)]
-    public void DiscoveryMatchesOnlyKnownVidAndSixChannelPids(string path, string? expected) =>
+    public void DiscoveryMatchesOnlyKnownKunpengPids(string path, string? expected) =>
         Assert.Equal(expected, NativeDeviceDiscovery.SupportedPid(path));
+
+    [Theory]
+    [InlineData("5128", "KP20A", 4, true)]
+    [InlineData("5191", "KP20EB", 4, true)]
+    [InlineData("5127", "KP40A", 4, true)]
+    [InlineData("5195", "KP40E", 4, true)]
+    [InlineData("5134", "KP50B", 4, true)]
+    [InlineData("515F", "KP70B", 4, false)]
+    [InlineData("5174", "KP70C", 6, false)]
+    [InlineData("518B", "KP70C1", 6, false)]
+    [InlineData("519E", "KP70C4", 6, false)]
+    public void DiscoveryKeepsModelArtAndPhysicalChannelsTogether(string pid, string code, int channels, bool linear)
+    {
+        string path = $@"\\?\hid#vid_20bc&pid_{pid}&mi_01#private-value";
+        Assert.Equal(pid, NativeDeviceDiscovery.SupportedPid(path));
+        var device = new DeviceInfo(pid, "usb", "ready", true, path, DeviceCatalog.Find(pid).SixChannel);
+        Assert.Equal(code, device.ModelCode);
+        Assert.True(device.NativeRhythm);
+        Assert.Equal(linear, device.Linear);
+        Assert.Equal(channels, device.ChannelCount);
+        Assert.NotNull(device.Art);
+        Assert.DoesNotContain("private-value", System.Text.Json.JsonSerializer.Serialize(device));
+        var profile = ProfileStore.DefaultProfile(device);
+        Assert.Equal(channels == 6, profile.Shoulder);
+        Assert.Equal(linear ? profile.Kick : 100, profile.OutputChannel(device, 4).Gain);
+        Assert.Equal(channels == 6, (profile with { Shoulder = true }).Normalized(device).Shoulder);
+    }
+
+    [Fact]
+    public void SilentLinearTriggerStaysSilentWithLegacyKick()
+    {
+        var device = new DeviceInfo("5194", "receiver", "ready", true, "test", false);
+        var profile = ProfileStore.DefaultProfile(device) with
+        {
+            Channels = [null, null, null, null, new ChannelTuning(0, 100, 5, Kick: 60), null]
+        };
+        var trigger = profile.OutputChannel(device, 4);
+        Assert.Equal(0, trigger.Gain);
+        Assert.Equal(0, trigger.Kick);
+    }
+
+    [Fact]
+    public void SharedPidUsesOnlyRecognisedProductStrings()
+    {
+        Assert.Equal("KP20A", NativeDeviceDiscovery.MatchProductCode("5127", "BTP-KP20A"));
+        Assert.Equal("KP40B", NativeDeviceDiscovery.MatchProductCode("5146", "BTP-KP40B"));
+        Assert.Null(NativeDeviceDiscovery.MatchProductCode("5127", "KP70C"));
+        Assert.Null(NativeDeviceDiscovery.SupportedPid(@"\\?\hid#vid_20dd&pid_5174#sleeping"));
+    }
 
     [Fact]
     public void NativeOutputRequiresItsExactHidCollectionAndReportLength()

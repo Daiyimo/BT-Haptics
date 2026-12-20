@@ -18,10 +18,17 @@ internal static class NativeDeviceDiscovery
         HidD_GetHidGuid(out Guid hidClass);
         List<DeviceInfo> items = [];
         List<InputReportMonitor.InputInterface> inputs = [];
+        HashSet<string> sleeping = [], controls = [];
         bool seen = false, blocked = false, metadata = false, wrongLength = false;
         foreach (string path in Enumerate(hidClass, token))
         {
             token.ThrowIfCancellationRequested();
+            if (path.StartsWith(@"\\?\hid#vid_20dd&pid_", StringComparison.OrdinalIgnoreCase))
+            {
+                if (SupportedPid(path.Replace("vid_20dd", "vid_20bc", StringComparison.OrdinalIgnoreCase)) is { } standby)
+                    sleeping.Add(DeviceCatalog.Find(standby).Name);
+                continue;
+            }
             string? pid = SupportedPid(path);
             if (pid is null) continue;
             seen = true;
@@ -43,20 +50,30 @@ internal static class NativeDeviceDiscovery
                 if (caps[1] == 1 && caps[0] is 4 or 5 && caps[2] > 0)
                     inputs.Add(new(path, pid, InputReportMonitor.ContainerId(path)));
                 if (caps[0] != 3 || caps[1] != 0xFF) continue;
+                controls.Add(pid);
                 if (!ValidOutput(caps)) { wrongLength = true; continue; }
                 if (writable.IsInvalid) { blocked = true; continue; }
-                // Derive no transport label from an unverified PID convention.
-                string transport = "unknown";
-                items.Add(new DeviceInfo(pid, transport, "ready", XInputInterop.HasUniqueDevice(pid), path, Shoulders: true));
+                // Only label transport variants with known receiver or cable IDs.
+                string transport = pid switch { "5174" or "518B" or "5127" => "receiver", "5173" => "usb", _ => "unknown" };
+                items.Add(new DeviceInfo(pid, transport, "ready", XInputInterop.HasUniqueDevice(pid), path,
+                    Shoulders: DeviceCatalog.Find(pid).SixChannel) { ProductCode = ReadProductCode(handle, pid) });
             }
             finally { HidD_FreePreparsedData(preparsed); }
         }
-        // Only verified, writable interfaces ever enter the selection list.
-        string? issue = items.Count > 0 || !seen ? null
-            : blocked ? "已发现 706D，但控制接口被占用或拒绝访问。请退出北通智控后刷新。"
-            : wrongLength ? "已发现 706D，但输出报告长度不匹配。请切换 XInput 模式后重新连接。"
-            : metadata ? "已发现 706D，无法读取接口信息。请检查占用并重新连接。"
-            : "已发现 706D，但未找到匹配的控制接口。请检查连接和手柄模式。";
+        // Some older firmware exposes only the standard gamepad. Never send
+        // native commands to it, or bypass an occupied control collection.
+        foreach (var input in inputs)
+        {
+            if (!controls.Contains(input.Pid) && !DeviceCatalog.Find(input.Pid).SixChannel &&
+                inputs.Count(i => i.Pid == input.Pid) == 1 && XInputInterop.HasUniqueDevice(input.Pid))
+                items.Add(new DeviceInfo(input.Pid, "unknown", "grip", true, input.Path, false));
+        }
+        string? issue = items.Count > 0 ? null
+            : !seen ? sleeping.Count == 0 ? null : $"{string.Join("、", sleeping)} 接收器已连接，请按 Home 键唤醒手柄。"
+            : blocked ? "已发现北通鲲鹏，但控制接口被占用或拒绝访问。请退出北通智控后刷新。"
+            : wrongLength ? "已发现北通鲲鹏，但输出报告长度不匹配。请切换 XInput 模式后重新连接。"
+            : metadata ? "已发现北通鲲鹏，无法读取接口信息。请检查占用并重新连接。"
+            : "已发现北通鲲鹏，但未找到匹配的控制接口。请检查连接和手柄模式。";
         var devices = items.DistinctBy(d => d.Id).ToArray();
         return new(devices.Select(d => d with
         {
@@ -74,8 +91,43 @@ internal static class NativeDeviceDiscovery
         if (!ushort.TryParse(path.AsSpan(prefix.Length, 4), NumberStyles.AllowHexSpecifier,
             CultureInfo.InvariantCulture, out ushort product)) return null;
         string pid = product.ToString("X4", CultureInfo.InvariantCulture);
-        return DeviceCatalog.Find(pid).Code?.StartsWith("KP70C", StringComparison.Ordinal) == true ? pid : null;
+        return DeviceCatalog.Find(pid).Kunpeng ? pid : null;
     }
+
+    private static string? ReadProductCode(SafeFileHandle handle, string pid)
+    {
+        if (pid is not ("5125" or "5127" or "5145" or "5146")) return null;
+        byte[] buffer = new byte[256];
+        if (HidD_GetProductString(handle, buffer, buffer.Length) == 0) return null;
+        return MatchProductCode(pid, System.Text.Encoding.Unicode.GetString(buffer).Split('\0')[0]);
+    }
+
+    internal static string? MatchProductCode(string pid, string product)
+    {
+        string[] codes = pid switch
+        {
+            "5125" or "5127" => ["KP20A", "KP40A"],
+            "5145" or "5146" => ["KP40A", "KP40B"],
+            _ => []
+        };
+        return codes.FirstOrDefault(code => product.Contains(code, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [DllImport("hid.dll")]
+    private static extern byte HidD_GetProductString(SafeFileHandle handle, [Out] byte[] data, int length);
+
+    // Read only on explicit request. Never substitute a Windows path or PID for a serial.
+    internal static string? ReadSerial(DeviceInfo device)
+    {
+        using var handle = CreateFileW(device.Path, 0, 3, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        byte[] buffer = new byte[256];
+        if (handle.IsInvalid || HidD_GetSerialNumberString(handle, buffer, buffer.Length) == 0) return null;
+        string serial = System.Text.Encoding.Unicode.GetString(buffer).Split('\0')[0].Trim();
+        return serial.Length == 0 || serial.All(c => c == '0') || serial.Any(char.IsControl) ? null : serial;
+    }
+
+    [DllImport("hid.dll")]
+    private static extern byte HidD_GetSerialNumberString(SafeFileHandle handle, [Out] byte[] data, int length);
 
     internal static bool ValidOutput(ushort[] caps) => caps.Length >= 4 &&
         caps[0] == 3 && caps[1] == 0xFF && caps[3] == 64;

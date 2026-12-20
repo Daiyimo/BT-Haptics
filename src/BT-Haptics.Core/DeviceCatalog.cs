@@ -2,7 +2,11 @@
 // Copyright (c) 2026 Daiyimo
 namespace KP70Studio.Core;
 
-internal sealed record DeviceModel(string? Code, string Name, string? Art, IReadOnlyList<string> ProductIds);
+internal sealed record DeviceModel(string? Code, string Name, string? Art, IReadOnlyList<string> ProductIds)
+{
+    internal bool Kunpeng => Code?.StartsWith("KP", StringComparison.Ordinal) == true;
+    internal bool SixChannel => Code?.StartsWith("KP70C", StringComparison.Ordinal) == true;
+}
 
 internal static class DeviceCatalog
 {
@@ -15,7 +19,7 @@ internal static class DeviceCatalog
         new("KP20DL", "北通鲲鹏20 战双帕弥什联名款", "kp20jcb.jpg", ["516F", "5170"]),
         new("KP20EB", "北通鲲鹏20 精英版 · 丁未", "kp20eb.jpg", ["5190", "5191"]),
         new("KP40A", "北通鲲鹏40 智控游戏手柄", "kp40.jpg", ["5125", "5127"]),
-        new(null, "北通鲲鹏40", "kp40.jpg", ["5146", "5145"]),
+        new("KP40", "北通鲲鹏40", "kp40.jpg", ["5146", "5145"]),
         new("KP40D", "北通鲲鹏40 明末联动款", "kp40.jpg", ["5155", "5154"]),
         new("KP40D", "北通鲲鹏40 御铠白", "kp40.jpg", ["515B", "515C"]),
         new("KP40F", "北通鲲鹏40 风驰白", "kp40.jpg", ["515D", "515E"]),
@@ -27,9 +31,9 @@ internal static class DeviceCatalog
         new("KP50C", "北通鲲鹏50 星穹紫", "kp50c.jpg", ["5149", "514A"]),
         new("KP50D", "北通鲲鹏50 解限机联名款", "kp50c.jpg", ["5150", "5151"]),
         new("KP50E", "北通鲲鹏50 解限机联名款", "kp50c.jpg", ["5153", "5152"]),
-        new("KP70A", "北通鲲鹏70 AI旗舰", "kp70c.jpg", ["512F", "5130"]),
+        new("KP70A", "北通鲲鹏70 4D", "kp70c.jpg", ["512F", "5130"]),
         new("KP70A1", "北通鲲鹏70 午马限定款", "kp70c.jpg", ["516D", "516E"]),
-        new("KP70B", "北通鲲鹏70 AI智控旗舰手柄", "kp70c.jpg", ["515F", "5160"]),
+        new("KP70B", "北通鲲鹏70 精英版 · 4D", "kp70c.jpg", ["515F", "5160"]),
         new("KP70C", "北通鲲鹏70 6D升级款", "kp70c.jpg", ["5174", "5173"]),
         new("KP70C1", "北通鲲鹏70 异环联名款 · 薄荷", "kp70c.jpg", ["518B", "518A"]),
         new("KP70C2", "北通鲲鹏70 异环联名款 · 安魂曲", "kp70c.jpg", ["518C", "518D"]),

@@ -11,7 +11,7 @@ internal static class MotorDiagnostics
 
     internal static async Task RunAsync(EngineResources resources, DeviceInfo device, int channel)
     {
-        if (!device.NativeRhythm) throw new InvalidOperationException("当前型号尚未验证六通道静音直驱测试。");
+        if (!device.NativeRhythm) throw new InvalidOperationException("当前型号尚未验证原生马达测试。");
         if (channel is < 0 or >= 6) throw new ArgumentOutOfRangeException(nameof(channel));
         if (device.Access != "ready" || device.SessionAttached)
             throw new InvalidOperationException("控制接口尚未就绪，请重新检测手柄后再测试。");
