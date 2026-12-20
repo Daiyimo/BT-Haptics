@@ -285,9 +285,10 @@
             <p class="panel-hint" id="audioResponseHint">肩键、握把和扳机是三个输出部位，频段由各通道曲线决定，并非自动固定为高、中、低三分频。</p>
             <div id="soundControls" hidden>
               <div class="control-grid">
-                <label class="field"><span>六通道人声过滤</span><select id="voiceFilter"><option value="off">关闭</option><option value="balanced">均衡 · 保留动作</option><option value="strict">强力 · 优先对白静默</option></select></label>
+                <label class="field"><span>人声过滤</span><select id="voiceFilter"><option value="off">关闭</option><option value="balanced">均衡 · 保留动作</option><option value="strict">强力 · 优先对白静默</option></select></label>
                 <label class="check-row"><input type="checkbox" id="impactProtection" checked><span>保护冲击与持续低频</span></label>
               </div>
+              <label class="check-row" title="节奏脉冲减弱持续歌声，保留鼓点。自适应模式还会减弱重复节拍。"><input type="checkbox" id="focusEffects" checked><span>音效优先 · 减少歌声与配乐误震</span></label>
               <p class="panel-hint" id="soundStatus"></p>
               <details class="advanced-settings">
                 <summary>频谱、增益与独立音源</summary>
@@ -353,7 +354,7 @@
           <section class="panel" id="gripPanel">
             <header class="panel-head"><div><h3>握把</h3><span>Grip</span></div><label class="switch"><input type="checkbox" id="gripEnabled" aria-label="启用握把输出"><span class="track"></span></label></header>
             <div class="panel-body"><div class="control-grid">
-              <label class="field"><span>输出来源</span><select id="gripSource"><option value="audio">音频触觉</option><option value="native">游戏原生震动</option></select></label>
+              <label class="field"><span>输出来源</span><select id="gripSource"><option value="audio">音频触觉</option><option value="mixed">混合震动</option><option value="native">纯游戏原生震动</option></select></label>
               <label class="range-field"><span>强度 <output id="gripGainValue">50%</output></span><input type="range" id="gripGain" min="0" max="100" step="1" value="50"></label>
               <label class="range-field"><span>灵敏度 <output id="gripSensitivityValue">100%</output></span><input type="range" id="gripSensitivity" min="10" max="250" step="1" value="100"></label>
               <label class="range-field"><span>门限 <output id="gripThresholdValue">5%</output></span><input type="range" id="gripThreshold" min="0" max="100" step="1" value="5"></label>
@@ -584,7 +585,7 @@
         </header>
         <section class="panel" id="gameLibrary">
           <header class="panel-head">
-            <div><h2>游戏触觉</h2><span>鲲鹏 70 6D · 自适应音频</span></div>
+            <div><h2>游戏触觉</h2><span>鲲鹏系列 · 节奏脉冲与自适应音频</span></div>
             <div class="panel-actions">
               <button class="secondary-button" id="importBetop" type="button">导入北通 .cfg</button>
               <input id="betopFile" type="file" accept=".cfg" hidden>
@@ -592,6 +593,7 @@
             </div>
           </header>
           <div class="panel-body">
+            <p class="panel-hint">内置方案以 2 档为基准，按玩法分别设定握把强度、扳机反冲和过滤参数。游戏名供选型参考，未经逐款实机校准。找不到自己的游戏时，可先试「动作游戏 · 通用短击」。</p>
             <p class="game-help" id="gameHelp"></p>
             <div class="game-library" id="gameCards"></div>
             <p class="panel-hint public-only">社区预设使用统一档位基线，不提供厂商预设。也可从本机 .cfg 导入震动档位。</p>

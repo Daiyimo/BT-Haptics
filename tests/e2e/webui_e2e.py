@@ -173,8 +173,12 @@ def check_706d_ui(page, base, check, out, native):
     check('diagnostics disappear when status has no output data', panel.is_hidden())
     if native:
         page.locator('[data-mode=dualsense]').click()
-        wait_until(page, "document.querySelector('#dsDriverCheck').textContent.includes('原生预览')")
-        check('driver status agrees with native preview', '原生预览' in page.locator('#dualSenseState').inner_text())
+        isolated = page.evaluate("document.documentElement.classList.contains('bridge-isolated')")
+        expected_mode = '隔离预览' if isolated else '原生预览'
+        wait_until(page, f"document.querySelector('#dsDriverCheck').textContent.includes('{expected_mode}')")
+        check('driver status agrees with selected preview', expected_mode in page.locator('#dualSenseState').inner_text())
+        if isolated:
+            check('Steam input instructions visible for isolation', 'Steam' in page.locator('#dsIsolationNote').inner_text())
         check('bridge launch reflects controller probe', page.locator('#sessionButton').is_enabled()
               == page.evaluate("async () => (await import('/state.js')).state.drivers.usbControllerCount === 1"))
         device['input'] = False
@@ -296,6 +300,23 @@ def check_706d_ui(page, base, check, out, native):
     page.locator('#audioResponse').select_option('rhythm')
     check('switching back restores native outputs', page.locator('#shoulderEnabled').is_checked()
           and page.locator('#triggerEnabled').is_checked() and page.locator('#gripSource').is_enabled())
+    check('rhythm exposes vocal filtering by default', page.locator('#focusEffects').is_visible()
+          and page.locator('#focusEffects').is_checked())
+    page.locator('#gripSource').select_option('native')
+    check('game owns every motor in native mode', page.evaluate("""async () => {
+        const p=(await import('/channels.js')).readProfileFromForm();
+        return p.grip && !p.audioGrip && !p.trigger && !p.adaptiveTriggers && !p.shoulder;
+    }"""))
+    page.locator('#gripSource').select_option('mixed')
+    check('mixed mode preserves game grips and activates accents', page.evaluate("""async () => {
+        const p=(await import('/channels.js')).readProfileFromForm();
+        const {state}=await import('/state.js');
+        state.profile=p;
+        (await import('/profile.js')).applyProfileToForm();
+        return p.mixGrip && p.grip && !p.audioGrip && p.trigger && p.shoulder
+            && document.querySelector('#gripSource').value === 'mixed';
+    }"""))
+    page.locator('#gripSource').select_option('audio')
     check('zero trigger threshold survives mode changes', page.locator('#triggerThreshold').input_value() == '0')
     page.locator('#triggerPreset').select_option('rhythm')
     page.locator('#applyTriggerPreset').click()

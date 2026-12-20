@@ -83,6 +83,7 @@ export function readProfileFromForm() {
   profile.shoulderThreshold = Number($("shoulderThreshold").value);
   profile.grip = $("gripEnabled").checked;
   profile.audioGrip = $("gripSource").value === "audio";
+  profile.mixGrip = profile.grip && $("gripSource").value === "mixed";
   profile.gripGain = Number($("gripGain").value);
   profile.gripSensitivity = Number($("gripSensitivity").value);
   profile.gripThreshold = Number($("gripThreshold").value);
@@ -106,8 +107,14 @@ export function readProfileFromForm() {
       profile.frequency = Number($("triggerFrequency").value);
     }
   }
+  // Keep a pure native selection when switching between rhythm and adaptive.
+  if (profile.grip && $("gripSource").value === "native") {
+    profile.trigger = profile.adaptiveTriggers = false;
+    profile.shoulder = false;
+  }
   profile.dialogueStrength = Number($("dialogueStrength").value);
   profile.dialogue = profile.dialogueStrength > 0;
+  profile.focusEffects = $("focusEffects").checked;
   profile.bgm = $("bgmSuppression").checked;
   profile.gripBgm = false;
   profile.shoulderBgm = false;

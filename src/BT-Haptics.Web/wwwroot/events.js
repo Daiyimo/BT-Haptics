@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { download, request, toast } from "./api.js";
-import { renderMixSummary, updateGripControls, updateResistanceControls } from "./audio-controls.js";
+import { renderMixSummary, syncGripRoute, updateResistanceControls } from "./audio-controls.js";
 import { effectFields, commonChannel, loadChannel, readProfileFromForm, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
 import { checkRenderFormats } from "./dualsense.js";
 import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
 import { navigateTo, renderRoute } from "./routing.js";
-import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
+import { gameOnly, refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { bindRack } from "./effect-rack.js";
 import { bindSticks } from "./stick-tuning.js";
 import { bindSixChannelPreview } from "./six-channel-preview.js";
@@ -38,6 +38,10 @@ async function toggleSession() {
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;
       if (device.id !== state.selectedId || selection !== state.loadRevision || edit !== state.editRevision) return;
+      if (gameOnly()) {
+        toast("当前由游戏控制震动，请在游戏设置里开启震动。");
+        return;
+      }
       // The service rescans and checks the exact device ID under the start lock.
       const tag = state.profileTags[mode];
       await request("/api/session/start", {
@@ -243,11 +247,14 @@ export function bindEvents() {
   $("dsCheckFormats").addEventListener("click", checkRenderFormats);
 
   for (const id of ["gripEnabled", "gripSource", "triggerEnabled", "triggerPress", "shoulderEnabled", "shoulderPress", "bgmSuppression", "dialogueLowLatency","adaptiveGripCurve","adaptiveShoulderEcho","adaptiveResistance",
-    "voiceFilter","impactProtection","harmonicSuppression","autoGain","adapterInput"]) {
+    "focusEffects","voiceFilter","impactProtection","harmonicSuppression","autoGain","adapterInput"]) {
     $(id).addEventListener("change", () => {
-      if (id === "gripEnabled" || id === "gripSource") updateGripControls();
-      if (id === "triggerEnabled" || id === "adaptiveResistance") updateResistanceControls();
       markDirty();
+      if (["gripEnabled","gripSource","shoulderEnabled","triggerEnabled"].includes(id)) {
+        syncGripRoute(id);
+        renderSession(state.session);
+        if (usesGameAudio() && !state.audioProcessId) refreshAudioProcesses();
+      } else if (id === "adaptiveResistance") updateResistanceControls();
     });
   }
   $("channelSelect").addEventListener("change", loadChannel);
@@ -368,7 +375,7 @@ function applyTriggerPreset() {
     $("triggerEnabled").checked = preset.audioResponse === "adaptive" ? !!preset.adaptiveTriggers : !!preset.trigger;
     $("triggerPress").checked = !!preset.triggerPress;
     $("adaptiveResistance").checked = preset.audioResponse === "adaptive" && !!preset.adaptiveResistance;
-    updateResistanceControls();
+    syncGripRoute("triggerEnabled");
     const channels = state.profile.channels ? [...state.profile.channels] : new Array(6).fill(null);
     channels[4] = preset.channels?.[4] ?? null;
     channels[5] = preset.channels?.[5] ?? null;

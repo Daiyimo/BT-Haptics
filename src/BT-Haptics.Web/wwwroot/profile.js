@@ -3,7 +3,7 @@
 import { loadRack } from "./effect-rack.js";
 import { readSticks, loadSticks } from "./stick-tuning.js";
 import { request, toast } from "./api.js";
-import { updateGripControls, updateModeAvailability } from "./audio-controls.js";
+import { syncGripRoute, updateModeAvailability } from "./audio-controls.js";
 import { effectFields, cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
 import { gameMixes } from "./game-presets.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
@@ -27,7 +27,7 @@ export function changeResponse(profile, response) {
     next.previousChannels = null;
     Object.assign(next, { dialogueStrength: 0, dialogue: false, bgm: false, gripBgm: false, shoulderBgm: false });
   }
-  if (response !== "adaptive") next.gamePreset = null;
+  if (response !== profile.audioResponse) next.gamePreset = null;
   return next;
 }
 
@@ -49,7 +49,6 @@ export function applyProfileToForm() {
   setRange("gripGain", profile.gripGain, "gripGainValue");
   setRange("gripSensitivity", profile.gripSensitivity ?? profile.sensitivity, "gripSensitivityValue");
   setRange("gripThreshold", profile.gripThreshold, "gripThresholdValue");
-  updateGripControls();
 
   $("triggerEnabled").checked = profile.audioResponse === "adaptive" ? !!profile.adaptiveTriggers : !!profile.trigger;
   $("triggerPress").checked = !!profile.triggerPress;
@@ -62,12 +61,14 @@ export function applyProfileToForm() {
   setRange("shoulderThreshold", profile.shoulderThreshold, "shoulderThresholdValue");
 
   setRange("dialogueStrength", profile.dialogueStrength ?? (profile.dialogue ? 60 : 0), "dialogueStrengthValue");
+  $("focusEffects").checked = profile.focusEffects !== false;
   $("bgmSuppression").checked = profile.bgm ?? (profile.gripBgm || profile.shoulderBgm) ?? false;
   $("dialogueLowLatency").checked = !!profile.lowLatencyDialogue;
   $("voiceFilter").value = profile.voiceFilter ?? "off";
   $("impactProtection").checked = profile.impactProtection !== false;
   for (const key of ["harmonicSuppression","autoGain","adapterInput"]) $(key).checked = !!profile[key];
   updateModeAvailability();
+  syncGripRoute();
   loadChannel();
 }
 

@@ -15,12 +15,13 @@ function useGameMix(game) {
   if (state.mode !== "audio") setMode("audio");
   state.profile = buildGameProfile(game, gameLevels(game), state.profile);
   state.audioProcessId = "";
-  state.suggestGame = !state.demo;
+  state.suggestGame = !state.demo && state.profile.audioResponse === "adaptive";
   applyProfileToForm();
   markDirty();
   renderSession(state.session);
   navigateTo(state.demo ? "tuning" : "workspace");
-  toast(state.demo ? "已载入离线演示。" : "已套用「" + game.name + "」，请选择游戏进程后启动。");
+  toast(state.demo ? "已载入离线演示。" : "已套用「" + game.name + "」" +
+    (game.response === "rhythm" ? "，节奏脉冲使用系统声音，可直接启动。" : "，请选择游戏进程后启动。"));
 }
 
 async function importBetopFile(file) {
@@ -43,7 +44,7 @@ async function importBetopFile(file) {
 
 export function bindGameLibrary() {
   const quick = $("quickMix");
-  quick.add(new Option("选择 6D 游戏方案", ""));
+  quick.add(new Option("选择游戏方案", ""));
   for (const game of gameMixes) {
     quick.add(new Option(game.name, game.id));
     const mix = buildGameProfile(game, gameLevels(game));
@@ -72,7 +73,7 @@ export function bindGameLibrary() {
     }
     const footer = add("footer", "");
     const source = document.createElement("small");
-    source.textContent = game.levels ? "社区调校 · Fusion-XHaptics" : "社区调校 · 统一基线";
+    source.textContent = game.response === "rhythm" ? "节奏脉冲 · 建议起点" : game.source === "BT-Haptics" ? "自适应 · 建议起点" : game.levels ? "自适应 · Fusion-XHaptics" : "自适应 · 统一基线";
     const apply = document.createElement("button");
     apply.className = "secondary-button";
     apply.type = "button";
@@ -88,7 +89,7 @@ export function bindGameLibrary() {
   $("copyGameMixes").addEventListener("click", async () => {
     if (gameBusy() || !selectedDevice()?.nativeRhythm || !state.presetTag) return;
     const additions = gameMixes.map(game => ({
-      name:"6D · " + game.name, settings:buildGameProfile(game, gameLevels(game), state.profile)
+      name:"鲲鹏 · " + game.name, settings:buildGameProfile(game, gameLevels(game), state.profile)
     })).filter(item => !presetNameError(item.name));
     if (!additions.length) return toast("所有方案均已加入设备预设。");
     await savePresetList([...state.presets, ...additions]);

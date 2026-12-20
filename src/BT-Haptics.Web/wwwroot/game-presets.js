@@ -27,6 +27,16 @@ export const gameMixes = [
   {id:"sim-racing", name:"拟真赛车 · 通用", source:"PG01A/拟真类赛车沉浸体验", exe:[],
     note:"突出路面低频，减少肩键和扳机干扰；手动选游戏进程", shoulder:24, grip:63,
     kick:[8,8], frequency:16, curve:"linear"},
+  {id:"hollow-knight", name:"空洞骑士", source:"BT-Haptics", response:"rhythm", press:true, exe:[],
+    levels:[2,2,2,2,2,2], note:"冲刺用短反冲，松开即停。扳机需要唯一匹配的 XInput 手柄", shoulder:36, grip:38, kick:[10,12], frequency:22, curve:"linear"},
+  {id:"star-rail", name:"崩坏：星穹铁道", source:"BT-Haptics", response:"rhythm", voice:"strict", exe:[],
+    levels:[2,2,2,2,2,2], note:"减弱演唱和对白，保留鼓点与战斗冲击", shoulder:34, grip:38, kick:[10,10], frequency:21, curve:"linear"},
+  {id:"rhythm-action", name:"动作游戏 · 通用短击", source:"BT-Haptics", response:"rhythm", exe:[],
+    levels:[2,2,2,2,2,2], note:"适合没有专属方案的游戏，轻握把、短反冲，减少持续配乐干扰", shoulder:40, grip:36, kick:[12,12], frequency:22, curve:"linear"},
+  {id:"dead-cells", name:"死亡细胞", source:"BT-Haptics", exe:["deadcells.exe","deadcells_gl.exe"],
+    levels:[2,2,2,2,2,2], note:"压低持续配乐，保留斩击和落地短震", shoulder:48, grip:34, kick:[12,14], frequency:24, curve:"soft"},
+  {id:"effects", name:"音游与魂类 · 音效优先", source:"BT-Haptics", exe:[],
+    levels:[2,2,2,2,2,2], note:"减弱重复鼓点和环境低频，手动选择游戏进程", shoulder:44, grip:36, kick:[12,12], frequency:25, curve:"soft"},
   {id:"flight-fps", name:"第一人称 · 飞行射击", source:"PG01A/适用第一人称飞行射击", exe:[],
     note:"突出开火短击和肩键回弹，削弱背景余震；手动选游戏进程", shoulder:56, grip:34,
     kick:[15,20], frequency:27, curve:"soft", echo:true}
@@ -73,16 +83,16 @@ export function buildGameProfile(game, levels, current = {}) {
     });
   }
   return {
-    closeAction:current.closeAction || "ask", audioResponse:"adaptive", gamePreset:game.id,
+    closeAction:current.closeAction || "ask", audioResponse:game.response ?? "adaptive", gamePreset:game.id,
     adaptiveGripCurve:game.curve, adaptiveShoulderEcho:!!game.echo, adaptiveTriggers:strengths.some(Boolean) || resistance.some(Boolean),
     adaptiveResistance:resistance.some(Boolean),
     shoulder:shoulders.some(Boolean), shoulderGain:Math.max(...shoulders), shoulderThreshold:5,
     grip:grips.some(Boolean), audioGrip:true, gripGain:Math.max(...grips), gripThreshold:8,
-    trigger:false, kick:Math.max(...strengths), base:Math.max(...resistance), start:4, frequency:game.frequency,
-    sensitivity:100, triggerThreshold:10, triggerPress:false, shoulderPress:false,
+    trigger:game.response === "rhythm" && strengths.some(Boolean), kick:Math.max(...strengths), base:Math.max(...resistance), start:4, frequency:game.frequency,
+    sensitivity:100, triggerThreshold:game.response === "rhythm" ? 16 : 10, triggerPress:!!game.press, shoulderPress:false,
     triggers:{left:side(0),right:side(1)},
     channels:channels.some(Boolean) ? channels : null, dialogueStrength:0, bgm:false,
-    voiceFilter:"balanced", impactProtection:true
+    voiceFilter:game.voice ?? "balanced", impactProtection:true, focusEffects:game.resistance == null, harmonicSuppression:game.source === "BT-Haptics"
   };
 }
 
@@ -105,10 +115,10 @@ export function updateGameAvailability() {
   $("gameQuick").hidden = !supported || state.mode !== "audio";
   $("quickMix").disabled = !!busy;
   $("applyQuickMix").disabled = !!busy || !$("quickMix").value;
-  $("gameHelp").textContent = !supported && !state.demo ? "连接支持直驱的鲲鹏 70 6D 后可套用。"
+  $("gameHelp").textContent = !supported && !state.demo ? "连接支持直驱的鲲鹏手柄后可套用。"
     : state.demo ? "离线试调只更改演示参数。"
     : activeSession() ? "停止当前会话后可更换游戏方案。"
-    : "套用后在首页核对游戏进程，点击启动时自动保存。已有的同名设备预设会保留。";
+    : "节奏脉冲采集系统声音，自适应方案需选择游戏进程。套用后点击启动即可保存。";
   for (const button of $("gameCards").querySelectorAll("button")) {
     button.disabled = !!busy || (!state.demo && !supported);
   }

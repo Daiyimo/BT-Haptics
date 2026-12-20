@@ -11,6 +11,7 @@ export function buildMusicRhythmProfile(settings, device) {
   next.previousChannels = null;
   next.gamePreset = null;
   next.shoulder = !!device.shoulders; next.shoulderGain = 35; next.shoulderSensitivity = 80; next.shoulderThreshold = 15;
+  next.focusEffects = false; next.mixGrip = false;
   next.grip = true; next.audioGrip = true; next.gripGain = 40; next.gripSensitivity = 90; next.gripThreshold = 12;
   next.shoulderPress = false; next.triggerPress = false;
   const curves = [[0,10,35,90,65,10,0], [85,100,30,0,0,0,0], [85,70,15,0,0,0,0]];

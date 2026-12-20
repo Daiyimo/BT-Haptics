@@ -25,8 +25,12 @@ async function refreshDefaultPlayback() {
   }
 }
 
+export function gameOnly() {
+  return state.mode === "audio" && !!state.profile && $("gripEnabled").checked && $("gripSource").value === "native";
+}
+
 export function usesGameAudio() {
-  return state.mode === "audio" && !!state.profile && $("audioResponse").value === "adaptive";
+  return state.mode === "audio" && !!state.profile && !gameOnly() && $("audioResponse").value === "adaptive";
 }
 
 export function refreshSetupAudio() {
@@ -93,7 +97,16 @@ function renderSetupPlayback() {
     if (output.value !== label) output.value = label;
     output.title = label;
     $("setupPlaybackHint").textContent = running ? $("dsBridgeCheck").textContent
-      : issue || "启动后进入 DS 兼容测试，按键确认虚拟手柄输入。";
+      : issue || (document.documentElement.classList.contains("bridge-isolated") ? "启动前退出 Steam，桥接就绪后再打开，并为该游戏禁用 Steam 输入。" : "实体手柄仍可见。建议安装 HidHide 后重启完整版。");
+    return;
+  }
+  if (!running && gameOnly()) {
+    $("setupPlaybackLabel").textContent = "震动来源";
+    $("setupProcessRow").hidden = true;
+    $("setupPlaybackRow").hidden = false;
+    $("setupSoundSettings").hidden = true;
+    $("setupPlayback").value = $("setupPlayback").title = "游戏原生震动";
+    $("setupPlaybackHint").textContent = "在游戏内开启震动即可，无需启动音频触觉。";
     return;
   }
   if (running ? state.session.engine === "Rust · FH5 遥测" : $("audioResponse").value === "forza") {
@@ -248,11 +261,12 @@ export function renderSession(session) {
   const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices, state.drivers) : "";
   button.title = bridgeIssue;
   button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !hasModeProfile() || state.loading || state.saving || state.resetting || !!bridgeIssue
-    || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
+    || (gameOnly() && !state.dirty.has("audio")) || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
   button.querySelector("span").textContent = running
     ? retryStop ? "重试停止" : session.state === "restoring" ? "正在恢复实体手柄…" : session.state === "stopping" ? "正在停止…" : virtual ? "停止 DualSense 兼容" : racing ? "停止遥测" : "停止音频震动"
+    : gameOnly() ? (state.dirty.has("audio") ? "保存原生模式" : "游戏控制震动")
     : state.mode === "dualsense" ? "启动 DualSense 兼容" : $("audioResponse").value === "forza" ? "启动遥测" : "启动音频震动";
   const device = editableDevice();
   document.querySelectorAll(".segmented button[data-mode]").forEach((item) => {

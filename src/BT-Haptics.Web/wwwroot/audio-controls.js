@@ -37,7 +37,37 @@ export function updateModeAvailability() {
   renderTriggerTuning();
   const isolated = document.documentElement.classList.contains("bridge-isolated");
   $("dualSenseState").textContent = isolated ? "隔离预览 · HidHide + USB/IP" : "原生预览 · 实体手柄仍可见";
-  if (isolated) $("dsIsolationNote").textContent = "启动后临时隐藏实体手柄，停止后撤销本次修改。请先退出游戏和其他映射工具，等桥接就绪再开游戏。";
+  if (!isolated) $("dsIsolationNote").textContent = "实体手柄仍可见，可能出现双输入。使用 Steam 时建议在「环境与设置」安装 HidHide，退出托盘程序后重新打开完整版。";
+  if (isolated) $("dsIsolationNote").textContent = "启动时用 HidHide 临时隐藏实体手柄，停止后恢复。先退出游戏和 Steam，桥接就绪后再打开 Steam。在游戏属性的「控制器」中禁用 Steam 输入，避免重复映射。";
+}
+
+// The route is persisted by the existing channel switches. Old profiles
+// with native grips and audio accents are already split configurations.
+export function syncGripRoute(changed) {
+  const device = editableDevice();
+  const source = $("gripSource");
+  const split = !!device?.forceTriggers;
+  source.querySelector('[value="mixed"]').disabled = !split;
+  const shoulders = $("shoulderEnabled"), triggers = $("triggerEnabled");
+  if (changed === "gripSource") {
+    $("gripEnabled").checked = true;
+    if (source.value === "native") {
+      shoulders.checked = triggers.checked = false;
+    } else if (!shoulders.checked && !triggers.checked && source.value === "audio") {
+      shoulders.checked = !!device?.shoulders && !!state.profile.shoulder;
+      triggers.checked = $("audioResponse").value === "adaptive" ? !!state.profile.adaptiveTriggers : !!state.profile.trigger;
+    } else if (!shoulders.checked && !triggers.checked && source.value === "mixed") {
+      shoulders.checked = !!device?.shoulders;
+      triggers.checked = true;
+    }
+  }
+  if (source.value !== "audio") {
+    if (!split && $("gripEnabled").checked) triggers.checked = false;
+    source.value = split && ((device.shoulders && shoulders.checked) || triggers.checked) ? "mixed" : "native";
+  }
+  triggers.disabled = !split && source.value === "native" && $("gripEnabled").checked;
+  updateGripControls();
+  updateResistanceControls();
 }
 
 export function updateGripControls() {
@@ -45,7 +75,10 @@ export function updateGripControls() {
   for (const id of ["gripGain", "gripSensitivity", "gripThreshold"]) $(id).disabled = !enabled;
   $("gripHint").textContent = !$("gripEnabled").checked
     ? "握把输出已关闭。"
-    : enabled ? "音频触觉模式：建议关闭游戏内的握把震动。" : "原生震动模式：强度由游戏控制。";
+    : enabled ? "音频控制握把，建议关闭游戏内的震动。"
+    : $("gripSource").value === "mixed" ? "游戏控制握把，程序补充已开启的其他通道。游戏不支持震动时，握把将无反馈。"
+    : editableDevice()?.linear ? "握把和扳机共用指令，无法分开混合。请直接开启游戏内震动。"
+    : "全部由游戏控制，无需启动音频触觉。开启扳机或肩键可切换到混合震动。";
 }
 
 export function updateResistanceControls() {
@@ -89,10 +122,10 @@ function updateAudioResponseControls() {
   for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = response !== "continuous";
   $("audioResponseHint").textContent = racing
     ? "在《地平线 5》中打开数据输出，地址填 127.0.0.1，端口填 5300。换挡和路面冲击作用于肩键与握把，LT / RT 按刹车和油门滑移估算。失联 200 ms 后退振。"
-    : response === "adaptive" ? "在首页选择游戏进程。肩键响应短击，握把表现低频余震，扳机跟随冲击短促反弹。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
+    : response === "adaptive" ? "在首页选择游戏进程。开启音效优先可减少配乐误震，轻击不明显时可关闭。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
     : response === "rhythm"
-    ? "默认按左右声道分六路输出。肩键表现短促细节，握把保留低频余震，扳机响应冲击。可在通道设置中分别调整频段。"
-    : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回六通道时恢复原来的开关。";
+    ? "开启音效优先可减弱居中的歌声，保留鼓点。轻击过弱时可关闭。冲刺后仍有余震时，可开启扳机「按住才输出」。"
+    : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回原生模式时恢复原来的开关。";
 }
 
 export function renderMixSummary() {

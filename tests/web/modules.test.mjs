@@ -44,6 +44,22 @@ test("all game mixes and music preview work without classic script globals", () 
   assert.deepEqual(previewLevels(music, "impact"), [35,35,40,40,18,18]);
 });
 
+test("rhythm starters keep system audio and separate dash and singing settings", () => {
+  const build = id => {
+    const game = gameMixes.find(item => item.id === id);
+    return buildGameProfile(game, gameLevels(game));
+  };
+  for (const id of ["hollow-knight","star-rail","rhythm-action"]) {
+    const p = build(id);
+    assert.equal(p.audioResponse, "rhythm");
+    assert.ok(p.trigger && p.focusEffects && p.harmonicSuppression && !p.adaptiveResistance);
+    assert.equal(p.triggerPress, id === "hollow-knight");
+  }
+  assert.equal(build("star-rail").voiceFilter, "strict");
+  assert.equal(build("dead-cells").audioResponse, "adaptive");
+  assert.equal(buildMusicRhythmProfile(build("star-rail"), {shoulders:true}).focusEffects, false);
+});
+
 test("wwwroot API calls go through the authenticated client", () => {
   const root = new URL("../../src/BT-Haptics.Web/wwwroot/", import.meta.url);
   for (const name of readdirSync(root).filter(name => name.endsWith(".js") && name !== "api.js")) {
