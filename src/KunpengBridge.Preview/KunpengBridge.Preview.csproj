@@ -12,5 +12,6 @@
   <ItemGroup>
     <Compile Include="..\Shared\StickTuning.cs" Link="StickTuning.cs" />
     <Compile Include="..\Shared\LoopbackContract.cs" Link="LoopbackContract.cs" />
+    <Compile Include="..\Shared\DriverTools.cs" Link="DriverTools.cs" />
   </ItemGroup>
 </Project>

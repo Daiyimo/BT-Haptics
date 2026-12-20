@@ -25,13 +25,7 @@ public sealed class DriverManager(LaunchMode mode = LaunchMode.Standard)
         }
     }
 
-    public static bool HasHidHideCli()
-    {
-        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            "Nefarius Software Solutions", "HidHide");
-        return File.Exists(Path.Combine(dir, "HidHideCLI.exe"))
-            || File.Exists(Path.Combine(dir, "x64", "HidHideCLI.exe"));
-    }
+    public static bool HasHidHideCli() => BTHaptics.BridgeProtocol.DriverTools.HidHideCli() is not null;
 
     public DriverStatus GetStatus()
     {

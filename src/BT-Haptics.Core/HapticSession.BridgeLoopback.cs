@@ -68,6 +68,10 @@ public sealed partial class HapticSession
                         RedirectStandardOutput = true, RedirectStandardError = true,
                         StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
                     };
+                    // VIIPER falls back to usbip.exe after a native attach failure.
+                    // Prefer the installed win2 client, even if the tray predates the installation.
+                    if (!software && DriverTools.Usbip() is { } client)
+                        start.Environment["PATH"] = Path.GetDirectoryName(client) + ";" + start.Environment["PATH"];
                     start.ArgumentList.Add(software ? "--web-loopback-v1" : "--web-native-v1");
                     start.ArgumentList.Add(name);
                     start.ArgumentList.Add(host.Id.ToString(CultureInfo.InvariantCulture));
@@ -104,6 +108,8 @@ public sealed partial class HapticSession
                                 return;
                             }
                             WriteLog(args.Data);
+                            if (args.Data == "BTH_DS_ATTACH_RETRY" && !running && !stopping)
+                                message = "正在重新连接 USB/IP 虚拟控制器…";
                             if (!software && running && ParseVirtualReportRate(args.Data) is double hz)
                             {
                                 virtualReportRateHz = hz;
@@ -209,8 +215,8 @@ public sealed partial class HapticSession
                     if (!ReferenceEquals(worker, process)) return;
                     expired = dsLoopbackStopAt != 0 && Stopwatch.GetElapsedTime(dsLoopbackStopAt).TotalSeconds >= (isolated ? 45 : 5)
                         ? "桥接实验退出超时；无法确认桥接清理。"
-                        : !stopping && !running && Stopwatch.GetElapsedTime(started).TotalSeconds >= (isolated ? 45 : 10)
-                            ? "桥接实验启动超时。"
+                        : !stopping && !running && Stopwatch.GetElapsedTime(started).TotalSeconds >= (isolated ? 45 : 16)
+                            ? "虚拟手柄启动超时。请检查 USB/IP 控制器并关闭其他占用它的虚拟手柄程序。"
                             : !stopping && running && Stopwatch.GetElapsedTime(dsLoopbackPulseAt).TotalSeconds >= 2
                                 ? "桥接工作进程心跳中断；无法确认桥接清理。" : null;
                     if (expired is null && !stopping)
@@ -251,7 +257,7 @@ public sealed partial class HapticSession
                     state = stopped ? "stopped" : "error";
                     dsStage = (software ? "loopback-" : "native-") + (stopped ? "stopped" : "failed");
                     message = stopped ? (software ? "已确认软件回环退出。未操作任何手柄。" : "桥接已关闭，输出进程已确认清零。")
-                        : monitorError ?? (stderr.Length > 0 ? "桥接实验异常退出：" + stderr
+                        : monitorError ?? (stderr.Length > 0 ? "DS 兼容失败 · " + stderr
                             : "桥接实验异常退出，未确认桥接清理。");
                     if (!stopped && isolated && File.Exists(Path.Combine(AppPaths.ProfileDirectory, "isolation.json")))
                         message += " 隔离恢复尚未确认，请从托盘退出并重启完整版以恢复实体手柄。";

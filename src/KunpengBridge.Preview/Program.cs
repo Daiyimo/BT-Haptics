@@ -15,6 +15,7 @@ internal static class Bridge
         {
             if (args is ["--self-test"])
             {
+                Viiper.SelfTest();
                 Protocol.SelfTest();
                 Feedback.SelfTest();
                 Motion.SelfTest();

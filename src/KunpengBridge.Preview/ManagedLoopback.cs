@@ -66,7 +66,14 @@ internal static class ManagedLoopback
                 return 0;
             }
             if (reason is not null) throw new IOException("Bridge startup cancelled: " + reason);
-            bridge.Start(autoAttach: native);
+            if (!bridge.Start(autoAttach: native, stillRequested: () => ExitReason(host, settings) is null))
+            {
+                isolation?.Dispose();
+                isolation = null;
+                if (ExitReason(host, settings) != "stop") throw new IOException("桥接启动已取消。");
+                Console.WriteLine(LoopbackContract.Closed);
+                return 0;
+            }
             bridge.Send(neutral);
             NativeOutput? output = null;
             Motion? motion = null;

@@ -214,11 +214,8 @@ internal sealed class Isolation : IDisposable
 
     private static string Invoke(string[] args)
     {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            @"Nefarius Software Solutions\HidHide");
-        string cli = Path.Combine(dir, "HidHideCLI.exe");
-        if (!File.Exists(cli)) cli = Path.Combine(dir, "x64", "HidHideCLI.exe");
-        if (!File.Exists(cli)) throw new IOException("HidHideCLI is not installed.");
+        string cli = BTHaptics.BridgeProtocol.DriverTools.HidHideCli()
+            ?? throw new IOException("未找到 HidHideCLI.exe。请修复安装 HidHide，勾选命令行工具后重启托盘程序。");
         var start = new ProcessStartInfo(cli)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,

@@ -9,6 +9,23 @@ public sealed class DeviceSessionTests
     private static readonly DeviceInfo Pad = new("5173", "usb", "ready", true, "test-device", true);
 
     [Fact]
+    public void DriverToolLookupCanFindCustomInstallWithoutSearchingTheWorkingDirectory()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var app = Directory.CreateDirectory(Path.Combine(folder.FullName, "x64"));
+            var file = Path.Combine(app.FullName, "HidHideCLI.exe");
+            File.WriteAllText(file, "");
+            string[] candidates = ["HidHideCLI.exe", @"x64\HidHideCLI.exe"];
+            Assert.Equal(file, BTHaptics.BridgeProtocol.DriverTools.FindIn(folder.FullName, candidates));
+            Assert.Null(BTHaptics.BridgeProtocol.DriverTools.FindIn(".", candidates));
+            Assert.Null(BTHaptics.BridgeProtocol.DriverTools.FindIn(@"\\network\tools", candidates));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
     public void LiveUpdatesCannotCrossControllersWithTheSamePid()
     {
         var other = Pad with { Path = "other" };

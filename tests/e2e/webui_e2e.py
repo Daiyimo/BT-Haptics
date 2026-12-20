@@ -453,6 +453,11 @@ def check_706d_ui(page, base, check, out, native):
     check('driver cards distinguish installed from enabled',
           '已安装' in page.locator('#usbDriverStatus').inner_text()
           and '已安装' in page.locator('#hidHideDriverStatus').inner_text())
+    data['status']['drivers'].update(usbControllerCount=1, hidHideInstalled=True, hidHideCliAvailable=False)
+    wait_until(page, "document.querySelector('#hidHideDriverStatus').textContent.includes('未找到命令行工具')")
+    check('driver cards distinguish USB controller presence from successful attach and explain missing CLI',
+          '启动时验证挂接' in page.locator('#usbDriverStatus').inner_text()
+          and '修复安装' in page.locator('#hidHideDriverStatus').inner_text())
     data['status']['drivers'].update(usbControllerCount=2, hidHideInstalled=False, hidHideCliAvailable=False)
     wait_until(page, "document.querySelector('#usbDriverStatus').textContent.includes('冲突')")
     check('driver cards update without restarting', '未安装' in page.locator('#hidHideDriverStatus').inner_text())

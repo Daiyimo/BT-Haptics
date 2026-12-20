@@ -75,12 +75,12 @@ function renderDriverStatus(drivers) {
   }
   const { usbInstalled, usbControllerCount: count, hidHideInstalled, hidHideCliAvailable } = drivers;
   const installation = installed => installed == null ? "无法确认安装状态" : installed ? "已安装" : "未安装";
-  const usb = count === 1 ? "已安装 · 已就绪，1 个 USB/IP 控制器已启用"
+  const usb = count === 1 ? "已安装 · 1 个 USB/IP 控制器已启用，启动时验证挂接"
     : count > 1 ? `已安装 · ${count} 个控制器冲突，请只启用一个`
     : count === 0 ? (usbInstalled === false ? "未安装 · 启动 DS 兼容需要此驱动" : `${installation(usbInstalled)} · 控制器未启用`)
     : `${installation(usbInstalled)} · 无法读取控制器状态`;
   show("usbDriverStatus", usb, count === 1 ? "ok" : "warn");
-  const cli = hidHideCliAvailable ? " · 已找到命令行工具" : hidHideInstalled ? " · 未找到命令行工具" : "";
+  const cli = hidHideCliAvailable ? " · 已找到命令行工具" : hidHideInstalled ? " · 未找到命令行工具，请修复安装 HidHide 后重启托盘程序" : "";
   show("hidHideDriverStatus", installation(hidHideInstalled) + cli,
     hidHideInstalled ? (hidHideCliAvailable ? "ok" : "warn") : "");
 }
