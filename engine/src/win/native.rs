@@ -110,6 +110,9 @@ impl NativeMotors {
                 self.schedule.active_at[i] = None;
                 self.schedule.pending[i] = None;
                 self.schedule.retry_at[i] = None;
+                if i >= 3 {
+                    self.schedule.pulsing_since[i - 3] = None;
+                }
             }
             self.owned[i] = owned[i];
         }
@@ -217,6 +220,7 @@ impl NativeMotors {
     }
 
     pub fn silence(&mut self) -> Result<()> {
+        self.schedule.pulsing_since = [None; 2];
         if !self.needs_zero {
             return Ok(());
         }
@@ -243,6 +247,38 @@ impl NativeMotors {
         self.needs_zero = error.is_some();
         error.map_or(Ok(()), Err)
     }
+    // Active loops use Schedule::next. When there are no inputs (e.g. Forza
+    // telemetry stopped), poll just the scheduled releases without blocking.
+    pub(super) fn poll_releases(&mut self) -> Result<()> {
+        self.flush_releases(false)
+    }
+
+    // No next tick is guaranteed on exit. Send any pending second release
+    // immediately, before acknowledging shutdown. Never wait in Drop.
+    pub(super) fn finish(&mut self) -> Result<()> {
+        self.silence()?;
+        self.flush_releases(true)
+    }
+
+    fn flush_releases(&mut self, final_tick: bool) -> Result<()> {
+        let mut error = None;
+        for i in 3..5 {
+            if !self.owned[i] || self.output.poisoned() {
+                continue;
+            }
+            if let Some(packet) = self.schedule.release(i, Instant::now(), final_tick) {
+                match self.write_timed(&packet) {
+                    Ok(()) => {
+                        self.schedule.record(i, packet, Instant::now());
+                        self.writes += 1;
+                    }
+                    Err(e) => error = Some(e),
+                }
+            }
+        }
+        error.map_or(Ok(()), Err)
+    }
+
     pub fn take_writes(&mut self) -> u64 {
         std::mem::take(&mut self.writes)
     }
@@ -256,6 +292,7 @@ struct Schedule {
     active_at: [Option<Instant>; 5],
     pending: [Option<[u8; 64]>; 5],
     retry_at: [Option<Instant>; 5],
+    pulsing_since: [Option<Instant>; 2],
 }
 
 fn silent(i: usize, p: &[u8; 64]) -> bool {
@@ -267,7 +304,22 @@ fn silent(i: usize, p: &[u8; 64]) -> bool {
 }
 
 impl Schedule {
+    fn release(&self, i: usize, now: Instant, final_tick: bool) -> Option<[u8; 64]> {
+        let due = self.retry_at[i]?;
+        self.last[i].filter(|packet| silent(i, packet) && (final_tick || now >= due))
+    }
+
     fn next(&mut self, i: usize, mut p: [u8; 64], now: Instant) -> Option<[u8; 64]> {
+        // Both audio recoil and DS vibration use mode 2. Repeated packets,
+        // including frequency changes, must not defeat the continuous-run limit.
+        if i >= 3 {
+            let since = &mut self.pulsing_since[i - 3];
+            if p[3] != 2 {
+                *since = None;
+            } else if now.duration_since(*since.get_or_insert(now)) >= Duration::from_millis(650) {
+                p[3..].fill(0);
+            }
+        }
         let peak = self.pending[i].take();
         let interval = Duration::from_millis(if i >= 3 { 20 } else { 10 });
         let limited = self.active_at[i].is_some_and(|last| now.duration_since(last) < interval);
@@ -296,13 +348,8 @@ impl Schedule {
                             }
                         }
                     }
-                    _ if prev[3] == p[3]
-                        && prev[4] == p[4]
-                        && prev[7] == p[7]
-                        && prev[5] > p[5] =>
-                    {
-                        p = prev
-                    }
+                    // Adaptive effects describe a state. A previous peak can carry a
+                    // different detent width or keep a released zone under load.
                     _ => {}
                 }
             }
@@ -318,7 +365,7 @@ impl Schedule {
                             }
                             p[2..6] != [0; 4]
                         }
-                        _ => p[5] > last[5],
+                        _ => false, // only the current trigger state is valid
                     };
                     if rising {
                         self.pending[i] = Some(p);
@@ -329,7 +376,11 @@ impl Schedule {
         }
         // A successful HID write need not mean the receiver delivered
         // the stop. Repeat it once, only while the same side is idle.
-        (self.last[i] != Some(p) || self.retry_at[i].is_some_and(|t| now >= t)).then_some(p)
+        if self.last[i] != Some(p) {
+            Some(p)
+        } else {
+            self.release(i, now, false)
+        }
     }
 
     fn record(&mut self, i: usize, p: [u8; 64], now: Instant) {
@@ -343,14 +394,16 @@ impl Schedule {
             (i >= 3 && silent(i, &p) && self.last[i].is_some_and(|prev| !silent(i, &prev)))
                 .then(|| now + Duration::from_millis(32));
         self.last[i] = Some(p);
-        if !silent(i, &p) && !grip_release_only {
+        if i >= 3 && silent(i, &p) {
+            self.active_at[i] = None;
+        } else if !silent(i, &p) && !grip_release_only {
             self.active_at[i] = Some(now);
         }
     }
 }
 impl Drop for NativeMotors {
     fn drop(&mut self) {
-        if let Err(error) = self.silence() {
+        if let Err(error) = self.finish() {
             println!("NATIVE_HID_CLEAR_UNCONFIRMED {error}");
         }
         self.emit_timing();
@@ -425,6 +478,7 @@ pub fn test(path: &str, product: u16, channel: usize) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(130));
         motors.silence()?;
         std::thread::sleep(std::time::Duration::from_millis(100));
+        motors.poll_releases()?;
     }
     println!("MOTOR_TEST_COMPLETE");
     Ok(())
@@ -477,6 +531,29 @@ mod tests {
     }
 
     #[test]
+    fn idle_retries_wait_for_deadline_but_shutdown_flushes_immediately() {
+        let mut s = Schedule::default();
+        let now = Instant::now();
+        let hit = packets([255; 6], [[4, 16, 20]; 2], [false; 2]);
+        let clear = packets([0; 6], [[0; 3]; 2], [false; 2]);
+        for i in 3..5 {
+            s.record(i, hit[i], now);
+            s.record(i, clear[i], now);
+        }
+        let early = now + Duration::from_millis(31);
+        let due = now + Duration::from_millis(32);
+        assert_eq!(s.release(3, early, false), None);
+        assert_eq!(s.next(3, clear[3], early), None);
+        assert_eq!(s.release(3, now, true), Some(clear[3]));
+        s.record(3, clear[3], now);
+        assert_eq!(s.release(3, due, false), None);
+        assert_eq!(s.release(4, due, false), Some(clear[4]));
+        assert_eq!(s.next(4, hit[4], due), Some(hit[4]));
+        s.record(4, hit[4], due);
+        assert_eq!(s.release(4, due, true), None);
+    }
+
+    #[test]
     fn trigger_stop_repeats_once_and_never_interrupts_a_new_hit() {
         let mut s = Schedule::default();
         let t = Instant::now();
@@ -493,6 +570,45 @@ mod tests {
         s.record(4, stop, later);
         s.record(4, hit, later);
         assert_eq!(s.next(4, hit, later + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn repeated_vibration_is_cut_off_independently_until_release() {
+        let mut s = Schedule::default();
+        let t = Instant::now();
+        let hit = packets([255; 6], [[4, 16, 20]; 2], [false; 2]);
+        let stop = packets([0; 6], [[0; 3]; 2], [false; 2]);
+        assert_eq!(s.next(3, hit[3], t), Some(hit[3]));
+        s.record(3, hit[3], t);
+        let later = t + Duration::from_millis(650);
+        assert_eq!(s.next(3, hit[3], later), Some(stop[3]));
+        s.record(3, stop[3], later);
+        assert_eq!(s.next(4, hit[4], later), Some(hit[4]));
+        assert_eq!(s.next(3, hit[3], later), None);
+        assert_eq!(s.next(3, stop[3], later), None);
+        assert_eq!(s.next(3, hit[3], later), Some(hit[3]));
+    }
+
+    #[test]
+    fn trigger_release_and_detent_changes_never_replay_old_force() {
+        let mut s = Schedule::default();
+        let t = Instant::now();
+        let step = |force, width| packets_with_modes([255; 6], [[5, force, width]; 2], [3; 2])[3];
+        let stop = step(0, 0);
+        s.record(3, step(16, 40), t);
+        assert_eq!(s.next(3, step(64, 80), t + Duration::from_millis(8)), None);
+        assert_eq!(
+            s.next(3, step(24, 20), t + Duration::from_millis(20)),
+            Some(step(24, 20))
+        );
+        s.record(3, stop, t + Duration::from_millis(21));
+        let tap = t + Duration::from_millis(22);
+        s.record(3, step(32, 20), tap);
+        s.record(3, stop, tap);
+        assert_eq!(
+            s.next(3, step(18, 30), tap + Duration::from_millis(1)),
+            Some(step(18, 30))
+        );
     }
 
     #[test]

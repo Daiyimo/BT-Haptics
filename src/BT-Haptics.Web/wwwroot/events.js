@@ -254,7 +254,22 @@ export function bindEvents() {
         syncGripRoute(id);
         renderSession(state.session);
         if (usesGameAudio() && !state.audioProcessId) refreshAudioProcesses();
-      } else if (id === "adaptiveResistance") updateResistanceControls();
+      } else if (id === "adaptiveResistance") {
+        if ($("adaptiveResistance").checked && state.profile && editableDevice()?.forceTriggers) {
+          const shared = sharedTrigger();
+          const values = triggerSides.map(side => sideTrigger(state.profile, side, editableDevice(), shared));
+          if (values.every(value => !value.base)) {
+            // Only fill an entirely silent pair on an explicit off -> on action.
+            const base = shared.base || 9;
+            setRange("triggerBase", base, "triggerBaseValue", "");
+            state.profile.triggers = Object.fromEntries(triggerSides.map((side, i) =>
+              [side, { ...values[i], base, followShared: values[i] === shared }]));
+            renderTriggerTuning();
+            toast("左右基础阻力已设为 " + base + "，可在扳机卡片中调整。");
+          }
+        }
+        updateResistanceControls();
+      }
     });
   }
   $("channelSelect").addEventListener("change", loadChannel);
@@ -356,6 +371,11 @@ function applyTriggerPreset() {
     if (state.profile.audioResponse === "adaptive") state.profile.adaptiveTriggers = true;
     applyProfileToForm();
   } else if (builtIn) {
+    if (device.forceTriggers) {
+      $("triggerEnabled").checked = true;
+      syncGripRoute("triggerEnabled");
+      renderSession(state.session);
+    }
     const strength = builtIn[1];
     const current = sharedTrigger();
     setRange("triggerKick", strength, "triggerKickValue", device.linear ? "%" : "");

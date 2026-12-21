@@ -11,6 +11,9 @@ internal sealed class Feedback
     private uint sequence;
     private int waveKind;
     private Trigger leftTrigger, rightTrigger;
+    private long leftEffectAt, rightEffectAt;
+    internal bool ReceivedTriggerBlock => leftEffectAt != 0 || rightEffectAt != 0;
+    private static readonly long PulseLease = Stopwatch.Frequency * 350 / 1000;
     private int lastZoneL = -1, lastZoneR = -1;
     private string? lastRawL, lastRawR;
     private readonly byte[] lastOutL = new byte[5], lastOutR = new byte[5];
@@ -55,11 +58,13 @@ internal sealed class Feedback
                         rumble = new(p[3] * 257, p[2] * 257, now);
                     if ((p[0] & 8) != 0)
                     {
+                        leftEffectAt = now;
                         UpdateTrigger(p[16..27], ref leftTrigger, ref lastZoneL);
                         LogRaw("L", p[16..27], ref lastRawL);
                     }
                     if ((p[0] & 4) != 0)
                     {
+                        rightEffectAt = now;
                         UpdateTrigger(p[5..16], ref rightTrigger, ref lastZoneR);
                         LogRaw("R", p[5..16], ref lastRawR);
                     }
@@ -230,6 +235,7 @@ internal sealed class Feedback
                     if (mask is 0 or > 1023 || e[9] == 0) return default;
                     uint raw = BinaryPrimitives.ReadUInt32LittleEndian(e[3..]) & 0x3FFFFFFFu;
                     Span<int> levels = stackalloc int[10];
+                    levels.Clear();
                     int minLevel = 9, maxLevel = 0;
                     for (int z = 0; z < 10; z++)
                     {
@@ -357,6 +363,18 @@ internal sealed class Feedback
             levels[4..14].Clear();
             if (triggers)
             {
+                // Vibration must be renewed by this side's trigger block. Grip,
+                // audio and opposite-side packets cannot keep a lost stop alive.
+                if (leftTrigger.HardwareMode == 2 && (now < leftEffectAt || now - leftEffectAt >= PulseLease))
+                {
+                    leftTrigger = default;
+                    lastZoneL = -1;
+                }
+                if (rightTrigger.HardwareMode == 2 && (now < rightEffectAt || now - rightEffectAt >= PulseLease))
+                {
+                    rightTrigger = default;
+                    lastZoneR = -1;
+                }
                 levels[4] = leftTrigger.Write(levels[6..10], lt, ref lastZoneL);
                 levels[5] = rightTrigger.Write(levels[10..14], rt, ref lastZoneR);
                 if (TriggerLog)
@@ -401,9 +419,30 @@ internal sealed class Feedback
         Sample(25, 27, 0, 0);
     }
 
+    private static void CheckPulseExpiry()
+    {
+        var state = new Feedback();
+        byte[] hid = new byte[33], levels = new byte[14];
+        hid[0] = 1; hid[1] = 30; hid[3] = 12;
+        hid[8] = 0x27; hid[9] = 3; hid[12] = 33;
+        hid[19] = 0x21; hid[20] = 1;
+        state.Accept(hid, 1);
+        state.WriteLevels(levels, [0,0,0,0], true, PulseLease);
+        if (levels[6] != 1 || levels[10] != 2) throw new InvalidDataException("Missing trigger effect.");
+        hid[3] = 1;
+        state.Accept(hid, PulseLease);
+        state.WriteLevels(levels, [0,0,0,0], true, PulseLease + 1);
+        if (levels[6] != 1 || levels[5] != 0 || levels[10] != 0) throw new InvalidDataException("Stale pulse kept alive.");
+        hid[3] = 4;
+        state.Accept(hid, PulseLease + 2);
+        state.WriteLevels(levels, [0,0,0,0], true, PulseLease + 3);
+        if (levels[10] != 2) throw new InvalidDataException("Fresh pulse did not restart.");
+    }
+
     internal static void SelfTest()
     {
         CheckRepeatedTriggerEffects();
+        CheckPulseExpiry();
         static void Check(bool ok, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) { if (!ok) throw new InvalidDataException($"ASB feedback self-test failed at {line}."); }
         var state = new Feedback();
         long now = Stopwatch.Frequency;

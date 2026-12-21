@@ -78,7 +78,7 @@ export function updateGripControls() {
     : enabled ? "音频控制握把，建议关闭游戏内的震动。"
     : $("gripSource").value === "mixed" ? "游戏控制握把，程序补充已开启的其他通道。游戏不支持震动时，握把将无反馈。"
     : editableDevice()?.linear ? "握把和扳机共用指令，无法分开混合。请直接开启游戏内震动。"
-    : "全部由游戏控制，无需启动音频触觉。开启扳机或肩键可切换到混合震动。";
+    : "纯原生模式只保留游戏震动。需要补充扳机反馈时，请开启下方扳机输出，切换到混合震动并启动。";
 }
 
 export function updateResistanceControls() {

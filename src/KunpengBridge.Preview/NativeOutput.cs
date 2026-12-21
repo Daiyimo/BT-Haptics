@@ -21,6 +21,7 @@ internal sealed class NativeOutput : IDisposable
     private readonly byte[] frame = new byte[25];
     private Process? worker;
     private long requestSequence;
+    private bool receivedTriggerBlock;
 
     public NativeOutput()
     {
@@ -57,6 +58,7 @@ internal sealed class NativeOutput : IDisposable
 
     public long Send(Feedback feedback, ReadOnlySpan<int> gains, bool triggers, byte lt = 0, byte rt = 0, bool motion = false)
     {
+        receivedTriggerBlock = feedback.ReceivedTriggerBlock;
         frame[24] = motion ? (byte)1 : (byte)0;
         feedback.WriteLevels(frame.AsSpan(8, 14), gains, triggers, Stopwatch.GetTimestamp(), lt, rt);
         requestSequence++;
@@ -87,7 +89,7 @@ internal sealed class NativeOutput : IDisposable
     }
 
     public string Telemetry(bool motion) =>
-        $"BRIDGE_LEVELS {frame[8]} {frame[9]} {frame[10]} {frame[11]} {frame[16]} {frame[20]} {(motion ? 1 : 0)}";
+        $"BRIDGE_LEVELS {frame[8]} {frame[9]} {frame[10]} {frame[11]} {frame[16]} {frame[20]} {(motion ? 1 : 0)} {(receivedTriggerBlock ? 1 : 0)}";
 
     private void Publish()
     {
@@ -157,7 +159,7 @@ internal sealed class NativeOutput : IDisposable
             feedback.Accept(frame, Stopwatch.GetTimestamp());
             output.Send(feedback, [100, 100, 100, 100], true, motion: true);
             if (output.worker!.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult()
-                != "SAMPLE [50, 100, 100, 200, 255, 255]" || output.Telemetry(true) != "BRIDGE_LEVELS 50 100 100 200 8 10 1")
+                != "SAMPLE [50, 100, 100, 200, 255, 255]" || output.Telemetry(true) != "BRIDGE_LEVELS 50 100 100 200 8 10 1 1")
                 throw new InvalidDataException("Six-channel feedback mismatch.");
         }
         var stalled = new NativeOutput();

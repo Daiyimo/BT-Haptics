@@ -126,7 +126,7 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
         Ok(())
     })();
     if let Some(m) = &mut motors {
-        m.silence()?;
+        m.finish()?;
     }
     result?;
     println!("FEEDBACK_CLOSED v1");

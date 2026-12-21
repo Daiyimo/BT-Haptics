@@ -230,7 +230,16 @@ impl TriggerEffects {
             }
             // A short impact wins over resistance on the same side. The two
             // profiles have separate force ceilings; zero recoil is allowed.
-            if output[index] > 0 && settings.trigger[side][1] > 0 {
+            let kick = settings.trigger[side][1];
+            let damping = settings.resistance[side].min(36);
+            let tuning = settings.channels[index];
+            let pressure = (above_threshold(energy, tuning) * tuning.gain * 255.)
+                .round()
+                .clamp(0., 255.) as u8;
+            // A sub-step DSP tail would otherwise be promoted to a permanent
+            // one-unit vibration by the hardware encoder, masking real resistance.
+            let tiny_tail = u16::from(output[index]) * u16::from(kick) < 255;
+            if output[index] > 0 && kick > 0 && !(tiny_tail && pressure > 0 && damping > 0) {
                 effects.parameters[side][2] = settings
                     .mix
                     .frequency(settings.trigger[side][2], output[index]);
@@ -238,9 +247,7 @@ impl TriggerEffects {
             }
             output[index] = 0;
             if settings.resistance[side] > 0 {
-                let tuning = settings.channels[index];
-                let value = above_threshold(energy, tuning) * tuning.gain;
-                output[index] = (value * 255.).round().clamp(0., 255.) as u8;
+                output[index] = pressure;
                 effects.damping[side] = output[index] > 0;
                 effects.parameters[side][1] = settings.resistance[side].min(36);
             }
@@ -588,6 +595,8 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
                 !needs || buttons.is_some(),
             );
             motors.drive(output, effects.parameters, effects.damping)?;
+        } else {
+            motors.poll_releases()?;
         }
         if now.duration_since(report) >= Duration::from_millis(30) {
             if let Some([speed, gear, throttle, brake]) = race.dashboard() {
@@ -610,7 +619,7 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
             rate = now;
         }
     }
-    motors.silence()
+    motors.finish()
 }
 
 pub fn run(
@@ -846,7 +855,8 @@ pub fn run(
         capture_dsp_timing.emit("wasapi_drain_dsp");
         map_timing.emit("map_and_gates");
         if let Some(motors) = &mut motors {
-            motors.silence()?;
+            // No output tick during the reconnect wait or terminal shutdown.
+            motors.finish()?;
         }
         if !super::wait_for_reconnect(&session, &mut reconnect_until)? {
             break;
@@ -1065,6 +1075,10 @@ mod tests {
         assert_eq!(levels[4..], [120, 255]);
         assert_eq!(effects.damping, [false, true]);
         assert_eq!(effects.parameters, [[4, 20, 25], [4, 15, 25]]);
+        levels[5] = 4;
+        let tail = TriggerEffects::route(&s, &mut levels, [0., 1.]);
+        assert!(tail.damping[1]);
+        assert_eq!(levels[5], 255);
         gate_buttons(&s, &mut levels, None);
         assert_eq!(levels, [0; 6]);
     }

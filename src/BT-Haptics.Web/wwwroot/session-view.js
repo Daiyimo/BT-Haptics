@@ -97,7 +97,7 @@ function renderSetupPlayback() {
     if (output.value !== label) output.value = label;
     output.title = label;
     $("setupPlaybackHint").textContent = running ? $("dsBridgeCheck").textContent
-      : issue || (document.documentElement.classList.contains("bridge-isolated") ? "启动前退出 Steam，桥接就绪后再打开，并为该游戏禁用 Steam 输入。" : "实体手柄仍可见。建议安装 HidHide 后重启完整版。");
+      : issue || (document.documentElement.classList.contains("bridge-isolated") ? "启动前退出 Steam，桥接就绪后再打开，并为该游戏禁用 Steam 输入。" : "实体手柄仍可见。安装 HidHide 后可用 --isolated 启动完整版。");
     return;
   }
   if (!running && gameOnly()) {
