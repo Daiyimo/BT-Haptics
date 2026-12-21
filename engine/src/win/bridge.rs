@@ -67,7 +67,7 @@ fn decode(frame: [u8; 25], now: u64) -> Result<Output> {
 
 pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<()> {
     let dry_run = path == "-" && product == 0;
-    let valid_target = matches!(product, 0x5173 | 0x5174 | 0x518a..=0x518d | 0x519b..=0x519e)
+    let valid_target = super::native::supports_bridge(product)
         && path
             .to_ascii_lowercase()
             .starts_with(&format!(r"\\?\hid#vid_20bc&pid_{product:04x}"));

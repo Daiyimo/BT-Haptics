@@ -11,6 +11,7 @@ use std::{
 pub(super) struct Adapter {
     enabled: bool,
     socket: Option<UdpSocket>,
+    retry_at: Option<Instant>,
     last: Option<(Instant, u32)>,
     pub(super) native: Option<[f32; 6]>,
     pub(super) pcm: Option<Pipeline>,
@@ -35,6 +36,20 @@ impl Adapter {
         self.pcm = None;
         self.last = None;
     }
+    fn ensure_bound(&mut self, now: Instant, port: u16) {
+        self.enabled = true;
+        if self.socket.is_some() || self.retry_at.is_some_and(|deadline| now < deadline) {
+            return;
+        }
+        self.socket = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port))
+            .and_then(|s| {
+                s.set_nonblocking(true)?;
+                Ok(s)
+            })
+            .ok();
+        self.retry_at = self.socket.is_none().then(|| now + Duration::from_secs(1));
+    }
+
     pub(super) fn poll(&mut self, now: Instant, settings: &Settings, adaptive: bool, gain: f32) {
         if !settings.sound.adapter {
             if self.enabled {
@@ -42,15 +57,7 @@ impl Adapter {
             }
             return;
         }
-        if !self.enabled {
-            self.enabled = true;
-            self.socket = UdpSocket::bind("127.0.0.1:5301")
-                .and_then(|s| {
-                    s.set_nonblocking(true)?;
-                    Ok(s)
-                })
-                .ok();
-        }
+        self.ensure_bound(now, 5301);
         if self
             .last
             .is_some_and(|(t, _)| now.duration_since(t) >= Duration::from_millis(100))
@@ -117,6 +124,21 @@ impl Adapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retries_busy_port_after_backoff() {
+        let busy = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = busy.local_addr().unwrap().port();
+        let now = Instant::now();
+        let mut input = Adapter::default();
+        input.ensure_bound(now, port);
+        assert_eq!(input.source(), 4);
+        drop(busy);
+        input.ensure_bound(now + Duration::from_millis(999), port);
+        assert_eq!(input.source(), 4);
+        input.ensure_bound(now + Duration::from_secs(1), port);
+        assert_eq!(input.source(), 1);
+    }
+
     #[test]
     fn loopback_priority_sequence_and_expiry() {
         let rx = UdpSocket::bind("127.0.0.1:0").unwrap();

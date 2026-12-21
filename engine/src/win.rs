@@ -47,6 +47,10 @@ pub fn run() -> Result<()> {
     {
         return rhythm_worker::preview(signal);
     }
+    if args.as_slice() == ["--device-layouts"] {
+        native::list_layouts();
+        return Ok(());
+    }
     if args.as_slice() == ["--default-playback"] {
         let _com = Com::initialize()?;
         println!("{}", field(&audio::default_endpoint_name()?));

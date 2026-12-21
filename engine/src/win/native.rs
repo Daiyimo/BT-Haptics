@@ -85,6 +85,18 @@ impl Layout {
     }
 }
 
+pub(super) fn supports_bridge(product: u16) -> bool {
+    matches!(Layout::for_product(product), Ok(Layout::Six))
+}
+
+pub(super) fn list_layouts() {
+    for pid in 0..=u16::MAX {
+        if let Ok(layout) = Layout::for_product(pid) {
+            println!("{pid:04X} {layout:?}");
+        }
+    }
+}
+
 pub struct NativeMotors {
     layout: Layout,
     output: BoundedHid,
@@ -95,7 +107,7 @@ pub struct NativeMotors {
     writes: u64,
 }
 impl NativeMotors {
-    // In mixed mode the game owns report 0x16. Even a zero there can
+    // In split mode the game owns report 0x16. Even a zero there can
     // cancel the game's rumble, including at startup, reconnect and exit.
     pub fn route_audio(&mut self, enabled: [bool; 6]) -> Result<()> {
         let owned = self.layout.audio_reports(enabled);
@@ -520,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn mixed_mode_leaves_grips_to_game_and_native_mode_owns_nothing() {
+    fn split_mode_leaves_grips_to_game_and_native_mode_owns_nothing() {
         let mixed = [true, true, false, false, true, true];
         assert_eq!(
             Layout::Six.audio_reports(mixed),

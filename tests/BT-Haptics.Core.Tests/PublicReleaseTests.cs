@@ -11,6 +11,31 @@ public sealed class PublicReleaseTests
         Assert.Equal(new[] { "bt-haptics-engine.exe" }, typeof(EngineResources).Assembly.GetManifestResourceNames());
     }
 
+    [Fact]
+    public async Task EveryNativeProductMatchesTheBundledRustEngine()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var exe = Path.Combine(folder.FullName, "engine.exe");
+            using (var engine = typeof(EngineResources).Assembly.GetManifestResourceStream("bt-haptics-engine.exe"))
+            using (var output = File.Create(exe)) engine!.CopyTo(output);
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, "--device-layouts")
+                { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
+            var actual = await process.StandardOutput.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            Assert.Equal(0, process.ExitCode);
+            var expected = from model in DeviceCatalog.Models
+                           from pid in model.ProductIds
+                           let pad = new DeviceInfo(pid, "usb", "ready", true, "", model.SixChannel)
+                           where pad.NativeRhythm
+                           orderby pid
+                           select pid + " " + (pad.Shoulders ? "Six" : pad.ForceTriggers ? "Force" : "Rumble");
+            Assert.Equal(expected, actual.Split(Environment.NewLine.ToCharArray(), StringSplitOptions.RemoveEmptyEntries));
+        }
+        finally { folder.Delete(true); }
+    }
+
     [Theory]
     [InlineData(@"\\?\hid#vid_20bc&pid_5173&mi_02#1", "5173")]
     [InlineData(@"\\?\HID#VID_20BC&PID_519E#2", "519E")]
