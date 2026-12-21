@@ -130,7 +130,7 @@ public sealed class StudioService : IAsyncDisposable
         {
             if (session.HasWorker) throw new InvalidOperationException("请先停止当前会话。");
             string? json = await ReadAudioProbeAsync("--preview " + request.Signal, token,
-                HapticSession.PreviewSettings(request.Profile));
+                HapticSession.PreviewSettings(request.Profile, request.Profile is { BlendEnabled: true, AudioResponse: "rhythm" } ? "rhythm" : "adaptive"));
             if (json is null || System.Text.Json.JsonSerializer.Deserialize<int[][]>(json) is not { Length: 220 } frames
                 || frames.Any(row => row is not { Length: 6 } || row.Any(x => x is < 0 or > 100)))
                 throw new InvalidOperationException("引擎预览未完成，请重试。");

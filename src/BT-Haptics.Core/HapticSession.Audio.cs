@@ -183,7 +183,7 @@ public sealed partial class HapticSession
                 Write(block + 8 + 8 * j, (int)Math.Round(raw.Points[j][1] * 10_000));
             }
         }
-        if (profile.AudioResponse == "adaptive" && profile.Rack is { Enabled: true } rack)
+        if ((profile.AudioResponse == "adaptive" || profile.Blending) && profile.Rack is { Enabled: true } rack)
             rack.Encode(values);
         return values;
     }
@@ -388,13 +388,15 @@ public sealed partial class HapticSession
         state = "running";
         message = profile.EffectiveDialogueStrength() > 0 && dialogueUnavailable
             ? "人声对白抑制不可用，音频震动继续运行。"
-            : "";
+            : profile.Blending && sound?.Source != 3
+                ? $"音频混合 · 节奏脉冲 {100 - profile.AdaptiveShare}% · 自适应触觉 {profile.AdaptiveShare}%"
+                : "";
     }
 
     private bool TriggerAudible(DeviceInfo selected, int channel)
     {
         ChannelTuning tuning = profile.OutputChannel(selected, channel);
-        return tuning.Kick > 0 || (profile.AudioResponse == "adaptive" && profile.AdaptiveResistance && tuning.Base > 0);
+        return tuning.Kick > 0 || ((profile.AudioResponse == "adaptive" || profile.Blending) && profile.AdaptiveResistance && tuning.Base > 0);
     }
 
     private void FinishAudio(Process process, bool forced = false)

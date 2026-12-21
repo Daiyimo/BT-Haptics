@@ -234,12 +234,16 @@ public sealed record Profile(
     bool HarmonicSuppression = false,
     bool AutoGain = false,
     bool AdapterInput = false,
-    bool FocusEffects = true)
+    bool FocusEffects = true,
+    bool BlendEnabled = false,
+    int AdaptiveShare = 50)
 {
+    internal bool Blending => BlendEnabled && AudioResponse is "rhythm" or "adaptive";
     internal int SoundFlags => AudioResponse is "rhythm" or "adaptive"
         ? (VoiceFilter switch { "balanced" => 16, "strict" => 32, _ => 0 })
           | (ImpactProtection ? 0 : 64) | (HarmonicSuppression ? 128 : 0)
           | (AutoGain ? 256 : 0) | (AdapterInput ? 512 : 0)
+          | (Blending ? 8192 | (Math.Clamp(AdaptiveShare, 0, 100) << 16) : 0)
           | (FocusEffects ? 1024 : 0) | (AudioResponse == "adaptive" ? 2048 : 4096)
         : 0;
     internal bool GripOnly => Grip && AudioGrip && !Shoulder && !Trigger;
@@ -254,9 +258,9 @@ public sealed record Profile(
 
     // Legacy adaptive profiles could retain a hidden continuous trigger switch.
     internal bool TriggersActive => AudioResponse == "adaptive" ? AdaptiveTriggers : Trigger;
-    internal int AdaptiveFlags => AudioResponse == "forza" ? Effects?.Flags ?? 0 : AudioResponse != "adaptive" ? 0 :
+    internal int AdaptiveFlags => AudioResponse == "forza" ? Effects?.Flags ?? 0 : (Blending ? AdaptiveShare == 0 : AudioResponse != "adaptive") ? 0 :
         (AdaptiveGripCurve switch { "strong" => 1, "soft" => 2, _ => 0 }) |
-        (AdaptiveShoulderEcho ? 4 : 0) | (AdaptiveTriggers && AdaptiveResistance ? 8 : 0) | (Effects?.Flags ?? 0);
+        (AdaptiveShoulderEcho ? 4 : 0) | (TriggersActive && AdaptiveResistance ? 8 : 0) | (Effects?.Flags ?? 0);
 
     public int EffectiveDialogueStrength() => Math.Clamp(DialogueStrength ?? (Dialogue ? 60 : 0), 0, 100);
 
@@ -268,6 +272,7 @@ public sealed record Profile(
 
     public Profile Normalized(DeviceInfo? device = null) => this with
     {
+        AdaptiveShare = Math.Clamp(AdaptiveShare, 0, 100),
         Shoulder = Shoulder && device?.Shoulders != false,
         ShoulderPress = ShoulderPress && device?.Shoulders != false,
         // These models send both pairs in a single report. Writing a trigger
@@ -319,7 +324,7 @@ public sealed record Profile(
         bool forceTrigger = device.Direct && !device.Linear && index >= 4;
         ChannelTuning channel = (Channels?[index] ?? CommonTuning(index)).Normalized(forceTrigger);
         // Give uncustomized rhythm channels separate roles. Explicit EQ, including silence, always wins.
-        if (device.NativeRhythm && AudioResponse == "rhythm" && channel.Curve is null)
+        if (device.NativeRhythm && (AudioResponse == "rhythm" || Blending) && channel.Curve is null)
             channel = channel with { Curve = (index / 2) switch
             {
                 0 => [5, 18, 52, 92, 55, 10, 0],

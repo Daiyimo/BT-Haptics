@@ -77,6 +77,7 @@ pub struct Settings {
     pub suppress_bgm: bool,
     pub focus_effects: bool,
     pub adaptive_mode: Option<bool>,
+    pub adaptive_share: Option<u8>,
     pub grip: [GripChannel; 2],
     pub channels: [GripChannel; 6],
     pub enabled: [bool; 6],
@@ -182,6 +183,8 @@ impl Settings {
             low_latency: value(SOUND_FLAGS) & 8 != 0,
             focus_effects: value(SOUND_FLAGS) & 1024 != 0,
             // Legacy hosts choose the DSP from the capture source.
+            adaptive_share: (value(SOUND_FLAGS) & 8192 != 0)
+                .then(|| ((value(SOUND_FLAGS) >> 16) & 127).min(100) as u8),
             adaptive_mode: match value(SOUND_FLAGS) & (2048 | 4096) {
                 2048 => Some(true),
                 4096 => Some(false),

@@ -9,7 +9,40 @@ public sealed class ProfileTests
     private static DeviceInfo Device(string pid = "5173") => new(pid, "usb", "ready", true, @"\\?\USB#VID_20BC", true);
 
     [Fact]
-    public void MixedRoutingKeepsIndependentTriggersOnlyAndFocusIsOptional()
+    public async Task SlowProfilePersistenceDoesNotBlockStatus()
+    {
+        var session = new HapticSession(new EngineResources(), new ProfileStore(Path.GetTempPath()));
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var saving = Task.Run(() => session.UpdateProfile("5173", ProfileStore.DefaultProfile(Device()), () =>
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+        }));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(2)));
+            var status = await Task.Run(session.GetStatus).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal("stopped", status.State);
+        }
+        finally { release.Set(); }
+        Assert.True(await saving);
+    }
+
+    [Fact]
+    public void AudioMixSharesOneSourceAndClampsTheRatio()
+    {
+        var profile = new Profile(AudioResponse: "rhythm", Grip: true, AudioGrip: true, BlendEnabled: true);
+        var bytes = HapticSession.PreviewSettings(profile, "rhythm");
+        Assert.Equal(1, BitConverter.ToInt32(bytes, SettingsLayout.GRIP));
+        Assert.Equal(8192 | 4096 | 1024 | (50 << 16), BitConverter.ToInt32(bytes, SettingsLayout.SOUND_FLAGS));
+        Assert.Equal(100, (profile with { AdaptiveShare = 101 }).Normalized().AdaptiveShare);
+        Assert.Equal(0, (profile with { AdaptiveShare = -1 }).Normalized().AdaptiveShare);
+        Assert.Equal(0, (profile with { AudioResponse = "forza" }).SoundFlags);
+    }
+
+    [Fact]
+    public void SplitRoutingKeepsIndependentTriggersOnlyAndFocusIsOptional()
     {
         var profile = new Profile(AudioResponse: "rhythm", Grip: true, AudioGrip: false,
             MixGrip: true, Trigger: true, AdaptiveTriggers: true);

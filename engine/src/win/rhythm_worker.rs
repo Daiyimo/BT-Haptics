@@ -85,6 +85,7 @@ impl OutputDsp {
 
 pub(super) struct Pipeline {
     dsp: OutputDsp,
+    rhythm_layer: Option<OutputDsp>,
     front: Option<Box<crate::sound::Sound>>,
     live: bool,
     rate: u32,
@@ -94,6 +95,7 @@ impl Pipeline {
     pub(super) fn new(rate: u32, adaptive: bool, live: bool) -> Self {
         Self {
             dsp: OutputDsp::new(rate, adaptive),
+            rhythm_layer: None,
             front: None,
             live,
             rate,
@@ -103,6 +105,7 @@ impl Pipeline {
     fn switch_mode(&mut self, adaptive: bool) {
         if self.adaptive != adaptive {
             self.dsp = OutputDsp::new(self.rate, adaptive);
+            self.rhythm_layer = None;
             self.adaptive = adaptive;
         }
     }
@@ -110,12 +113,25 @@ impl Pipeline {
     pub(super) fn configure(&mut self, s: &Settings) {
         let options =
             (s.sound.voice != 0 || s.sound.harmonic || s.sound.auto_gain).then_some(s.sound);
-        if options != self.front.as_ref().map(|f| f.options) {
+        let reset = options != self.front.as_ref().map(|f| f.options);
+        if reset {
             self.front =
                 options.map(|o| Box::new(crate::sound::Sound::new(self.rate, o, self.live)));
-            self.dsp = OutputDsp::new(self.rate, self.adaptive);
+        }
+        // Keep capture and conditioning shared. Both envelopes stay warm while
+        // the blend slider moves, including at the two endpoints.
+        let blend = s.adaptive_share.is_some();
+        let adaptive = self.adaptive || blend;
+        if reset || matches!(self.dsp, OutputDsp::Adaptive(_)) != adaptive {
+            self.dsp = OutputDsp::new(self.rate, adaptive);
+        }
+        if reset || self.rhythm_layer.is_some() != blend {
+            self.rhythm_layer = blend.then(|| OutputDsp::new(self.rate, false));
         }
         self.dsp.configure(s);
+        if let Some(layer) = &mut self.rhythm_layer {
+            layer.configure(s);
+        }
     }
     pub(super) fn push(&mut self, frame: [f32; 2], gain: f32) {
         if let Some(f) = &mut self.front {
@@ -124,19 +140,39 @@ impl Pipeline {
                     d.set_suppression(muted);
                 }
                 self.dsp.push(x, gain);
+                if let Some(layer) = &mut self.rhythm_layer {
+                    layer.push(x, gain);
+                }
             });
             if let OutputDsp::Adaptive(d) = &mut self.dsp {
                 d.sub_support = f.status.sub_support.map(|v| (v * gain).clamp(0., 1.));
             }
         } else {
             self.dsp.push(frame, gain);
+            if let Some(layer) = &mut self.rhythm_layer {
+                layer.push(frame, gain);
+            }
         }
     }
     fn analysis(&self) -> crate::sound::Analysis {
         self.front.as_ref().map(|f| f.status).unwrap_or_default()
     }
     fn output(&self, s: &Settings) -> [u8; 6] {
-        self.dsp.output(s)
+        self.render(s, |_| {})
+    }
+    fn render(&self, s: &Settings, guard: impl FnOnce(&mut [u8; 6])) -> [u8; 6] {
+        let primary = self.dsp.output(s);
+        if let (Some(layer), Some(share)) = (&self.rhythm_layer, s.adaptive_share) {
+            let mut rhythm = layer.output(s);
+            guard(&mut rhythm);
+            let weight = u32::from(share);
+            std::array::from_fn(|i| {
+                ((u32::from(rhythm[i]) * (100 - weight) + u32::from(primary[i]) * weight + 50)
+                    / 100) as u8
+            })
+        } else {
+            primary
+        }
     }
     fn level(&self) -> u8 {
         self.dsp.level()
@@ -233,7 +269,8 @@ impl TriggerEffects {
             let kick = settings.trigger[side][1];
             let damping = settings.resistance[side].min(36);
             let tuning = settings.channels[index];
-            let pressure = (above_threshold(energy, tuning) * tuning.gain * 255.)
+            let weight = f32::from(settings.adaptive_share.unwrap_or(100)) / 100.;
+            let pressure = (above_threshold(energy, tuning) * tuning.gain * weight * 255.)
                 .round()
                 .clamp(0., 255.) as u8;
             // A sub-step DSP tail would otherwise be promoted to a permanent
@@ -767,6 +804,31 @@ pub fn run(
             }
             let map_begin = Instant::now();
             let selected = adapter.pcm.as_ref().unwrap_or(&dsp);
+            let needs_buttons = needs_buttons(&settings);
+            let rhythm = settings
+                .adaptive_share
+                .map_or(!adaptive, |share| share < 100)
+                && adapter.native.is_none()
+                && settings.enabled[4..].contains(&true);
+            let buttons = if needs_buttons || rhythm {
+                input.as_ref().and_then(Motors::read_buttons)
+            } else {
+                None
+            };
+            if !rhythm {
+                guards = Default::default();
+            }
+            let mut gate_rhythm = |levels: &mut [u8; 6]| {
+                if rhythm {
+                    for (side, guard) in guards.iter_mut().enumerate() {
+                        guard.gate(
+                            &mut levels[4 + side],
+                            buttons.map(|(_, axes)| axes[side]),
+                            now,
+                        );
+                    }
+                }
+            };
             let (mut output, resistance, level, analysis) = if let Some(native) = adapter.native {
                 (
                     map_levels(&settings, native),
@@ -776,7 +838,7 @@ pub fn run(
                 )
             } else if adapter.pcm.is_some() || target.is_some() || last_audio.is_some() {
                 (
-                    selected.output(&settings),
+                    selected.render(&settings, &mut gate_rhythm),
                     selected.resistance(),
                     selected.level(),
                     selected.analysis(),
@@ -787,26 +849,10 @@ pub fn run(
             // Resolve both effect types before press gating, so unbound or
             // released triggers cannot be reactivated by a damping fallback.
             let effects = TriggerEffects::route(&settings, &mut output, resistance);
-            let needs_buttons = needs_buttons(&settings);
-            let rhythm =
-                !adaptive && adapter.native.is_none() && settings.enabled[4..].contains(&true);
-            let buttons = if needs_buttons || rhythm {
-                input.as_ref().and_then(Motors::read_buttons)
-            } else {
-                None
-            };
             let bound = !needs_buttons || buttons.is_some();
             let blocked = gate_buttons(&settings, &mut output, buttons);
-            if rhythm {
-                for (side, guard) in guards.iter_mut().enumerate() {
-                    guard.gate(
-                        &mut output[4 + side],
-                        buttons.map(|(_, axes)| axes[side]),
-                        now,
-                    );
-                }
-            } else {
-                guards = Default::default();
+            if settings.adaptive_share.is_none() {
+                gate_rhythm(&mut output);
             }
             diagnostics.observe(&settings, output, &effects, blocked, bound);
             map_timing.add(map_begin.elapsed());
@@ -868,6 +914,51 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_pcm_blends_every_channel_and_preserves_endpoints() {
+        let mut s = Settings {
+            enabled: [true; 6],
+            trigger: [[1, 22, 20]; 2],
+            ..Default::default()
+        };
+        let mut rhythm = Pipeline::new(48000, false, false);
+        let mut adaptive = Pipeline::new(48000, true, false);
+        let mut mixed = Pipeline::new(48000, false, false);
+        rhythm.configure(&s);
+        adaptive.configure(&s);
+        s.adaptive_share = Some(50);
+        mixed.configure(&s);
+        let mut different = false;
+        for block in 0..120 {
+            for i in 0..120 {
+                let x = if block % 30 < 8 {
+                    (i as f32 * 0.075).sin()
+                } else {
+                    0.
+                };
+                for p in [&mut rhythm, &mut adaptive, &mut mixed] {
+                    p.push([x, x * 0.35], 1.);
+                }
+            }
+            let r = rhythm.output(&s);
+            let a = adaptive.output(&s);
+            different |= r != a;
+            for weight in [0_u8, 25, 50, 100] {
+                s.adaptive_share = Some(weight);
+                mixed.configure(&s);
+                assert_eq!(
+                    mixed.output(&s),
+                    std::array::from_fn(|i| {
+                        (f32::from(r[i]) * (1. - f32::from(weight) / 100.)
+                            + f32::from(a[i]) * f32::from(weight) / 100.)
+                            .round() as u8
+                    })
+                );
+            }
+        }
+        assert!(different);
+    }
 
     #[test]
     fn live_mode_switch_resets_pulses_in_both_directions() {
