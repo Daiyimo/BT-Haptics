@@ -77,6 +77,31 @@ public sealed class ApiTokenTests
     }
 
     [Fact]
+    public async Task ReplacementWaitsForAnOpenTokenHandle()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(dir.FullName, ApiToken.FileName);
+            ApiToken.Write(path, "old");
+            Task write;
+            using (var reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                write = Task.Run(() => ApiToken.Write(path, "new"));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (!write.IsCompleted && !dir.EnumerateFiles(".api-token.*.tmp").Any())
+                    await Task.Delay(5, timeout.Token);
+                await Task.Delay(30, timeout.Token);
+                Assert.Equal("old", File.ReadAllText(path));
+            }
+            await write;
+            Assert.Equal("new", File.ReadAllText(path));
+            Assert.Empty(dir.EnumerateFiles(".api-token.*.tmp"));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public async Task ConcurrentReplacementSurvivesCleanup()
     {
         var dir = Directory.CreateTempSubdirectory();

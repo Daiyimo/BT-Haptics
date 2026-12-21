@@ -34,7 +34,21 @@ internal static class ApiToken
         try
         {
             File.WriteAllText(temporary, token, Utf8NoBom);
-            File.Move(temporary, fullPath, overwrite: true);
+            // Windows may report access denied while the previous launcher's
+            // delete-pending handle is closing. Retry only the atomic rename.
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temporary, fullPath, overwrite: true);
+                    break;
+                }
+                catch (Exception error) when (attempt < 6 && (error is UnauthorizedAccessException ||
+                    error is IOException { HResult: unchecked((int)0x80070020) or unchecked((int)0x80070021) }))
+                {
+                    Thread.Sleep(10 << attempt);
+                }
+            }
         }
         finally
         {
