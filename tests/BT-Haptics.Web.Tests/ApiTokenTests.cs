@@ -77,6 +77,24 @@ public sealed class ApiTokenTests
     }
 
     [Fact]
+    public async Task ConcurrentReplacementSurvivesCleanup()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(dir.FullName, ApiToken.FileName);
+            for (int i = 0; i < 40; i++)
+            {
+                ApiToken.Write(path, "old");
+                await Task.WhenAll(Task.Run(() => ApiToken.DeleteIfOwned(path, "old")),
+                    Task.Run(() => ApiToken.Write(path, "new")));
+                Assert.Equal("new", File.ReadAllText(path));
+            }
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public void BuildsFragmentUrlWithEscapedToken()
     {
         string baseUrl = "http://127.0.0.1:18821/release/";

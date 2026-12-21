@@ -23,7 +23,7 @@ internal sealed class DesktopLauncher : Form
     private readonly System.Windows.Forms.Timer pageCheck = new() { Interval = 8000 };
     private readonly Label status = new() { AutoSize = true, Location = new(16, 17) };
     private int retries, visits;
-    private bool registered, exiting;
+    private bool registered, exiting, tryingEdge;
 
     public DesktopLauncher(string url, string openUrl, StudioService studio, bool noBrowser)
     {
@@ -51,13 +51,17 @@ internal sealed class DesktopLauncher : Form
         pageCheck.Tick += (_, _) =>
         {
             pageCheck.Stop();
-            if (visits == WebApi.PageVisits)
-                ShowStatus(PageNotReachedStatus);
-            else
+            if (visits != WebApi.PageVisits)
             {
                 Launcher.WriteError("Desktop browser reached the local configuration page.");
                 if (registered) Hide();
             }
+            else if (!tryingEdge && !exiting)
+            {
+                Launcher.WriteError("No page visit from the default browser. Trying Edge once.");
+                Open("microsoft-edge:" + openUrl);
+            }
+            else if (!exiting) ShowStatus(PageNotReachedStatus);
         };
         RegisterTray();
     }
@@ -75,6 +79,7 @@ internal sealed class DesktopLauncher : Form
         unattended = false;
         retries = 0;
         RegisterTray();
+        tryingEdge = target.StartsWith("microsoft-edge:", StringComparison.OrdinalIgnoreCase);
         visits = WebApi.PageVisits;
         pageCheck.Stop();
         pageCheck.Start();
@@ -84,7 +89,7 @@ internal sealed class DesktopLauncher : Form
             try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true, Verb = "open" })?.Dispose(); }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
             {
-                Launcher.WriteError(ex.Message);
+                Launcher.WriteError($"Browser launch failed ({ex.HResult:X8}).");
             }
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);

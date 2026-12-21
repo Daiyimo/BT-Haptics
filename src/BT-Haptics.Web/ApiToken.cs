@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using KP70Studio.Core;
@@ -41,6 +43,14 @@ internal static class ApiToken
         }
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share,
+        IntPtr security, FileMode creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass,
+        ref int deleteFile, uint size);
+
     // Best effort during shutdown: remove the file only while it still belongs to this process.
     internal static bool DeleteIfOwned(string path, string token)
     {
@@ -48,11 +58,18 @@ internal static class ApiToken
         try
         {
             string fullPath = Path.GetFullPath(path);
-            if (!File.Exists(fullPath)) return false;
-            string saved = File.ReadAllText(fullPath, Encoding.UTF8).Trim();
-            if (!string.Equals(saved, token, StringComparison.Ordinal)) return false;
-            File.Delete(fullPath);
-            return !File.Exists(fullPath);
+            // Allow another launcher to atomically replace the path. Mark only the
+            // file we actually read for deletion, never its replacement.
+            const uint readAndDelete = 0x80000000 | 0x10000;
+            const int dispositionInfo = 4;
+            using var handle = CreateFileW(fullPath, readAndDelete, FileShare.Read | FileShare.Delete,
+                IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
+            if (handle.IsInvalid) return false;
+            using var stream = new FileStream(handle, FileAccess.Read);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            if (!string.Equals(reader.ReadToEnd().Trim(), token, StringComparison.Ordinal)) return false;
+            int delete = 1;
+            return SetFileInformationByHandle(handle, dispositionInfo, ref delete, sizeof(int));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
             or System.Security.SecurityException or NotSupportedException or ArgumentException)

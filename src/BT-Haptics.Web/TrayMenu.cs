@@ -29,7 +29,7 @@ internal sealed class TrayMenu : ContextMenuStrip
             new ToolStripLabel("BT Haptics") { AccessibleName = "BT Haptics 本地配置服务" },
             new ToolStripSeparator(),
             new ToolStripMenuItem("打开配置页面", null, (_, _) => open()),
-            new ToolStripMenuItem("重启 USB 接收器（UAC 授权）…", null, (_, _) => reconnect()),
+            new ToolStripMenuItem("重启 USB 接收器…", null, (_, _) => reconnect()),
             new ToolStripSeparator(),
             new ToolStripMenuItem("退出", null, (_, _) => exit())
         ]);

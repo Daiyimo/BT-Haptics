@@ -46,7 +46,7 @@ public sealed class DesktopTrayTests
                     bool opened = false, recovered = false, exited = false;
                     using var menu = new TrayMenu(launcher.Icon!, () => opened = true, () => recovered = true, () => exited = true);
                     var actions = menu.Items.OfType<ToolStripMenuItem>().ToArray();
-                    Assert.Equal(["打开配置页面", "重启 USB 接收器（UAC 授权）…", "退出"], actions.Select(item => item.Text));
+                    Assert.Equal(["打开配置页面", "重启 USB 接收器…", "退出"], actions.Select(item => item.Text));
                     actions[0].PerformClick();
                     Assert.True(opened && !exited);
                     actions[1].PerformClick();

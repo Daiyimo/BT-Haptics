@@ -68,7 +68,8 @@ def check_desktop(exe, startup):
                             raise RuntimeError('Web icon differs from tray.ico')
                     if not list(Path(temp, 'ds-bridge').glob('*/KunpengBridge.Preview.exe')):
                         raise RuntimeError('Expected the bundled DualSense launcher, got the audio-only build')
-                    print('PASS: cold start, Explorer tray, default browser, icon, DualSense bridge')
+                    route = 'Edge retry' if b'Trying Edge once' in Path(log.name).read_bytes() else 'default browser'
+                    print(f'PASS: cold start, Explorer tray, {route}, icon, DualSense bridge')
                     return
                 time.sleep(0.2)
             raise RuntimeError('Launcher did not pass desktop checks. ' + activation_state(proc, log))
