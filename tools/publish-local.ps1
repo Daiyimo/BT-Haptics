@@ -46,7 +46,7 @@ namespace BTHaptics {
 if (!$Version) {
     $productVersion = ([xml](Get-Content -LiteralPath "$PSScriptRoot/../Directory.Build.props" -Raw)).Project.PropertyGroup.Version.Trim()
     if ($productVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') { throw 'Invalid product version' }
-    $Version = "$productVersion.local.1"
+    $Version = $productVersion
 }
 if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$') { throw 'Invalid local version' }
 $source = (Resolve-Path -LiteralPath $ViiperDll).ProviderPath
@@ -78,36 +78,39 @@ try {
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
     $exe = Join-Path $player 'BT-Haptics.exe'
     $hash = (Get-FileHash -LiteralPath $exe).Hash
-    if ($DesktopCandidate -or $InstallRoot) {
-        # A checkout may carry an inherited low integrity label. Create the new
-        # file beside it and rename on the same volume, preserving normal desktop
-        # file metadata. Never change the checkout ACL or the user's TEMP folder.
-        $target = if ($DesktopCandidate) { $exe } else { Join-Path $PWD 'BT-Haptics.exe' }
-        if ([IO.Path]::GetPathRoot($target) -ne [IO.Path]::GetPathRoot($PWD.Path)) {
-            throw 'For desktop staging choose an OutputRoot on the same drive as the checkout.'
-        }
-        $stage = Join-Path (Split-Path -Parent $PWD.Path) ("BT-Haptics-$([guid]::NewGuid().ToString('N')).tmp")
-        [IO.File]::Copy($exe, $stage)
-        try {
-            if ((Get-FileHash -LiteralPath $stage).Hash -ne $hash) { throw 'Staged launcher hash mismatch.' }
-            [IO.File]::Move($stage, $target, $true)
-        } finally {
-            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
-        }
-        if ((Get-FileHash -LiteralPath $target).Hash -ne $hash) { throw 'Desktop launcher hash mismatch.' }
-        Write-Host "Installed 706D desktop launcher (audio + DualSense): $target"
-        if ($IsWindows) {
+    # Check every locally built player, including the one left in artifacts.
+    # Re-create bytes in a new file so an old target's ACL/streams are not copied.
+    $targets = @($exe)
+    if ($InstallRoot) { $targets += Join-Path $PWD 'BT-Haptics.exe' }
+    foreach ($target in $targets) {
+        if ($target -eq $exe -and (Get-LauncherZone $exe) -eq 0) { continue }
+        $directory = Split-Path -Parent $target
+        $ready = $false
+        while ($directory) {
+            $stage = Join-Path $directory ("BT-Haptics-$([guid]::NewGuid().ToString('N')).exe")
+            $created = $false
             try {
-                $zone = Get-LauncherZone $target
-                if ($zone -eq 0) {
-                    Write-Host 'Verified Windows local machine zone for the installed launcher.'
-                } else {
-                    Write-Warning "Windows reports zone $zone for $target. Explorer may prompt before launch. Check the installation directory."
+                $stream = [IO.File]::Open($stage, 'CreateNew', 'Write', 'None')
+                $created = $true
+                try {
+                    $inputFile = [IO.File]::OpenRead($exe)
+                    try { $inputFile.CopyTo($stream) } finally { $inputFile.Dispose() }
+                } finally { $stream.Dispose() }
+                if ((Get-LauncherZone $stage) -eq 0) {
+                    if ((Get-FileHash -LiteralPath $stage).Hash -ne $hash) { throw 'Staged launcher hash mismatch.' }
+                    [IO.File]::Move($stage, $target, $true)
+                    $ready = $true
+                    break
                 }
-            } catch {
-                Write-Warning "Unable to check the installed launcher's Windows zone: $_"
+            } finally {
+                if ($created -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage }
             }
+            $directory = Split-Path -Parent $directory
         }
+        if (!$ready -or (Get-LauncherZone $target) -ne 0 -or (Get-FileHash -LiteralPath $target).Hash -ne $hash) {
+            throw "Cannot verify local launcher. Choose a writable local directory: $target"
+        }
+        Write-Host "Verified local desktop launcher (audio + DualSense): $target"
     }
     Get-FileHash -LiteralPath $exe
 } finally { Pop-Location }

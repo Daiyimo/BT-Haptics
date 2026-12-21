@@ -32,6 +32,8 @@ foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVari
 Push-Location -LiteralPath $staging
 try {
     Invoke-Checked 'git' @('init','-q')
+    # Match the verified Windows build even when the developer uses LF checkouts.
+    Invoke-Checked 'git' @('config','--local','core.autocrlf','true')
     Invoke-Checked 'git' @('-c','core.whitespace=cr-at-eol','apply','--check','--ignore-space-change','--unidiff-zero',$patch)
     Invoke-Checked 'git' @('-c','core.whitespace=cr-at-eol','apply','--ignore-space-change','--unidiff-zero',$patch)
     Invoke-Checked 'git' @('-c','core.whitespace=cr-at-eol','apply','--ignore-space-change','--unidiff-zero',$logPatch)
