@@ -17,15 +17,16 @@
 
   <ItemGroup Condition="'$(LocalBridgeDir)' != '' and '$(EnableBridgeLab)' == 'true'">
     <EmbeddedResource Include="$(LocalBridgeDir)/KunpengBridge.Preview.exe" LogicalName="KunpengBridge.Preview.exe" />
+    <EmbeddedResource Include="$(LocalBridgeDir)/bt_haptics_bridge.dll" LogicalName="bt_haptics_bridge.dll" />
     <EmbeddedResource Include="$(LocalBridgeDir)/libVIIPER.dll" LogicalName="libVIIPER.dll" />
   </ItemGroup>
-  <Target Name="BuildRustEngine" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'"
+  <Target Name="BuildRustEngine" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true' and '$(UsePrebuiltRust)' != 'true'"
           Inputs="@(RustEngineInput)" Outputs="$(RustEngineBinary)">
     <Exec WorkingDirectory="$(RustEngineDirectory)" Command="cargo build --release --locked --target-dir target" />
   </Target>
   <ItemGroup>
-    <Compile Include="..\Shared\StickTuning.cs" Link="StickTuning.cs" />
     <Compile Include="$(RustEngineDirectory)src\SettingsLayout.cs" Link="SettingsLayout.cs" />
+    <Compile Include="..\Shared\StickTuning.cs" Link="StickTuning.cs" />
     <Compile Include="..\Shared\LoopbackContract.cs" Link="LoopbackContract.cs" />
     <Compile Include="..\Shared\DriverTools.cs" Link="DriverTools.cs" />
   </ItemGroup>

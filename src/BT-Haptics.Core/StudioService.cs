@@ -279,7 +279,7 @@ public sealed class StudioService : IAsyncDisposable
     }
 
     public async Task StartBridgeLabAsync(string executable, string? pid = null,
-        string? deviceId = null, string? expectedTag = null, bool isolated = false)
+        string? deviceId = null, string? expectedTag = null, bool isolated = false, bool cyclePort = false)
     {
         await sessionStart.WaitAsync();
         try
@@ -295,7 +295,7 @@ public sealed class StudioService : IAsyncDisposable
                 var status = drivers.GetStatus();
                 if (!status.PreviewReady) throw new InvalidOperationException(status.Message);
             }
-            await session.StartBridgeLabAsync(executable, selected, expectedTag, isolated);
+            await session.StartBridgeLabAsync(executable, selected, expectedTag, isolated, cyclePort);
         }
         finally { sessionStart.Release(); }
     }

@@ -18,7 +18,7 @@ public static class WebApi
     private static int pageVisits;
     internal static int PageVisits => Volatile.Read(ref pageVisits);
 
-    public static void Configure(WebApplication app, int port, string apiToken, string? loopbackTool = null, bool nativePreview = false, bool isolated = false)
+    public static void Configure(WebApplication app, int port, string apiToken, string? loopbackTool = null, bool nativePreview = false, bool isolated = false, bool cyclePort = false)
     {
         app.Use(async (context, next) =>
         {
@@ -57,7 +57,7 @@ public static class WebApi
             }
         });
 
-        if (isolated && !nativePreview || nativePreview && loopbackTool is null)
+        if (cyclePort && !isolated || isolated && !nativePreview || nativePreview && loopbackTool is null)
             throw new ArgumentException("桥接启动配置无效。");
         if (loopbackTool is not null)
         {
@@ -65,8 +65,8 @@ public static class WebApi
             loopbackTool = HapticSession.ValidateBridgeLoopbackPath(loopbackTool);
             if (!nativePreview) BridgeLab.Map(app, loopbackTool);
         }
-        app.MapGet("/", (HttpContext ctx) => ServeIndex(ctx, nativePreview, isolated));
-        app.MapGet("/release/", (HttpContext ctx) => ServeIndex(ctx, nativePreview, isolated));
+        app.MapGet("/", (HttpContext ctx) => ServeIndex(ctx, nativePreview, isolated, cyclePort));
+        app.MapGet("/release/", (HttpContext ctx) => ServeIndex(ctx, nativePreview, isolated, cyclePort));
         app.MapGet("/styles.css", ServeStyles);
         app.MapGet("/app.js", ServeScript);
         app.MapGet("/token.js", (HttpContext context) => WriteResource(context, "token.js", "text/javascript; charset=utf-8"));
@@ -199,7 +199,7 @@ public static class WebApi
             if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
             if (request.Mode == "dualsense")
             {
-                await studio.StartBridgeLabAsync(loopbackTool!, request.Pid, request.DeviceId, expectedTag, isolated);
+                await studio.StartBridgeLabAsync(loopbackTool!, request.Pid, request.DeviceId, expectedTag, isolated, cyclePort);
             }
             else await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId, request.AudioProcessId, expectedTag);
             return Results.Ok(studio.Session.GetStatus());
@@ -314,11 +314,11 @@ public static class WebApi
             && string.Equals(type.MediaType, "application/json", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task ServeIndex(HttpContext context, bool native, bool isolated)
+    private static async Task ServeIndex(HttpContext context, bool native, bool isolated, bool cyclePort)
     {
         using Stream resource = typeof(WebApi).Assembly.GetManifestResourceStream("BT-Haptics.Web.wwwroot.index.html")!;
         using var reader = new StreamReader(resource, Encoding.UTF8);
-        string mode = !native ? "" : isolated ? " bridge-native bridge-isolated" : " bridge-native";
+        string mode = cyclePort ? " bridge-native bridge-isolated bridge-cycle" : !native ? "" : isolated ? " bridge-native bridge-isolated" : " bridge-native";
 #if LOCAL_ART
         mode += " local-art";
 #endif

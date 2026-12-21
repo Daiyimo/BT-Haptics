@@ -14,4 +14,17 @@
     <Compile Include="..\Shared\LoopbackContract.cs" Link="LoopbackContract.cs" />
     <Compile Include="..\Shared\DriverTools.cs" Link="DriverTools.cs" />
   </ItemGroup>
+  <PropertyGroup>
+    <RustDir>$(MSBuildThisFileDirectory)..\..\engine\</RustDir>
+    <BridgeDll>$(RustDir)target\release\bt_haptics_bridge.dll</BridgeDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(BridgeDll)" Link="bt_haptics_bridge.dll" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <Target Name="BuildRustBridge" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true' and '$(UsePrebuiltRust)' != 'true'"
+          Inputs="$(RustDir)Cargo.toml;$(RustDir)Cargo.lock;$(RustDir)rust-toolchain.toml;$(RustDir)src\ds_bridge.rs"
+          Outputs="$(BridgeDll)">
+    <Exec WorkingDirectory="$(RustDir)" Command="cargo build --lib --release --locked --target-dir target" />
+  </Target>
 </Project>

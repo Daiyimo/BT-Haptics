@@ -21,9 +21,9 @@ internal static class ManagedLoopback
         }
         var left = new StickFilter(tuning);
         var right = new StickFilter(tuning.Right ?? tuning);
-        bool isolate = args is ["--web-native-v1", _, _, _, _, _, _, _, "--isolate"];
+        bool isolate = args is ["--web-native-v1", _, _, _, _, _, _, _, "--isolate" or "--isolate-cycle"];
         bool native = isolate || args is ["--web-native-v1", _, _, _, _, _, _, _];
-        if ((!native && args is not ["--web-loopback-v1", _, _, _, _])
+        if ((!native && args is not ["--web-loopback-v1", _, _, _, _, _])
             || args is not [_, var mapName, var pidText, var startText, var libPath, ..]
             || !LoopbackContract.ValidMapName(mapName, native)
             || !int.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) || pid <= 0
@@ -43,7 +43,7 @@ internal static class ManagedLoopback
             throw new IOException(reason);
         }
 
-        var bridge = new Viiper(libPath);
+        var bridge = new Viiper(libPath, native ? args[7] : args[5]);
         Span<byte> neutral = stackalloc byte[33];
         Protocol.WriteInput(neutral, default);
         Isolation? isolation = null;
@@ -54,7 +54,7 @@ internal static class ManagedLoopback
             uint slot = native ? Pad.FindUnique(product) : 0;
             if (isolate)
             {
-                isolation = new Isolation(args[5], args[6], args[7]);
+                isolation = new Isolation(args[5], args[6], args[7], args[8] == "--isolate-cycle");
                 slot = WaitForPad(product, host, settings);
             }
             reason = ExitReason(host, settings);
@@ -121,6 +121,8 @@ internal static class ManagedLoopback
                     long now = Environment.TickCount64;
                     if (now >= nextPulse)
                     {
+                        // Software mode has no physical input loop to detect a dead USB host.
+                        if (!native) bridge.Send(neutral);
                         isolation?.Check();
                         Console.WriteLine(LoopbackContract.Pulse);
                         if (output is not null) Console.WriteLine(output.Telemetry(motionLive));
@@ -194,8 +196,7 @@ internal static class ManagedLoopback
         (pad.Lt, pad.Rt) = left.Triggers(raw.Lt, raw.Rt);
         bool gesture = touch && Protocol.TouchActive(raw);
         (pad.Rx, pad.Ry) = gesture ? right.Apply(0, 0, dt) : right.Apply(raw.Rx, raw.Ry, dt);
-        Protocol.WriteInput(input, pad);
-        if (touch) Protocol.ApplyTouch(input, raw);
+        Protocol.WriteInput(input, pad, touch ? raw : default);
     }
 
     [SupportedOSPlatform("windows")]

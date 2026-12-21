@@ -25,7 +25,7 @@ async function toggleSession() {
   if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !hasModeProfile(mode) || state.loading || state.saving
       || (usesGameAudio() && (!audioProcessId || state.audioProcessesLoading))))) return;
   if (!activeSession() && mode === "dualsense" && !document.documentElement.classList.contains("bridge-isolated")
-      && !confirm("当前未隔离实体手柄，Steam 可能在 Xbox 和 DS 之间切换。建议安装 HidHide 并重启完整版。仍要启动双输入模式吗？")) return;
+      && !confirm("当前未隔离实体手柄，Steam 可能在 Xbox 和 DS 之间切换。可安装 HidHide 并用 --isolated 启动完整版。仍要启动双输入模式吗？")) return;
   state.busy = true;
   $("setupFeedback").hidden = true;
   renderSession(state.session);

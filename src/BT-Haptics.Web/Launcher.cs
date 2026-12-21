@@ -41,16 +41,20 @@ public static class Launcher
                 "BT-Haptics\n\n双击运行后自动打开本地配置页面。\n\n" +
                 "--port <端口>  指定本地端口，默认 18821\n" +
                 "--no-browser   启动服务但不打开浏览器\n" +
+#if LOCAL_BRIDGE
+                "--isolated     启动 DS 会话时临时隔离实体手柄\n" +
+                "--cycle-port   配合 --isolated 在会话开始和结束时重连接收器，设备将短暂离线\n" +
+#endif
                 "--startup      随 Windows 启动并驻留托盘",
                 "BT Haptics", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
         }
 
 #if LOCAL_BRIDGE
-        // Keep the physical XInput endpoint out of Steam during bundled DS sessions.
+        // Driver availability never grants consent to change device visibility.
         // Starting the launcher never starts a virtual controller.
         if (options.LoopbackTool is null)
-            options = options with { NativePreview = true, Isolated = DriverManager.HasHidHideCli() };
+            options = options with { NativePreview = true };
 #endif
         using Mutex instance = new(false, InstanceMutexName, out bool createdNew);
         if (!createdNew)
@@ -131,7 +135,7 @@ public static class Launcher
                 json.SerializerOptions.PropertyNameCaseInsensitive = true;
             });
             app = builder.Build();
-            WebApi.Configure(app, options.Port, apiToken, options.LoopbackTool, options.NativePreview, options.Isolated);
+            WebApi.Configure(app, options.Port, apiToken, options.LoopbackTool, options.NativePreview, options.Isolated, options.CyclePort);
             // Keep the tray and its message pump on the entry STA, even when
             // Kestrel starts asynchronously.
             app.StartAsync().GetAwaiter().GetResult();
@@ -177,7 +181,7 @@ public static class Launcher
     {
         using var recovery = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(bridge)
         {
-            UseShellExecute = false, CreateNoWindow = true, Arguments = "--recover-isolation"
+            UseShellExecute = false, CreateNoWindow = true, Arguments = "--recover-pending"
         }) ?? throw new IOException("无法启动手柄恢复工具。");
         if (!recovery.WaitForExit(18000) || recovery.ExitCode != 0)
             throw new IOException("未能恢复上次的手柄隔离。请关闭 HidHide 配置窗口并退出其他桥接程序后重试。");
@@ -240,9 +244,9 @@ public static class Launcher
         ?? throw new IOException("程序包缺少托盘图标。");
 }
 
-public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, bool ShowHelp, string? LoopbackTool = null, bool NativePreview = false, bool Isolated = false)
+public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, bool ShowHelp, string? LoopbackTool = null, bool NativePreview = false, bool Isolated = false, bool CyclePort = false)
 {
-    internal LaunchMode Mode => Isolated ? LaunchMode.Isolated : NativePreview ? LaunchMode.Native
+    internal LaunchMode Mode => CyclePort ? LaunchMode.IsolatedCycle : Isolated ? LaunchMode.Isolated : NativePreview ? LaunchMode.Native
         : LoopbackTool is not null ? LaunchMode.Loopback : LaunchMode.Standard;
 
     public static LauncherOptions Parse(string[] args)
@@ -253,7 +257,7 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
         bool startup = false;
         bool help = false;
         string? loopbackTool = null;
-        bool nativePreview = false, isolated = false;
+        bool nativePreview = false, isolated = false, cycle = false;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -263,10 +267,19 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
                         throw new ArgumentException("--port 需要 1024 至 65535 之间的整数。");
                     port = parsed;
                     break;
+#if LOCAL_BRIDGE
+                case "--isolated":
+                    if (loopbackTool is not null || isolated) throw new ArgumentException("请选择一种隔离模式。");
+                    isolated = nativePreview = true;
+                    break;
+#endif
+                case "--cycle-port":
+                    cycle = true;
+                    break;
                 case "--ds-loopback-preview":
                 case "--ds-native-preview":
                 case "--ds-isolated-preview":
-                    if (loopbackTool is not null) throw new ArgumentException("请选择一种桥接实验模式。");
+                    if (loopbackTool is not null || isolated) throw new ArgumentException("请选择一种桥接实验模式。");
                     isolated = args[i] == "--ds-isolated-preview";
                     nativePreview = isolated || args[i] == "--ds-native-preview";
                     if (!EngineResources.BridgeLabEnabled) throw new ArgumentException("公开版不含实验桥接入口。");
@@ -286,7 +299,8 @@ public sealed record LauncherOptions(int Port, bool NoBrowser, bool Startup, boo
                     throw new ArgumentException($"未知启动参数 {args[i]}，请使用 --help 查看可用参数。");
             }
         }
-        if (startup && loopbackTool is not null) throw new ArgumentException("桥接实验不能设置为开机启动。");
-        return new LauncherOptions(port, noBrowser, startup, help, loopbackTool, nativePreview, isolated);
+        if (cycle && !isolated) throw new ArgumentException("--cycle-port 需要显式启用隔离。");
+        if (startup && (loopbackTool is not null || isolated)) throw new ArgumentException("桥接实验不能设置为开机启动。");
+        return new LauncherOptions(port, noBrowser, startup, help, loopbackTool, nativePreview, isolated, cycle);
     }
 }

@@ -15,7 +15,7 @@ public sealed partial class HapticSession
     private long dsLoopbackStopAt;
     private long dsLoopbackPulseAt;
 
-    internal async Task StartBridgeLabAsync(string executable, DeviceInfo? selected, string? expectedTag, bool isolated)
+    internal async Task StartBridgeLabAsync(string executable, DeviceInfo? selected, string? expectedTag, bool isolated, bool cyclePort = false)
     {
         if (!EngineResources.BridgeLabEnabled) throw new InvalidOperationException("未启用桥接实验。");
         bool software = selected is null;
@@ -77,12 +77,13 @@ public sealed partial class HapticSession
                     start.ArgumentList.Add(host.Id.ToString(CultureInfo.InvariantCulture));
                     start.ArgumentList.Add(host.StartTime.ToFileTimeUtc().ToString(CultureInfo.InvariantCulture));
                     start.ArgumentList.Add(Path.Combine(Path.GetDirectoryName(tool)!, "libVIIPER.dll"));
+                    if (software) start.ArgumentList.Add(resources.RustEnginePath);
                     if (selected is not null)
                     {
                         start.ArgumentList.Add(selected.Pid);
                         start.ArgumentList.Add(selected.Path);
                         start.ArgumentList.Add(resources.RustEnginePath);
-                        if (isolated) start.ArgumentList.Add("--isolate");
+                        if (isolated) start.ArgumentList.Add(cyclePort ? "--isolate-cycle" : "--isolate");
                         if (saved!.Sticks is { Enabled: true } sticks)
                         {
                             start.ArgumentList.Add("--sticks");
@@ -151,7 +152,7 @@ public sealed partial class HapticSession
     private void ReadBridgeLevels(string line)
     {
         var fields = line.Split(' ');
-        if (fields.Length != 8) return;
+        if (fields.Length != 9 || fields[8] is not ("0" or "1")) return;
         Span<int> values = stackalloc int[7];
         for (int i = 0; i < values.Length; i++)
         {
@@ -162,7 +163,9 @@ public sealed partial class HapticSession
         shoulderLeft = values[0]; shoulderRight = values[1];
         gripLeft = values[2]; gripRight = values[3];
         triggerLeft = values[4]; triggerRight = values[5];
-        triggerState = !dualSense.MotionEnabled ? "体感关闭" : values[6] > 0 ? "收到体感帧" : "等待体感帧";
+        string force = !dualSense.TriggerEffects ? "扳机力反馈已关闭"
+            : fields[8] == "0" ? "等待游戏发送扳机指令" : "已收到游戏扳机指令";
+        triggerState = force + " · " + (!dualSense.MotionEnabled ? "体感关闭" : values[6] > 0 ? "收到体感帧" : "等待体感帧");
     }
 
     public static string ValidateBridgeLoopbackPath(string path)
@@ -260,7 +263,7 @@ public sealed partial class HapticSession
                         : monitorError ?? (stderr.Length > 0 ? "DS 兼容失败 · " + stderr
                             : "桥接实验异常退出，未确认桥接清理。");
                     if (!stopped && isolated && File.Exists(Path.Combine(AppPaths.ProfileDirectory, "isolation.json")))
-                        message += " 隔离恢复尚未确认，请从托盘退出并重启完整版以恢复实体手柄。";
+                        message += " 隔离恢复尚未确认，请从托盘退出并用 --isolated 重启完整版以恢复实体手柄。";
                 }
             }
         }

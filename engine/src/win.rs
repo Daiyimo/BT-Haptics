@@ -3,6 +3,7 @@
 mod adapter;
 mod audio;
 mod bridge;
+mod ds_usb;
 mod forza;
 mod hid_output;
 mod ipc;
@@ -31,6 +32,11 @@ const RECONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [cmd, path, mode] = args.as_slice()
+        && cmd == "--ds-usb-v1"
+    {
+        return ds_usb::run(path, mode);
+    }
     if let [cmd, mode] = args.as_slice()
         && cmd == "--replay"
     {

@@ -17,8 +17,9 @@ public sealed class EngineResources
 
     public static string ExtractBundledBridge()
     {
-        // Keep the pair together, separate from older builds and from external labs.
+        // Keep the worker and both libraries together, separate from older builds and from external labs.
         string version = typeof(EngineResources).Module.ModuleVersionId.ToString("N");
+        Extract("bt_haptics_bridge.dll", "ds-bridge", version);
         Extract("libVIIPER.dll", "ds-bridge", version);
         return Extract("KunpengBridge.Preview.exe", "ds-bridge", version);
     }

@@ -45,6 +45,7 @@ internal static class LauncherIdentity
         static string Label(LaunchMode value) => value switch
         {
             LaunchMode.Native => "原生预览（实体可见）",
+            LaunchMode.IsolatedCycle => "隔离并重连端口",
             LaunchMode.Isolated => "隔离预览",
             LaunchMode.Loopback => "软件回环",
             _ => "普通模式"

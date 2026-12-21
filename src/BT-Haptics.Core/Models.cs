@@ -387,7 +387,7 @@ public sealed record AppOptions(
     Dictionary<string, int>? PlaybackGains = null,
     bool StartAtLogin = false);
 
-public enum LaunchMode { Standard, Loopback, Native, Isolated }
+public enum LaunchMode { Standard, Loopback, Native, Isolated, IsolatedCycle }
 
 public sealed record DriverStatus(
     bool? HidHideInstalled,

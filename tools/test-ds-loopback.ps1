@@ -247,10 +247,10 @@ function New-Worker($hostHandle, [int]$leaseDelta) {
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
-    # These arguments are a GUID-based name, two ASCII numbers and a DLL file path.
+    $engine = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../engine/target/release/bt-haptics-engine.exe')).ProviderPath
     # Quotes cannot appear in a Windows filename; the DLL path never ends in a slash.
     $culture = [Globalization.CultureInfo]::InvariantCulture
-    $info.Arguments = '--web-loopback-v1 "{0}" {1} {2} "{3}"' -f $name, $hostHandle.Id.ToString($culture), $hostHandle.StartTime.ToFileTimeUtc().ToString($culture), $dll
+    $info.Arguments = '--web-loopback-v1 "{0}" {1} {2} "{3}" "{4}"' -f $name, $hostHandle.Id.ToString($culture), $hostHandle.StartTime.ToFileTimeUtc().ToString($culture), $dll, $engine
     $child = [Diagnostics.Process]::Start($info)
     @{Child=$child; Map=$map; View=$view; Out=$child.StandardOutput.ReadLineAsync(); Err=$child.StandardError.ReadToEndAsync()}
 }

@@ -37,8 +37,10 @@ export function updateModeAvailability() {
   renderTriggerTuning();
   const isolated = document.documentElement.classList.contains("bridge-isolated");
   $("dualSenseState").textContent = isolated ? "隔离预览 · HidHide + USB/IP" : "原生预览 · 实体手柄仍可见";
-  if (!isolated) $("dsIsolationNote").textContent = "实体手柄仍可见，可能出现双输入。使用 Steam 时建议在「环境与设置」安装 HidHide，退出托盘程序后重新打开完整版。";
-  if (isolated) $("dsIsolationNote").textContent = "启动时用 HidHide 临时隐藏实体手柄，停止后恢复。先退出游戏和 Steam，桥接就绪后再打开 Steam。在游戏属性的「控制器」中禁用 Steam 输入，避免重复映射。";
+  if (!isolated) $("dsIsolationNote").textContent = "实体手柄仍可见，可能出现双输入。使用 Steam 时建议在「环境与设置」安装 HidHide，退出托盘程序后用 --isolated 启动完整版。";
+  if (document.documentElement.classList.contains("bridge-cycle"))
+    $("dsIsolationNote").textContent = "已选择临时隔离和 USB 端口重连。开始与停止时接收器会短暂离线，需要管理员权限。";
+  else if (isolated) $("dsIsolationNote").textContent = "启动时用 HidHide 临时隐藏实体手柄，停止后恢复。先退出游戏和 Steam，桥接就绪后再打开 Steam。在游戏属性的「控制器」中禁用 Steam 输入，避免重复映射。";
 }
 
 // The route is persisted by the existing channel switches. Old profiles

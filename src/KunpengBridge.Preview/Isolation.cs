@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 
 // Only isolated DS sessions change HidHide. Keep this process independent of the
 // Web watchdog so a killed bridge also closes the lease pipe and rolls back.
-internal sealed class Isolation : IDisposable
+internal sealed partial class Isolation : IDisposable
 {
     private static readonly StringComparer Eq = StringComparer.OrdinalIgnoreCase;
     private static readonly string Root =
@@ -20,7 +20,7 @@ internal sealed class Isolation : IDisposable
     private readonly Process guard;
     private bool disposed;
 
-    public Isolation(string pid, string path, string engine)
+    public Isolation(string pid, string path, string engine, bool cycle)
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!)
         {
@@ -28,10 +28,11 @@ internal sealed class Isolation : IDisposable
             RedirectStandardInput = true, RedirectStandardOutput = true
         };
         foreach (var arg in new[] { "--isolation-guard", pid, path, engine }) start.ArgumentList.Add(arg);
+        if (cycle) start.ArgumentList.Add("--cycle-port");
         guard = Process.Start(start) ?? throw new IOException("Cannot start isolation guard.");
         try
         {
-            if (guard.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult() != "ISOLATED")
+            if (guard.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(32)).GetAwaiter().GetResult() != "ISOLATED")
                 throw new IOException("HidHide isolation unavailable.");
         }
         catch (Exception error)
@@ -93,7 +94,8 @@ internal sealed class Isolation : IDisposable
         catch (Exception error) when (error is InvalidOperationException or Win32Exception) { return false; }
     }
 
-    private record Delta(string Pid, string[] Devices, string[] Apps, bool Enable, string? PreviewHash = null);
+    private record Delta(string Pid, string[] Devices, string[] Apps,
+        [property: System.Text.Json.Serialization.JsonRequired] bool Enable, string? PreviewHash = null);
     private record State(bool On, HashSet<string> Devices, HashSet<string> Apps);
 
     private static State Parse(string output)
@@ -138,7 +140,7 @@ internal sealed class Isolation : IDisposable
 
     // HidHideCLI --dev-all can truncate JSON at a localized device description.
     // Walk only the live USB composite parent of the exact selected HID path.
-    private static string[] Select(string pid, string path)
+    private static string[] LiveInputs(string pid, string path)
     {
         var parts = path.Split('#');
         if (parts.Length != 4 || !Eq.Equals(parts[0], @"\\?\hid"))
@@ -159,8 +161,13 @@ internal sealed class Isolation : IDisposable
                 {
                     if (tree.Count >= 128) throw new InvalidDataException("Unexpected controller tree.");
                     tree.Add(Instance(current));
-                    if (CM_Get_Child(out uint child, current, 0) != 0) return;
-                    do { Visit(child); } while (CM_Get_Sibling(out child, child, 0) == 0);
+                    uint result = CM_Get_Child(out uint child, current, 0);
+                    while (result == 0)
+                    {
+                        Visit(child);
+                        result = CM_Get_Sibling(out child, child, 0);
+                    }
+                    if (result != 0x0d) throw new InvalidDataException("Incomplete PnP enumeration.");
                 }
                 Visit(parent);
                 return SelectInputs(tree, selected, pid);
@@ -170,19 +177,49 @@ internal sealed class Isolation : IDisposable
         throw new InvalidDataException("Unexpected HID container.");
     }
 
+    private static bool IsGroup(string id, string pid) => ValidId(id, pid)
+        && id.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase)
+        && Regex.IsMatch(id, @"&IG_[0-9a-fA-F]{2}(?:&|\\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool IsReceiver(string id, string pid) => ValidId(id, pid)
+        && id.StartsWith($@"USB\VID_20BC&PID_{pid}\", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsXusb(string id, string pid) => ValidId(id, pid)
+        && id.StartsWith($@"USB\VID_20BC&PID_{pid}&MI_00\", StringComparison.OrdinalIgnoreCase);
+
     private static string[] SelectInputs(List<string> tree, string selected, string pid)
     {
-        // Include the XUSB function, its input groups and HID gamepad collections.
-        // Leave the vendor control, keyboard and mouse collections untouched.
-        var ids = tree.Where(id => ValidId(id, pid) &&
-            (id.Contains("&IG_", StringComparison.OrdinalIgnoreCase) ||
-             id.StartsWith($@"USB\VID_20BC&PID_{pid}&MI_00\", StringComparison.OrdinalIgnoreCase)))
-            .Append(tree[0]).Distinct(Eq).ToArray();
-        if (!tree.Contains(selected, Eq) || !ValidId(tree[0], pid)
-            || !ids.Any(id => id.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase))
-            || !ids.Any(id => id.Contains(@"&MI_00\", StringComparison.OrdinalIgnoreCase)))
+        if (tree.Count == 0 || !IsReceiver(tree[0], pid) || tree.Count(id => IsReceiver(id, pid)) != 1
+            || tree.Count(id => Eq.Equals(id, selected)) != 1 || !ValidId(selected, pid)
+            || tree.Count(id => IsXusb(id, pid)) != 1 || !tree.Any(id => IsGroup(id, pid)))
             throw new InvalidDataException("No unambiguous XInput interface.");
-        return ids;
+        return tree.Where(id => IsGroup(id, pid) || IsXusb(id, pid)).Append(tree[0]).Distinct(Eq).ToArray();
+    }
+
+    private record GamingGroup(GamingDevice[]? devices);
+    private record GamingDevice(bool? present, string? deviceInstancePath, string? baseContainerDeviceInstancePath);
+
+    // PnP anchors the exact live receiver even if the CLI omits the vendor
+    // interface or truncates a localized description. Never infer a parent by PID.
+    private static string[] IncludeHistory(string[] live, string pid, string json)
+    {
+        GamingGroup[]? groups;
+        try { groups = JsonSerializer.Deserialize<GamingGroup[]>(json); }
+        catch (JsonException) { return live; }
+        var devices = (groups ?? []).SelectMany(g => g?.devices ?? []).Where(d => d?.deviceInstancePath != null).ToArray();
+        string receiver = live.Single(id => IsReceiver(id, pid));
+        HashSet<string> ids = new(live, Eq);
+        foreach (var group in devices.Where(d => IsGroup(d.deviceInstancePath!, pid))
+            .GroupBy(d => d.deviceInstancePath!, Eq))
+        {
+            var parents = group.Select(d => d.baseContainerDeviceInstancePath).Where(p => !string.IsNullOrEmpty(p)).Distinct(Eq).ToArray();
+            if (!ids.Contains(group.Key) && !parents.Contains(receiver, Eq)) continue;
+            if (parents.Length > 1 || parents.Length == 1 && !Eq.Equals(parents[0], receiver))
+                throw new InvalidDataException("Ambiguous HidHide container.");
+            if (parents.Length == 1 && group.All(d => d.present == false)) ids.Add(group.Key);
+        }
+        if (ids.Count > 128) throw new InvalidDataException("Unexpected controller history.");
+        return ids.ToArray();
     }
 
     private static void Verify(State state, string[] devices, string engine)
@@ -279,28 +316,50 @@ internal sealed class Isolation : IDisposable
         { return false; }
     }
 
+    private static void RecoverPending(string file, bool automatic, Func<State> snapshot, Action<string[]> run)
+    {
+        if (!File.Exists(file)) return;
+        var saved = JsonSerializer.Deserialize<Delta>(File.ReadAllText(file));
+        if (saved is not { Pid: not null, Devices.Length: > 0 and <= 128, Apps.Length: <= 2 }
+            || saved.Devices.Any(string.IsNullOrEmpty) || saved.Apps.Any(string.IsNullOrEmpty)
+            || saved.Devices.Distinct(Eq).Count() != saved.Devices.Length
+            || !saved.Devices.All(id => ValidId(id, saved.Pid))
+            || !saved.Apps.All(app => RecoverableApp(app, saved.PreviewHash))
+            || automatic && (!Eq.Equals(saved.PreviewHash, CurrentPreviewHash())
+                || saved.Devices.Count(id => IsReceiver(id, saved.Pid)) != 1
+                || saved.Devices.Count(id => IsXusb(id, saved.Pid)) != 1
+                || !saved.Devices.Any(id => IsGroup(id, saved.Pid))
+                || !saved.Devices.All(id => IsReceiver(id, saved.Pid) || IsXusb(id, saved.Pid) || IsGroup(id, saved.Pid))))
+            throw new InvalidDataException("Invalid isolation journal. Check isolation.json before manual recovery.");
+        Restore(saved, snapshot, run);
+        File.Delete(file);
+    }
+
     public static int RunGuard(string[] args)
     {
         using var singleton = new Mutex(false, @"Global\BT-Haptics.Isolation", out bool first);
         if (!first) throw new IOException("Another isolation guard is active.");
-        if (args is ["--recover-isolation"])
+        if (args is ["--recover-isolation" or "--recover-pending"])
         {
-            if (!File.Exists(Journal)) { Console.WriteLine("No pending isolation."); return 0; }
-            var saved = JsonSerializer.Deserialize<Delta>(File.ReadAllText(Journal))!;
-            if (saved.Devices.Length == 0 || !saved.Devices.All(id => ValidId(id, saved.Pid))
-                || !saved.Apps.All(app => RecoverableApp(app, saved.PreviewHash))) throw new InvalidDataException("Invalid isolation journal.");
-            Restore(saved, Snapshot, flags => Invoke(flags));
-            File.Delete(Journal);
-            Console.WriteLine("HidHide changes reverted.");
+            RecoverPending(Journal, args[0] == "--recover-pending", Snapshot, flags => Invoke(flags));
+            Console.WriteLine("HidHide recovery complete.");
             return 0;
         }
+        bool cycle = args is ["--isolation-guard", _, _, _, "--cycle-port"];
+        if (cycle) args = args[..^1];
         if (args is not ["--isolation-guard", var pid, var path, var engine] || !Console.IsInputRedirected
             || !Console.IsOutputRedirected || !AllowedApp(engine)
             || !Eq.Equals(engine, EnginePath(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(engine)))))
             || !Eq.Equals(Path.GetFileName(Environment.ProcessPath), "KunpengBridge.Preview.exe"))
             throw new ArgumentException("Invalid guard parameters.");
-        if (File.Exists(Journal)) throw new IOException("First run Recover-Isolation.cmd.");
-        var devices = Select(pid, path);
+        var live = LiveInputs(pid, path);
+        RecoverPending(Journal, true, Snapshot, flags => Invoke(flags));
+        string gaming;
+        try { gaming = Invoke(["--dev-gaming"]); }
+        catch (DecoderFallbackException) { gaming = ""; }
+        var devices = IncludeHistory(live, pid, gaming);
+        var port = cycle ? UsbPort.Resolve(live.Single(id => IsReceiver(id, pid))) : null;
+        VerifyTarget(live, LiveInputs(pid, path));
         var before = Snapshot();
         if (before.Apps.Any(app => Eq.Equals(Path.GetFileName(app), "steam.exe")))
             throw new InvalidDataException("请先将 Steam 从 HidHide 的应用白名单移除，再启动 DS 兼容。");
@@ -311,10 +370,18 @@ internal sealed class Isolation : IDisposable
             JsonSerializer.Serialize(file, delta);
             file.Flush(true);
         }
+        bool cycled = false;
         try
         {
             Invoke(Changes(delta, before, false));
             Verify(Snapshot(), devices, engine);
+            if (port is not null)
+            {
+                port.Cycle();
+                cycled = true;
+                WaitForReturn(devices, () => LiveInputs(pid, path));
+                Verify(Snapshot(), devices, engine);
+            }
             Console.WriteLine("ISOLATED");
             var closed = Task.Run(Console.ReadLine);
             while (!closed.Wait(TimeSpan.FromSeconds(5))) Verify(Snapshot(), devices, engine);
@@ -323,6 +390,13 @@ internal sealed class Isolation : IDisposable
         {
             Restore(delta, Snapshot, flags => Invoke(flags));
             File.Delete(Journal);
+            if (cycled)
+            {
+                // Do not touch the port if the original receiver has left it.
+                VerifyTarget(devices, LiveInputs(pid, path));
+                port!.Cycle();
+                WaitForReturn(devices, () => LiveInputs(pid, path));
+            }
         }
         return 0;
     }
@@ -335,6 +409,7 @@ internal sealed class Isolation : IDisposable
         const string target = @"HID\VID_20BC&PID_5173&MI_01&COL01\1&5";
         List<string> tree = [usb, hid, xusb, target, @"HID\VID_20BC&PID_5173&MI_01&COL02\1&6"];
         var ids = SelectInputs(tree, target, "5173");
+        TestRecoveryAndSelection(ids);
         var before = Parse("--cloak-off\n--inv-off\n--app-reg \"old\"");
         var d = Plan(before, "5173", ids, ["old", "new"]);
         if (!Changes(d, before, false).SequenceEqual(["--app-reg","new","--dev-hide",hid,"--dev-hide",xusb,"--dev-hide",usb,"--cloak-on"]))

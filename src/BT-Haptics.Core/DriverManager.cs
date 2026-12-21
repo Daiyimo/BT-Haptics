@@ -29,11 +29,11 @@ public sealed class DriverManager(LaunchMode mode = LaunchMode.Standard)
 
     public DriverStatus GetStatus()
     {
-        if (EngineResources.BridgeLabEnabled && mode is LaunchMode.Native or LaunchMode.Isolated)
+        if (EngineResources.BridgeLabEnabled && mode is LaunchMode.Native or LaunchMode.Isolated or LaunchMode.IsolatedCycle)
         {
             int? count = UsbControllerProbe.ActiveCount();
             bool hasCli = HasHidHideCli();
-            return PreviewStatus(count, mode == LaunchMode.Isolated, hasCli,
+            return PreviewStatus(count, mode is LaunchMode.Isolated or LaunchMode.IsolatedCycle, hasCli,
                 DriverRegistered("usbip2_ude"), DriverRegistered("HidHide"));
         }
         string message = mode == LaunchMode.Loopback

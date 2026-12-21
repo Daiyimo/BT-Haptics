@@ -5,6 +5,12 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.ApplicationDirectory | DllImportSearchPath.System32)]
+
+// Web decodes diagnostics as UTF-8, including on systems with an ANSI code page.
+if (Console.IsErrorRedirected)
+    Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+
 return Bridge.Run(args);
 
 internal static class Bridge
@@ -15,7 +21,6 @@ internal static class Bridge
         {
             if (args is ["--self-test"])
             {
-                Viiper.SelfTest();
                 Protocol.SelfTest();
                 Feedback.SelfTest();
                 Motion.SelfTest();
@@ -26,7 +31,7 @@ internal static class Bridge
             if (args is ["--self-test-isolation-guard", var selfTestMutex]) return Isolation.RunSelfTestGuard(selfTestMutex);
             if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
                 throw new PlatformNotSupportedException("Windows x64 required.");
-            if (args is ["--isolation-guard" or "--recover-isolation", ..]) return Isolation.RunGuard(args);
+            if (args is ["--isolation-guard" or "--recover-isolation" or "--recover-pending", ..]) return Isolation.RunGuard(args);
             if (args is ["--test-output", var engine])
             {
                 NativeOutput.SelfTest(engine);
@@ -39,9 +44,15 @@ internal static class Bridge
             }
             if (args is ["--web-loopback-v1" or "--web-native-v1", ..])
                 return ManagedLoopback.Run(args);
+            string? usbEngine = null;
+            if (args is [.., "--engine", var enginePath])
+            {
+                usbEngine = enginePath;
+                args = args[..^2];
+            }
             if (args is ["--loopback-test", var testDll])
             {
-                var test = new Viiper(testDll);
+                var test = new Viiper(testDll, usbEngine);
                 try
                 {
                     test.Start(autoAttach: false);
@@ -55,8 +66,7 @@ internal static class Bridge
             }
             if (args is ["--probe-library", var dll])
             {
-                var api = new Viiper(dll);
-                Console.WriteLine($"libVIIPER ASB ABI {api.Version}; no USB device created");
+                new Viiper(dll, usbEngine).Probe();
                 return 0;
             }
             if (args is not ["--preview", "--pid", var pidText, "--library", var library]
@@ -72,7 +82,7 @@ internal static class Bridge
             using var stopping = new CancellationTokenSource();
             ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; stopping.Cancel(); };
             Console.CancelKeyPress += onCancel;
-            var apiDevice = new Viiper(library);
+            var apiDevice = new Viiper(library, usbEngine);
             var clock = Stopwatch.StartNew();
             try
             {
@@ -172,46 +182,16 @@ internal static class Pad
 }
 internal static class Protocol
 {
-    private static byte Axis(short value) => (byte)(((int)value + 32768) >> 8);
-    private static byte InvertedY(short value) => (byte)Math.Clamp((32768 - (int)value) >> 8, 0, 255);
+    [DllImport("bt_haptics_bridge", EntryPoint = "bth_map")]
+    private static extern unsafe void Map(byte* report, Pad.Controls filtered, Pad.Controls touch);
+    [DllImport("bt_haptics_bridge", EntryPoint = "bth_touch_active")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool TouchActive(Pad.Controls pad);
 
-    internal static void WriteInput(Span<byte> dst, Pad.Controls pad)
+    internal static unsafe void WriteInput(Span<byte> dst, Pad.Controls pad, Pad.Controls touch = default)
     {
-        dst.Clear();
-        dst[0] = Axis(pad.Lx);
-        dst[1] = InvertedY(pad.Ly);
-        dst[2] = Axis(pad.Rx);
-        dst[3] = InvertedY(pad.Ry);
-        dst[4] = pad.Lt;
-        dst[5] = pad.Rt;
-        // ASB and XInput both encode up/down/left/right as bits 0/1/2/3.
-        dst[6] = (byte)(pad.Buttons & 0x0f);
-        ushort buttons = 0;
-        Map(0x4000, 0x0010); Map(0x1000, 0x0020); Map(0x2000, 0x0040); Map(0x8000, 0x0080);
-        Map(0x0100, 0x0100); Map(0x0200, 0x0200);
-        Map(0x0020, 0x1000); Map(0x0010, 0x2000); Map(0x0040, 0x4000); Map(0x0080, 0x8000);
-        if (pad.Lt > 30) buttons |= 0x0400;
-        if (pad.Rt > 30) buttons |= 0x0800;
-        BinaryPrimitives.WriteUInt16LittleEndian(dst[7..], buttons);
-        dst[32] = 0xc0; // ASB 14: request interleaved 2 kHz haptic samples.
-        void Map(ushort source, ushort target) { if ((pad.Buttons & source) != 0) buttons |= target; }
-    }
-
-    // Hold Back and move the right stick to drag. R3 adds a touchpad click.
-    // Back on its own remains Share; an active gesture consumes the stick.
-    internal static bool TouchActive(Pad.Controls pad) => (pad.Buttons & 0x20) != 0 &&
-        ((pad.Buttons & 0x80) != 0 || Math.Abs((int)pad.Rx) >= 5000 || Math.Abs((int)pad.Ry) >= 5000);
-
-    internal static void ApplyTouch(Span<byte> dst, Pad.Controls pad)
-    {
-        if (!TouchActive(pad)) return;
-        bool click = (pad.Buttons & 0x80) != 0;
-        dst[2] = dst[3] = 128;
-        dst[8] &= 0x6f;
-        if (click) dst[7] |= 2;
-        BinaryPrimitives.WriteUInt16LittleEndian(dst[9..], (ushort)((pad.Rx + 32768) * 1920 / 65536));
-        BinaryPrimitives.WriteUInt16LittleEndian(dst[11..], (ushort)((32767 - pad.Ry) * 1080 / 65536));
-        dst[13] = 1;
+        if (dst.Length != 33) throw new ArgumentException("ASB input requires exactly 33 bytes.");
+        fixed (byte* ptr = dst) Map(ptr, pad, touch);
     }
 
     internal static void SelfTest()
@@ -247,8 +227,7 @@ internal static class Protocol
         Check(frame[2] == 128 && frame[3] == 128 && frame[13] == 1);
         ManagedLoopback.WriteMapped(frame, new Pad.Controls { Lx = short.MaxValue }, filtered, filtered, 0.004, false);
         Check(frame[0] == 192);
-        WriteInput(frame, touch);
-        ApplyTouch(frame, touch);
+        WriteInput(frame, touch, touch);
         Check(frame[13] == 1 && frame[7] == 2 && frame[8] == 0 && frame[2] == 128
             && BinaryPrimitives.ReadUInt16LittleEndian(frame[9..]) == 1919
             && BinaryPrimitives.ReadUInt16LittleEndian(frame[11..]) == 1079);

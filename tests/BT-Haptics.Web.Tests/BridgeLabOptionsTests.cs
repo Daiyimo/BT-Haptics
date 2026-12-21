@@ -8,7 +8,8 @@ public sealed class BridgeLabOptionsTests
     public void DefaultLaunchRequestsBrowserAndIncludesTrayIcon()
     {
         var launch = LauncherOptions.Parse([]);
-        Assert.False(launch.Startup || launch.NoBrowser);
+        Assert.False(launch.Startup || launch.NoBrowser || launch.Isolated || launch.CyclePort);
+        Assert.Throws<ArgumentException>(() => LauncherOptions.Parse(["--cycle-port"]));
         Assert.True(LauncherOptions.Parse(["--startup"]).Startup);
         Assert.True(LauncherOptions.Parse(["--no-browser"]).NoBrowser);
         using var stream = Launcher.OpenIconStream();
@@ -90,3 +91,8 @@ public sealed class BridgeLabOptionsTests
         Assert.Throws<ArgumentException>(() => LauncherOptions.Parse(["--ds-loopback-preview"]));
     }
 }
+                Assert.False(options.CyclePort);
+                if (options.Isolated)
+                    Assert.Equal(LaunchMode.IsolatedCycle, LauncherOptions.Parse([option, tool, "--cycle-port"]).Mode);
+                else
+                    Assert.Throws<ArgumentException>(() => LauncherOptions.Parse([option, tool, "--cycle-port"]));
