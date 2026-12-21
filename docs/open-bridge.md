@@ -12,9 +12,9 @@ C# 会话进程管理 XInput 选择、滤波、体感、反馈混合、隔离和
 
 ## 扳机与接收器排查
 
-- 选择“纯游戏原生震动”后应用不输出扳机。要保留游戏握把震动并补充扳机，请选“混合震动”、启用扳机并启动。自适应模式下开启低频阻力时，若左右基础阻力均为 0，会采用共用值（共用值也是 0 时为 9），可调回 0。
+- 选择“纯游戏原生震动”后应用不输出扳机。要保留游戏握把震动并补充扳机，请在专业配置选“分区输出”、启用扳机并启动。自适应模式下开启低频阻力时，若左右基础阻力均为 0，会采用共用值（共用值也是 0 时为 9），可调回 0。
 - DS 力反馈默认关闭。勾选并保存后，在反馈状态查看是否收到游戏扳机指令。只收到普通握把震动时，先检查游戏的 DualSense 支持与 Steam 输入设置。DS 脉冲逐侧计时，350 毫秒没有对应扳机指令就释放。两种模式连续振动达 650 毫秒会停止该侧脉冲，需先收到释放或其他模式再触发。长连射可能因此被截短。常驻阻力和段落指令保留到游戏释放或会话停止。
-- 手柄睡眠后，先按 Home 键唤醒，再刷新设备列表。如果手柄仍未连接，先停止当前会话，再右击托盘图标选择“重启 USB 接收器（UAC 授权）…”。确认后，Windows 可能弹出管理员授权提示。[PnPUtil](https://learn.microsoft.com/windows-hardware/drivers/devtest/pnputil-command-syntax#restart-device) 的 `/restart-device` 只重启电脑端的 USB 接收器实例，会让共用它的设备短暂离线。它不向手柄发送唤醒指令，也不保证等同于物理拔插。完成后请再按 Home 键，确认连接后重新启动会话。
+- 手柄睡眠后，先按 Home 键唤醒，再刷新设备列表。如果手柄仍未连接，先停止当前会话，再右击托盘图标选择“重启 USB 接收器…”。确认后，Windows 可能弹出管理员授权提示。[PnPUtil](https://learn.microsoft.com/windows-hardware/drivers/devtest/pnputil-command-syntax#restart-device) 的 `/restart-device` 只重启电脑端的 USB 接收器实例，会让共用它的设备短暂离线。它不向手柄发送唤醒指令，也不保证等同于物理拔插。完成后请再按 Home 键，确认连接后重新启动会话。
 - 重启功能按 USB 标识判断，不区分星闪或普通无线协议。目前只支持 VID 20BC/20DD 且 PID 为 5174、518B、5127 的接收器。找不到受支持的实例、有多个候选或设备在确认期间发生变化时，程序不会请求提权。其他型号请检查配对、供电或手动重新插拔接收器。
 
 ## 样本与接口核对
@@ -34,7 +34,7 @@ C# 会话进程管理 XInput 选择、滤波、体感、反馈混合、隔离和
 
 ## 完整版与实验启动方式
 
-完整版单文件默认在主页面提供 DualSense 兼容和 DS 兼容测试，点击启动才创建虚拟手柄。纯音频版禁用全部实验参数。下表适用于分离式实验包。浏览器不能指定可执行文件、USB 路径或临时隔离模式。请先从托盘退出已有实例。实验包的本机 API 与普通版一样要求启动器传入的访问令牌，请通过启动器打开页面。
+完整版单文件默认在主页面提供 DualSense 兼容和 DS 兼容测试，点击启动才创建虚拟手柄。纯音频版禁用全部实验参数。下表适用于分离式实验包。浏览器可在启动 DS 时请求临时隔离，不能指定可执行文件、USB 路径或重连端口。请先从托盘退出已有实例。实验包的本机 API 与普通版一样要求启动器传入的访问令牌，请通过启动器打开页面。
 
 | 本机启动器 | Web 参数 | 会改变什么 |
 |---|---|---|
@@ -46,14 +46,14 @@ C# 会话进程管理 XInput 选择、滤波、体感、反馈混合、隔离和
 
 ### 临时隔离与异常退出
 
-完整版默认保留实体设备可见。退出托盘后用 `BT-Haptics.exe --isolated` 启动可选择隔离。若已打开的 Steam 持有旧句柄，可试用 `BT-Haptics.exe --isolated --cycle-port`。该选项单独启用，要求[管理员权限](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_hub_cycle_port)，不会自动提权。启动和停止 DS 会话时会让所选接收器所在的单个 USB 端口短暂离线，接收器连接的其他设备也会受影响。未经真机验证，不保证 Steam 一定释放旧句柄。
+完整版默认保留实体设备可见。检测到 HidHide 驱动和命令行工具后，直接在「DualSense 兼容」开启「实体手柄隔离」。保留旧启动参数 `--isolated`，指定时开关锁定为开启。若已打开的 Steam 持有旧句柄，可试用 `BT-Haptics.exe --isolated --cycle-port`。该选项单独启用，要求[管理员权限](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_hub_cycle_port)，不会自动提权。启动和停止 DS 会话时会让所选接收器所在的单个 USB 端口短暂离线，接收器连接的其他设备也会受影响。未经真机验证，不保证 Steam 一定释放旧句柄。
 
 守护进程用所选 HID 路径追溯实时 PnP 子树，要求唯一的 USB 父设备和 MI_00，并查找 IG 接口。另从 `--dev-gaming` 采集同容器历史 IG。中文输出截断时只用实时树。重连后重新核实接口，若出现不在允许名单中的新接口或设备超时，停止并尝试撤销规则。
 
 - 按 [HidHide CLI 文档](https://docs.nefarius.at/projects/HidHide/CLI-Usage/) 读取当前名单和设备树。只认所选 HID 路径对应的 USB 容器及游戏控制器接口。反向模式、已有冲突、意外输出或不唯一时拒绝应用。
 - 只添加缺少的桥接和 Rust 进程例外，以及目标设备的隐藏项。启用前将差异写入 %LOCALAPPDATA%/BT-Haptics-Public/isolation.json。若用绝对路径设置了 BT_HAPTICS_DATA_DIR，恢复工具也需使用同一目录。独立进程持有管道，进程退出或连接丢失后尝试撤销并回读。若后来出现别的隐藏项，保留全局启用状态，避免影响其他设备。会话期间请勿同时用另一工具编辑名单。
-- 从托盘退出会先请求停止桥接。若提示未确认退出，可在页面或托盘重试。若崩溃后遗留日志，显式选择隔离时先校验当前桥接程序哈希，取得全局互斥后撤销记录中的差异并回读。失败时保留记录。手动恢复可运行实验包的 Recover-Isolation.cmd，或在原构建对应的 %LOCALAPPDATA%/BT-Haptics-Public/ds-bridge/版本目录执行 `.\KunpengBridge.Preview.exe --recover-isolation`。恢复不要求程序仍在记录时的路径，但需要同一构建的 Preview（journal 记录的 exe hash 相符）；旧 journal 无 hash 时保留兼容判定。没有待恢复记录时该命令不会调用 HidHide。名单回读成功只说明规则已经撤销，仍要确认游戏中的手柄可用。
-- 默认不重连 USB 设备。启动过程短暂掉线会等待重新枚举，运行时断连即停止。若游戏仍持有原有设备句柄，请关闭游戏并在退出桥接后重新插拔。尚未实测此机器上的驱动、设备树字段和实际可见性。
+- 从托盘退出会先请求停止桥接。若提示未确认退出，可在页面或托盘重试。若崩溃后遗留隔离记录，重新打开完整版时便会尝试恢复。守卫取得全局互斥并校验桥接程序哈希和设备标识后，撤销记录中的差异并回读。失败时保留记录。手动恢复可运行实验包的 Recover-Isolation.cmd，或在原构建对应的 %LOCALAPPDATA%/BT-Haptics-Public/ds-bridge/版本目录执行 `.\KunpengBridge.Preview.exe --recover-isolation`。恢复不要求程序仍在记录时的路径，但需要同一构建的 Preview（journal 记录的 exe hash 相符）；旧 journal 无 hash 时保留兼容判定。没有待恢复记录时该命令不会调用 HidHide。名单回读成功只说明规则已经撤销，仍要确认游戏中的手柄可用。
+- 默认不重连 USB 设备。启动过程短暂掉线会等待重新枚举，运行时断连即停止。若游戏仍持有原有设备句柄，请关闭游戏并在退出桥接后重新插拔。本次实测范围见下方的接收器记录。
 
 ## 输入、输出与限制
 
@@ -89,6 +89,19 @@ dotnet run --project src/KunpengBridge.Preview -c Release -- --bench-feedback "$
 
 开发源码包用 python tools/bridge_source.py artifacts/open-bridge-v2-source.zip 生成。在 Git 工作树中运行时，源码清单来自 `git ls-files --cached`；打包会写入包内的 `SOURCE-MANIFEST.txt`，所以解压后没有 `.git` 的源码目录也能按该清单重建（桥接源码包与公开版源码包都支持）。本地未跟踪文件不会进入包中。省略历史二进制与 Go 原始模块缓存，自带 VIIPER 上游源码、补丁和编译 DLL 及测试所需的依赖源码。首次恢复 .NET 与 Rust 依赖仍需网络或本地缓存。纯音频包由 `tools/publish.ps1 -AudioOnly` 独立生成。开发构建仅供本机测试。
 
+## rc.12 接收器实测
+
+鲲鹏 70 6D 升级款使用 USB 接收器（PID `5174`），通过 WebUI 开启实体手柄隔离。测试前后分别启动独立进程检查 XInput 和 HID 读取权限，另行回读 HidHide 配置。未启用 USB 端口重连。
+
+| 检查项 | 启动前 | 桥接就绪 | 正常停止后 |
+| --- | --- | --- | --- |
+| 实体手柄 XInput | 槽位 0 | 不可见 | 槽位 0 |
+| 实体手柄游戏 HID 接口 | 可读取 | 拒绝访问 | 可读取 |
+| 虚拟 DualSense（`054C:0CE6`） | 未出现 | 可读取 | 已移除 |
+| HidHide 隐藏设备条目 | 0 | 6 | 0 |
+
+停止后，HidHide 的隐藏开关、反向模式、设备列表和应用白名单均恢复到启动前的值，临时恢复记录已清除。以上结果限于该接收器的正常启动与停止。已打开的游戏、Steam 持有的旧句柄、USB 直连及异常退出需要单独验证。
+
 ## 真机验收顺序
 
 1. 先用 USB 数据线，只连一台鲲鹏 70 6D，拔掉接收器，切 XInput，退出北通智控和其它映射工具。先确认发现、输出接口和输入槽，记录 PID 与实际连接方式。先不启用隔离。
@@ -102,4 +115,4 @@ dotnet run --project src/KunpengBridge.Preview -c Release -- --bench-feedback "$
 
 - 2026-12-15 已从 `main`、`release/1.3.0-rc.2-public`、`codex/open-bridge` 的全部分支历史与对象库移除 7 个旧运行文件，并 force-with-lease 同步 origin；无 tag，查询时无 GitHub Release。原权利人的授权与源码归属仍未证明——移除不等于许可，旧副本、外部镜像和平台缓存也无法由本仓库保证。详见[历史清理记录](history-cleanup-2026-12-15.md)。
 - 旧 EXE 的授权与源码归属仍未证明（见[二进制库存](binary-inventory.md)）。本次历史清理只是移除仓库副本，不是许可；公开分发前不得重新引入旧二进制，也不能用本文件的独立实现替代授权或归属判断。
-- 隔离、体感轴序/比例/采样率、实体 HID 写入延迟等仍需真机验收；`--bench-feedback`、`INPUT_RATE` 的循环分位数和 `PERF hid_write` 只提供可复跑的测量入口，不等于真机通过。
+- 其他连接方式的隔离、体感轴序/比例/采样率、实体 HID 写入延迟等仍需真机验收；`--bench-feedback`、`INPUT_RATE` 的循环分位数和 `PERF hid_write` 只提供可复跑的测量入口，不等于真机通过。

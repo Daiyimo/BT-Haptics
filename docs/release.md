@@ -10,7 +10,7 @@ dotnet test BT-Haptics.sln -c Release
 .\tools\publish.ps1 -ViiperDll .\.tools\libviiper-out\libVIIPER.dll -InstallRoot
 ```
 
-上面的 PowerShell 7 命令构建包含音频触觉、DS 模拟和两套测试的本机完整版。先按 [libVIIPER 构建说明](../third_party/libviiper/README.md) 准备 DLL。省略 `-InstallRoot` 时仅生成 `artifacts/local-<版本>/player/BT-Haptics.exe`。安装到根目录时在仓库旁创建临时文件并核对哈希，再在同一卷内替换。运行 `python tests/e2e/desktop_launcher.py` 和 `python tests/e2e/webui_e2e.py --bundled --candidate . --out artifacts/e2e-desktop` 验证成品。
+上面的 PowerShell 7 命令构建包含音频触觉、DS 模拟和两套测试的本机完整版。先按 [libVIIPER 构建说明](../third_party/libviiper/README.md) 准备 DLL。省略 `-InstallRoot` 时仅生成 `artifacts/local-<版本>/player/BT-Haptics.exe`。脚本检查本地成品的 Windows 安全区域。安装到根目录时优先在目标目录新建临时文件，必要时沿同盘父目录寻找普通目录。确认本机区域及 SHA-256 一致后再替换。运行 `python tests/e2e/desktop_launcher.py` 和 `python tests/e2e/webui_e2e.py --bundled --candidate . --out artifacts/e2e-desktop` 验证成品。
 
 仓库只维护源码、资源、测试和构建说明。不要把 EXE、发行 ZIP、测试缓存或日志提交进 Git。Windows 用户从 GitHub Releases 下载单文件启动器。
 

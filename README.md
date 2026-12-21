@@ -1,6 +1,6 @@
 # BT-Haptics
 
-**北通鲲鹏系列的 Windows 本地触觉控制台。** 在鲲鹏 70 6D 上，你可以把握把留给游戏原生震动，让左右肩键跟随短促的打击声，再给扳机加上反冲。
+**北通鲲鹏系列的 Windows 本地触觉控制台。** 接上手柄，播放游戏声音或音乐，一键启动音频震动。喜欢跟着节拍玩，或想突出游戏里的打击与余震，都能自己调。
 
 **[下载 Windows x64 完整版](https://github.com/Daiyimo/BT-Haptics/releases)**
 
@@ -9,21 +9,40 @@
 ![CI](https://github.com/Daiyimo/BT-Haptics/actions/workflows/ci.yml/badge.svg)
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue)
 
-![BT-Haptics 控制台同时接入鲲鹏 70 6D 和鲲鹏 50，右侧显示音频输入及左右肩键、握把、扳机的六路输出](docs/images/dashboard.png)
+![rc.12 触觉调节首页，基础配置和专业配置都可切换音频触觉与 DualSense 兼容](docs/images/dashboard.png)
 
-*截图取自 v1.3.0-rc.10 完整版，设备和会话数据为模拟示例。多台手柄可分别保存配置，同一时间向一台输出。*
+*截图来自 v1.3.0-rc.12 完整版，使用模拟手柄。多台手柄可分别保存配置，同一时间向一台输出。*
 
 ## 开始使用
 
-在 Windows 11 x64 上双击下载的 EXE，浏览器会打开本地控制台。选中手柄后，直接进入[手柄测试](docs/diagnostics.md#按键与摇杆测试)确认输入。想先看看效果？没接手柄也能[用自己的 WAV 试算六路反馈](docs/haptics.md#用声音试算六路反馈)。
+1. 在 Windows 11 x64 上双击 EXE，首次打开会进入四步「新手教程」。用 USB 或接收器连接手柄并按 Home 唤醒。支持单独测试的机型可在教程里试两次左握把短震。之后随时点顶部「新手教程」回看。
+2. **基础配置**默认打开。选「音频触觉」，播放游戏声音或音乐，点「启动音频震动」。拖动握把强度后点「保存配置」。支持 DualSense 的游戏也可以在首页直接选「DualSense 兼容」。
+3. **专业配置**保留游戏进程选择、分通道调节、扳机、效果编辑和诊断。切换配置视图会保留运行模式和未保存的参数。没接手柄时也能[用 WAV 试算反馈](docs/haptics.md#用声音试算六路反馈)。
 
-- **游戏已有震动**　支持独立通道的型号可用[混合震动](docs/haptics.md#保留游戏原生震动)，握把交给游戏，其他部位跟随音效。
+完整版的两个配置视图都有运行模式切换。要换模式，先点右上角「新手教程」旁的白色停止按钮。关闭网页后会话仍会运行。
+
+### 同一音源，两种触感
+
+在「专业配置 → 响应方式」开启[音频混合](docs/haptics.md#音频混合)，默认节奏脉冲和自适应触觉各占一半。向左拖更跟拍，向右拖更突出冲击与余震。保存后生效。
+
+![音频混合滑杆同时显示节奏和自适应触觉的百分比](docs/images/audio-blend.png)
+
+- **游戏已有震动**　支持独立通道的型号可用[分区输出](docs/haptics.md#保留游戏原生震动)，让游戏控制握把，其他部位跟随音效。
 - **配乐或对白引起误震**　试试[音效优先与人声过滤](docs/haptics.md#减少配乐和对白误震)。游戏中可以直接换预设，沿用当前音源。
-- **想用 DualSense 模式**　完整版支持[虚拟手柄与实体输入隔离](docs/getting-started.md#启用-dualsense-兼容)，可对照[摇杆曲线和实时输入](docs/diagnostics.md#摇杆和扳机调校)。
+
+### DualSense 兼容与实体手柄隔离
+
+在首页选「DualSense 兼容」，基础配置和专业配置都能看到**实体手柄隔离**开关。检测到 HidHide 驱动和命令行工具后，打开开关，再点「启动 DualSense 兼容」即可。无需添加启动参数。启动前请先退出游戏和 Steam。
+
+![基础配置里的实体手柄隔离开关，启动后会暂时隐藏实体手柄](docs/images/basic-ds.png)
+
+- 开关默认关闭，浏览器会记住这台手柄的选择。开启后，程序在启动兼容时临时隐藏实体手柄，停止兼容时恢复。查看[鲲鹏 70 6D 升级款接收器实测](docs/open-bridge.md#rc12-接收器实测)。
+- 关闭隔离时，网页会提醒游戏可能收到重复输入。可点「继续启动」，也可取消后开启隔离。详见[驱动和双输入说明](docs/getting-started.md#启用-dualsense-兼容)。
+- 想调摇杆曲线，可在专业配置中[对照实时输入调节](docs/diagnostics.md#摇杆和扳机调校)。
 
 ## 六路输出诊断
 
-启动音频触觉，在「实时触觉状态」展开诊断面板。图中右扳机已触发 11 次反冲，左扳机仍在「等待按下」。这时可以先按住 LT 复测，无需调高所有通道的强度。
+启动音频触觉，切换到专业配置，在「实时触觉状态」展开诊断面板。图中右扳机已触发 11 次反冲，左扳机仍在「等待按下」。这时可以先按住 LT 复测，无需调高所有通道的强度。
 
 ![六路输出诊断分别显示左右肩键、握把和扳机的趋势、峰值、触发原因与次数](docs/images/channel-diagnostics.png)
 
@@ -44,7 +63,7 @@ dotnet test BT-Haptics.sln -c Release
 .\tools\publish.ps1 -ViiperDll .\.tools\libviiper-out\libVIIPER.dll -InstallRoot
 ```
 
-先按[桥接 DLL 构建说明](third_party/libviiper/README.md)生成 libVIIPER.dll。脚本默认查找上面示例中的路径，缺少组件会停止构建。完整版输出到 `artifacts/local-<版本>/player/BT-Haptics.exe`。使用 PowerShell 7 的 `-InstallRoot` 选项会在构建成功后替换根目录 EXE，需要对仓库的父目录有写权限。受限目录下请按[桌面启动测试](docs/testing.md)验证托盘和浏览器。
+先按[桥接 DLL 构建说明](third_party/libviiper/README.md)生成 libVIIPER.dll。脚本默认查找上面示例中的路径，缺少组件会停止构建。完整版输出到 `artifacts/local-<版本>/player/BT-Haptics.exe`。使用 PowerShell 7 的 `-InstallRoot` 选项会在构建成功后替换根目录 EXE，先在目标目录暂存并核对哈希及 Windows 本机区域。若目录继承低完整性标签，脚本会尝试同盘可写的上级目录，不修改系统或仓库权限。可按[桌面启动测试](docs/testing.md)验证托盘和浏览器。
 
 如需单独构建纯音频 ZIP，使用 `./tools/publish.ps1 -AudioOnly`。该选项不会替换根目录 EXE。分发所需的源码、许可证、校验和与完整发布命令见[发布流程](docs/release.md)。
 

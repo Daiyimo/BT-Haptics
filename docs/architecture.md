@@ -36,16 +36,16 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 ### Core 层
 
 - `StudioService` 组合扫描、配置、会话、驱动与输入监控。
-- `HapticSession` 通过 `SemaphoreSlim` 串行化启动/停止，通过内存映射共享设置；停止先等待 worker 退出，超时后强制终止并有界等待。仍无法确认退出时保留 worker、转为可重试的错误态；最终退出前不把未确认状态当成已停止。
+- `HapticSession` 通过 `SemaphoreSlim` 串行化启动、停止和配置提交。配置读写不占用状态锁，日志经有界队列异步写入。会话，通过内存映射共享设置；停止先等待 worker 退出，超时后强制终止并有界等待。仍无法确认退出时保留 worker、转为可重试的错误态；最终退出前不把未确认状态当成已停止。
 - `ProfileStore` 负责配置规范化、原子写入、预设导入与 ETag。
-- `DriverManager` 只读取 USB/IP 控制器数量，隔离预览额外检查 HidHide CLI。普通版与实验版都不安装驱动。
+- `DriverManager` 轮询 USB/IP 控制器数量、驱动注册状态和 HidHide CLI。DS 启动请求可携带 `isolatePhysical`，服务端会重新核验隔离条件，缺失时拒绝启动。会话通过 `dualSenseIsolation` 报告本次隔离选项，桥接就绪后才显示已隔离。普通版与实验版都不安装驱动。
 
 ### Rust 层
 
 - `win.rs`：连续握把音频 worker、重连与状态行协议。
-- `win/rhythm_worker.rs`：六通道节奏/自适应 worker，5 ms 等待，30 ms 状态上报。
+- `win/rhythm_worker.rs`：六通道节奏/自适应 worker，5 ms 等待，30 ms 状态上报。混合时两套算法复用同一份采集与人声处理结果，按通道做加权平均。节奏脉冲的时长限制只作用于节奏分量，低频阻力按自适应占比缩放。
 - `adaptive.rs`、`rhythm.rs`、`dsp.rs`：无状态或有限状态的实时 DSP。
-- `protocol.rs`：与 C# 共享的内存映射设置布局。
+- `protocol.rs`：与 C# 共享的内存映射设置布局。`SOUND_FLAGS` 的位 13 启用混合，位 16 至 22 保存自适应占比（0 至 100），旧配置默认关闭。
 - `win/audio`：WASAPI 渲染格式枚举、进程环回与 PCM 探测。
 - `win/ipc.rs`：只读映射、停止事件、父进程退出与有界等待。
 
