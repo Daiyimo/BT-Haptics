@@ -191,6 +191,8 @@ public static class WebApi
         {
             if (request.Mode is not ("audio" or "dualsense"))
                 return Results.BadRequest(new { error = "运行模式无效。" });
+            if (request.IsolatePhysical && request.Mode != "dualsense")
+                return Results.BadRequest(new { error = "只有 DualSense 兼容支持实体手柄隔离。" });
             if (request.Mode == "dualsense" && !nativePreview)
                 return Results.BadRequest(new { error = "当前启动方式未开启 DualSense 桥接。" });
             if (string.IsNullOrWhiteSpace(request.Pid) || string.IsNullOrWhiteSpace(request.DeviceId))
@@ -199,7 +201,8 @@ public static class WebApi
             if (string.IsNullOrWhiteSpace(expectedTag)) return MissingProfileVersion();
             if (request.Mode == "dualsense")
             {
-                await studio.StartBridgeLabAsync(loopbackTool!, request.Pid, request.DeviceId, expectedTag, isolated, cyclePort);
+                await studio.StartBridgeLabAsync(loopbackTool!, request.Pid, request.DeviceId, expectedTag,
+                    isolated || request.IsolatePhysical, cyclePort);
             }
             else await studio.StartSessionAsync(request.Pid, request.Mode, request.DeviceId, request.AudioProcessId, expectedTag);
             return Results.Ok(studio.Session.GetStatus());

@@ -292,7 +292,7 @@ public sealed class StudioService : IAsyncDisposable
                     throw new InvalidOperationException("所选手柄已改变，请重新选择。");
                 if (DeviceScanner.VendorAppRunning())
                     throw new InvalidOperationException("请先从托盘退出北通智控。");
-                var status = drivers.GetStatus();
+                var status = drivers.GetStatus(isolated);
                 if (!status.PreviewReady) throw new InvalidOperationException(status.Message);
             }
             await session.StartBridgeLabAsync(executable, selected, expectedTag, isolated, cyclePort);

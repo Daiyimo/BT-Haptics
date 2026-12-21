@@ -152,7 +152,10 @@ public sealed class ProfileTests
         Assert.True(native.UsbReady);
         Assert.True(native.PreviewReady);
         Assert.False(DriverManager.PreviewStatus(1, true, false).PreviewReady);
-        Assert.True(DriverManager.PreviewStatus(1, true, true).PreviewReady);
+        Assert.False(DriverManager.PreviewStatus(1, true, true).PreviewReady);
+        Assert.False(DriverManager.PreviewStatus(1, true, true, true, false).PreviewReady);
+        Assert.False(DriverManager.PreviewStatus(1, true, false, true, true).PreviewReady);
+        Assert.True(DriverManager.PreviewStatus(1, true, true, true, true).PreviewReady);
         Assert.False(native.CanInstall);
         Assert.DoesNotContain("HidHide", native.Message);
         Assert.Contains("仍可见", native.Message);

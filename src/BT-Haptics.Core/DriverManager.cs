@@ -34,13 +34,15 @@ public sealed class DriverManager(LaunchMode mode = LaunchMode.Standard)
 
     public static bool HasHidHideCli() => BTHaptics.BridgeProtocol.DriverTools.HidHideCli() is not null;
 
-    public DriverStatus GetStatus()
+    public DriverStatus GetStatus() => GetStatus(false);
+
+    internal DriverStatus GetStatus(bool isolatePhysical)
     {
         if (EngineResources.BridgeLabEnabled && mode is LaunchMode.Native or LaunchMode.Isolated or LaunchMode.IsolatedCycle)
         {
             int? count = UsbControllerProbe.ActiveCount();
             bool hasCli = HasHidHideCli();
-            return PreviewStatus(count, mode is LaunchMode.Isolated or LaunchMode.IsolatedCycle, hasCli,
+            return PreviewStatus(count, isolatePhysical || mode is LaunchMode.Isolated or LaunchMode.IsolatedCycle, hasCli,
                 DriverRegistered("usbip2_ude"), DriverRegistered("HidHide"));
         }
         string message = mode == LaunchMode.Loopback
@@ -66,10 +68,12 @@ public sealed class DriverManager(LaunchMode mode = LaunchMode.Standard)
         bool? usbRegistered = null, bool? hidHideRegistered = null)
     {
         string usb = count == 1 ? "已检测到 1 个 USB/IP 控制器" : UsbControllerProbe.Describe(count);
-        string label = isolated ? (hasCli ? "隔离预览 · 已找到 HidHide CLI，启动时核验规则" : "隔离预览 · 未找到 HidHide CLI")
+        bool canIsolate = hidHideRegistered == true && hasCli;
+        string label = isolated ? (!hasCli ? "隔离预览 · 未找到 HidHide CLI" : hidHideRegistered != true
+            ? "隔离预览 · 未确认 HidHide 驱动安装" : "隔离预览 · 启动时核验 HidHide 规则")
             : "原生预览 · 实体手柄仍可见";
         return new(hidHideRegistered, null, count > 0 ? true : usbRegistered, null, null, count == 1, false, false,
-            $"{label} · {usb}", count, usb, PreviewReady: count == 1 && (!isolated || hasCli),
+            $"{label} · {usb}", count, usb, PreviewReady: count == 1 && (!isolated || canIsolate),
             HidHideCliAvailable: hasCli);
     }
 }

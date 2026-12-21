@@ -10,6 +10,7 @@ namespace KP70Studio.Core;
 
 public sealed partial class HapticSession
 {
+    private bool dsIsolation;
     private bool dsLoopback;
     private bool dsLoopbackClosed;
     private long dsLoopbackStopAt;
@@ -40,6 +41,7 @@ public sealed partial class HapticSession
                     if (!createdNew) throw new InvalidOperationException("另一个 DualSense 桥接仍在运行。");
                     sessionId = Guid.NewGuid();
                     dsSession = true;
+                    dsIsolation = !software && isolated;
                     dsLoopback = software;
                     device = selected;
                     dsLoopbackClosed = false;
@@ -250,11 +252,12 @@ public sealed partial class HapticSession
         catch (Exception ex) { monitorError ??= ex.Message; }
         finally
         {
+            bool isolationPending = isolated && File.Exists(Path.Combine(AppPaths.ProfileDirectory, "isolation.json"));
             lock (gate)
             {
                 if (ReferenceEquals(worker, process))
                 {
-                    bool stopped = clean && dsLoopbackClosed && stopping;
+                    bool stopped = clean && dsLoopbackClosed && stopping && !isolationPending;
                     WriteLog($"LOOPBACK_EXIT clean={clean} acknowledged={dsLoopbackClosed} {stderr}");
                     ReleaseSession();
                     engine = label;
@@ -263,8 +266,8 @@ public sealed partial class HapticSession
                     message = stopped ? (software ? "已确认软件回环退出。未操作任何手柄。" : "桥接已关闭，输出进程已确认清零。")
                         : monitorError ?? (stderr.Length > 0 ? "DS 兼容失败 · " + stderr
                             : "桥接实验异常退出，未确认桥接清理。");
-                    if (!stopped && isolated && File.Exists(Path.Combine(AppPaths.ProfileDirectory, "isolation.json")))
-                        message += " 隔离恢复尚未确认，请从托盘退出并用 --isolated 重启完整版以恢复实体手柄。";
+                    if (!stopped && isolationPending)
+                        message += " 隔离恢复尚未确认，请关闭 HidHide 配置窗口，从托盘退出并重新打开完整版以恢复实体手柄。";
                 }
             }
         }

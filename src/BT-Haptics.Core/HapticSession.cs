@@ -119,7 +119,7 @@ public sealed partial class HapticSession
                 running && Stopwatch.GetElapsedTime(virtualRateReceivedAt).TotalSeconds < 3 ? virtualReportRateHz : null,
                 historyTimes.Count > 1 ? Stopwatch.GetElapsedTime(historyTimes.Peek(), historyTimes.Last()).TotalSeconds : 0,
                 dsStage, dsAudioWarning, worker is not null, running ? diagnostics.Read(Environment.TickCount64) : null,
-                running && Environment.TickCount64 - soundAt < 500 ? sound : null);
+                running && Environment.TickCount64 - soundAt < 500 ? sound : null, dsIsolation);
         }
     }
 
@@ -485,7 +485,7 @@ public sealed partial class HapticSession
         running = false;
         stopping = false;
         dsSession = false;
-        dsLoopback = dsLoopbackClosed = false;
+        dsIsolation = dsLoopback = dsLoopbackClosed = false;
         dsLoopbackStopAt = dsLoopbackPulseAt = 0;
         padBound = false;
         dialogueUnavailable = false;

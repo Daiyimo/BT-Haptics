@@ -85,7 +85,8 @@ public static class Launcher
             if (options.NativePreview && options.LoopbackTool is null)
             {
                 var bridge = EngineResources.ExtractBundledBridge();
-                if (options.Isolated && File.Exists(Path.Combine(AppPaths.ProfileDirectory, "isolation.json")))
+                // A previous WebUI session may have hidden the pad even on a normal launch.
+                if (File.Exists(Path.Combine(AppPaths.ProfileDirectory, "isolation.json")))
                 {
                     try { RecoverIsolation(bridge); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)

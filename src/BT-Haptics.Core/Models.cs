@@ -444,7 +444,8 @@ public sealed record SessionStatus(
     bool DualSenseAudioWarning = false,
     bool WorkerActive = false,
     OutputSnapshot? Diagnostics = null,
-    SoundStatus? Sound = null);
+    SoundStatus? Sound = null,
+    bool DualSenseIsolation = false);
 
 public sealed record RuntimeStatus(
     string Version,
@@ -463,5 +464,6 @@ public sealed record PreviewRequest(string Signal, Profile? Profile);
 public sealed record ReplayRequest(Profile? Profile, byte[]? Pcm);
 public sealed record AudioProcess(string Id, uint Pid, string Name);
 public sealed record RenderFormat(string Name, int? Channels, int? RateHz);
-public sealed record StartSessionRequest(string Pid, string Mode, string? DeviceId = null, string? AudioProcessId = null);
+public sealed record StartSessionRequest(string Pid, string Mode, string? DeviceId = null, string? AudioProcessId = null,
+    bool IsolatePhysical = false);
 public sealed record MotorTestRequest(string Pid, string DeviceId, int Channel);
