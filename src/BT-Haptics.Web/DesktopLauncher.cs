@@ -33,7 +33,7 @@ internal sealed class DesktopLauncher : Form
         unattended = noBrowser;
         using var stream = Launcher.OpenIconStream();
         Icon = appIcon = new Icon(stream);
-        menu = new TrayMenu(appIcon, RequestOpen, ExitService);
+        menu = new TrayMenu(appIcon, RequestOpen, RecoverReceiver, ExitService);
         Text = $"BT-Haptics {LauncherIdentity.Version} · 本地配置服务";
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -108,9 +108,32 @@ internal sealed class DesktopLauncher : Form
         Activate();
     }
 
+    private bool recovering;
+    private async void RecoverReceiver()
+    {
+        if (exiting || recovering) return;
+        recovering = true;
+        const string caption = "重启 USB 接收器";
+        try
+        {
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                throw new InvalidOperationException("此功能需要 Windows 10 2004 或更新版本。");
+            if (studio.Session.GetStatus().WorkerActive)
+                throw new InvalidOperationException("请先在配置页停止触觉或 DS 兼容会话。");
+            string target = ReceiverRecovery.Detect();
+            if (MessageBox.Show($"请先按 Home 键唤醒手柄。若手柄仍无法连接，可尝试重启电脑端的 USB 接收器。此操作不能直接唤醒手柄。\n\n{target}\n\n连接到它的设备会短暂离线。此操作需要管理员权限，确认后 Windows 可能弹出 UAC 授权窗口。继续吗？",
+                caption, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            await studio.RecoverReceiverAsync(() => ReceiverRecovery.RestartAsync(target));
+            MessageBox.Show("Windows 已重启 USB 接收器。请按手柄的 Home 键，再到配置页刷新并确认连接。", caption);
+        }
+        catch (Win32Exception e) when (e.NativeErrorCode == 1223) { } // UAC cancelled
+        catch (Exception e) { MessageBox.Show(e.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        finally { recovering = false; }
+    }
+
     private async void ExitService()
     {
-        if (exiting) return;
+        if (exiting || recovering) return;
         if (studio.TryBeginShutdown()) { Application.ExitThread(); return; }
 
         // The bridge owns the virtual device until it exits. Keep pumping tray

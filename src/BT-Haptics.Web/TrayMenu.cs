@@ -15,7 +15,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     private readonly MenuRenderer menuRenderer;
     private bool nativeCorners;
 
-    public TrayMenu(Icon icon, Action open, Action exit)
+    public TrayMenu(Icon icon, Action open, Action reconnect, Action exit)
     {
         ShowImageMargin = false;
         ShowCheckMargin = false;
@@ -29,6 +29,7 @@ internal sealed class TrayMenu : ContextMenuStrip
             new ToolStripLabel("BT Haptics") { AccessibleName = "BT Haptics 本地配置服务" },
             new ToolStripSeparator(),
             new ToolStripMenuItem("打开配置页面", null, (_, _) => open()),
+            new ToolStripMenuItem("重启 USB 接收器（UAC 授权）…", null, (_, _) => reconnect()),
             new ToolStripSeparator(),
             new ToolStripMenuItem("退出", null, (_, _) => exit())
         ]);

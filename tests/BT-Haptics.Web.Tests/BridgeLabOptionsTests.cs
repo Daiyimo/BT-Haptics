@@ -5,6 +5,33 @@ namespace BT_Haptics.Web.Tests;
 public sealed class BridgeLabOptionsTests
 {
     [Fact]
+    public void ReceiverRestartIsRestrictedToOneUnchangedUsbParent()
+    {
+        const string receiver = @"USB\VID_20DD&PID_5174\A&1";
+        const string other = @"USB\VID_20BC&PID_518B\A&2";
+        string[] invalid = [@"USB\VID_20BC&PID_5173\A", @"USB\VID_20BC&PID_5174&MI_00\A",
+            @"HID\VID_20DD&PID_5174\A", @"USB\ROOT_HUB30\A", receiver + " /force"];
+        Assert.Throws<InvalidOperationException>(() => ReceiverRecovery.Select(invalid));
+        Assert.Throws<InvalidOperationException>(() => ReceiverRecovery.Select([receiver, other]));
+        Assert.Throws<InvalidOperationException>(() => ReceiverRecovery.Command(receiver, other));
+        string id = ReceiverRecovery.Select([..invalid, receiver, receiver]);
+        var command = ReceiverRecovery.Command(receiver, id);
+        Assert.Equal("runas", command.Verb);
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), command.FileName);
+        Assert.Equal(["/restart-device", receiver], command.ArgumentList);
+    }
+
+    [Theory]
+    [InlineData(@"USB\VID_20BC&PID_5127\A&1")]
+    [InlineData(@"usb\vid_20dd&pid_518b\b.1")]
+    public void RecoveryAcceptsKnownReceiversWithoutAssumingRadioProtocol(string instance)
+    {
+        Assert.Equal(instance, ReceiverRecovery.Select([instance]));
+        const string unknown = @"USB\VID_20BC&PID_519D\A";
+        Assert.Throws<InvalidOperationException>(() => ReceiverRecovery.Command(unknown, unknown));
+    }
+
+    [Fact]
     public void DefaultLaunchRequestsBrowserAndIncludesTrayIcon()
     {
         var launch = LauncherOptions.Parse([]);
@@ -69,6 +96,11 @@ public sealed class BridgeLabOptionsTests
                 Assert.Equal(native, options.NativePreview);
                 Assert.Equal(option == "--ds-isolated-preview", options.Isolated);
                 Assert.Equal(tool, options.LoopbackTool);
+                Assert.False(options.CyclePort);
+                if (options.Isolated)
+                    Assert.Equal(LaunchMode.IsolatedCycle, LauncherOptions.Parse([option, tool, "--cycle-port"]).Mode);
+                else
+                    Assert.Throws<ArgumentException>(() => LauncherOptions.Parse([option, tool, "--cycle-port"]));
             }
             else Assert.Throws<ArgumentException>(() => LauncherOptions.Parse([option, tool]));
             Assert.Throws<ArgumentException>(() => LauncherOptions.Parse([option, tool, "--startup"]));
@@ -91,8 +123,3 @@ public sealed class BridgeLabOptionsTests
         Assert.Throws<ArgumentException>(() => LauncherOptions.Parse(["--ds-loopback-preview"]));
     }
 }
-                Assert.False(options.CyclePort);
-                if (options.Isolated)
-                    Assert.Equal(LaunchMode.IsolatedCycle, LauncherOptions.Parse([option, tool, "--cycle-port"]).Mode);
-                else
-                    Assert.Throws<ArgumentException>(() => LauncherOptions.Parse([option, tool, "--cycle-port"]));

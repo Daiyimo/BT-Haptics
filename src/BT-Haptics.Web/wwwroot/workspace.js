@@ -114,11 +114,11 @@ function renderDevices() {
   select.replaceChildren();
   $("deviceCount").textContent = `${state.devices.length} 台`;
   if (!state.devices.length) {
-    select.add(new Option(state.scanIssue ? "已发现手柄，接口不可用" : "未检测到兼容手柄", ""));
+    select.add(new Option(state.scanIssue ? "暂无可用手柄" : "未检测到兼容手柄", ""));
     select.disabled = true;
     const empty = document.createElement("div");
     empty.className = "list-empty";
-    empty.textContent = state.scanIssue || "请接入星闪接收器或 USB 手柄，连接后按一下按键。";
+    empty.textContent = state.scanIssue || "请接入无线接收器或 USB 手柄，连接后按一下按键。";
     list.append(empty);
     return;
   }

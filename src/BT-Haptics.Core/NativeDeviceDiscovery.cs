@@ -26,7 +26,7 @@ internal static class NativeDeviceDiscovery
             if (path.StartsWith(@"\\?\hid#vid_20dd&pid_", StringComparison.OrdinalIgnoreCase))
             {
                 if (SupportedPid(path.Replace("vid_20dd", "vid_20bc", StringComparison.OrdinalIgnoreCase)) is { } standby)
-                    sleeping.Add(DeviceCatalog.Find(standby).Name);
+                    sleeping.Add(standby);
                 continue;
             }
             string? pid = SupportedPid(path);
@@ -54,7 +54,7 @@ internal static class NativeDeviceDiscovery
                 if (!ValidOutput(caps)) { wrongLength = true; continue; }
                 if (writable.IsInvalid) { blocked = true; continue; }
                 // Only label transport variants with known receiver or cable IDs.
-                string transport = pid switch { "5174" or "518B" or "5127" => "receiver", "5173" => "usb", _ => "unknown" };
+                string transport = DeviceInfo.SupportsReceiverRestart(pid) ? "receiver" : pid == "5173" ? "usb" : "unknown";
                 items.Add(new DeviceInfo(pid, transport, "ready", XInputInterop.HasUniqueDevice(pid), path,
                     Shoulders: DeviceCatalog.Find(pid).SixChannel) { ProductCode = ReadProductCode(handle, pid) });
             }
@@ -69,7 +69,7 @@ internal static class NativeDeviceDiscovery
                 items.Add(new DeviceInfo(input.Pid, "unknown", "grip", true, input.Path, false));
         }
         string? issue = items.Count > 0 ? null
-            : !seen ? sleeping.Count == 0 ? null : $"{string.Join("、", sleeping)} 接收器已连接，请按 Home 键唤醒手柄。"
+            : !seen ? StandbyHint(sleeping)
             : blocked ? "已发现北通鲲鹏，但控制接口被占用或拒绝访问。请退出北通智控后刷新。"
             : wrongLength ? "已发现北通鲲鹏，但输出报告长度不匹配。请切换 XInput 模式后重新连接。"
             : metadata ? "已发现北通鲲鹏，无法读取接口信息。请检查占用并重新连接。"
@@ -80,6 +80,14 @@ internal static class NativeDeviceDiscovery
             Input = d.Input && devices.Count(other => other.Pid == d.Pid) == 1,
             ReportPath = InputReportMonitor.Match(d, devices, inputs)?.Path
         }).ToArray(), issue);
+    }
+
+    internal static string? StandbyHint(IReadOnlyCollection<string> pids)
+    {
+        if (pids.Count == 0) return null;
+        const string wake = "请按 Home 键唤醒手柄，再刷新设备列表。";
+        if (pids.Count != 1 || !DeviceInfo.SupportsReceiverRestart(pids.First())) return wake;
+        return "已检测到 USB 接收器。" + wake + "若仍无法连接，可在托盘菜单中尝试重启 USB 接收器（需管理员授权）。";
     }
 
     internal static string? SupportedPid(string path)

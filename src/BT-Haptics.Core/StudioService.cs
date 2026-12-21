@@ -390,6 +390,19 @@ public sealed class StudioService : IAsyncDisposable
         finally { sessionStart.Release(); }
     }
 
+    // Serialize the local tray operation with starts and physical motor tests.
+    public async Task RecoverReceiverAsync(Func<Task> restart)
+    {
+        if (!await sessionStart.WaitAsync(0)) throw new InvalidOperationException("请等待当前设备操作结束。");
+        try
+        {
+            if (session.HasWorker) throw new InvalidOperationException("请先停止触觉或 DS 兼容会话，再重启 USB 接收器。");
+            await restart();
+            await InspectDevicesAsync(CancellationToken.None, forDisplay: true);
+        }
+        finally { sessionStart.Release(); }
+    }
+
     public bool TryBeginShutdown() => session.TryBeginShutdown();
 
     public RuntimeStatus GetRuntimeStatus(int port, string version, string build)

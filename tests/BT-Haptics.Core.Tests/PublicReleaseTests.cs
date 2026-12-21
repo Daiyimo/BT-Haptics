@@ -92,6 +92,21 @@ public sealed class PublicReleaseTests
     }
 
     [Fact]
+    public void StandbyHintPrioritizesHomeAndOnlyOffersKnownReceiverRecovery()
+    {
+        Assert.Null(NativeDeviceDiscovery.StandbyHint([]));
+        foreach (var pid in new[] { "5174", "518B", "5127" })
+        {
+            string hint = Assert.IsType<string>(NativeDeviceDiscovery.StandbyHint([pid]));
+            Assert.Contains("Home", hint);
+            Assert.Contains("重启 USB 接收器", hint);
+            Assert.DoesNotContain("星闪", hint);
+        }
+        Assert.DoesNotContain("重启", NativeDeviceDiscovery.StandbyHint(["5173"]));
+        Assert.DoesNotContain("重启", NativeDeviceDiscovery.StandbyHint(["5174", "518B"]));
+    }
+
+    [Fact]
     public void SharedPidUsesOnlyRecognisedProductStrings()
     {
         Assert.Equal("KP20A", NativeDeviceDiscovery.MatchProductCode("5127", "BTP-KP20A"));

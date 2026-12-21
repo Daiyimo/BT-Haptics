@@ -8,6 +8,9 @@ namespace KP70Studio.Core;
 public sealed record DeviceInfo(string Pid, string Transport, string Access, bool Input, [property: JsonIgnore] string Path, bool Shoulders,
     bool SessionAttached = false)
 {
+    // Only verified USB receiver PIDs. A model's other variants may be wired.
+    public static bool SupportsReceiverRestart(string pid) => pid is "5174" or "518B" or "5127";
+
     private DeviceModel Model => DeviceCatalog.Find(Pid);
 
     // Optional Generic Desktop input collection found while probing the receiver.
