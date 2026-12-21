@@ -16,6 +16,8 @@ $ClangExe = (Resolve-Path -LiteralPath $ClangExe).ProviderPath
 $version = & $GoExe version
 if ($LASTEXITCODE -ne 0 -or $version -ne 'go version go1.26.12 windows/amd64') { throw 'Go 1.26.12 Windows x64 is required.' }
 $patch = Join-Path $PSScriptRoot 'viiper-v0.7.0-asb14.patch'
+$logPatch = Join-Path $PSScriptRoot 'bth-sized-log.patch'
+if ((Get-FileHash -LiteralPath $logPatch).Hash -ne '3B5A3C01C1DFC6DDE34AEE1536FF3FF1F6B5208C6F95F0707809C626535C5D20') { throw 'Unexpected sized log patch SHA-256.' }
 $source = Join-Path $PSScriptRoot 'viiper-v0.7.0-source.zip'
 $expectedPatch = 'A9C1CDB6D896F8A4248818BEDC6D8558363C4AF83E700D4BCF1B3599A2A40DAC'
 if ((Get-FileHash -LiteralPath $patch).Hash -ne $expectedPatch) { throw 'Unexpected ASB patch SHA-256.' }
@@ -32,6 +34,7 @@ try {
     Invoke-Checked 'git' @('init','-q')
     Invoke-Checked 'git' @('-c','core.whitespace=cr-at-eol','apply','--check','--ignore-space-change','--unidiff-zero',$patch)
     Invoke-Checked 'git' @('-c','core.whitespace=cr-at-eol','apply','--ignore-space-change','--unidiff-zero',$patch)
+    Invoke-Checked 'git' @('-c','core.whitespace=cr-at-eol','apply','--ignore-space-change','--unidiff-zero',$logPatch)
     $env:CC = $ClangExe
     $env:PATH = "$(Split-Path -Parent $ClangExe);$env:PATH"
     $env:CGO_ENABLED = '1'

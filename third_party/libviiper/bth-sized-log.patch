@@ -1,0 +1,37 @@
+--- a/lib/viiper/server.go
++++ b/lib/viiper/server.go
+@@ -24,0 +25,7 @@
++// BT-Haptics: size includes the terminating NUL. The buffer is borrowed only
++// for the duration of the callback. Preserve both original ASB entry points.
++typedef void (*BTHLogCallback)(VIIPERLogLevel level, const char* message, size_t size);
++static void bth_call_log(BTHLogCallback fn, VIIPERLogLevel level, const char* msg, size_t size) {
++	fn(level, msg, size);
++}
++
+@@ -48 +55 @@
+-	return newUSBServer(config, outHandle, logCallback, false)
++	return newUSBServer(config, outHandle, logCallback, nil, false)
+@@ -57 +64 @@
+-	return newUSBServer(config, outHandle, logCallback, true)
++	return newUSBServer(config, outHandle, logCallback, nil, true)
+@@ -60 +67,6 @@
+-func newUSBServer(config *C.USBServerConfig, outHandle *C.USBServerHandle, logCallback C.VIIPERLogCallback, loopbackOnly bool) bool {
++//export NewUSBServerBTHLoopbackV1
++func NewUSBServerBTHLoopbackV1(config *C.USBServerConfig, outHandle *C.USBServerHandle, callback C.BTHLogCallback) bool {
++	return newUSBServer(config, outHandle, nil, callback, true)
++}
++
++func newUSBServer(config *C.USBServerConfig, outHandle *C.USBServerHandle, logCallback C.VIIPERLogCallback, sizedLog C.BTHLogCallback, loopbackOnly bool) bool {
+@@ -80 +92 @@
+-	if logCallback != nil {
++	if sizedLog != nil || logCallback != nil {
+@@ -83 +95 @@
+-				if logCallback == nil {
++				if sizedLog != nil && len(msg) >= 4096 {
+@@ -88 +100,5 @@
+-				C.viiper_call_log(logCallback, C.VIIPERLogLevel(level), cMsg)
++				if sizedLog != nil {
++					C.bth_call_log(sizedLog, C.VIIPERLogLevel(level), cMsg, C.size_t(len(msg)+1))
++				} else {
++					C.viiper_call_log(logCallback, C.VIIPERLogLevel(level), cMsg)
++				}

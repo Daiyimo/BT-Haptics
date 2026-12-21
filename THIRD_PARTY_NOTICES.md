@@ -1,6 +1,6 @@
 # 第三方组件声明
 
-BT-Haptics 的整体源码按 GPL-3.0（项目根目录 LICENSE，桥接实验包 BT-Haptics-LICENSE.txt） 发布。以下历史组件保留各自的版权与许可；仓库根目录的 GPL 许可证不会覆盖第三方权利人的专有权利。
+BT-Haptics 自有代码按 GPL-3.0-only 发布，全文见随包 LICENSE。第三方组件及素材保留各自的版权和许可。源码、构建脚本和许可与对应 EXE 在同一版本的发布页提供，下载源码无需额外费用。软件按现状提供，不提供任何担保，详见 LICENSE 第 15、16 节。
 
 ## 六通道本地语音检测
 
@@ -29,34 +29,35 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## 1.3.0-rc.7 随包范围
+## Windows x64 完整版
 
-GitHub 发布的 Windows 单文件完整版包含 BT-Haptics、Rust 音频引擎、.NET 10 运行时、DualSense 桥接及 libVIIPER。运行时与 Rust 依赖许可见同版本 runtime-licenses.zip。项目许可证见对应源码包的 LICENSE，Rust 依赖源码位于 engine/vendor/，libVIIPER 源码、补丁、Go 依赖和许可位于 third_party/libviiper/。单独构建的纯音频包不含桥接。发布附件 BUILD-INFO.json 记录产品版本和构建提交。
+随同一个版本的 EXE 提供 `source.zip`、`runtime-licenses.zip`、`BUILD-INFO.json` 和 `SHA256SUMS.txt`。文件名带产品版本前缀。构建清单记录源码提交、工作树状态、成品和以下四个嵌入资源的 SHA-256。项目源码使用 GPL-3.0-only，第三方组件各自保留原许可。
 
-## 历史组件与当前使用范围
+| 随包资源 | 对应源码与版本依据 |
+|---|---|
+| `bt-haptics-engine.exe` | `engine/src/main.rs`、`engine/src/win/` 等，Rust 音频、实体输出、ASB14 绑定和 USB/IP 设备生命周期 |
+| `bt_haptics_bridge.dll` | `engine/src/ds_bridge.rs`，Rust 手柄输入和触摸映射 |
+| `KunpengBridge.Preview.exe` | `src/KunpengBridge.Preview/` 和 `src/Shared/`，.NET 会话、反馈、体感、隔离守护和清理 |
+| `libVIIPER.dll` | [VIIPER v0.7.0、ASB14 补丁及构建说明](third_party/libviiper/README.md)，随源码提供上游文件、原补丁、Go 模块和构建脚本 |
 
-旧版 Native 运行文件已于 2026-12-15 从全部分支历史移除（见[历史清理记录](docs/history-cleanup-2026-12-15.md)）。公开包不包含下表中的运行组件。仅本机桥接实验另用 libVIIPER，来源和测试限制见[开源桥接记录](docs/open-bridge.md)。
+前三项共用产品版本和提交。独立的 `-AudioOnly` 构建只嵌入表中第一项。公开完整版包含 libVIIPER。HidHide 和 usbip-win2 由用户另行安装，程序只提供项目链接和本机检测。
 
-| 组件 | 随包版本 | 许可 | 来源 / 说明 |
-|---|---|---|---|
-| libVIIPER | v0.7.0-asb14 | GPL-3.0 | [上游源码、ASB 补丁与可复现构建](third_party/libviiper/README.md)；保留 GPL 和第三方版权声明 |
-| KunpengBridge.exe | 未标注 | 原始源码缺失 | 与 KunpengHaptics 2.8.6 参考包内嵌资源逐字节一致；参见二进制库存。重建预览不替代旧二进制的对应源码 |
-| KP70HapticsEngine.exe | 未标注 | 原始源码缺失 | 与 KunpengHaptics 2.8.6 参考包内嵌资源逐字节一致；公开发布前单独解决源码与分发依据 |
-| HidHideSetup.exe | 1.5.230 | MIT | [nefarius/HidHide](https://github.com/nefarius/HidHide) |
-| UsbIpSetup.exe | 0.9.8.1 | BSD-2-Clause | [vadimgrn/usbip-win2](https://github.com/vadimgrn/usbip-win2) |
-| onnxruntime.dll | 1.30.0 | MIT | Microsoft ONNX Runtime；许可文本见 `src/BT-Haptics.Core/Native/ONNX-Runtime-LICENSE.txt` |
-| silero_vad.onnx | 未标注 | MIT | Silero Team；许可文本见 `src/BT-Haptics.Core/Native/Silero-VAD-LICENSE.txt` |
+### VIIPER 修改与上游许可
 
-## GPL 组件义务
+BT-Haptics 于 2026-12-16 纳入并应用 [ApexSenseBridge 的 ASB14 补丁](https://github.com/ReynArts/ApexSenseBridge/tree/35a2537619dfb385b04c3fcc4bba538c71308718/third_party/viiper-patches)（本仓库提交 `086468c`），修改 VIIPER v0.7.0 的 DualSense 描述符、输入与反馈、回环限制和 Windows 自动挂接等。上游差异见 `viiper-v0.7.0-asb14.patch`。2026-12-21，BT-Haptics 在 Rust 调用端限定 IPv4 回环，并在原补丁之后应用 `bth-sized-log.patch`，为 `lib/viiper/server.go` 增加携带缓冲区字节数的日志回调入口 `NewUSBServerBTHLoopbackV1`。保留原始 ASB14 接口和上游补丁。
 
-如果计划分发采用 libVIIPER 的新桥接，请核对以下事项。
+VIIPER © 2025–2026 Peter Repukat。VIIPER 和 [ApexSenseBridge](https://github.com/ReynArts/ApexSenseBridge/blob/35a2537619dfb385b04c3fcc4bba538c71308718/LICENSE) 上游均声明 GPL-3.0-or-later，本次采用 GPL 第 3 版。上游原文 `VIIPER-NOTICE.txt`、`ApexSenseBridge-LICENSE.txt` 在源码包的 `third_party/libviiper/licenses/` 和许可包的 `libviiper/` 中。项目自有代码的许可选择不改变上游文件的许可范围。
 
-1. 随包提供 GPL-3.0 完整许可证文本（本仓库 `LICENSE` 已包含）。
-2. 提供对应组件的确切版本、构建脚本与完整源码，或通过 GitHub Releases 提供明确的源码获取方式。
-3. 标明修改过的文件与修改日期。
-4. 不附加额外限制或数字版权管理措施阻止用户行使 GPL 权利。
+### 运行库
 
-**发布前待办**：libVIIPER 的对应源码和构建方式见上方链接，正式发布时仍需随二进制提供源码获取入口。旧 KunpengBridge 与 KP70HapticsEngine 仍缺对应源码；新增 KunpengBridge 预览为独立重建，不替代旧二进制的对应源码。完整哈希与依赖关系见 [二进制库存](docs/binary-inventory.md)。未完成这些确认前，不应把当前玩家包描述为“已完成开源合规发布”。
+- .NET 10 自包含运行时的许可及第三方声明按 NuGet 包归档。Rust 标准库声明来自锁定工具链的 `share/doc/rust/COPYRIGHT-library.html` 与 `licenses/`，crates 许可来自 Cargo 锁定依赖，完整源码位于源码包 `engine/vendor/`。
+- Go 1.26.12 运行时和标准库随 libVIIPER 链接。[Go 许可原文](https://go.dev/LICENSE) 随两个 ZIP 提供，文件名为 `Go-LICENSE.txt`。Go 模块清单和许可分别位于源码中的 `viiper-go-sources.zip` 和许可包中的 `libviiper/vendor/`。
+- Go c-shared 使用 LLVM-MinGW 20260826 UCRT x64 构建。工具链的 LLVM 许可、LLVM 例外及 MinGW-w64 CRT 声明来自原始压缩包 `LICENSE.TXT` 和 `x86_64-w64-mingw32/share/mingw32/COPYING*`，在源码中位于 `third_party/libviiper/licenses/`，在许可包中位于 `libviiper/`。工具链压缩包摘要见构建说明。
+- Windows x64 导入表中 Rust 引擎和桥接库使用 Microsoft Visual C++ 运行库 `VCRUNTIME140.dll` 与 Windows Universal CRT（`api-ms-win-crt-*`），libVIIPER 使用 UCRT。Windows 的 HID、XInput、WASAPI、配置管理器等由系统提供。没有另行打包 VC++ 运行库安装程序。
+
+### 已排除的历史文件
+
+`KP70HapticsEngine.exe` 和 `KunpengBridge.exe` 的原始源码、版本归属与分发依据仍未确认。两个旧文件均已移除，禁止用旧文件补齐构建。上述源码只对应本次构建的新组件，不能证明旧文件归属，也不追溯授权以前的附件。历史摘要见[二进制库存](docs/binary-inventory.md)。旧 ONNX Runtime、ONNX 模型和驱动安装包均不随包提供。
 
 ## BSD-2-Clause（usbip-win2）
 
@@ -87,18 +88,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## 产品图片与 favicon
+## 随包图像与本机图像
 
-RC.3 起，普通版与桥接预览的构建清单及源码包均排除下列 JPG 和原 favicon.svg 文件。首页复用 kunpeng706d.png。程序、托盘与网页图标沿用本项目 main 分支的 tray.ico，旧的 /favicon.svg 路由继续提供 public-pad.svg。
+随包保留原有的网络图片 `kunpeng706d.png`、`ds5.png` 和项目沿用的 `tray.ico`。第三方图像的权利归各自权利人。其他型号按需读取玩家本机 BetopGame 安装目录的图片，这些本机图片不写入 EXE 或源码包。兼容路由 `/favicon.svg` 使用项目的 `public-pad.svg`。
 
-设备图（`device-*.jpg`）与 `favicon.svg` 于 2026-12-15 按维护者要求从 `main` 恢复。本仓库未记录这两类素材的原始授权依据，不能把恢复视为已完成授权确认；公开分发前需单独核对。
+## 预设与标识
 
-其他型号的正面产品图可由用户本机的 BetopGame 安装目录按需提供。程序仅在本机读取对应 PNG，不启动第三方程序，不将这些 PNG 写入源码、EXE 或分发包。未找到匹配图片时使用项目自绘 SVG。
-
-原生测试图 `kunpeng706d.png` 与 DualSense 图 `ds5.png` 是维护者从公共网络下载的素材。维护者已确认这两张图的分发不需要额外授权，因此不再列为授权待核对项。旧文件名 `controller-kp70c.png` 与 `controller-dualsense.png` 已移除，页面路由和 SVG 引用同步使用新文件名。
-
-## 其他依赖
-
-- .NET、Rust 标准库及其 crates 使用各自包内许可证；Rust crates 常见为 MIT OR Apache-2.0。
-- 产品名称、手柄图片与游戏方案素材的权利归各自权利人，仅用于识别兼容设备。
-- 《影之刃零》音频调校借鉴 Fusion-XHaptics；北通 PC 方案使用部分既有震动档位。
+- 内置游戏预设参考玩家贡献的调参经验和数值，由项目维护者自行调校。`game-presets.js` 的 `source` 记录参考方案或项目自调标识。六路起始档位由 `public-game-levels.js` 提供统一基线。
+- `BT-Haptics` 标记项目自调方案。KP20D、KP40D、KP70、PG01A 和 Fusion-XHaptics 等标记供追溯参考设备或方案，不表示获得相关品牌授权。现有记录未逐项列明玩家贡献者和原始投稿许可。
+- 随包预设不含原样复制的厂商配置文件、曲线文件、音轨或 Fusion 工程。玩家主动导入本机 .cfg 时只提取震动档位。游戏、品牌和设备名称用于标识兼容目标，相关权利归各权利人。

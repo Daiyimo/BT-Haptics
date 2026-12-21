@@ -1,2 +1,4 @@
 *.patch -text
 *.zip -text
+# Preserve exact upstream bytes, including trailing spaces.
+licenses/* -text -whitespace
