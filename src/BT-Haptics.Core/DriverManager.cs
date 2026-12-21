@@ -14,12 +14,19 @@ public sealed class DriverManager(LaunchMode mode = LaunchMode.Standard)
 
     internal DriverStatus GetPollingStatus()
     {
+        long started = Stopwatch.GetTimestamp();
         lock (gate)
         {
-            if (cached is null || Stopwatch.GetElapsedTime(sampledAt) >= TimeSpan.FromSeconds(2))
+            if (cached is not null && Stopwatch.GetElapsedTime(sampledAt) < TimeSpan.FromSeconds(2))
+                return cached;
+        }
+        var snapshot = GetStatus();
+        lock (gate)
+        {
+            if (cached is null || started > sampledAt)
             {
-                cached = GetStatus();
-                sampledAt = Stopwatch.GetTimestamp();
+                cached = snapshot;
+                sampledAt = started;
             }
             return cached;
         }

@@ -3,7 +3,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
-using System.Text;
+using System.Threading.Channels;
 
 namespace KP70Studio.Core;
 
@@ -29,7 +29,7 @@ public sealed partial class HapticSession
     private MemoryMappedViewAccessor? settings;
     private Mutex? settingsLock;
     private Mutex? dsInstance;
-    private StreamWriter? log;
+    private ChannelWriter<string>? log;
     private DeviceInfo? device;
     private Profile profile = new();
     private DualSenseProfile dualSense = new([65, 65, 65, 65], [true, true, true, true]);
@@ -135,11 +135,12 @@ public sealed partial class HapticSession
         await operation.WaitAsync();
         try
         {
+            var audioSettings = selectedProfile?.Normalized(selected) ?? profiles.LoadProfile(selected);
+            var loadedGains = ProfileStore.NormalizePlaybackGains(gains ?? profiles.LoadOptions().PlaybackGains);
             lock (gate)
             {
                 if (shuttingDown) throw new InvalidOperationException("应用正在退出，无法启动触觉会话。");
                 if (worker is not null) throw new InvalidOperationException("当前已有触觉会话正在运行。");
-                var audioSettings = selectedProfile?.Normalized(selected) ?? profiles.LoadProfile(selected);
                 if (expectedTag is not null)
                 {
                     var currentTag = ProfileStore.GetETag(audioSettings);
@@ -152,7 +153,7 @@ public sealed partial class HapticSession
                 sessionId = Guid.NewGuid();
                 device = selected;
                 profile = audioSettings;
-                playbackGains = ProfileStore.NormalizePlaybackGains(gains ?? profiles.LoadOptions().PlaybackGains);
+                playbackGains = loadedGains;
                 playbackGeneration = 0;
                 playbackRevision = null;
                 playbackId = captureEndpoint = "";
@@ -205,39 +206,37 @@ public sealed partial class HapticSession
 
     internal bool UpdateProfile(string pid, Profile updated, Action? persist, Action? validate = null, Guid? expectedSession = null)
     {
-        lock (gate)
+        operation.Wait();
+        try
         {
             validate?.Invoke();
-            bool matches = device is not null && (device.Id == pid ||
-                string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase));
-            if (expectedSession is not null && (worker is null || !running || stopping || dsSession ||
-                expectedSession != sessionId || device?.Id != pid))
-                throw new InvalidOperationException("运行中的手柄或会话已改变，请刷新后重试。");
-            Profile normalized = updated.Normalized(matches ? device : null);
-            normalized.ValidateOutput();
-            if (!matches)
+            bool matches, liveMix, live;
+            Profile normalized;
+            lock (gate)
             {
-                persist?.Invoke();
-                return true;
-            }
-            bool liveMix = expectedSession is not null && profile.AudioResponse is ("rhythm" or "adaptive")
-                && normalized.AudioResponse is ("rhythm" or "adaptive");
-            if (worker is not null && !dsSession && !liveMix && normalized.AudioResponse != profile.AudioResponse)
-                throw new InvalidOperationException("请先停止音频触觉，再切换响应方式。");
-            if (worker is not null && !dsSession && !liveMix && profile.AudioResponse == "adaptive"
-                && normalized.GamePreset != profile.GamePreset)
-                throw new InvalidOperationException("请从游戏方案或设备预设中套用新配置。");
-            if (dsSession || worker is null)
-            {
-                persist?.Invoke();
-                profile = normalized;
-                return true;
+                matches = device is not null && (device.Id == pid ||
+                    string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase));
+                if (expectedSession is not null && (worker is null || !running || stopping || dsSession ||
+                    expectedSession != sessionId || device?.Id != pid))
+                    throw new InvalidOperationException("运行中的手柄或会话已改变，请刷新后重试。");
+                normalized = updated.Normalized(matches ? device : null);
+                normalized.ValidateOutput();
+                live = matches && worker is not null && !dsSession;
+                liveMix = expectedSession is not null && profile.AudioResponse is ("rhythm" or "adaptive")
+                    && normalized.AudioResponse is ("rhythm" or "adaptive");
+                if (live && !liveMix && normalized.AudioResponse != profile.AudioResponse)
+                    throw new InvalidOperationException("请先停止音频触觉，再切换响应方式。");
+                if (live && !liveMix && profile.AudioResponse == "adaptive" && normalized.GamePreset != profile.GamePreset)
+                    throw new InvalidOperationException("请从游戏方案或设备预设中套用新配置。");
             }
 
-            Profile previous = profile;
-            var previousGain = (playbackId, playbackGain, playbackRevision);
-            bool committed = false;
-            try
+            if (!live)
+            {
+                persist?.Invoke();
+                if (matches) lock (gate) profile = normalized;
+                return true;
+            }
+            return CommitAudioSettings(persist, () =>
             {
                 profile = normalized;
                 string key = ProfileStore.GainKey(captureEndpoint, profile.GamePreset);
@@ -247,75 +246,73 @@ public sealed partial class HapticSession
                     playbackGain = ProfileStore.PlaybackGain(playbackGains, key);
                     playbackRevision = Guid.NewGuid();
                 }
-                committed = WriteSettingsCore(persist);
-                if (!committed) return false;
-            }
-            finally
-            {
-                if (!committed)
-                {
-                    profile = previous;
-                    (playbackId, playbackGain, playbackRevision) = previousGain;
-                }
-            }
-            if (liveMix)
-                engine = profile.AudioResponse == "adaptive" ? "Rust · 自适应游戏触觉"
-                    : device!.Shoulders ? "Rust · 六通道节奏" : "Rust · 四通道节奏";
-            if (!stopping) RefreshRunningStatus();
-            return true;
+                if (liveMix)
+                    engine = profile.AudioResponse == "adaptive" ? "Rust · 自适应游戏触觉"
+                        : device!.Shoulders ? "Rust · 六通道节奏" : "Rust · 四通道节奏";
+            });
         }
+        finally { operation.Release(); }
     }
 
     public void UpdateDualSense(string pid, DualSenseProfile updated) => UpdateDualSense(pid, updated, null);
 
     internal void UpdateDualSense(string pid, DualSenseProfile updated, Action? persist)
     {
-        lock (gate)
+        operation.Wait();
+        try
         {
             persist?.Invoke();
-            if (device is null || (device.Id != pid && !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase))) return;
-            dualSense = ProfileStore.NormalizeDualSense(updated);
-            if (!dsSession || dsLoopback || settings is null) return;
-            int[] output = new int[4];
-            for (int index = 0; index < output.Length; index++)
-            {
-                bool supported = index >= 2 || device.Shoulders;
-                output[index] = supported && dualSense.Enabled[index] ? dualSense.Gains[index] : 0;
-            }
-            settings.WriteArray(sizeof(int), output, 0, output.Length);
-            settings.Write(20, device.ForceTriggers && dualSense.TriggerEffects ? 1 : 0);
-            settings.Write(28, (dualSense.TouchEnabled ? 1 : 0) | (dualSense.MotionEnabled ? 2 : 0));
+            lock (gate) ApplyDualSense(pid, updated);
         }
+        finally { operation.Release(); }
+    }
+
+    private void ApplyDualSense(string pid, DualSenseProfile updated)
+    {
+        if (device is null || (device.Id != pid && !string.Equals(device.Pid, pid, StringComparison.OrdinalIgnoreCase))) return;
+        dualSense = ProfileStore.NormalizeDualSense(updated);
+        if (!dsSession || dsLoopback || settings is null) return;
+        int[] output = new int[4];
+        for (int index = 0; index < output.Length; index++)
+        {
+            bool supported = index >= 2 || device.Shoulders;
+            output[index] = supported && dualSense.Enabled[index] ? dualSense.Gains[index] : 0;
+        }
+        settings.WriteArray(sizeof(int), output, 0, output.Length);
+        settings.Write(20, device.ForceTriggers && dualSense.TriggerEffects ? 1 : 0);
+        settings.Write(28, (dualSense.TouchEnabled ? 1 : 0) | (dualSense.MotionEnabled ? 2 : 0));
     }
 
     public bool SetPlaybackGain(int value) => SetPlaybackGain(value, null, null);
 
-    internal bool SetPlaybackGain(int value, Guid? expectedRevision, Action? persist)
+    internal bool SetPlaybackGain(int value, Guid? expectedRevision, Action<Dictionary<string, int>>? persist)
     {
-        lock (gate)
+        operation.Wait();
+        try
         {
-            if (playbackGeneration <= 0 || playbackId.Length == 0 || stopping) return false;
-            if (expectedRevision is not null && expectedRevision != playbackRevision)
-                throw new InvalidOperationException("播放设备已切换，请确认当前设备后重新调节。");
-            int previousGain = playbackGain;
-            bool hadPrevious = playbackGains.TryGetValue(playbackId, out int previousSaved);
-            playbackGain = Math.Clamp(value, -24, 24);
-            if (playbackGain == 0 && !ProfileStore.IsGame(playbackId)) playbackGains.Remove(playbackId);
-            else playbackGains[playbackId] = playbackGain;
-            try
+            string key;
+            Dictionary<string, int> gains;
+            lock (gate)
             {
-                if (!WriteSettingsCore(persist))
-                    throw new TimeoutException("触觉引擎设置写入超时，播放增益未应用。");
+                if (playbackGeneration <= 0 || playbackId.Length == 0 || stopping) return false;
+                if (expectedRevision is not null && expectedRevision != playbackRevision)
+                    throw new InvalidOperationException("播放设备已切换，请确认当前设备后重新调节。");
+                key = playbackId;
+                gains = new(playbackGains, StringComparer.OrdinalIgnoreCase);
             }
-            catch
+            int gain = Math.Clamp(value, -24, 24);
+            if (gain == 0 && !ProfileStore.IsGame(key)) gains.Remove(key);
+            else gains[key] = gain;
+            if (!CommitAudioSettings(() => persist?.Invoke(gains), () =>
             {
-                playbackGain = previousGain;
-                if (hadPrevious) playbackGains[playbackId] = previousSaved;
-                else playbackGains.Remove(playbackId);
-                throw;
-            }
+                playbackGains = gains;
+                // A new endpoint may have arrived while the file was being written.
+                if (playbackId == key) playbackGain = gain;
+            }))
+                throw new TimeoutException("触觉引擎设置写入超时，播放增益未应用。");
             return true;
         }
+        finally { operation.Release(); }
     }
 
     public Dictionary<string, int> GetPlaybackGains()
@@ -473,7 +470,7 @@ public sealed partial class HapticSession
         worker = null;
         releaseUnconfirmed = false;
         stopTimedOut = false;
-        try { log?.Dispose(); } catch (IOException) { }
+        log?.TryComplete();
         log = null;
         settings?.Dispose();
         settings = null;
@@ -521,22 +518,27 @@ public sealed partial class HapticSession
 
     private void StartLog(string prefix, string product)
     {
-        try
+        var queue = Channel.CreateBounded<string>(new BoundedChannelOptions(512)
         {
-            Directory.CreateDirectory(profiles.LogDirectory);
-            log = new StreamWriter(Path.Combine(profiles.LogDirectory,
-                $"{prefix}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.log"))
-            { AutoFlush = true };
-            WriteLog("START " + product);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite
+        });
+        log = queue.Writer;
+        var path = Path.Combine(profiles.LogDirectory, $"{prefix}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.log");
+        _ = Task.Run(async () =>
         {
-            log = null;
-        }
+            try
+            {
+                Directory.CreateDirectory(profiles.LogDirectory);
+                using var writer = new StreamWriter(path) { AutoFlush = true };
+                await foreach (string line in queue.Reader.ReadAllAsync()) writer.WriteLine(line);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                queue.Writer.TryComplete();
+            }
+        });
+        WriteLog("START " + product);
     }
 
-    private void WriteLog(string line)
-    {
-        try { log?.WriteLine($"{DateTime.Now:O} {line}"); } catch (IOException) { }
-    }
+    private void WriteLog(string line) => log?.TryWrite($"{DateTime.Now:O} {line}");
 }

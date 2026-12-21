@@ -25,12 +25,13 @@ public sealed partial class HapticSession
         await operation.WaitAsync();
         try
         {
+            var saved = selected is null ? null : profiles.LoadDualSense(selected);
+            var client = software ? null : DriverTools.Usbip();
             Process? process = null;
             lock (gate)
             {
                 if (shuttingDown || worker is not null)
                     throw new InvalidOperationException("请先停止当前会话，再启动桥接实验。");
-                var saved = selected is null ? null : profiles.LoadDualSense(selected);
                 if (saved is not null && ProfileStore.GetETag(saved) != expectedTag)
                     throw new ConfigurationConflictException();
                 try
@@ -59,7 +60,7 @@ public sealed partial class HapticSession
                     settings.Write(LoopbackContract.LeaseOffset, Environment.TickCount);
                     if (selected is not null)
                     {
-                        UpdateDualSense(selected.Pid, saved!);
+                        ApplyDualSense(selected.Pid, saved!);
                     }
                     using var host = Process.GetCurrentProcess();
                     var start = new ProcessStartInfo(tool)
@@ -70,7 +71,7 @@ public sealed partial class HapticSession
                     };
                     // VIIPER falls back to usbip.exe after a native attach failure.
                     // Prefer the installed win2 client, even if the tray predates the installation.
-                    if (!software && DriverTools.Usbip() is { } client)
+                    if (client is not null)
                         start.Environment["PATH"] = Path.GetDirectoryName(client) + ";" + start.Environment["PATH"];
                     start.ArgumentList.Add(software ? "--web-loopback-v1" : "--web-native-v1");
                     start.ArgumentList.Add(name);

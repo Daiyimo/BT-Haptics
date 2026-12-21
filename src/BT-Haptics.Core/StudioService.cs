@@ -220,7 +220,7 @@ public sealed class StudioService : IAsyncDisposable
     public Profile GetProfile(string pid) => profiles.LoadProfile(RequireDevice(pid));
 
     // A live update affects one physical controller.
-    // Check under the session gate, before writing either the mapping or the file.
+    // Check under the session operation semaphore, before writing either the mapping or the file.
     internal static void ValidateLiveTarget(DeviceInfo? active, string pid, string? deviceId)
     {
         if (active is not null && string.Equals(active.Pid, pid, StringComparison.OrdinalIgnoreCase)
@@ -470,8 +470,8 @@ public sealed class StudioService : IAsyncDisposable
     {
         lock (optionsGate)
         {
-            if (!session.SetPlaybackGain(value, playbackRevision, () =>
-                profiles.SaveOptions(profiles.LoadOptions() with { PlaybackGains = session.GetPlaybackGains() })))
+            if (!session.SetPlaybackGain(value, playbackRevision, gains =>
+                profiles.SaveOptions(profiles.LoadOptions() with { PlaybackGains = gains })))
                 throw new InvalidOperationException("当前没有可调节的播放设备，或会话正在停止。");
         }
     }

@@ -198,44 +198,47 @@ public sealed partial class HapticSession
         return bytes;
     }
 
-    private bool WriteSettingsCore(Action? persist = null, int waitMilliseconds = 40)
+    // The operation semaphore pins the worker and serializes configuration writers.
+    // Reserve its IPC slot before saving. Polling and endpoint events remain live
+    // during disk I/O, and Rust uses its last snapshot until publication.
+    private bool CommitAudioSettings(Action? persist, Action apply)
     {
-        if (settings is null || settingsLock is null || device is null) return false;
-        var values = BuildSettings(device, profile);
+        if (settingsLock is null || settings is null || device is null || !AcquireSettings(40)) return false;
         try
         {
-            if (!settingsLock.WaitOne(waitMilliseconds)) return false;
-        }
-        catch (AbandonedMutexException)
-        {
-        }
-        try
-        {
-            // Keep uncommitted settings hidden from the worker until the disk write finishes.
-            int[]? previous = null;
-            if (persist is not null)
+            persist?.Invoke();
+            lock (gate)
             {
-                previous = new int[values.Length + 2];
-                settings.ReadArray(0, previous, 0, values.Length);
-                settings.ReadArray(L.PLAYBACK_GENERATION, previous, values.Length, 2);
+                apply();
+                PublishSettings();
+                if (!stopping) RefreshRunningStatus();
             }
-            try
-            {
-                settings.WriteArray(0, values, 0, values.Length);
-                settings.Write(L.PLAYBACK_GENERATION, playbackGeneration);
-                settings.Write(L.PLAYBACK_GAIN, playbackGain);
-                persist?.Invoke();
-            }
-            catch when (previous is not null)
-            {
-                settings.WriteArray(0, previous, 0, values.Length);
-                settings.WriteArray(L.PLAYBACK_GENERATION, previous, values.Length, 2);
-                throw;
-            }
-            playbackGainPending = false;
+            return true;
         }
         finally { settingsLock.ReleaseMutex(); }
+    }
+
+    private bool AcquireSettings(int timeout)
+    {
+        try { return settingsLock!.WaitOne(timeout); }
+        catch (AbandonedMutexException) { return true; }
+    }
+
+    private bool WriteSettingsCore(int waitMilliseconds = 40)
+    {
+        if (settings is null || settingsLock is null || device is null || !AcquireSettings(waitMilliseconds)) return false;
+        try { PublishSettings(); }
+        finally { settingsLock.ReleaseMutex(); }
         return true;
+    }
+
+    private void PublishSettings()
+    {
+        var values = BuildSettings(device!, profile);
+        settings!.WriteArray(0, values, 0, values.Length);
+        settings.Write(L.PLAYBACK_GENERATION, playbackGeneration);
+        settings.Write(L.PLAYBACK_GAIN, playbackGain);
+        playbackGainPending = false;
     }
 
     private void ReceiveAudio(Process process, string line)
