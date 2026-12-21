@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 PARTIAL = "partial: profile save/reload is blocked without a connected supported controller (state.demo disables save)."
-VIIPER_DLL_SHA256 = '4456b6a5154cd237e1d82868d1eba947147c2076f1479ffddaeb5788cb40932f'
+VIIPER_DLL_SHA256 = '6bbb42ad59d633ec48744dbf373dcbfab323c9a338921bc0ca3d6c92332fb8b3'
 
 def free_port():
     with socket.socket() as s:
@@ -140,9 +140,16 @@ def check_706d_ui(page, base, check, out, native):
     wait_until(page, "document.querySelector('#deviceDetails').textContent.includes('被占用')")
     check('blocked interface remains unavailable', page.locator('#saveProfile').is_disabled()
           and page.locator('#deviceCount').inner_text().strip() == '0 台')
+    scan.update(issue='已检测到 USB 接收器。请按 Home 键唤醒手柄，再刷新设备列表。')
+    wait_until(page, "document.querySelector('#deviceDetails').textContent.includes('Home')")
+    check('standby receiver does not imply a connected controller',
+          page.locator('#setupDevice').is_disabled()
+          and page.locator('#setupDevice option').inner_text() == '暂无可用手柄'
+          and 'Home' in page.locator('#deviceList').text_content())
     scan.update(devices=[device], issue=None)
-    page.locator('#setupRefresh').click()
     wait_until(page, "!document.querySelector('#restoreProfile').disabled")
+    check('background scan picks up a returning controller without manual refresh',
+          page.locator('#setupDevice').is_enabled() and 'Home' not in page.locator('#deviceDetails').text_content())
     check('connected product uses one photo with the direction pad and no placeholder',
           page.locator('#liveProduct img').is_visible()
           and not page.locator('#liveProduct .product-placeholder').count()
@@ -318,6 +325,17 @@ def check_706d_ui(page, base, check, out, native):
         const p=(await import('/channels.js')).readProfileFromForm();
         return p.grip && !p.audioGrip && !p.trigger && !p.adaptiveTriggers && !p.shoulder;
     }"""))
+    check('force preset restores trigger output when game owns grips', page.evaluate("""async () => {
+        const {state} = await import('/state.js');
+        const saved = structuredClone(state.profile);
+        document.getElementById('triggerPreset').value = 'balanced';
+        document.getElementById('applyTriggerPreset').click();
+        const p = (await import('/channels.js')).readProfileFromForm();
+        state.profile = saved;
+        (await import('/profile.js')).applyProfileToForm();
+        return p.trigger && p.mixGrip && !p.audioGrip && p.triggers.left.strength === 30;
+    }"""))
+    page.locator('#gripSource').select_option('native')
     page.locator('#gripSource').select_option('mixed')
     check('mixed mode preserves game grips and activates accents', page.evaluate("""async () => {
         const p=(await import('/channels.js')).readProfileFromForm();
@@ -392,6 +410,7 @@ def check_706d_ui(page, base, check, out, native):
             data[f'devices/{pid}/{name}'] = data[f'devices/5173/{name}']
     data['devices/fixture/serial'] = dict(serial='SIM-ONE')
     data['devices/second/serial'] = dict(serial='SIM-TWO')
+    data['test/input/5174?deviceId=second'] = dict(deviceId='second', available=False)
     data['test/input/5173?deviceId=fixture'] = dict(deviceId='fixture', available=True, buttons=2,
         axes=[0.5,0,0,0], triggers=[0,128])
     page.add_init_script("""if (location.search.includes('test=direct')) navigator.getGamepads=()=>[]""")
@@ -710,7 +729,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             if bundled:
                 preview, = (data_dir / 'ds-bridge').glob('*/KunpengBridge.Preview.exe')
                 library = preview.with_name('libVIIPER.dll')
-                check('bundled bridge is present with ASB14', preview.stat().st_size > 0 and
+                check('bundled bridge is present with ASB14', preview.stat().st_size > 0 and preview.with_name('bt_haptics_bridge.dll').is_file() and
                       hashlib.sha256(library.read_bytes()).hexdigest() in {
                           VIIPER_DLL_SHA256})
                 check('audio and DualSense are visible on default launch', ds.is_visible() and ds.is_enabled()
@@ -881,6 +900,9 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             icon_links = page.locator('link[rel=icon]')
             check('WebUI declares only the launcher icon for the browser tab',
                   icon_links.count() == 1 and icon_links.first.get_attribute('href') == '/app-icon.ico')
+            for pad in ('kunpeng706d.png', 'ds5.png'):
+                expected = ROOT / 'src/BT-Haptics.Web/wwwroot' / pad
+                check(f'{pad} matches the checked-in image', page.request.get(base + '/' + pad).body() == expected.read_bytes())
             icon = page.request.get(base + icon_links.first.get_attribute('href'))
             check('tab icon bytes match the launcher and tray source',
                   icon.status == 200 and icon.headers.get('content-type') == 'image/x-icon'

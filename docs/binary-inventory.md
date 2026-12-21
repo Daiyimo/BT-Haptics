@@ -2,7 +2,7 @@
 
 > 下文记录历史版本。2026-12-15 已从全部分支历史与对象库清除表中 7 个运行文件；本仓库不再包含这些二进制，但这不等于取得原权利人的授权或证明源码归属。清理过程见[历史清理记录](history-cleanup-2026-12-15.md)，最新实现见[开源桥接记录](open-bridge.md)。
 >
-> 当前 `third_party/libviiper` 的重建与桥接打包只接受 Go 1.26.12（MSVC Clang、LLVM-MinGW 20260826 UCRT、vendor 离线模式）构建的未签名 `libVIIPER.dll`，SHA-256 为 `4456b6a5154cd237e1d82868d1eba947147c2076f1479ffddaeb5788cb40932f`。该 DLL 是本地构建产物，不提交进仓库；下表与哈希仅用于追溯已移除的历史文件。
+> 当前 `third_party/libviiper` 的重建与桥接打包只接受 Go 1.26.12（MSVC Clang、LLVM-MinGW 20260826 UCRT、vendor 离线模式）构建的未签名 `libVIIPER.dll`，SHA-256 为 `6bbb42ad59d633ec48744dbf373dcbfab323c9a338921bc0ca3d6c92332fb8b3`。该 DLL 是本地构建产物，不提交进仓库；下表与哈希仅用于追溯已移除的历史文件。
 
 记录日期：2026-12-14
 范围：`src/BT-Haptics.Core/Native`

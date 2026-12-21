@@ -17,8 +17,8 @@ except ModuleNotFoundError:
     bridge_source = None
 
 REQUIRED = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
-            "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml", "src/BT-Haptics.Web/tray.ico",
-            "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1",
+            "engine/build.rs", "engine/src/SettingsLayout.cs", "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml", "src/BT-Haptics.Web/tray.ico",
+            "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/collect-licenses.ps1",
             "tools/public_release.py", "tools/test-public-release.ps1", "tools/haptics_replay.py",
             "tools/haptics_adapter.py", "docs/spec-voice-haptics.md")
 SOURCE = "src/BT-Haptics.Core/Tracked.cs"

@@ -49,20 +49,27 @@ jobs:
         run: python tests/test_source_pack.py
       - name: Build
         run: dotnet build BT-Haptics.sln -c Release --no-restore
-      - name: Build and inspect public player and source archives
+      - name: Rebuild and test ASB14 from the vendored sources
+        run: ./tools/build-viiper-ci.ps1 -Destination "$env:RUNNER_TEMP/viiper"
+      - name: Build and audit the full release
         run: |
-          & ./tools/publish.ps1 -AudioOnly
           $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
-          $dest = "artifacts/public-$version"
-          $info = Get-Content "$dest/player/BUILD-INFO.json" -Raw | ConvertFrom-Json
-          if ($info.dirty -or $info.commit -ne $env:GITHUB_SHA) { throw "Candidate does not match the checkout." }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'Release tag/version mismatch' }
+          $root = "$env:RUNNER_TEMP/ship"
+          & ./tools/publish-github-exe.ps1 -ViiperDll "$env:RUNNER_TEMP/viiper/out/libVIIPER.dll" -OutputRoot $root
+          $dest = "$root/$version"
+          $info = Get-Content "$dest/BUILD-INFO.json" -Raw | ConvertFrom-Json
+          if ($info.dirty -ne $false -or $info.commit -ne $env:GITHUB_SHA -or $info.variant -ne 'full') { throw "Candidate does not match the checkout." }
           foreach ($line in Get-Content "$dest/SHA256SUMS.txt") {
             $hash, $file = $line -split '  ', 2
             if ((Get-FileHash -LiteralPath "$dest/$file").Hash -ne $hash) { throw "Hash mismatch for $file" }
           }
-          Expand-Archive -LiteralPath "$dest/BT-Haptics-$version-win-x64.zip" -DestinationPath artifacts/ci-player
-          & ./tools/test-public-release.ps1 -PlayerDirectory artifacts/ci-player
-      - name: Public UI in Chromium with simulated 706D
+          New-Item -ItemType Directory -Path artifacts/ci-player | Out-Null
+          Copy-Item -LiteralPath "$dest/$($info.executable)" -Destination artifacts/ci-player/BT-Haptics.exe
+          if ((Get-FileHash artifacts/ci-player/BT-Haptics.exe).Hash -ne $info.sha256) { throw 'Final executable changed' }
+          & ./tools/test-public-release.ps1 -PlayerDirectory artifacts/ci-player -Bundled
+          "ATTACHMENTS=$dest" >> $env:GITHUB_ENV
+      - name: Bundled UI, simulated 706D and software bridge lifecycle
         env:
           PYTHONUTF8: '1'
         run: |
@@ -70,4 +77,32 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m playwright install chromium --only-shell
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tests/e2e/webui_e2e.py --public-only --candidate artifacts/ci-player --out artifacts/ci-e2e
+          python tests/e2e/webui_e2e.py --bundled --candidate artifacts/ci-player --out artifacts/ci-e2e
+      - name: Upload tested release files
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: full-release
+          path: ${{ env.ATTACHMENTS }}
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: full-release
+          path: attachments
+      - name: Stage the verified files in a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: attachments
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "BT-Haptics $GITHUB_REF_NAME" --notes "Windows x64 完整版，随附对应源码、运行时许可、构建信息和 SHA-256 校验清单。" ./*

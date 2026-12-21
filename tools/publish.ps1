@@ -45,16 +45,7 @@ New-Item -ItemType Directory -Path $player,$audit | Out-Null
 Push-Location -LiteralPath $root
 try {
     & ./tools/build-engine.ps1
-    Push-Location -LiteralPath engine
-    try {
-        if ((Test-Path -LiteralPath '.cargo/config.toml') -and (Test-Path -LiteralPath 'vendor')) {
-            # The exported public source already contains the locked crates.
-            Copy-Item -LiteralPath 'vendor' -Destination $vendor -Recurse
-        } else {
-            Run-Checked 'cargo' @('vendor','--locked',$vendor)
-        }
-    } finally { Pop-Location }
-    Run-Checked $DotNet @('publish','src/BT-Haptics.Web','-c','Release','-o',$player,
+    Run-Checked $DotNet @('publish','src/BT-Haptics.Web','-c','Release','-p:UsePrebuiltRust=true','-o',$player,
         '-p:EnableBridgeLab=false',"-p:Version=$Version","-p:RuntimeFrameworkVersion=$RuntimeVersion")
     # Verify the shipped single file, not the intermediate bin/obj DLLs.
     Run-Checked $Python @('tools/public_release.py','audit',"$player/BT-Haptics.exe",$audit)
@@ -62,25 +53,7 @@ try {
     Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md','CHANGELOG.md' -Destination $player
     Copy-Item -LiteralPath 'docs/public-release.md' -Destination "$player/README.md"
     $legal = Join-Path $player 'licenses'
-    New-Item -ItemType Directory -Path $legal | Out-Null
-    $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
-    foreach ($id in @('microsoft.netcore.app.runtime.win-x64','microsoft.aspnetcore.app.runtime.win-x64','microsoft.windowsdesktop.app.runtime.win-x64')) {
-        $runtime = Join-Path (Join-Path $packages $id) $RuntimeVersion
-        $target = Join-Path $legal $id
-        New-Item -ItemType Directory -Path $target | Out-Null
-        if (!(Test-Path -LiteralPath "$runtime/$id.nuspec")) { throw "Runtime package not found: $runtime" }
-        Get-ChildItem -LiteralPath $runtime -File | Where-Object Name -Match '^(LICENSE|THIRD-PARTY-NOTICES)|\.nuspec$' | Copy-Item -Destination $target
-    }
-    $mit = Join-Path $legal 'microsoft.netcore.app.runtime.win-x64/LICENSE.TXT'
-    $asp = Join-Path $legal 'microsoft.aspnetcore.app.runtime.win-x64/LICENSE.TXT'
-    if (!(Test-Path -LiteralPath $asp)) { Copy-Item -LiteralPath $mit -Destination $asp }
-    foreach ($crate in Get-ChildItem -LiteralPath $vendor -Directory) {
-        $notices = @(Get-ChildItem -LiteralPath $crate.FullName -File | Where-Object Name -Match '^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT)')
-        if ($notices.Count -eq 0) { throw "Missing licence file: $($crate.Name)" }
-        $target = Join-Path $legal "rust-$($crate.Name)"
-        New-Item -ItemType Directory -Path $target | Out-Null
-        $notices | Copy-Item -Destination $target
-    }
+    & ./tools/collect-licenses.ps1 $vendor $legal $RuntimeVersion
     Run-Checked $Python @('tools/public_release.py','pack',$root,$player,$vendor,$dest,$Version)
     Get-Content -LiteralPath "$dest/SHA256SUMS.txt"
 } finally { Pop-Location }

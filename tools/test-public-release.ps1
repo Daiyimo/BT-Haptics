@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-param([Parameter(Mandatory)][string]$PlayerDirectory, [string]$ExpectedVersion)
+param([Parameter(Mandatory)][string]$PlayerDirectory, [string]$ExpectedVersion, [switch]$Bundled)
 if (!$ExpectedVersion) {
     $ExpectedVersion = ([xml](Get-Content -LiteralPath "$PSScriptRoot/../Directory.Build.props" -Raw)).Project.PropertyGroup.Version
 }
@@ -41,7 +41,11 @@ $tokenFile=Join-Path $dataDir 'api-token.txt'
 $p=$null
 try{
     $env:BT_HAPTICS_DATA_DIR=$dataDir
-    $p=Start-Process -FilePath $app -ArgumentList '--no-browser','--port',"$port" -WindowStyle Hidden -PassThru
+    $start = [Diagnostics.ProcessStartInfo]::new($app, "--no-browser --port $port")
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WindowStyle = 'Hidden'
+    $p = [Diagnostics.Process]::Start($start)
     $ready=$false
     for($i=0;$i -lt 120;$i++){
         if($p.HasExited){throw "Candidate exited with $($p.ExitCode)"}
@@ -65,15 +69,25 @@ try{
     Assert ((Request 'api/status').Code -eq 200) 'Web API rejected the local token.'
     $status=ConvertFrom-Json (Request 'api/status').Body
     Assert ($status.version -eq $ExpectedVersion) 'Not the intended public release candidate.'
-    Assert ((Request 'release/').Body.Contains('class="public-release"')) 'Public UI marker missing.'
+    $marker = if ($Bundled) { 'class="public-release bridge-native"' } else { 'class="public-release"' }
+    Assert ((Request 'release/').Body.Contains($marker)) 'Unexpected default mode or isolation enabled.'
+    if ($Bundled) {
+        $bridge = @(Get-ChildItem -Path "$dataDir/ds-bridge/*/KunpengBridge.Preview.exe")
+        Assert ($bridge.Count -eq 1) 'Bridge was not extracted.'
+        foreach ($file in 'libVIIPER.dll','bt_haptics_bridge.dll') {
+            Assert (Test-Path (Join-Path $bridge[0].DirectoryName $file)) "Missing $file"
+        }
+    }
     Assert ((Request 'bridge-lab/').Code -eq 404) 'Local-only bridge lab is unexpectedly available.'
     Assert ((Request 'api/session/bridge-native' '{}').Code -eq 404) 'Native bridge API unexpectedly available.'
     Assert ((Request 'api/session/bridge-loopback' '{}').Code -eq 404) 'Bridge lab API is unexpectedly available.'
     Assert ((Request 'api/session/start' '{"pid":"5173","mode":"dualsense"}' -NoToken).Code -eq 401) 'Session API accepted an unauthenticated request.'
     Assert ((Request 'api/session/start' '{"pid":"5173","mode":"dualsense"}').Code -eq 400) 'DualSense was not explicitly blocked.'
-    $drivers=ConvertFrom-Json (Request 'api/drivers').Body
-    Assert (!$drivers.hidHideInstalled -and !$drivers.usbReady) 'Public driver availability was misreported.'
-    Assert ((Request 'api/drivers/manage' '{"driver":"usb","action":"install","confirm":true}').Code -eq 404) 'Driver management route should be absent.'
+    if (!$Bundled) {
+        $drivers=ConvertFrom-Json (Request 'api/drivers').Body
+        Assert (!$drivers.hidHideInstalled -and !$drivers.usbReady) 'Public driver availability was misreported.'
+        Assert ((Request 'api/drivers/manage' '{"driver":"usb","action":"install","confirm":true}').Code -eq 404) 'Driver management route should be absent.'
+    }
     Assert ((Request 'kunpeng706d.png').Type -like 'image/png*') 'Authorized native controller image missing.'
     Assert ((Request 'ds5.png').Type -like 'image/png*') 'Authorized DualSense image missing.'
     Assert ((Request 'device-kp70c.jpg').Code -eq 404) 'Unverified device image was bundled.'
@@ -82,7 +96,7 @@ try{
     Assert ((Request 'game-levels.js').Body.Contains('Public community baseline')) 'Imported preset levels were unexpectedly served.'
     Assert ((Request 'api/devices').Code -eq 200) 'Native scanner failed.'
     Assert ((Request 'api/audio/render-formats').Code -eq 200) 'Bundled Rust audio probe failed.'
-    Write-Host "PASS: public UI $($status.version), device enumeration, bundled Rust probe, no bridge lab or driver actions, local API token enforced."
+    Write-Host "PASS: public UI $($status.version), device enumeration, bundled Rust probe, expected launch mode, local API token enforced."
 }finally{
     if($p){if(!$p.HasExited){$p.Kill()};$null=$p.WaitForExit(5000);$p.Dispose()}
     $client.Dispose()

@@ -3,15 +3,16 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 
-if (args.Length is not (2 or 4)) return 2;
+if (args.Length is not (2 or 5)) return 2;
 var expectedCore = new Dictionary<string, string>(StringComparer.Ordinal)
 {
     ["bt-haptics-engine.exe"] = args[1]
 };
-if (args.Length == 4)
+if (args.Length == 5)
 {
     expectedCore["KunpengBridge.Preview.exe"] = args[2];
     expectedCore["libVIIPER.dll"] = args[3];
+    expectedCore["bt_haptics_bridge.dll"] = args[4];
 }
 foreach (string module in new[] {"BT-Haptics.Core.dll", "BT-Haptics.dll"})
 {

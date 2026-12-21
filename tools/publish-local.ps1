@@ -51,7 +51,7 @@ if (!$Version) {
 if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$') { throw 'Invalid local version' }
 $source = (Resolve-Path -LiteralPath $ViiperDll).ProviderPath
 $allowed = @(
-    '4456B6A5154CD237E1D82868D1EBA947147C2076F1479FFDDAEB5788CB40932F'
+    '6BBB42AD59D633EC48744DBF373DCBFAB323C9A338921BC0CA3D6C92332FB8B3'
 )
 Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 try {
@@ -60,7 +60,7 @@ try {
     $bridge = Join-Path $output 'bridge'
     $player = Join-Path $output 'player'
     & ./tools/build-engine.ps1
-    & $DotNet publish src/KunpengBridge.Preview -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true "-p:RuntimeFrameworkVersion=$RuntimeVersion" -o $bridge
+    & $DotNet publish src/KunpengBridge.Preview -c Release -p:UsePrebuiltRust=true -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true "-p:RuntimeFrameworkVersion=$RuntimeVersion" -o $bridge
     if ($LASTEXITCODE) { throw 'Preview build failed' }
     $dll = Join-Path $bridge 'libVIIPER.dll'
     Copy-Item -LiteralPath $source -Destination $dll
@@ -68,11 +68,11 @@ try {
     $tool = Join-Path $bridge 'KunpengBridge.Preview.exe'
     & $tool --self-test
     if ($LASTEXITCODE) { throw 'Bridge self-test failed' }
-    & $tool --probe-library $dll
+    & $tool --probe-library $dll --engine "$PWD/engine/target/release/bt-haptics-engine.exe"
     if ($LASTEXITCODE) { throw 'Bridge ABI check failed' }
     & $tool --test-output "$PWD/engine/target/release/bt-haptics-engine.exe"
     if ($LASTEXITCODE) { throw 'Bridge output dry run failed' }
-    $argsList = @('publish','src/BT-Haptics.Web','-c','Release','-p:EnableBridgeLab=true',"-p:LocalBridgeDir=$bridge","-p:Version=$Version","-p:RuntimeFrameworkVersion=$RuntimeVersion",'-o',$player)
+    $argsList = @('publish','src/BT-Haptics.Web','-c','Release','-p:UsePrebuiltRust=true','-p:EnableBridgeLab=true',"-p:LocalBridgeDir=$bridge","-p:Version=$Version","-p:RuntimeFrameworkVersion=$RuntimeVersion",'-o',$player)
     if ($LocalArtDir) { $argsList += "-p:LocalArtDir=$((Resolve-Path -LiteralPath $LocalArtDir).ProviderPath)" }
     & $DotNet @argsList
     if ($LASTEXITCODE) { throw 'Desktop build failed' }

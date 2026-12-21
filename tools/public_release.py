@@ -68,8 +68,8 @@ def audit_bundle(path, extracted):
 def source_files(root):
     tracked = tracked_paths(root)
     exact = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "global.json", "Directory.Build.props", "BT-Haptics.sln", "SECURITY.md",
-             "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml", "src/BT-Haptics.Web/tray.ico",
-             "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/public_release.py",
+             "engine/build.rs", "engine/src/SettingsLayout.cs", "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml", "src/BT-Haptics.Web/tray.ico",
+             "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/collect-licenses.ps1", "tools/public_release.py",
              "tools/test-public-release.ps1", "tools/haptics_replay.py", "tools/haptics_adapter.py",
              "docs/spec-voice-haptics.md")
     for name in exact:
@@ -84,7 +84,7 @@ def source_files(root):
             relative = path.relative_to(root)
             if (path.is_file() and path.suffix in allowed
                     and not {"bin", "obj", "Native", "target", "node_modules"}.intersection(relative.parts)
-                    and path.name != "game-levels.js"
+                    and path.name not in {"game-levels.js", "SettingsLayout.cs"}
                     and (path.suffix not in {".jpg", ".png", ".svg"}
                          or path.name in {"public-pad.svg", "kunpeng706d.png", "ds5.png"})
                     and relative.as_posix() in tracked):
@@ -172,17 +172,40 @@ def pack(args):
         encoding="ascii")
 
 
+def pack_licenses(legal, output):
+    modules = Path(__file__).resolve().parents[1] / "third_party/libviiper/viiper-go-sources.zip"
+    with ZipFile(output, "x", ZIP_DEFLATED) as archive, ZipFile(modules) as vendor:
+        for path in sorted(legal.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(legal).as_posix())
+        for name in vendor.namelist():
+            if Path(name).name in {"LICENSE", "NOTICE", "modules.txt"}:
+                archive.writestr("libviiper/" + name, vendor.read(name))
+    with ZipFile(output) as archive:
+        required = {"LICENSE", "THIRD_PARTY_NOTICES.md", "BUILD-INFO.json", "rust-std/COPYRIGHT-library.html",
+                    "libviiper/VIIPER-NOTICE.txt", "libviiper/ApexSenseBridge-LICENSE.txt",
+                    "libviiper/Go-LICENSE.txt", "libviiper/LICENSE.txt", "libviiper/LLVM-LICENSE.txt",
+                    "libviiper/COPYING.MinGW-w64-runtime.txt", "libviiper/vendor/modules.txt"}
+        if archive.testzip() or not required.issubset(archive.namelist()):
+            raise SystemExit("Missing full runtime notices")
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     subs = cli.add_subparsers(dest="mode", required=True)
     audit = subs.add_parser("audit")
     audit.add_argument("exe", type=Path)
     audit.add_argument("extract", type=Path)
+    notices = subs.add_parser("licenses")
+    notices.add_argument("legal", type=Path)
+    notices.add_argument("output", type=Path)
     make = subs.add_parser("pack")
     for key in ("root", "player", "vendor", "output", "version"):
         make.add_argument(key)
     args = cli.parse_args()
-    if args.mode == "audit":
+    if args.mode == "licenses":
+        pack_licenses(args.legal, args.output)
+    elif args.mode == "audit":
         entries = audit_bundle(args.exe, args.extract)
         (args.extract / "bundle-inventory.json").write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
         print(f"PASS: outer bundle checked ({len(entries)} entries)")

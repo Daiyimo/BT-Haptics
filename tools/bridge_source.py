@@ -9,10 +9,20 @@ from public_release import SOURCE_MANIFEST, manifest_text, source_files, tracked
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTRA = (
+    "tools/publish-github-exe.ps1", "tools/build-viiper-ci.ps1",
+    "tools/test-bridge-output.ps1", ".github/workflows/ci.yml",
     "docs/open-bridge.md", "docs/binary-inventory.md", "docs/release.md",
     "docs/bridge-web-loopback-2026-12-14.md", "tools/package-bridge-web-lab.ps1",
     "tools/test-ds-loopback.ps1", "tools/test-desktop-release.ps1", "tools/bridge_source.py", "tools/publish-local.ps1",
     "src/KunpengBridge.Preview/README.md", "src/KunpengBridge.Preview/KunpengBridge.Preview.csproj",
+    "third_party/libviiper/licenses/COPYING",
+    "third_party/libviiper/licenses/COPYING.MinGW-w64-runtime.txt",
+    "third_party/libviiper/licenses/COPYING.MinGW-w64.txt",
+    "third_party/libviiper/licenses/COPYING.winpthreads.txt",
+    "third_party/libviiper/licenses/COPYING.winstorecompat.txt",
+    "third_party/libviiper/licenses/VIIPER-NOTICE.txt", "third_party/libviiper/licenses/ApexSenseBridge-LICENSE.txt",
+    "third_party/libviiper/licenses/Go-LICENSE.txt",
+    "third_party/libviiper/licenses/LLVM-LICENSE.txt",
     "third_party/libviiper/Build.ps1", "third_party/libviiper/LICENSE.txt",
     "third_party/libviiper/README.md", "third_party/libviiper/Verify-Pe.py",
     "third_party/libviiper/viiper-go-sources.zip", "third_party/libviiper/viiper-go-sources.sha256",
@@ -20,6 +30,7 @@ EXTRA = (
     "third_party/libviiper/viiper-v0.7.0-source.sha256",
     "third_party/libviiper/viiper-v0.7.0-source.zip",
     "third_party/libviiper/viiper-v0.7.0-asb14.patch",
+    "third_party/libviiper/bth-sized-log.patch",
 )
 
 
@@ -33,16 +44,14 @@ def bridge_files(root):
     missing = [name for name in EXTRA if name not in tracked]
     if missing:
         raise SystemExit("required bridge source file is not tracked: " + ", ".join(missing))
-    # Include this explicitly named release recipe even when exporting a working-tree candidate.
-    release_script = root / "tools/publish-github-exe.ps1"
-    release_inputs = [release_script] if release_script.is_file() else []
-    return [*source_files(root), *(root / name for name in EXTRA), *release_inputs, *preview_sources(root, tracked)]
+    return [*source_files(root), *(root / name for name in EXTRA), *preview_sources(root, tracked)]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--vendor", type=Path, help="Locked Rust sources from the public packaging stage")
+    parser.add_argument("--info", type=Path, help="Verified full build identity")
     args = parser.parse_args()
     output = args.output
     vendor_files = []
@@ -69,15 +78,17 @@ def main():
                 raise SystemExit(f"Unexpected payload: {path}")
             archive.write(path, path.relative_to(ROOT).as_posix())
         archive.writestr(SOURCE_MANIFEST, manifest_text(ROOT, files))
+        if args.info:
+            archive.write(args.info, "BUILD-INFO.json")
         if args.vendor:
             for path in vendor_files:
                 archive.write(path, "engine/vendor/" + path.relative_to(args.vendor).as_posix())
             archive.writestr("engine/.cargo/config.toml",
                 '[source.crates-io]\nreplace-with = "vendored-sources"\n'
                 '[source.vendored-sources]\ndirectory = "vendor"\n')
-        archive.writestr("README.md", "# BT-Haptics\n\n[桥接开发说明](docs/open-bridge.md) · [公开版](docs/public-release.md)\n")
+        archive.writestr("README.md", "# BT-Haptics\n\n[完整版构建](docs/release.md) · [桥接开发说明](docs/open-bridge.md) · [纯音频版](docs/public-release.md)\n")
     with ZipFile(output) as archive:
-        expected = len(files) + 2 + (len(vendor_files) + 1 if args.vendor else 0)
+        expected = len(files) + 2 + int(bool(args.info)) + (len(vendor_files) + 1 if args.vendor else 0)
         if archive.testzip() or len(archive.namelist()) != expected or len(set(archive.namelist())) != expected:
             raise SystemExit("Bad source archive")
     print(f"{sha256(output.read_bytes()).hexdigest()}  {output.name}")

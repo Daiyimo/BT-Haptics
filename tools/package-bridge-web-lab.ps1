@@ -12,7 +12,7 @@ if ($OutputName -notmatch '^bridge-web-lab-[A-Za-z0-9-]+$') {
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $source = (Resolve-Path -LiteralPath $ViiperDll).ProviderPath
 $expectedHashes = @(
-    '4456B6A5154CD237E1D82868D1EBA947147C2076F1479FFDDAEB5788CB40932F'
+    '6BBB42AD59D633EC48744DBF373DCBFAB323C9A338921BC0CA3D6C92332FB8B3'
 )
 if ((Get-FileHash -LiteralPath $source).Hash -notin $expectedHashes) {
     throw 'Expected the Go 1.26.12 rebuilt asb14 libVIIPER.dll. See third_party/libviiper/README.md.'
@@ -22,14 +22,14 @@ if (Test-Path -LiteralPath $dest) { throw "Use a new output directory: $dest" }
 Push-Location -LiteralPath $repo
 try {
     & ./tools/build-engine.ps1
-    dotnet publish src/BT-Haptics.Web -c Release -p:EnableBridgeLab=true -p:RuntimeFrameworkVersion=10.0.16 -o $dest
+    dotnet publish src/BT-Haptics.Web -c Release -p:UsePrebuiltRust=true -p:EnableBridgeLab=true -p:RuntimeFrameworkVersion=10.0.16 -o $dest
     if ($LASTEXITCODE) { throw 'Web package failed.' }
     $audit = "$dest-verification"
     & $Python tools/public_release.py audit "$dest/BT-Haptics.exe" $audit
     if ($LASTEXITCODE) { throw 'Unexpected Web payload.' }
     dotnet run --project tools/PublicBundleAudit -c Release -- $audit engine/target/release/bt-haptics-engine.exe
     if ($LASTEXITCODE) { throw 'Unexpected embedded resource.' }
-    dotnet publish src/KunpengBridge.Preview -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:RuntimeFrameworkVersion=10.0.16 -o $dest
+    dotnet publish src/KunpengBridge.Preview -c Release -p:UsePrebuiltRust=true -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:RuntimeFrameworkVersion=10.0.16 -o $dest
     if ($LASTEXITCODE) { throw 'Preview package failed.' }
     & "$dest/KunpengBridge.Preview.exe" --self-test
     if ($LASTEXITCODE) { throw 'Feedback self-test failed.' }
@@ -37,6 +37,8 @@ try {
     if ($LASTEXITCODE) { throw 'Native IPC dry run failed.' }
     Copy-Item -LiteralPath $source -Destination (Join-Path $dest 'libVIIPER.dll') -Force
     Copy-Item -LiteralPath 'third_party/libviiper/LICENSE.txt' -Destination (Join-Path $dest 'VIIPER-LICENSE.txt') -Force
+    Copy-Item -LiteralPath 'third_party/libviiper/licenses' -Destination "$dest/libviiper" -Recurse
+    Copy-Item -LiteralPath 'third_party/libviiper/README.md','third_party/libviiper/LICENSE.txt' -Destination "$dest/libviiper"
     $noticeDir = New-Item -ItemType Directory -Path "$dest/go-licenses"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead("$repo/third_party/libviiper/viiper-go-sources.zip")
