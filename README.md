@@ -50,4 +50,4 @@ dotnet test BT-Haptics.sln -c Release
 
 </details>
 
-BT-Haptics 是非官方社区项目，采用 GPL-3.0 许可证。随包组件及图片来源见[第三方声明](THIRD_PARTY_NOTICES.md)。
+BT-Haptics 是非官方社区项目，自有代码采用 [GPL-3.0-only](LICENSE)。游戏预设参考玩家贡献，由维护者自行调校。随包组件、预设与图片说明见[第三方声明](THIRD_PARTY_NOTICES.md)。
