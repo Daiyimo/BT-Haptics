@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-pub const SETTINGS_SIZE: usize = 1552;
-pub const BAND_COUNT: usize = 7;
+#[allow(dead_code)] // Some fields are reserved for the host.
+mod layout {
+    include!(concat!(env!("OUT_DIR"), "/layout.rs"));
+}
+use layout::*;
+pub use layout::{BAND_COUNT, SETTINGS_SIZE};
 const GRIP_CHANNELS: [usize; 2] = [2, 3];
-const CURVE_LIMIT: usize = 24;
-const CURVE_BASE: usize = 364;
-const CURVE_STRIDE: usize = (1 + 2 * CURVE_LIMIT) * 4;
+
+const _: () = {
+    assert!(CHANNEL_STRIDE == BANDS + BAND_COUNT * 4);
+    assert!(CHANNEL_BASE + CHANNEL_COUNT * CHANNEL_STRIDE == PRESS_ONLY);
+    assert!(PRESS_ONLY + CHANNEL_COUNT * 4 == RESISTANCE);
+    assert!(CURVE_STRIDE == (1 + 2 * CURVE_LIMIT) * 4);
+    assert!(CURVE_BASE + CHANNEL_COUNT * CURVE_STRIDE == XBOX_SHORTCUT);
+    assert!(XBOX_SHORTCUT + 4 == PLAYBACK_GENERATION);
+    assert!(PLAYBACK_GENERATION + 4 == PLAYBACK_GAIN && PLAYBACK_GAIN + 4 == SETTINGS_SIZE);
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GripChannel {
@@ -96,18 +107,20 @@ impl Settings {
         let value =
             |offset: usize| i32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
         let channels = std::array::from_fn(|index| {
-            let base = 36 + index * 44;
+            let base = CHANNEL_BASE + index * CHANNEL_STRIDE;
             let mut bands = DEFAULT_GRIP_BANDS;
-            if value(base + 12) != 0 {
+            if value(base + CUSTOM) != 0 {
                 bands = std::array::from_fn(|band| {
-                    value(base + 16 + 4 * band).clamp(0, 100) as f32 / 100.0
+                    value(base + BANDS + 4 * band).clamp(0, 100) as f32 / 100.0
                 });
                 let block = CURVE_BASE + index * CURVE_STRIDE;
                 let count = value(block).clamp(0, CURVE_LIMIT as i32) as usize;
                 if count >= 3 {
-                    let points: Vec<_> = (0..count)
-                        .map(|i| (value(block + 4 + i * 8), value(block + 8 + i * 8)))
-                        .collect();
+                    let mut storage = [(0, 0); CURVE_LIMIT];
+                    let points = &mut storage[..count];
+                    for (i, point) in points.iter_mut().enumerate() {
+                        *point = (value(block + 4 + i * 8), value(block + 8 + i * 8));
+                    }
                     if points
                         .iter()
                         .all(|&(x, y)| (0..=10_000).contains(&x) && (0..=10_000).contains(&y))
@@ -115,69 +128,69 @@ impl Settings {
                     {
                         bands = std::array::from_fn(|band| {
                             let x = (10_000 * band) as f32 / (BAND_COUNT - 1) as f32;
-                            interpolate(&points, x)
+                            interpolate(points, x)
                         });
                     }
                 }
             }
             GripChannel {
-                gain: value(base).clamp(0, 100) as f32 / 100.0,
-                sensitivity: value(base + 4).clamp(10, 250) as f32 / 100.0,
-                threshold: value(base + 8).clamp(0, 100) as f32 / 100.0,
+                gain: value(base + GAIN).clamp(0, 100) as f32 / 100.0,
+                sensitivity: value(base + SENSITIVITY).clamp(10, 250) as f32 / 100.0,
+                threshold: value(base + THRESHOLD).clamp(0, 100) as f32 / 100.0,
                 bands,
             }
         });
         Self {
             channels,
             sound: SoundOptions {
-                voice: ((value(360) >> 4) & 3).min(2) as u8,
-                bypass_protection: value(360) & 64 != 0,
-                harmonic: value(360) & 128 != 0,
-                auto_gain: value(360) & 256 != 0,
-                adapter: value(360) & 512 != 0,
+                voice: ((value(SOUND_FLAGS) >> 4) & 3).min(2) as u8,
+                bypass_protection: value(SOUND_FLAGS) & 64 != 0,
+                harmonic: value(SOUND_FLAGS) & 128 != 0,
+                auto_gain: value(SOUND_FLAGS) & 256 != 0,
+                adapter: value(SOUND_FLAGS) & 512 != 0,
             },
-            mix: EffectMix(value(24) as u32),
+            mix: EffectMix(value(MIX) as u32),
             rack: crate::effect_rack::Rack::decode(&bytes[CURVE_BASE..CURVE_BASE + CURVE_STRIDE]),
-            grip_curve: (value(24) & 3) as u8,
-            shoulder_echo: value(24) & 4 != 0,
+            grip_curve: (value(MIX) & 3) as u8,
+            shoulder_echo: value(MIX) & 4 != 0,
             resistance: std::array::from_fn(|i| {
-                if value(24) & 8 != 0 {
-                    value(324 + 4 * i).clamp(0, 36) as u8
+                if value(MIX) & 8 != 0 {
+                    value(RESISTANCE + 4 * i).clamp(0, 36) as u8
                 } else {
                     0
                 }
             }),
             enabled: [
-                value(0) != 0,
-                value(0) != 0,
-                value(4) != 0,
-                value(4) != 0,
-                value(8) != 0,
-                value(8) != 0,
+                value(SHOULDER) != 0,
+                value(SHOULDER) != 0,
+                value(GRIP) != 0,
+                value(GRIP) != 0,
+                value(TRIGGER) != 0,
+                value(TRIGGER) != 0,
             ],
-            press_only: std::array::from_fn(|i| value(300 + i * 4) != 0),
+            press_only: std::array::from_fn(|i| value(PRESS_ONLY + i * 4) != 0),
             trigger: std::array::from_fn(|i| {
                 [
-                    value(340 + i * 4).clamp(0, 40) as u8,
-                    value(332 + i * 4).clamp(0, 60) as u8,
-                    value(348 + i * 4).clamp(1, 63) as u8,
+                    value(TRIGGER_START + i * 4).clamp(0, 40) as u8,
+                    value(KICK + i * 4).clamp(0, 60) as u8,
+                    value(TRIGGER_FREQUENCY + i * 4).clamp(1, 63) as u8,
                 ]
             }),
-            grip_enabled: value(4) != 0,
-            needs_compatibility_worker: value(0) != 0 || value(8) != 0,
-            dialogue: value(356).clamp(0, 100) as f32 / 100.0,
-            low_latency: value(360) & 8 != 0,
-            focus_effects: value(360) & 1024 != 0,
+            grip_enabled: value(GRIP) != 0,
+            needs_compatibility_worker: value(SHOULDER) != 0 || value(TRIGGER) != 0,
+            dialogue: value(DIALOGUE).clamp(0, 100) as f32 / 100.0,
+            low_latency: value(SOUND_FLAGS) & 8 != 0,
+            focus_effects: value(SOUND_FLAGS) & 1024 != 0,
             // Legacy hosts choose the DSP from the capture source.
-            adaptive_mode: match value(360) & (2048 | 4096) {
+            adaptive_mode: match value(SOUND_FLAGS) & (2048 | 4096) {
                 2048 => Some(true),
                 4096 => Some(false),
                 _ => None,
             },
-            suppress_bgm: value(360) & 7 != 0,
+            suppress_bgm: value(SOUND_FLAGS) & 7 != 0,
             grip: GRIP_CHANNELS.map(|i| channels[i]),
-            playback_generation: value(1544),
-            playback_gain_db: value(1548).clamp(-24, 24),
+            playback_generation: value(PLAYBACK_GENERATION),
+            playback_gain_db: value(PLAYBACK_GAIN).clamp(-24, 24),
         }
     }
 

@@ -5,6 +5,8 @@ using System.Globalization;
 using System.IO.MemoryMappedFiles;
 using System.Text;
 
+using L = KP70Studio.Core.SettingsLayout;
+
 namespace KP70Studio.Core;
 
 public sealed partial class HapticSession
@@ -43,7 +45,7 @@ public sealed partial class HapticSession
             string mapName = "KP70Studio_" + Guid.NewGuid().ToString("N");
             currentMapName = mapName;
             stop = new EventWaitHandle(false, EventResetMode.ManualReset, mapName + "_stop");
-            map = MemoryMappedFile.CreateNew(mapName, StudioSettingsSize);
+            map = MemoryMappedFile.CreateNew(mapName, L.SETTINGS_SIZE);
             settings = map.CreateViewAccessor();
             settingsLock = new Mutex(false, mapName + "_lock");
             if (!WriteSettingsCore()) throw new TimeoutException("触觉引擎设置写入超时。");
@@ -135,55 +137,50 @@ public sealed partial class HapticSession
             && pid > 0 && ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong started) && started > 0;
     }
 
-    private static List<int> BuildSettings(DeviceInfo device, Profile profile)
+    private static int[] BuildSettings(DeviceInfo device, Profile profile)
     {
-        bool linearEffects = device.LinearEffects;
-        List<int> values = new(XboxShortcutOffset / sizeof(int))
+        int[] values = new int[L.XBOX_SHORTCUT / sizeof(int)];
+        void Write(int offset, int value) => values[offset / sizeof(int)] = value;
+        Write(L.SHOULDER, device.Shoulders && profile.Shoulder ? 1 : 0);
+        Write(L.GRIP, profile.Grip && profile.AudioGrip ? 1 : 0);
+        Write(L.TRIGGER, device.Direct && profile.TriggersActive ? 1 : 0);
+        Write(L.BASE, profile.Base);
+        Write(L.START, profile.Start);
+        Write(L.FREQUENCY, profile.Frequency);
+        Write(L.MIX, profile.AdaptiveFlags);
+        Write(L.SHOULDER_PRESS, profile.ShoulderPress ? 1 : 0);
+        Write(L.TRIGGER_PRESS, profile.TriggerPress ? 1 : 0);
+        Write(L.DIALOGUE, profile.EffectiveDialogueStrength());
+        Write(L.SOUND_FLAGS, (profile.EffectiveBgm() ? 7 : 0) | (profile.LowLatencyDialogue ? 8 : 0) | profile.SoundFlags);
+        for (int i = 0; i < L.CHANNEL_COUNT; i++)
         {
-            device.Shoulders && profile.Shoulder ? 1 : 0,
-            profile.Grip && profile.AudioGrip ? 1 : 0,
-            device.Direct && profile.TriggersActive ? 1 : 0,
-            profile.Base,
-            profile.Start,
-            profile.Frequency,
-            profile.AdaptiveFlags,
-            profile.ShoulderPress ? 1 : 0,
-            profile.TriggerPress ? 1 : 0
-        };
-        for (int index = 0; index < ChannelCount; index++)
-        {
-            ChannelTuning tuning = profile.OutputChannel(device, index);
-            int[]? curve = tuning.Curve is { Length: FrequencyCurve.BandCount } bands ? bands : null;
-            values.Add(tuning.Gain);
-            values.Add(tuning.Sensitivity);
-            values.Add(tuning.Threshold);
-            values.Add(curve is not null ? 1 : 0);
-            for (int band = 0; band < FrequencyCurve.BandCount; band++) values.Add(curve?[band] ?? 0);
-        }
-        values.AddRange([profile.ShoulderPress ? 1 : 0, profile.ShoulderPress ? 1 : 0, 0, 0,
-            profile.TriggerPress ? 1 : 0, profile.TriggerPress ? 1 : 0]);
-        ChannelTuning left = profile.OutputChannel(device, 4);
-        ChannelTuning right = profile.OutputChannel(device, 5);
-        values.AddRange([
-            left.Base, right.Base, left.Kick, right.Kick,
-            linearEffects ? PackTravel(left.Travel) : left.Start,
-            linearEffects ? PackTravel(right.Travel) : right.Start,
-            linearEffects ? 100 : left.Frequency,
-            linearEffects ? 100 : right.Frequency,
-            profile.EffectiveDialogueStrength(),
-            (profile.EffectiveBgm() ? 7 : 0) | (profile.LowLatencyDialogue ? 8 : 0) | profile.SoundFlags
-        ]);
-        foreach (ChannelTuning? tuning in profile.Channels ?? new ChannelTuning?[ChannelCount])
-        {
-            double[][]? points = tuning?.Points;
-            int count = tuning?.Curve is { Length: FrequencyCurve.BandCount } && FrequencyCurve.ValidPoints(points)
-                ? points.Length : 0;
-            values.Add(count);
-            for (int index = 0; index < FrequencyCurve.MaxPoints; index++)
+            var tuning = profile.OutputChannel(device, i);
+            int channel = L.CHANNEL_BASE + i * L.CHANNEL_STRIDE;
+            Write(channel + L.GAIN, tuning.Gain);
+            Write(channel + L.SENSITIVITY, tuning.Sensitivity);
+            Write(channel + L.THRESHOLD, tuning.Threshold);
+            if (tuning.Curve is { Length: L.BAND_COUNT } bands)
             {
-                double[]? point = index < count ? points![index] : null;
-                values.Add(point is null ? 0 : (int)Math.Round(point[0] * 10_000));
-                values.Add(point is null ? 0 : (int)Math.Round(point[1] * 10_000));
+                Write(channel + L.CUSTOM, 1);
+                for (int j = 0; j < bands.Length; j++) Write(channel + L.BANDS + j * sizeof(int), bands[j]);
+            }
+            Write(L.PRESS_ONLY + i * sizeof(int), (i < 2 ? profile.ShoulderPress : i >= 4 && profile.TriggerPress) ? 1 : 0);
+            if (i >= 4)
+            {
+                int side = (i - 4) * sizeof(int);
+                Write(L.RESISTANCE + side, tuning.Base);
+                Write(L.KICK + side, tuning.Kick);
+                Write(L.TRIGGER_START + side, device.LinearEffects ? PackTravel(tuning.Travel) : tuning.Start);
+                Write(L.TRIGGER_FREQUENCY + side, device.LinearEffects ? 100 : tuning.Frequency);
+            }
+            var raw = profile.Channels?.ElementAtOrDefault(i);
+            if (raw?.Curve is not { Length: L.BAND_COUNT } || !FrequencyCurve.ValidPoints(raw.Points)) continue;
+            int block = L.CURVE_BASE + i * L.CURVE_STRIDE;
+            Write(block, raw.Points.Length);
+            for (int j = 0; j < raw.Points.Length; j++)
+            {
+                Write(block + 4 + 8 * j, (int)Math.Round(raw.Points[j][0] * 10_000));
+                Write(block + 8 + 8 * j, (int)Math.Round(raw.Points[j][1] * 10_000));
             }
         }
         if (profile.AudioResponse == "adaptive" && profile.Rack is { Enabled: true } rack)
@@ -196,8 +193,8 @@ public sealed partial class HapticSession
         // No device access. Model the six force-trigger channels used by the 706D.
         DeviceInfo model = new("5173", "usb", "ready", true, "", true);
         var values = BuildSettings(model, (profile with { AudioResponse = mode }).Normalized(model));
-        byte[] bytes = new byte[StudioSettingsSize];
-        Buffer.BlockCopy(values.ToArray(), 0, bytes, 0, values.Count * sizeof(int));
+        byte[] bytes = new byte[L.SETTINGS_SIZE];
+        Buffer.BlockCopy(values, 0, bytes, 0, values.Length * sizeof(int));
         return bytes;
     }
 
@@ -218,21 +215,21 @@ public sealed partial class HapticSession
             int[]? previous = null;
             if (persist is not null)
             {
-                previous = new int[values.Count + 2];
-                settings.ReadArray(0, previous, 0, values.Count);
-                settings.ReadArray(PlaybackCalibrationOffset, previous, values.Count, 2);
+                previous = new int[values.Length + 2];
+                settings.ReadArray(0, previous, 0, values.Length);
+                settings.ReadArray(L.PLAYBACK_GENERATION, previous, values.Length, 2);
             }
             try
             {
-                settings.WriteArray(0, values.ToArray(), 0, values.Count);
-                settings.Write(PlaybackCalibrationOffset, playbackGeneration);
-                settings.Write(PlaybackCalibrationOffset + sizeof(int), playbackGain);
+                settings.WriteArray(0, values, 0, values.Length);
+                settings.Write(L.PLAYBACK_GENERATION, playbackGeneration);
+                settings.Write(L.PLAYBACK_GAIN, playbackGain);
                 persist?.Invoke();
             }
             catch when (previous is not null)
             {
-                settings.WriteArray(0, previous, 0, values.Count);
-                settings.WriteArray(PlaybackCalibrationOffset, previous, values.Count, 2);
+                settings.WriteArray(0, previous, 0, values.Length);
+                settings.WriteArray(L.PLAYBACK_GENERATION, previous, values.Length, 2);
                 throw;
             }
             playbackGainPending = false;

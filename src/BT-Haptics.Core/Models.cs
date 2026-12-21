@@ -122,8 +122,8 @@ public sealed record ChannelTuning(
 
 public static class FrequencyCurve
 {
-    public const int BandCount = 7;
-    public const int MaxPoints = 24;
+    public const int BandCount = SettingsLayout.BAND_COUNT;
+    public const int MaxPoints = SettingsLayout.CURVE_LIMIT;
 
     public static bool ValidPoints([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] double[][]? points)
     {

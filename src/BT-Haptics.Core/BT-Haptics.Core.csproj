@@ -12,7 +12,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="$(RustEngineBinary)" LogicalName="bt-haptics-engine.exe" />
-    <RustEngineInput Include="$(RustEngineDirectory)Cargo.toml;$(RustEngineDirectory)Cargo.lock;$(RustEngineDirectory)rust-toolchain.toml;$(RustEngineDirectory)src\**\*.rs" />
+    <RustEngineInput Include="$(RustEngineDirectory)build.rs;$(RustEngineDirectory)src\SettingsLayout.cs;$(RustEngineDirectory)Cargo.toml;$(RustEngineDirectory)Cargo.lock;$(RustEngineDirectory)rust-toolchain.toml;$(RustEngineDirectory)src\**\*.rs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(LocalBridgeDir)' != '' and '$(EnableBridgeLab)' == 'true'">
@@ -25,6 +25,7 @@
   </Target>
   <ItemGroup>
     <Compile Include="..\Shared\StickTuning.cs" Link="StickTuning.cs" />
+    <Compile Include="$(RustEngineDirectory)src\SettingsLayout.cs" Link="SettingsLayout.cs" />
     <Compile Include="..\Shared\LoopbackContract.cs" Link="LoopbackContract.cs" />
     <Compile Include="..\Shared\DriverTools.cs" Link="DriverTools.cs" />
   </ItemGroup>

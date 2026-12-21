@@ -38,9 +38,9 @@ public sealed record EffectRack(bool Enabled = false, EffectNode[]? Nodes = null
 
     // Adaptive audio does not consume frequency control points. A negative point
     // count makes this optional payload invisible to legacy decoders.
-    internal void Encode(List<int> words)
+    internal void Encode(Span<int> words)
     {
-        const int start = 364 / 4;
+        const int start = SettingsLayout.CURVE_BASE / sizeof(int);
         words[start] = -70701;
         words[start+1] = Mixer is { } m ? 1 | m.Duck << 8 | m.Knee << 16 | m.Fatigue << 24 : 0;
         words[start+2] = Mixer?.Recovery ?? 0;

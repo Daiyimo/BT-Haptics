@@ -60,16 +60,18 @@ enum Encoding {
 
 impl Encoding {
     fn decode(self, bytes: &[u8]) -> f32 {
-        match self {
-            Self::F32 => f32::from_le_bytes(bytes[..4].try_into().unwrap()),
-            Self::U8 => (f32::from(bytes[0]) - 128.0) / 128.0,
-            Self::I16 => f32::from(i16::from_le_bytes(bytes[..2].try_into().unwrap())) / 32_768.0,
-            Self::I24 => {
-                (i32::from_le_bytes([0, bytes[0], bytes[1], bytes[2]]) as f32) / 2_147_483_648.0
+        // A truncated sample is silence. Never let malformed float samples
+        // poison the envelopes on subsequent frames.
+        match (self, bytes) {
+            (Self::F32, &[a, b, c, d]) => {
+                let sample = f32::from_le_bytes([a, b, c, d]);
+                if sample.is_finite() { sample } else { 0.0 }
             }
-            Self::I32 => {
-                (i32::from_le_bytes(bytes[..4].try_into().unwrap()) as f32) / 2_147_483_648.0
-            }
+            (Self::U8, &[a]) => (f32::from(a) - 128.0) / 128.0,
+            (Self::I16, &[a, b]) => f32::from(i16::from_le_bytes([a, b])) / 32_768.0,
+            (Self::I24, &[a, b, c]) => i32::from_le_bytes([0, a, b, c]) as f32 / 2_147_483_648.0,
+            (Self::I32, &[a, b, c, d]) => i32::from_le_bytes([a, b, c, d]) as f32 / 2_147_483_648.0,
+            _ => 0.0,
         }
     }
 }
@@ -125,16 +127,26 @@ impl Format {
         })
     }
 
+    fn sample(self, frame: &[u8], channel: usize) -> f32 {
+        if frame.len() != self.stride || channel >= self.channels {
+            return 0.0;
+        }
+        let start = channel * self.sample_size;
+        frame
+            .get(start..start + self.sample_size)
+            .map_or(0., |bytes| self.encoding.decode(bytes))
+    }
+
     fn stereo(self, frame: &[u8]) -> [f32; 2] {
-        let mut channels = frame.chunks_exact(self.sample_size);
-        let left = self.encoding.decode(channels.next().unwrap());
-        let right = if self.channels > 1 {
-            self.encoding.decode(channels.next().unwrap())
-        } else {
-            left
-        };
-        // Front left and front right preserve stereo position on surround endpoints.
-        [left, right]
+        let left = self.sample(frame, 0);
+        [
+            left,
+            if self.channels == 1 {
+                left
+            } else {
+                self.sample(frame, 1)
+            },
+        ]
     }
 }
 
@@ -278,5 +290,58 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         let _ = unsafe { self.client.Stop() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_frames_are_silent() {
+        for (encoding, sample_size) in [
+            (Encoding::F32, 4),
+            (Encoding::I32, 4),
+            (Encoding::U8, 1),
+            (Encoding::I16, 2),
+            (Encoding::I24, 3),
+        ] {
+            for n in 0..sample_size {
+                assert_eq!(encoding.decode(&[1; 4][..n]), 0.);
+            }
+            let f = Format {
+                rate: 48000,
+                channels: 2,
+                stride: sample_size * 2,
+                encoding,
+                sample_size,
+            };
+            for n in 0..f.stride {
+                assert_eq!(f.stereo(&[1; 8][..n]), [0.; 2]);
+            }
+            assert_eq!(f.stereo(&[1; 9]), [0.; 2]);
+        }
+        assert_eq!(Encoding::F32.decode(&f32::NAN.to_le_bytes()), 0.);
+    }
+
+    #[test]
+    fn mono_duplicates_and_surround_uses_front_pair() {
+        let f = Format {
+            rate: 48000,
+            channels: 1,
+            stride: 3,
+            encoding: Encoding::I24,
+            sample_size: 3,
+        };
+        assert_eq!(f.stereo(&[0, 0, 128]), [-1.; 2]);
+        let surround = Format {
+            channels: 3,
+            stride: 9,
+            ..f
+        };
+        assert_eq!(
+            surround.stereo(&[0, 0, 64, 0, 0, 192, 0, 0, 0]),
+            [0.5, -0.5]
+        );
     }
 }

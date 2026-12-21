@@ -9,10 +9,6 @@ namespace KP70Studio.Core;
 
 public sealed partial class HapticSession
 {
-    private const int ChannelCount = 6;
-    private const int XboxShortcutOffset = 1540;
-    private const int PlaybackCalibrationOffset = 1544;
-    private const int StudioSettingsSize = 1552;
     private string? dsStage;
     private bool dsAudioWarning;
 

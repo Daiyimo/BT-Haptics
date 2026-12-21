@@ -54,12 +54,7 @@ pub fn list_render_formats() -> Result<()> {
 }
 
 fn quad(format: Format, frame: &[u8]) -> [f32; 4] {
-    std::array::from_fn(|i| {
-        let start = i * format.sample_size;
-        format
-            .encoding
-            .decode(&frame[start..start + format.sample_size])
-    })
+    std::array::from_fn(|i| format.sample(frame, i))
 }
 
 #[derive(Clone, Copy, Default)]
