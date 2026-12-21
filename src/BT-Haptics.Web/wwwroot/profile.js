@@ -37,6 +37,8 @@ export function applyProfileToForm() {
   const profile = state.profile;
   if (!profile) return;
   $("audioResponse").value = profile.audioResponse || "continuous";
+  $("blendEnabled").checked = !!profile.blendEnabled;
+  $("blendRatio").value = profile.adaptiveShare ?? 50;
   for (const key of effectFields) setRange("mix-" + key, profile.effects?.[key] ?? 100, "mix-" + key + "-value");
   loadRack(profile.rack);
   $("mix-dynamic").checked = !!profile.effects?.dynamicFrequency;

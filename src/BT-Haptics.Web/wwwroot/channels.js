@@ -70,6 +70,8 @@ export function commonChannel(profile, index) {
 export function readProfileFromForm() {
   const profile = cloneProfile(state.profile);
   profile.audioResponse = $("audioResponse").value;
+  profile.blendEnabled = $("blendEnabled").checked;
+  profile.adaptiveShare = Number($("blendRatio").value);
   profile.rack = readRack();
   profile.effects = Object.fromEntries(effectFields.map(key => [key, Number($("mix-" + key).value)]));
   profile.effects.dynamicFrequency = $("mix-dynamic").checked;
@@ -83,7 +85,7 @@ export function readProfileFromForm() {
   profile.shoulderThreshold = Number($("shoulderThreshold").value);
   profile.grip = $("gripEnabled").checked;
   profile.audioGrip = $("gripSource").value === "audio";
-  profile.mixGrip = profile.grip && $("gripSource").value === "mixed";
+  profile.mixGrip = profile.grip && $("gripSource").value === "split";
   profile.gripGain = Number($("gripGain").value);
   profile.gripSensitivity = Number($("gripSensitivity").value);
   profile.gripThreshold = Number($("gripThreshold").value);

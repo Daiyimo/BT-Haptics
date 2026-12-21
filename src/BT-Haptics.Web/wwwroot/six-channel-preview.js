@@ -173,7 +173,7 @@ export function bindSixChannelPreview() {
     $("previewMotionField").hidden = !ds;
     const mix = gameMixes.find(item => item.id === game.value);
     profile = ds ? dsSettings : mix ? buildGameProfile(mix,gameLevels(mix)) : current;
-    if (useEngine() && profile.audioResponse !== "adaptive" && !(signal.value === "wav" && profile.audioResponse === "rhythm"))
+    if (useEngine() && !(profile.blendEnabled && profile.audioResponse === "rhythm") && profile.audioResponse !== "adaptive" && !(signal.value === "wav" && profile.audioResponse === "rhythm"))
       profile = { ...profile, audioResponse:"adaptive", adaptiveTriggers:profile.trigger, adaptiveResistance:false };
     const four = !ds && document.documentElement.classList.contains("four-channel");
     if (four) profile = { ...profile, shoulder: false, shoulderPress: false };
@@ -245,7 +245,7 @@ export function bindSixChannelPreview() {
     const base = performance.now() - elapsed;
     play.disabled = true;
     pause.disabled = stop.disabled = false;
-    status.textContent = useEngine() ? (profile.audioResponse === "rhythm" ? "正在播放节奏引擎结果" : "正在播放自适应引擎结果") : ds ? "正在模拟 DS5 反馈" : "正在模拟分区反馈";
+    status.textContent = useEngine() ? (profile.blendEnabled ? "正在播放混合引擎结果" : profile.audioResponse === "rhythm" ? "正在播放节奏引擎结果" : "正在播放自适应引擎结果") : ds ? "正在模拟 DS5 反馈" : "正在模拟分区反馈";
     const step = now => {
       if (!dialog.open || document.hidden) return halt("预览已停止");
       elapsed = Math.max(0,now - base);
@@ -264,6 +264,7 @@ export function bindSixChannelPreview() {
     if (activeSession() || state.busy || state.motorTesting || state.loading) return;
     // Snapshot once. No preview control is bound to the real settings form.
     current = state.profile ? readProfileFromForm() : null;
+    if (current && (solo || !["rhythm", "adaptive"].includes(current.audioResponse))) current.blendEnabled = false;
     if (solo && current) current.rack = solo.rack;
     game.options[0].textContent = solo ? "单独 · " + solo.name : "当前音频参数";
     game.disabled = engine.disabled = $("previewDs").disabled = !!solo;
@@ -292,8 +293,13 @@ export function bindSixChannelPreview() {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([csv],{type:"text/csv"}));
     link.download = "haptics-" + profile.audioResponse + ".csv";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href),1000);
+    link.hidden = true;
+    document.body.append(link);
+    try { link.click(); }
+    finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
   });
   motion.addEventListener("change",() => draw(frame === null ? null : elapsed));
   play.addEventListener("click",start);

@@ -70,6 +70,7 @@ export function renderSaveState() {
     : state.saving ? "正在保存" : dirty ? "有未保存修改" : "配置已保存";
   status.classList.toggle("dirty", dirty);
   $("saveProfile").disabled = state.demo || !ready || state.loading || state.saving || state.resetting || !dirty;
+  $("basicSave").disabled = $("saveProfile").disabled;
   $("resetProfile").disabled = !ready || state.loading || state.saving || state.resetting || activeSession() || state.motorTesting;
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   for (const id of ["addPreset", "importPresets"]) {

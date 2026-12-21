@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
 import { syncResponsePicker, updateModeAvailability } from "./audio-controls.js";
-import { bridgeReady, dsStartIssue, renderDsChecks } from "./dualsense.js";
+import { bridgeReady, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
 import { renderTriggerOutput } from "./trigger-tuning.js";
@@ -92,12 +92,12 @@ function renderSetupPlayback() {
     $("setupPlaybackRow").hidden = false;
     $("setupSoundSettings").hidden = true;
     const output = $("setupPlayback");
-    const issue = dsStartIssue(selectedDevice(), state.devices, state.drivers);
-    const label = running ? $("dsLiveState").textContent : issue ? "DualSense · 未就绪" : "DualSense · 可启动";
+    const issue = dsStartIssue(selectedDevice(), state.devices, state.drivers, isolationRequested());
+    const label = running ? "Sony DualSense · USB/IP" : issue ? "DualSense · 未就绪" : "DualSense · 可启动";
     if (output.value !== label) output.value = label;
     output.title = label;
-    $("setupPlaybackHint").textContent = running ? $("dsBridgeCheck").textContent
-      : issue || (document.documentElement.classList.contains("bridge-isolated") ? "启动前退出 Steam，桥接就绪后再打开，并为该游戏禁用 Steam 输入。" : "实体手柄仍可见。安装 HidHide 后可用 --isolated 启动完整版。");
+    $("setupPlaybackHint").textContent = running ? $("dsLiveState").textContent
+      : issue || "桥接就绪后，可在「手柄测试」确认按键输入。";
     return;
   }
   if (!running && gameOnly()) {
@@ -142,12 +142,50 @@ function renderSetupPlayback() {
   $("setupPlaybackHint").textContent = adaptive && running ? "播放增益按游戏进程名和方案保存" : current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
 }
 
+function renderBasic(target, running, ds) {
+  const response = $("audioResponse").value;
+  const grip = !ds && !!state.profile && !$("gripGain").disabled;
+  const native = gameOnly();
+  const ready = !!target && !state.serviceDisconnected;
+  const text = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value; };
+  const icon = ds ? "#i-controller" : "#i-tune";
+  if ($("basicIcon").getAttribute("href") !== icon) $("basicIcon").setAttribute("href", icon);
+  text("basicTitle", !ready ? "先试试预览模式" : ds ? "DualSense 兼容" : native ? "游戏原生震动"
+    : response === "forza" ? "地平线 5 遥测" : usesGameAudio() ? "跟随游戏声音" : "跟随系统声音");
+  text("basicHint", state.serviceDisconnected ? "请从托盘重新打开控制台。"
+    : !target ? "无需手柄即可预览。连接后会自动识别手柄。"
+    : ds && running ? "在「手柄测试」确认按键输入。停止兼容后可切回音频触觉。"
+    : ds ? "启动后，支持 DualSense 的游戏可识别虚拟手柄。摇杆和扳机参数可在专业配置中调整。"
+    : native ? "在游戏中开启震动，或恢复推荐配置体验音频触觉。"
+    : response === "forza" ? "请在专业配置查看游戏数据输出设置。"
+    : $("gripSource").value === "split" ? "握把由游戏控制，音频只补充其他部位。可在专业配置中调整。"
+    : running ? "点保存应用力度。关闭网页后仍会运行，点顶部按钮停止。"
+    : usesGameAudio() ? "让游戏先发出声音，选中上方进程后启动。"
+    : "播放游戏声音或音乐，点「启动音频震动」。");
+  $("basicStrength").hidden = !grip || !ready;
+  $("basicGain").disabled = !grip || !ready || state.loading || state.saving || state.resetting;
+  if ($("basicGain").value !== $("gripGain").value) {
+    $("basicGain").value = $("gripGain").value;
+    text("basicValue", $("basicGain").value + "%");
+  }
+  $("basicSave").hidden = !ready || (!grip && !state.dirty.has(state.mode));
+  $("basicSave").disabled = $("saveProfile").disabled;
+  $("basicReset").hidden = ds || !ready || running || (grip && response === (target?.nativeRhythm ? "rhythm" : "continuous"));
+  $("basicReset").disabled = $("resetProfile").disabled || state.busy;
+  if ($("quickGuide").open) {
+    const step = $("guideProgress").value;
+    $("guideTest").disabled = !ready || $("setupMotorTest").hidden || $("setupMotorTest").disabled;
+    if (step <= 2) text("guideDevice", !target ? "等待手柄接入"
+      : step === 2 && $("guideTest").disabled && !state.motorTesting ? "当前无法单独测试，可继续" : target.name);
+  }
+}
+
 export function renderSession(session) {
   if (!session) return;
   const otherTarget = activeSession() && state.activeDevice && state.activeDevice.id !== state.selectedId;
   const sound = !otherTarget && !state.serviceDisconnected && session.sound;
   const sides = ["无","左","右","双侧"];
-  const sources = ["系统或进程","等待适配器 · 普通采集","独立音轨","原生触觉","端口不可用 · 普通采集"];
+  const sources = ["系统或进程","等待适配器 · 普通采集","独立音轨","原生触觉","端口占用 · 自动重试中"];
   $("soundStatus").textContent = sound
     ? [sources[sound.source], sound.unavailable ? "语音模型不可用，已放行" : "语音概率 " + sound.voice + "%",
         "保护 " + sides[sound.protected], "抑制 " + sides[sound.muted], "补偿 " + sound.gainDb + " dB"].join(" · ")
@@ -205,6 +243,7 @@ export function renderSession(session) {
     ? dsReady ? "桥接报告已就绪。请在手柄测试确认游戏输入，并在游戏内分别测试触觉和扳机。" : "启动兼容后可检查虚拟手柄连接和报告刷新率。"
     : session.running ? "音频触觉输出正在运行。" : "启动后可查看音频输入与各通道输出。");
   $("engineLabel").textContent = session.engine;
+  $("livePanel").classList.toggle("idle", session.state === "stopped" && !state.serviceDisconnected);
   renderSetupPlayback();
   const gain = $("playbackGain");
   gain.disabled = otherTarget || !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
@@ -261,7 +300,7 @@ export function renderSession(session) {
   stop.disabled = stopUnavailable;
   const retryStop = session.state === "error" && session.workerActive;
   $("topbarStopLabel").textContent = retryStop ? "重试停止" : virtual ? "停止 DS 兼容" : racing ? "停止遥测" : "停止音频震动";
-  const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices, state.drivers) : "";
+  const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices, state.drivers, isolationRequested()) : "";
   button.title = bridgeIssue;
   button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !hasModeProfile() || state.loading || state.saving || state.resetting || !!bridgeIssue
     || (gameOnly() && !state.dirty.has("audio")) || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
@@ -281,6 +320,7 @@ export function renderSession(session) {
   syncResponsePicker();
   $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !hasModeProfile();
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
+  renderBasic(target, running, ds);
   $("applyMusicRhythm").disabled = running || state.loading || (!state.demo && !device?.nativeRhythm);
 }
 

@@ -35,12 +35,6 @@ export function updateModeAvailability() {
   $("dualsensePanel").inert = state.loading || !state.dualSense;
   for (let index = 0; index < 2; index++) $(`dsMotor${index}`).hidden = !device?.shoulders;
   renderTriggerTuning();
-  const isolated = document.documentElement.classList.contains("bridge-isolated");
-  $("dualSenseState").textContent = isolated ? "隔离预览 · HidHide + USB/IP" : "原生预览 · 实体手柄仍可见";
-  if (!isolated) $("dsIsolationNote").textContent = "实体手柄仍可见，可能出现双输入。使用 Steam 时建议在「环境与设置」安装 HidHide，退出托盘程序后用 --isolated 启动完整版。";
-  if (document.documentElement.classList.contains("bridge-cycle"))
-    $("dsIsolationNote").textContent = "已选择临时隔离和 USB 端口重连。开始与停止时接收器会短暂离线，需要管理员权限。";
-  else if (isolated) $("dsIsolationNote").textContent = "启动时用 HidHide 临时隐藏实体手柄，停止后恢复。先退出游戏和 Steam，桥接就绪后再打开 Steam。在游戏属性的「控制器」中禁用 Steam 输入，避免重复映射。";
 }
 
 // The route is persisted by the existing channel switches. Old profiles
@@ -49,7 +43,7 @@ export function syncGripRoute(changed) {
   const device = editableDevice();
   const source = $("gripSource");
   const split = !!device?.forceTriggers;
-  source.querySelector('[value="mixed"]').disabled = !split;
+  source.querySelector('[value="split"]').disabled = !split;
   const shoulders = $("shoulderEnabled"), triggers = $("triggerEnabled");
   if (changed === "gripSource") {
     $("gripEnabled").checked = true;
@@ -58,14 +52,14 @@ export function syncGripRoute(changed) {
     } else if (!shoulders.checked && !triggers.checked && source.value === "audio") {
       shoulders.checked = !!device?.shoulders && !!state.profile.shoulder;
       triggers.checked = $("audioResponse").value === "adaptive" ? !!state.profile.adaptiveTriggers : !!state.profile.trigger;
-    } else if (!shoulders.checked && !triggers.checked && source.value === "mixed") {
+    } else if (!shoulders.checked && !triggers.checked && source.value === "split") {
       shoulders.checked = !!device?.shoulders;
       triggers.checked = true;
     }
   }
   if (source.value !== "audio") {
     if (!split && $("gripEnabled").checked) triggers.checked = false;
-    source.value = split && ((device.shoulders && shoulders.checked) || triggers.checked) ? "mixed" : "native";
+    source.value = split && ((device.shoulders && shoulders.checked) || triggers.checked) ? "split" : "native";
   }
   triggers.disabled = !split && source.value === "native" && $("gripEnabled").checked;
   updateGripControls();
@@ -78,13 +72,13 @@ export function updateGripControls() {
   $("gripHint").textContent = !$("gripEnabled").checked
     ? "握把输出已关闭。"
     : enabled ? "音频控制握把，建议关闭游戏内的震动。"
-    : $("gripSource").value === "mixed" ? "游戏控制握把，程序补充已开启的其他通道。游戏不支持震动时，握把将无反馈。"
-    : editableDevice()?.linear ? "握把和扳机共用指令，无法分开混合。请直接开启游戏内震动。"
-    : "纯原生模式只保留游戏震动。需要补充扳机反馈时，请开启下方扳机输出，切换到混合震动并启动。";
+    : $("gripSource").value === "split" ? "游戏控制握把，程序补充已开启的其他通道。游戏不支持震动时，握把将无反馈。"
+    : editableDevice()?.linear ? "握把和扳机共用指令，无法分区输出。请直接开启游戏内震动。"
+    : "纯原生模式只保留游戏震动。需要补充扳机反馈时，请开启下方扳机输出，切换到分区输出并启动。";
 }
 
 export function updateResistanceControls() {
-  const adaptive = $("audioResponse").value === "adaptive";
+  const adaptive = $("audioResponse").value === "adaptive" || isBlending();
   const enabled = adaptive && $("triggerEnabled").checked && editableDevice()?.forceTriggers;
   const resistance = $("adaptiveResistance");
   resistance.disabled = !enabled;
@@ -96,18 +90,36 @@ export function updateResistanceControls() {
     : "低频阻力已关闭，扳机只响应短击。";
 }
 
-function updateAudioResponseControls() {
+function isBlending() {
+  return $("blendEnabled").checked && ["rhythm", "adaptive"].includes($("audioResponse").value);
+}
+
+export function renderBlendRatio() {
+  const ratio = Number($("blendRatio").value);
+  $("rhythmShare").textContent = (100 - ratio) + "%";
+  $("adaptiveShare").textContent = ratio + "%";
+  $("blendRatio").setAttribute("aria-valuetext", "节奏脉冲 " + (100 - ratio) + "%，自适应触觉 " + ratio + "%");
+}
+
+export function updateAudioResponseControls() {
   const response = $("audioResponse").value;
   const device = editableDevice();
   const racing = response === "forza";
+  const blend = isBlending();
+  const adaptive = response === "adaptive" || blend;
+  $("audioBlend").hidden = !["rhythm", "adaptive"].includes(response);
+  $("blendControl").hidden = !blend;
+  $("blendHint").textContent = !blend ? "用同一份声音同时计算节拍与游戏冲击，按比例合成各通道的反馈。"
+    : "左侧更跟拍，右侧更突出打击与余震。滑杆只改变触觉比例，保存后生效。";
+  renderBlendRatio();
   syncResponsePicker();
   renderMixSummary();
-  $("audioPanels").classList.toggle("adaptive-mode", response === "adaptive" || racing);
+  $("audioPanels").classList.toggle("adaptive-mode", adaptive || racing);
   $("mixDampingField").hidden = racing || !!device?.linear;
   $("audioPanels").classList.toggle("native-audio", response !== "continuous");
-  $("effectRack").hidden = response !== "adaptive";
-  $("effectControls").hidden = response !== "adaptive" && !racing;
-  $("adaptiveControls").hidden = response !== "adaptive";
+  $("effectRack").hidden = !adaptive;
+  $("effectControls").hidden = !adaptive && !racing;
+  $("adaptiveControls").hidden = !adaptive;
   $("soundControls").hidden = !["rhythm","adaptive"].includes(response);
   updateResistanceControls();
   $("triggerPressRow").hidden = response === "continuous" || !device?.nativeRhythm;

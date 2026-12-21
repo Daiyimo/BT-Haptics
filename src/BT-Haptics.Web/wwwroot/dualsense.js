@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
-import { $, state } from "./state.js";
+import { $, activeSession, state } from "./state.js";
 
 let formatScan;
 
@@ -46,9 +46,90 @@ export function bridgeReady(session) {
     session.dualSenseStage === "native-ready";
 }
 
+// Remember only a deliberate choice for this device. Never activate HidHide on detection.
+const isolationChoices = new Map();
+const isolationKey = id => "bth-isolation:" + id;
+
+export function isolationRequested() {
+  if (document.documentElement.classList.contains("bridge-isolated")) return true;
+  const id = state.selectedId;
+  if (!id) return false;
+  if (!isolationChoices.has(id)) {
+    let enabled = false;
+    try { enabled = localStorage.getItem(isolationKey(id)) === "1"; } catch {}
+    isolationChoices.set(id, enabled);
+  }
+  return isolationChoices.get(id);
+}
+
+export function setIsolationChoice(enabled) {
+  const id = state.selectedId;
+  if (!id || activeSession() || state.busy || (enabled && isolationIssue(state.drivers))) return;
+  isolationChoices.set(id, enabled);
+  try {
+    if (enabled) localStorage.setItem(isolationKey(id), "1");
+    else localStorage.removeItem(isolationKey(id));
+  } catch { /* Private browsing may allow only the in-memory preference. */ }
+}
+
+function isolationIssue(drivers) {
+  if (!drivers) return "正在检测 HidHide…";
+  if (drivers.hidHideInstalled == null) return "无法确认 HidHide 安装状态，请检查「环境与设置」。";
+  if (!drivers.hidHideInstalled) return "尚未安装 HidHide，可在「环境与设置」下载。";
+  if (!drivers.hidHideCliAvailable) return "未找到 HidHide 命令行工具，请修复安装。";
+  return "";
+}
+
+function renderIsolation(session, drivers) {
+  const active = activeSession(session);
+  const ds = state.mode === "dualsense";
+  $("dsIsolationRow").hidden = !ds;
+  const dialog = $("dsConfirm");
+  if (dialog.open && (active || !ds || state.serviceDisconnected || dialog.dataset.device !== state.selectedId))
+    dialog.close("cancel");
+  if (!ds) return;
+  const forced = document.documentElement.classList.contains("bridge-isolated");
+  const enabled = active ? !!session.dualSenseIsolation : isolationRequested();
+  const issue = isolationIssue(drivers);
+  const toggle = $("dsIsolation");
+  toggle.checked = enabled;
+  toggle.disabled = forced || active || state.busy || state.loading || state.serviceDisconnected
+    || !state.selectedId || (!enabled && !!issue);
+  let hint;
+  if (state.serviceDisconnected) hint = "本地服务连接中断，暂时无法确认隔离状态。";
+  else if (active) hint = !enabled ? "实体手柄仍可见。停止兼容后可调整隔离。"
+    : bridgeReady(session) ? "实体手柄已隔离，停止兼容后自动恢复。"
+    : session.state === "starting" ? "正在准备隔离…" : "等待确认实体手柄恢复。";
+  else if (issue) hint = issue;
+  else if (document.documentElement.classList.contains("bridge-cycle"))
+    hint = "启动和停止时将临时重连 USB 端口，需要管理员权限。";
+  else if (forced) hint = "启动器已指定隔离，停止兼容时自动恢复。";
+  else if (!state.selectedId) hint = "已检测到 HidHide，连接支持的手柄后可开启。";
+  else hint = enabled ? "启动时隐藏这台手柄，停止后恢复。请先退出游戏和 Steam。"
+    : "已检测到 HidHide。开启后可避免游戏同时识别两个手柄。";
+  if ($("dsIsolationNote").textContent !== hint) $("dsIsolationNote").textContent = hint;
+  const label = enabled ? "隔离预览 · HidHide + USB/IP" : "原生预览 · 实体手柄仍可见";
+  if ($("dualSenseState").textContent !== label) $("dualSenseState").textContent = label;
+  $("dsDriverCheck").textContent = drivers?.usbMessage ? label + " · " + drivers.usbMessage
+    : drivers?.message || "正在检查桥接环境…";
+}
+
+export function confirmVisiblePad() {
+  const dialog = $("dsConfirm");
+  if (dialog.open) return Promise.resolve(false);
+  dialog.dataset.device = state.selectedId;
+  dialog.returnValue = "cancel";
+  $("dsConfirmHint").textContent = isolationIssue(state.drivers)
+    || "想避免双输入？点「取消」，在首页开启「实体手柄隔离」后再启动。";
+  dialog.showModal();
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "continue"), { once: true });
+  });
+}
+
 // Mirror the single-controller checks in StudioService.SelectBridgeTarget.
 // The service still rescans under the session lock before opening a device.
-export function dsStartIssue(device, devices, drivers) {
+export function dsStartIssue(device, devices, drivers, isolate = false) {
   if (state.serviceDisconnected) return "本地服务连接中断，请从托盘重新打开。";
   if (!device) return "接入一台鲲鹏 70 6D，切换至 XInput 后刷新。";
   if (devices.filter(d => d.pid === device.pid).length !== 1) return "相同 PID 的手柄请只连接一台，以便识别 XInput 输入。";
@@ -57,6 +138,7 @@ export function dsStartIssue(device, devices, drivers) {
   if (!device.nativeRhythm || device.access !== "ready" || device.sessionAttached)
     return "控制接口不可用。请退出北通智控后刷新。";
   if (!state.dualSense || !state.profileTags.dualsense) return "未读取到 DualSense 配置，请刷新手柄。";
+  if (isolate && isolationIssue(drivers)) return isolationIssue(drivers);
   if (!drivers?.previewReady) return drivers?.message || "正在检查 USB/IP 控制器…";
   return "";
 }
@@ -87,6 +169,7 @@ function renderDriverStatus(drivers) {
 
 export function renderDsChecks(session, drivers) {
   renderDriverStatus(drivers);
+  renderIsolation(session, drivers);
   $("dsCheckFormats").disabled = state.serviceDisconnected || !!formatScan;
   if (state.serviceDisconnected) {
     for (const id of ["dsDriverCheck","dsBridgeCheck","dsInputCheck","dsFeedbackCheck","dsLiveState"])
@@ -94,7 +177,6 @@ export function renderDsChecks(session, drivers) {
     $("dsLiveRate").textContent = "— Hz";
     return;
   }
-  $("dsDriverCheck").textContent = drivers?.message || "正在检查桥接环境…";
   const stages = {
     "native-ready":"桥接已就绪", "native-stopping":"正在清理", "native-failed":"桥接异常",
     "native-stopped":"已停止", starting:"正在启动", "start-failed":"启动失败"

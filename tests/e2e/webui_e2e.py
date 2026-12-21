@@ -71,15 +71,23 @@ def launch(executable, extra, out, tag, data_dir=None):
 def image_dimensions(page, src):
     return page.evaluate("(src) => new Promise(resolve => { const i = new Image(); i.onload = () => resolve([i.naturalWidth, i.naturalHeight]); i.onerror = () => resolve([]); i.src = src; })", src)
 
+def accept_dialog(dialog):
+    dialog.accept()
+
 def attach(page, issues):
+    if os.environ.get("BT_HAPTICS_E2E_DEMO") == "1":
+        # Page-level device fixtures still take priority over this empty scan.
+        page.context.route("**/api/devices?details=true", lambda route: route.fulfill(json=dict(devices=[], issue=None)))
+        page.add_init_script("navigator.getGamepads = () => []")
     page.on('console', lambda m: issues.append(f'console.{m.type}: {m.text[:300]}') if m.type == 'error' else None)
     page.on('pageerror', lambda e: issues.append(f'pageerror: {str(e)[:300]}'))
     page.on('response', lambda r: issues.append(f'http {r.status}: {r.url}') if r.status >= 400 else None)
-    page.on('dialog', lambda dialog: dialog.accept())
+    page.on('dialog', accept_dialog)
 
 def new_page(browser, token, **kwargs):
     context = browser.new_context(**kwargs)
     context.add_init_script(f"sessionStorage.setItem('bth-api-token', {json.dumps(token)});")
+    context.add_init_script("localStorage.setItem('bth-guide-seen', '1')")
     return context.new_page()
 
 def wait_until(page, expression, timeout=10000):
@@ -93,15 +101,16 @@ def wait_until(page, expression, timeout=10000):
 
 def check_706d_ui(page, base, check, out, native):
     # Persist fixture edits in memory only. Never forward a write to hardware.
-    device = dict(id='fixture', pid='5173', modelCode='KP70C', name='706D', art='kunpeng706d.png',
+    device = dict(id='fixture', pid='5173', modelCode='KP70C', name='北通鲲鹏70 6D升级款', art='kunpeng706d.png', transport='usb', channelCount=6,
                   details='KP70C · 20BC:5173', input=True, access='ready', shoulders=True, direct=True,
-                  nativeRhythm=True, nativeButtons=True, forceTriggers=True, status='ready')
+                  nativeRhythm=True, nativeButtons=True, forceTriggers=True, status='肩键震动 · 握把震动 · 扳机力反馈')
     profile = dict(audioResponse='rhythm', shoulder=True, shoulderGain=65, shoulderThreshold=2,
                    grip=True, audioGrip=True, gripGain=50, gripThreshold=5, trigger=True,
                    base=9, kick=30, start=12, frequency=20, sensitivity=100, triggerThreshold=20)
     scan = dict(devices=[], issue='已发现 706D，但控制接口被占用或拒绝访问。')
     data = {'devices?details=true': scan, 'devices/5173/profile': profile, 'devices/5173/presets': [],
             'devices/5173/dualsense': dict(gains=[65]*4, enabled=[True]*4)}
+    data['audio/default-playback'] = dict(name='扬声器 (USB 音频设备)')
     data['devices/5173/backup/audio'] = {**profile, 'gripGain': 23, 'triggerThreshold': 0,
         'channels': [None]*4 + [dict(gain=100, kick=0, start=4, base=0, frequency=12,
                                      sensitivity=100, threshold=0), None]}
@@ -110,8 +119,22 @@ def check_706d_ui(page, base, check, out, native):
     live_writes = []
     live_id = '11111111-1111-1111-1111-111111111111'
     fail_audio = False
+    session_calls = []
+    idle_session = None
     def handle(route):
         path = route.request.url.split('/api/')[1]
+        if idle_session is not None and route.request.method == 'POST' and path in ('session/start', 'session/stop'):
+            payload = route.request.post_data_json
+            session_calls.append((path, payload))
+            if path == 'session/start':
+                ds = payload['mode'] == 'dualsense'
+                data['status']['session'].update(state='running', running=True, sessionId=live_id,
+                    engine='DualSense 桥接' if ds else 'Rust · 六通道节奏',
+                    dualSenseIsolation=payload.get('isolatePhysical',False),
+                    dualSenseStage='native-ready' if ds else None, virtualReportRateHz=250 if ds else None)
+            else:
+                data['status']['session'] = idle_session.copy()
+            return route.fulfill(json={})
         if route.request.method == 'PUT' and path == 'devices/5173/dualsense?deviceId=fixture':
             ds_writes.append(route.request.headers.get('if-match'))
             data['devices/5173/dualsense'] = route.request.post_data_json
@@ -146,6 +169,8 @@ def check_706d_ui(page, base, check, out, native):
           page.locator('#setupDevice').is_disabled()
           and page.locator('#setupDevice option').inner_text() == '暂无可用手柄'
           and 'Home' in page.locator('#deviceList').text_content())
+    data['status'] = page.evaluate("async () => (await import('/api.js')).request('/api/status')")
+    data['status']['inputRates'] = [dict(deviceId='fixture', hertz=1000, battery=dict(percent=73, charging=True))]
     scan.update(devices=[device], issue=None)
     wait_until(page, "!document.querySelector('#restoreProfile').disabled")
     check('background scan picks up a returning controller without manual refresh',
@@ -155,6 +180,115 @@ def check_706d_ui(page, base, check, out, native):
           and not page.locator('#liveProduct .product-placeholder').count()
           and page.locator('#liveProduct svg use[href="#kp70-dpad"]').is_visible()
           == ('local-art' not in page.locator('html').get_attribute('class').split()))
+    check('basic hotplug offers immediate motor test and start', page.locator('#setupMotorTest').is_enabled()
+          and page.locator('#sessionButton').is_enabled() and page.locator('#basicGain').is_visible())
+    page.locator('#guideOpen').click()
+    page.locator('#guideNext').click()
+    check('connected device enables guided test', page.locator('#guideTest').is_enabled())
+    page.locator('#guideSkip').click()
+    link = page.locator('.project-link')
+    check('Star opens the project without sharing the control page',
+          link.get_attribute('href') == 'https://github.com/Daiyimo/BT-Haptics'
+          and link.get_attribute('target') == '_blank'
+          and {'noopener', 'noreferrer'} <= set(link.get_attribute('rel').split()))
+    for width in (320, 390, 768, 1440):
+        page.set_viewport_size(dict(width=width, height=900))
+        check(f'Star shares the view switch row at {width}px', link.is_visible()
+              and abs(link.bounding_box()['y'] - page.locator('#basicView').bounding_box()['y']) < 10)
+        check(f'basic fits {width}px', page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+    wait_until(page, "document.querySelector('.battery-value')?.textContent === '73%'")
+    page.screenshot(path=str(out / 'basic.png'), clip=dict(x=0, y=0, width=1440, height=580))
+    ds_mode = page.locator('[data-mode=dualsense]')
+    check('basic exposes supported run modes', page.locator('[data-mode=audio]').is_visible()
+          and ds_mode.is_visible() == native)
+    if native:
+        idle_session = data['status']['session'].copy()
+        data['status']['drivers'].update(previewReady=True, usbControllerCount=1, hidHideInstalled=True, hidHideCliAvailable=True)
+        ds_mode.click()
+        wait_until(page, "!document.querySelector('#sessionButton').disabled")
+        check('basic DS ready without advanced controls', ds_mode.get_attribute('aria-pressed') == 'true'
+              and page.locator('#sessionButton').inner_text() == '启动 DualSense 兼容'
+              and all(page.locator('#' + name).is_hidden() for name in ('dualsensePanel', 'basicGain', 'basicReset')))
+        page.locator('#proView').click()
+        check('professional keeps the selected DS mode', page.locator('#dualsensePanel').is_visible()
+              and ds_mode.get_attribute('aria-pressed') == 'true')
+        page.locator('#basicView').click()
+        if not page.evaluate("document.documentElement.classList.contains('bridge-isolated')"):
+            toggle = page.locator('#dsIsolation')
+            switch = page.locator('#dsIsolationRow .track')
+            check('HidHide detected but opt-in only', toggle.is_enabled() and not toggle.is_checked())
+            page.locator('#sessionButton').click()
+            warning = page.locator('#dsConfirm')
+            check('visible pad uses themed confirmation', warning.is_visible()
+                  and page.evaluate("document.activeElement.id === 'dsCancel'") and '--isolated' not in warning.inner_text())
+            warning.screenshot(path=str(out / 'ds-warning.png'))
+            page.keyboard.press('Escape')
+            page.locator('#sessionButton').click()
+            page.locator('#dsCancel').click()
+            check('dismissing the warning sends nothing', not session_calls and warning.is_hidden())
+            page.locator('#sessionButton').click()
+            page.locator('#dsContinue').click()
+            page.locator('#topbarStop').wait_for(state='visible')
+            check('explicit non-isolated start', session_calls[-1][1]['isolatePhysical'] is False
+                  and toggle.is_disabled() and not toggle.is_checked())
+            page.locator('#topbarStop').click()
+            page.locator('#topbarStop').wait_for(state='hidden')
+            data['status']['drivers'].update(hidHideInstalled=False)
+            wait_until(page, "document.querySelector('#dsIsolation').disabled")
+            check('missing driver leaves ordinary DS usable', page.locator('#sessionButton').is_enabled()
+                  and '尚未安装' in page.locator('#dsIsolationNote').inner_text())
+            data['status']['drivers'].update(hidHideInstalled=True, hidHideCliAvailable=False)
+            wait_until(page, "document.querySelector('#dsIsolationNote').textContent.includes('命令行')")
+            check('HidHide CLI also required', toggle.is_disabled())
+            data['status']['drivers'].update(hidHideCliAvailable=True)
+            wait_until(page, "!document.querySelector('#dsIsolation').disabled")
+            switch.click()
+            page.locator('#proView').click()
+            check('professional shares isolation choice', toggle.is_checked() and toggle.is_visible())
+            page.locator('#basicView').click()
+            data['status']['drivers'].update(hidHideCliAvailable=False)
+            wait_until(page, "document.querySelector('#sessionButton').disabled")
+            check('no silent downgrade when CLI disappears', toggle.is_checked() and toggle.is_enabled())
+            data['status']['drivers'].update(hidHideCliAvailable=True)
+            wait_until(page, "!document.querySelector('#sessionButton').disabled")
+            page.reload()
+            wait_until(page, "!document.querySelector('#sessionButton').disabled")
+            ds_mode.click()
+            check('isolation choice survives reload', toggle.is_checked())
+            page.screenshot(path=str(out / 'isolation.png'), clip=dict(x=0,y=0,width=1440,height=635))
+        for mode, label in [('dualsense', '停止 DS 兼容'), ('audio', '停止音频震动')]:
+            if mode == 'audio':
+                page.locator('[data-mode=audio]').click()
+            page.locator('#sessionButton').click()
+            stop = page.locator('#topbarStop')
+            stop.wait_for(state='visible')
+            check('basic starts and locks ' + mode, session_calls[-1][1]['mode'] == mode
+                  and stop.inner_text() == label and ds_mode.is_disabled()
+                  and page.locator('[data-mode=audio]').is_disabled())
+            page.locator('.topbar').screenshot(path=str(out / ('topbar-' + mode + '.png')))
+            if mode == 'dualsense':
+                check('isolated session locks switch without warning', session_calls[-1][1]['isolatePhysical']
+                      and page.locator('#dsIsolation').is_disabled() and not page.locator('#dsConfirm').is_visible())
+                page.screenshot(path=str(out / 'basic-ds.png'), clip=dict(x=0, y=0, width=1440, height=620))
+            else:
+                check('audio never requests isolation', 'isolatePhysical' not in session_calls[-1][1]
+                      and page.locator('#dsIsolationRow').is_hidden())
+            page.set_viewport_size(dict(width=390, height=844))
+            check('mobile stop fits ' + mode, page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                  and stop.is_visible())
+            stop.click()
+            stop.wait_for(state='hidden')
+            check('topbar stops only the selected session ' + mode,
+                  session_calls[-1] == ('session/stop', dict(sessionId=live_id)) and ds_mode.is_enabled())
+            page.set_viewport_size(dict(width=1440, height=900))
+            if mode == 'dualsense' and page.locator('#dsIsolation').is_enabled():
+                page.locator('#dsIsolationRow .track').click()
+        idle_session = None
+    del data['status']
+    page.locator('#basicGain').fill('47')
+    page.locator('#proView').click()
+    check('switching views preserves edits', page.locator('#gripGain').input_value() == '47'
+          and page.locator('#saveProfile').is_enabled())
     page.locator('#liveProduct').screenshot(path=str(out / 'connected-706d.png'))
     # Exercise the normal status poll, including disappearance after a session ends.
     data['status'] = page.evaluate("""async () => (await import('/api.js')).request('/api/status')""")
@@ -336,15 +470,20 @@ def check_706d_ui(page, base, check, out, native):
         return p.trigger && p.mixGrip && !p.audioGrip && p.triggers.left.strength === 30;
     }"""))
     page.locator('#gripSource').select_option('native')
-    page.locator('#gripSource').select_option('mixed')
-    check('mixed mode preserves game grips and activates accents', page.evaluate("""async () => {
+    page.locator('#gripSource').select_option('split')
+    check('split mode reserves grips for the game', page.evaluate("""async () => {
         const p=(await import('/channels.js')).readProfileFromForm();
-        const {state}=await import('/state.js');
-        state.profile=p;
-        (await import('/profile.js')).applyProfileToForm();
-        return p.mixGrip && p.grip && !p.audioGrip && p.trigger && p.shoulder
-            && document.querySelector('#gripSource').value === 'mixed';
+        return p.mixGrip && p.grip && !p.audioGrip && p.trigger && p.shoulder;
     }"""))
+    page.locator('#gripPanel').screenshot(path=str(out / 'split.png'))
+    page.locator('#blendEnabled').check()
+    page.locator('#blendRatio').fill('73')
+    check('mixed audio keeps both weights and requires no adapter', page.evaluate("""async () => {
+        const p=(await import('/channels.js')).readProfileFromForm();
+        return p.blendEnabled && p.audioGrip && p.adaptiveShare === 73 && !p.adapterInput
+            && document.querySelector('#rhythmShare').textContent === '27%';
+    }"""))
+    page.locator('#audioBlend').screenshot(path=str(out / 'mixed.png'))
     page.locator('#gripSource').select_option('audio')
     check('zero trigger threshold survives mode changes', page.locator('#triggerThreshold').input_value() == '0')
     page.locator('#triggerPreset').select_option('rhythm')
@@ -356,10 +495,13 @@ def check_706d_ui(page, base, check, out, native):
     wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
     check('fixture save sends selected device ID and profile version', writes == ['"fixture"'])
     page.reload()
+    page.locator('#proView').click()
     wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
     check('fixture reload preserves independent trigger values and grip gain',
           [strengths.nth(i).input_value() for i in range(2)] == ['0', '30']
           and page.locator('#gripGain').input_value() == '23')
+    check('saved audio blend survives reload', page.locator('#blendEnabled').is_checked()
+          and page.locator('#blendRatio').input_value() == '73')
     check('saved rack survives inactive mode and reload',page.evaluate("""async () => {
         const {rack}=(await import('/channels.js')).readProfileFromForm();
         return rack.enabled && rack.mixer.duck === 75 && rack.nodes[0].gain === 72;
@@ -381,6 +523,7 @@ def check_706d_ui(page, base, check, out, native):
         return
     fail_audio = True
     page.reload()
+    page.locator('#proView').click()
     wait_until(page, "async () => !!(await import('/state.js')).state.dualSense")
     page.locator('[data-mode=dualsense]').click()
     page.locator('#dsGain0').fill('64')
@@ -576,13 +719,14 @@ def check_706d_ui(page, base, check, out, native):
     check('live game card switches to adaptive with session ID and profile revision',
           live_writes == ['"fixture"'] and page.locator('#quickMix').input_value() == 'dead-cells')
     page.locator('[data-nav][data-route=workspace]:visible').first.click()
+    page.locator('#proView').click()
     page.locator('#quickMix').select_option('hollow-knight')
     page.locator('#applyQuickMix').click()
     wait_until(page, "document.querySelector('#audioResponse').value === 'rhythm'")
     check('live quick mix switches back to rhythm and keeps the original source',
           live_writes == ['"fixture"', '"live"'] and page.locator('#setupPlayback').inner_text() == '模拟音源')
-    check('live game mixes preserve native grip ownership in mixed mode',
-          page.locator('#gripSource').input_value() == 'mixed' and not data['devices/5173/profile']['audioGrip'])
+    check('legacy mixed profiles keep split routing during live changes',
+          page.locator('#gripSource').input_value() == 'split' and not data['devices/5173/profile']['audioGrip'])
     page.locator('#quickMix').select_option('dead-cells')
     with page.expect_response(lambda r: 'sessionId=' + live_id in r.url):
         page.locator('#applyQuickMix').click()
@@ -703,6 +847,23 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             wait_until(page, "document.querySelector('#saveState').textContent.includes('仅供演示') && document.querySelector('#deviceCount').textContent.trim() === '0 台'")
             check('launcher token is stored and removed from the page address',
                   page.evaluate("sessionStorage.getItem('bth-api-token')") == token and 'bth-token' not in page.url)
+            check('first launch focuses tutorial over basic controls', page.locator('#quickGuide').is_visible()
+                  and page.evaluate("document.activeElement.id === 'guideNext'") and not page.locator('#tuning').is_visible())
+            page.locator('#quickGuide').screenshot(path=str(out / 'guide.png'))
+            for step in range(2, 5):
+                page.locator('#guideNext').click()
+                check(f'guide step {step}', page.locator('#guideProgress').get_attribute('value') == str(step))
+            page.locator('#guideNext').click()
+            wait_until(page, "localStorage.getItem('bth-guide-seen') === '1'")
+            page.reload()
+            wait_until(page, "document.querySelector('#saveState').textContent.includes('仅供演示')")
+            check('reload defaults to basic and remembers guide', not page.locator('#quickGuide').is_visible()
+                  and page.locator('#basicPanel').is_visible() and not page.locator('#audioPanels').is_visible()
+                  and page.locator('.project-link').get_attribute('href') == 'https://github.com/Daiyimo/BT-Haptics')
+            page.locator('#guideOpen').click()
+            check('guide replays from start', page.locator('#guideProgress').get_attribute('value') == '1')
+            page.keyboard.press('Escape')
+            page.locator('#proView').click()
             unauth = page.request.get(base + '/api/status')
             invalid_preview = page.request.post(base + '/api/audio/preview', data='{}',
                 headers={'X-BT-Haptics-Request':'1','Content-Type':'application/json'})
@@ -732,7 +893,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                 check('bundled bridge is present with ASB14', preview.stat().st_size > 0 and preview.with_name('bt_haptics_bridge.dll').is_file() and
                       hashlib.sha256(library.read_bytes()).hexdigest() in {
                           VIIPER_DLL_SHA256})
-                check('audio and DualSense are visible on default launch', ds.is_visible() and ds.is_enabled()
+                check('audio and DualSense are visible in professional configuration', ds.is_visible() and ds.is_enabled()
                       and page.locator('[data-mode=audio]').is_visible())
                 ds.click()
                 check('DS panel opens in demo without enabling output', page.locator('#dualsensePanel').is_visible()
@@ -826,6 +987,30 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                   and lines == replay.value.json()['csv'].splitlines() and 'attackL' in lines[0]
                   and page.locator('#previewMeters canvas').count() == 6)
             page.locator('#previewClose').click()
+            # Compare real post-DSP motor commands for one PCM stream across the IPC boundary.
+            blends = page.evaluate("""async () => {
+                const {request} = await import('/api.js');
+                const {demoProfile} = await import('/state.js');
+                const audio = new Float32Array(48000);
+                for (let i=0; i<24000; i++) if (i%6000 < 900) {
+                    audio[2*i] = 0.5*Math.sin(i*0.045);
+                    audio[2*i+1] = 0.25*Math.sin(i*0.11);
+                }
+                let bytes = new Uint8Array(audio.buffer), raw = "";
+                for (let i=0; i<bytes.length; i+=16384) raw += String.fromCharCode(...bytes.subarray(i,i+16384));
+                const result = [];
+                for (const adaptiveShare of [0, 35, 100]) {
+                    const profile = {...demoProfile, blendEnabled:true, adaptiveShare, voiceFilter:"off"};
+                    const {csv} = await request('/api/audio/replay', {method:'POST',
+                        body:JSON.stringify({profile,pcm:btoa(raw)})});
+                    result.push(csv.trim().split(String.fromCharCode(10)).slice(1)
+                        .flatMap(row => row.split(',').slice(1,7).map(Number)));
+                }
+                return result;
+            }""")
+            rhythm, blend, adaptive = blends
+            check('real Rust replay blends all six channels from one source', rhythm != adaptive and len(blend) == 1200
+                  and blend == [(r*65+a*35+50)//100 for r,a in zip(rhythm, adaptive)])
             previous_response = page.locator('#audioResponse').input_value()
             page.locator('[data-response="adaptive"]').press('Enter')
             check('response tiles update the form from the keyboard', page.locator('#audioResponse').input_value() == 'adaptive'
@@ -985,6 +1170,9 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             page = new_page(browser, token)
             headers = {'X-BT-Haptics-Token': token, 'X-BT-Haptics-Request':'1', 'Content-Type':'application/json'}
             get_headers = {'X-BT-Haptics-Token': token}
+            check('API rejects physical isolation for audio', page.request.post(
+                base + '/api/session/start', headers=headers,
+                data={'pid':'5173','mode':'audio','deviceId':'fixture','isolatePhysical':True}).status == 400)
             if bundled:
                 check('native DS route requires a saved profile revision', page.request.post(
                     base + '/api/session/start', headers=headers,
@@ -1098,6 +1286,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
         browser.close()
     check('no console errors, page errors, or HTTP errors occurred', len(issues) == 0, json.dumps(issues[:10], ensure_ascii=False))
     report = {'time': datetime.now().isoformat(timespec='seconds'), 'candidate': str(app_dir), 'checks': checks, 'issues': issues, 'asset_observations': notes, 'not_verified': ['profile save/reload requires a connected supported controller; state.demo disables save (no hardware)', 'real HID/visual game compatibility not run'], 'summary': 'PASS' if all(c['pass'] for c in checks) else 'FAIL'}
+    report['simulated_empty_scan'] = os.environ.get("BT_HAPTICS_E2E_DEMO") == "1"
     report['exe_sha256'] = hashlib.sha256(app.read_bytes()).hexdigest()
     (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print('E2E PASS:', len(checks), 'checks; report', out / 'report.json')

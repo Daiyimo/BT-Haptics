@@ -20,7 +20,8 @@
     </defs>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.6-2L20 9M4 15l2.3 2A7 7 0 0 0 18 15"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
-    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><rect x="8" y="8" width="8" height="8" rx="1.6" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-guide" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5Q16 3 12 6v14"/></symbol>
     <symbol id="i-controller" viewBox="0 0 24 24"><path d="M7 7h10a4 4 0 0 1 3.9 3.1l1 4.5a3 3 0 0 1-5.1 2.6L14 15h-4l-2.8 2.2a3 3 0 0 1-5.1-2.6l1-4.5A4 4 0 0 1 7 7Z"/><path d="M8 10v4M6 12h4M16 11h.01M18 13h.01"/></symbol>
     <symbol id="i-tune" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
     <symbol id="i-presets" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="2"/><path d="M7 4h10M8 12h8m-8 4h4"/></symbol>
@@ -45,20 +46,37 @@
       <a href="#drivers" data-route="drivers" data-nav>环境与设置</a>
     </nav>
     <div class="topbar-status">
-      <button class="topbar-stop" type="button" id="guideOpen" aria-haspopup="dialog">新手引导</button>
-      <button class="topbar-stop" id="topbarStop" type="button" hidden><svg aria-hidden="true"><use href="#i-stop"></use></svg><span id="topbarStopLabel">停止音频震动</span></button>
+      <button class="topbar-action" type="button" id="guideOpen" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-guide"></use></svg>新手教程</button>
+      <button class="topbar-action topbar-stop" id="topbarStop" type="button" hidden><svg aria-hidden="true"><use href="#i-stop"></use></svg><span id="topbarStopLabel">停止音频震动</span></button>
       <span class="local-service">本地服务</span>
       <span class="status-dot" id="serviceDot"></span>
       <span id="topbarServiceState">正在连接</span>
     </div>
   </header>
 
+  <dialog id="dsConfirm" aria-labelledby="dsConfirmTitle" aria-describedby="dsConfirmText dsConfirmHint">
+    <div class="ds-confirm-title">
+      <svg aria-hidden="true"><use href="#i-controller"></use></svg>
+      <h2 id="dsConfirmTitle">不隔离实体手柄，继续启动？</h2>
+    </div>
+    <p id="dsConfirmText">游戏或 Steam 可能同时识别实体手柄和虚拟 DualSense，导致按键重复触发，或在 Xbox 和 PS 按键图标之间切换。</p>
+    <p id="dsConfirmHint"></p>
+    <div class="ds-confirm-actions">
+      <button type="button" class="secondary-button" id="dsCancel" autofocus>取消</button>
+      <button type="button" class="primary-button" id="dsContinue">继续启动</button>
+    </div>
+  </dialog>
+
   <dialog id="quickGuide" aria-labelledby="guideTitle" aria-describedby="guideText">
-    <div class="guide-row"><strong id="guideStep"></strong><button type="button" id="guideClose" aria-label="关闭新手引导">×</button></div>
-    <progress id="guideProgress" max="5" value="1" aria-label="引导进度"></progress>
+    <div class="guide-row"><strong id="guideStep"></strong><button type="button" id="guideClose" aria-label="跳过新手教程">×</button></div>
+    <progress id="guideProgress" max="4" value="1" aria-label="引导进度"></progress>
+    <div class="guide-illustration"><svg aria-hidden="true"><use id="guideIcon" href="#i-controller"></use></svg>
+      <strong id="guideDevice"></strong>
+      <button class="secondary-button compact-button" type="button" id="guideTest" hidden>测试震动</button>
+    </div>
     <div aria-live="polite"><h2 id="guideTitle"></h2><p id="guideText"></p></div>
     <div class="guide-row">
-      <button id="guideVisit" class="serial-link" type="button"></button>
+      <button id="guideSkip" class="serial-link" type="button">跳过教程</button>
       <div><button class="secondary-button" type="button" id="guideBack">上一步</button>
       <button class="primary-button" type="button" id="guideNext">下一步</button></div>
     </div>
@@ -96,7 +114,24 @@
     </aside>
 
     <main class="main" id="mainContent">
-      <section id="workspace" data-page aria-label="触觉调节">
+      <section id="workspace" data-page aria-label="触觉调节" class="basic">
+        <div class="config-bar">
+          <div class="segmented" role="group" aria-label="配置视图">
+            <button type="button" id="basicView" aria-pressed="true">基础配置</button>
+            <button type="button" id="proView" aria-pressed="false">专业配置</button>
+          </div>
+          <a class="project-link" href="https://github.com/Daiyimo/BT-Haptics" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 上为 Daiyimo/BT-Haptics 点 Star">
+            <svg class="repo-mark" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M12 .75a11.5 11.5 0 0 0-3.64 22.41c.57.11.78-.25.78-.55v-2.16c-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.27-1.68-1.27-1.68-1.04-.72.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.02 1.76 2.69 1.25 3.34.95.11-.74.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.4-5.25 5.68.42.36.78 1.06.78 2.14v3.17c0 .3.21.66.79.55A11.5 11.5 0 0 0 12 .75Z"/>
+            </svg>
+            <span class="repo-name">BT-Haptics</span>
+            <svg class="repo-wave" aria-hidden="true" viewBox="0 0 36 20"><path d="M1 10h7l3-5 4 13 5-16 4 12 3-4h8"/></svg>
+            <span class="repo-star">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2.5 3 6.1 6.8 1-4.9 4.8 1.15 6.8L12 18l-6.05 3.2 1.15-6.8-4.9-4.8 6.8-1Z"/></svg>
+              Star
+            </span>
+          </a>
+        </div>
         <section class="device-hero" id="deviceHero" aria-labelledby="deviceTitle">
           <div class="hero-copy">
             <div class="setup-heading">
@@ -145,6 +180,17 @@
                 <button class="primary-button" id="sessionButton" type="button" disabled><svg aria-hidden="true"><use href="#i-play"></use></svg><span>启动音频震动</span></button>
               </div>
             </div>
+            <div id="dsIsolationRow" hidden>
+              <svg aria-hidden="true"><use href="#i-hide"></use></svg>
+              <div>
+                <label for="dsIsolation">实体手柄隔离</label>
+                <small id="dsIsolationNote"></small>
+              </div>
+              <label class="switch">
+                <input type="checkbox" role="switch" id="dsIsolation" aria-label="实体手柄隔离" aria-describedby="dsIsolationNote" disabled>
+                <span class="track"></span>
+              </label>
+            </div>
             <div id="demoActions" class="setup-demo" hidden><a href="#tuning" data-route="tuning">离线试调<svg aria-hidden="true"><use href="#i-arrow"></use></svg></a><small>仅供预览，修改不会应用到手柄。</small></div>
             <p class="setup-feedback" id="setupFeedback" role="status" hidden></p>
             <p class="session-target-notice" id="configurationWarning" role="alert" hidden></p>
@@ -158,6 +204,20 @@
             <span class="product-art"><img id="demoProductImage" width="738" height="552" alt="白色北通鲲鹏 70 6D 升级款手柄" decoding="async"><svg viewBox="0 0 738 552" aria-hidden="true"><use href="#kp70-dpad"/></svg></span>
             <figcaption>演示机型 · 鲲鹏 70 6D 升级款</figcaption>
           </figure>
+        </section>
+
+        <section id="basicPanel" aria-labelledby="basicTitle">
+          <div class="basic-intro">
+            <svg aria-hidden="true"><use id="basicIcon" href="#i-tune"></use></svg>
+            <div><h2 id="basicTitle">跟随系统声音</h2><p id="basicHint">连接手柄后，播放游戏声音或音乐即可开始。</p></div>
+          </div>
+          <div class="basic-adjust">
+            <label class="range-field" id="basicStrength"><span>握把强度 <output id="basicValue">52%</output></span>
+              <input id="basicGain" type="range" min="0" max="100" value="52" disabled>
+            </label>
+            <button type="button" class="secondary-button compact-button" id="basicSave" disabled>保存配置</button>
+            <button type="button" class="secondary-button compact-button" id="basicReset" hidden>恢复推荐配置</button>
+          </div>
         </section>
 
         <dialog id="offlinePreview" aria-labelledby="previewTitle" aria-describedby="previewNote">
@@ -283,6 +343,14 @@
               </section>
             </div>
             <p class="panel-hint" id="audioResponseHint">肩键、握把和扳机是三个输出部位，频段由各通道曲线决定，并非自动固定为高、中、低三分频。</p>
+            <section id="audioBlend" hidden aria-label="音频混合">
+              <label class="check-row"><input id="blendEnabled" type="checkbox"><strong>音频混合</strong></label>
+              <label class="range-field" id="blendControl" hidden>
+                <span><b>节奏脉冲 <output id="rhythmShare">50%</output></b><b>自适应触觉 <output id="adaptiveShare">50%</output></b></span>
+                <input id="blendRatio" aria-label="自适应触觉占比" type="range" min="0" max="100" value="50" step="1">
+              </label>
+              <p class="panel-hint" id="blendHint">用同一份声音同时计算节拍与游戏冲击，按比例合成各通道的反馈。</p>
+            </section>
             <div id="soundControls" hidden>
               <div class="control-grid">
                 <label class="field"><span>人声过滤</span><select id="voiceFilter"><option value="off">关闭</option><option value="balanced">均衡 · 保留动作</option><option value="strict">强力 · 优先对白静默</option></select></label>
@@ -354,7 +422,7 @@
           <section class="panel" id="gripPanel">
             <header class="panel-head"><div><h3>握把</h3><span>Grip</span></div><label class="switch"><input type="checkbox" id="gripEnabled" aria-label="启用握把输出"><span class="track"></span></label></header>
             <div class="panel-body"><div class="control-grid">
-              <label class="field"><span>输出来源</span><select id="gripSource"><option value="audio">音频触觉</option><option value="mixed">混合震动</option><option value="native">纯游戏原生震动</option></select></label>
+              <label class="field"><span>输出来源</span><select id="gripSource"><option value="audio">音频触觉</option><option value="split">分区输出 · 游戏控制握把</option><option value="native">纯游戏原生震动</option></select></label>
               <label class="range-field"><span>强度 <output id="gripGainValue">50%</output></span><input type="range" id="gripGain" min="0" max="100" step="1" value="50"></label>
               <label class="range-field"><span>灵敏度 <output id="gripSensitivityValue">100%</output></span><input type="range" id="gripSensitivity" min="10" max="250" step="1" value="100"></label>
               <label class="range-field"><span>门限 <output id="gripThresholdValue">5%</output></span><input type="range" id="gripThreshold" min="0" max="100" step="1" value="5"></label>
@@ -572,7 +640,6 @@
               <p class="panel-hint" id="dsFormatSummary" role="status">只读取 Windows 播放设备的声道数和采样率，不录音、不切换设备。</p>
               <ul id="dsFormats"></ul>
             </section>
-            <p class="panel-hint"><span id="dsIsolationNote">实体手柄仍可见，游戏可能收到重复输入。请先退出其他虚拟手柄工具。</span></p>
           </div>
         </section>
 
@@ -704,7 +771,7 @@
                 <span class="driver-tag">Steam 推荐</span>
               </div>
               <div class="driver-status" id="hidHideDriverStatus" role="status">正在检测…</div>
-              <p>安装后从托盘退出并重启完整版。启动 DS 兼容时临时隐藏实体手柄，停止后恢复。</p>
+              <p>检测到驱动和命令行工具后，可在「DualSense 兼容」开启实体手柄隔离。停止兼容后自动恢复。</p>
               <div class="driver-actions">
                 <a class="primary-button" href="https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe" download="HidHide_1.5.230_x64.exe" aria-label="下载 HidHide 1.5.230 安装包"><svg aria-hidden="true"><use href="#i-download"></use></svg>下载安装包</a>
                 <a class="secondary-button" href="https://github.com/nefarius/HidHide/releases" target="_blank" rel="noopener noreferrer" aria-label="查看 HidHide 发布页">查看发布页<svg aria-hidden="true"><use href="#i-external"></use></svg></a>

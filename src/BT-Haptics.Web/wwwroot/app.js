@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { toast } from "./api.js";
-import { navigateTo } from "./routing.js";
-import { bindEvents } from "./events.js";
+import { selectedDevice } from "./ui.js";
+import { bindEvents, runMotorTest } from "./events.js";
 import { bindGamepadMonitor } from "./gamepad-monitor.js";
 import { $, activeSession, state } from "./state.js";
 import { loadOptions, pollStatus, refreshDevices } from "./workspace.js";
@@ -38,41 +38,58 @@ async function init() {
 
 function bindGuide() {
   const dialog = $("quickGuide");
+  const key = "bth-guide-seen";
   const steps = [
-    ["连接手柄", "用数据线或接收器连接，切到 XInput 模式，按 Home 唤醒。在「设备接入」里点选手柄。找不到设备时，先从托盘退出北通智控，再刷新。", "查看设备", "workspace", "setupDevice"],
-    ["先试一下握把", "点击「测试震动」，左握把会轻震两次。也可以到手柄测试页逐个检查握把、扳机和支持振动的肩键。", "去测试", "gamepad-test", "testNativeMotorPanel"],
-    ["选择声音来源", "玩游戏选「自适应游戏触觉」。让游戏先发出声音，再回到首页选择对应进程。听歌想跟着节拍震，可选「节奏脉冲」。", "选响应方式", "tuning", "audioResponsePanel"],
-    ["减少音乐误震", "在自适应模式保留「音效优先」，或套用「死亡细胞」方案。若轻击不明显，可关掉音效优先。游戏内已有震动时，先关闭其中一处，避免叠加。", "看游戏方案", "presets", "gameCards"],
-    ["启动与停止", "核对手柄和音源后点击启动。一次只向一台手柄输出。关闭网页后服务仍会运行，可点顶部停止，或从托盘退出。", "回到首页", "workspace", "sessionButton"]
+    ["连接你的手柄", "用数据线或 USB 接收器连接，切到 XInput 模式，再按 Home 唤醒。没检测到手柄时，先从托盘退出北通智控。", "controller"],
+    ["感受两次轻震", "握住手柄，点「测试震动」。左握把会轻震两次。没有手柄也可以继续，稍后用「预览模式」看看效果。", "tune"],
+    ["选择运行模式", "选「音频触觉」，播放游戏声音或音乐，点「启动音频震动」。新手柄默认跟随系统声音。"
+      + (document.documentElement.classList.contains("bridge-native")
+        ? "游戏支持 DualSense 时，也可在首页选「DualSense 兼容」。切换模式前先停止当前会话。"
+        : "想只跟随一款游戏，可在专业配置选「自适应游戏触觉」。"), "play"],
+    ["调到舒服的力度", "使用音频触觉时，拖动握把强度并保存。想调整扳机或肩键，切到专业配置。关闭网页后震动仍会继续，点顶部停止或从托盘退出。", "stop"]
   ];
   let step = 0;
   function show(index) {
     step = index;
-    const [title, text, action] = steps[step];
-    $("guideStep").textContent = "快速上手  " + (step + 1) + " / " + steps.length;
+    const [title, text, icon] = steps[step];
+    $("guideStep").textContent = "新手教程  " + (step + 1) + " / " + steps.length;
     $("guideProgress").value = step + 1;
     $("guideTitle").textContent = title;
     $("guideText").textContent = text;
-    $("guideVisit").textContent = action;
+    $("guideIcon").setAttribute("href", "#i-" + icon);
+    $("guideTest").hidden = step !== 1;
+    $("guideTest").disabled = $("setupMotorTest").disabled || $("setupMotorTest").hidden;
+    $("guideDevice").textContent = step < 2 ? selectedDevice()?.name || "等待手柄接入"
+      : step === 2 ? "基础配置 · 启动音频震动" : "随时可以在顶部回看教程";
     $("guideBack").disabled = !step;
     $("guideNext").textContent = step === steps.length - 1 ? "完成" : "下一步";
   }
-  $("guideOpen").onclick = () => { show(step); dialog.showModal(); $("guideNext").focus(); };
-  $("guideClose").onclick = () => dialog.close();
+  $("guideTest").onclick = async () => {
+    const device = selectedDevice();
+    if (!device || $("setupMotorTest").disabled || $("setupMotorTest").hidden) return;
+    $("guideText").textContent = "正在测试左握把…";
+    try {
+      await runMotorTest(device, 2);
+      if (step === 1) $("guideText").textContent = "已发送两次短震。如果没感觉到震动，请确认选中了正确的手柄，并检查连接。";
+    } catch (error) {
+      if (step === 1) $("guideText").textContent = error.message;
+    }
+  };
+  const open = () => { show(0); dialog.showModal(); $("guideNext").focus(); };
+  $("guideOpen").onclick = open;
+  $("guideClose").onclick = $("guideSkip").onclick = () => dialog.close();
   $("guideBack").onclick = () => show(step - 1);
-  $("guideNext").onclick = () => {
-    if (step < steps.length - 1) show(step + 1);
-    else { step = 0; dialog.close(); }
+  $("guideNext").onclick = () => step < steps.length - 1 ? show(step + 1) : dialog.close();
+  dialog.onclose = () => {
+    try { localStorage.setItem(key, "1"); } catch { /* Storage is optional. */ }
+    $("guideOpen").focus({ preventScroll: true });
   };
-  $("guideVisit").onclick = () => {
-    const [, , , route, id] = steps[step];
-    dialog.close();
-    navigateTo(route);
-    requestAnimationFrame(() => $(id).scrollIntoView({ block: "center" }));
-  };
+  let seen = false;
+  try { seen = localStorage.getItem(key) === "1"; } catch { /* Still allow onboarding. */ }
+  if (!seen && ["", "#workspace"].includes(location.hash)) open();
 }
 
-bindGuide();
 bindGamepadMonitor();
 bindEvents();
+bindGuide();
 init();

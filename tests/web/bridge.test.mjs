@@ -14,6 +14,10 @@ test("DS launch needs one writable 706D, XInput, loaded settings and the USB/IP 
     state.dualSense = {};
     state.profileTags = { dualsense: '"saved"' };
     assert.equal(dsStartIssue(pad, [pad], drivers), "");
+    assert.match(dsStartIssue(pad, [pad], drivers, true), /HidHide/);
+    const installed = { ...drivers, hidHideInstalled: true };
+    assert.match(dsStartIssue(pad, [pad], installed, true), /命令行/);
+    assert.equal(dsStartIssue(pad, [pad], { ...installed, hidHideCliAvailable: true }, true), "");
     assert.match(dsStartIssue(null, [], drivers), /70 6D/);
     assert.equal(dsStartIssue(pad, [pad, { ...pad, pid: "other" }], drivers), "");
     assert.match(dsStartIssue(pad, [pad, pad], drivers), /只连接一台/);

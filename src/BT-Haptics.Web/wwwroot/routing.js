@@ -11,6 +11,12 @@ const routes = {
   drivers: { page: "drivers", focus: "driversTitle" }
 };
 
+export function setView(basic) {
+  $("workspace").classList.toggle("basic", basic);
+  $("basicView").setAttribute("aria-pressed", String(basic));
+  $("proView").setAttribute("aria-pressed", String(!basic));
+}
+
 export function renderRoute(moveFocus = false) {
   const hash = window.location.hash.slice(1);
   const route = Object.hasOwn(routes, hash) ? routes[hash] : routes.workspace;
@@ -22,6 +28,7 @@ export function renderRoute(moveFocus = false) {
   document.dispatchEvent(new CustomEvent("bth:route", { detail: route.page }));
   if (route.page === "workspace") refreshSetupAudio();
   if (!moveFocus && !hash) return;
+  if (route.focus === "tuning") setView(false);
   const target = $(route.focus);
   if (moveFocus) target.focus({ preventScroll: true });
   requestAnimationFrame(() => {

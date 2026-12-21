@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { download, request, toast } from "./api.js";
-import { renderMixSummary, syncGripRoute, updateResistanceControls } from "./audio-controls.js";
+import { renderBlendRatio, updateAudioResponseControls, renderMixSummary, syncGripRoute, updateResistanceControls } from "./audio-controls.js";
 import { effectFields, commonChannel, loadChannel, readProfileFromForm, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
-import { checkRenderFormats } from "./dualsense.js";
+import { checkRenderFormats, confirmVisiblePad, dsStartIssue, isolationRequested, setIsolationChoice } from "./dualsense.js";
 import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
-import { navigateTo, renderRoute } from "./routing.js";
+import { navigateTo, renderRoute, setView } from "./routing.js";
 import { gameOnly, refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { bindRack } from "./effect-rack.js";
 import { bindSticks } from "./stick-tuning.js";
@@ -24,8 +24,15 @@ async function toggleSession() {
   const audioProcessId = usesGameAudio() ? state.audioProcessId : "";
   if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !hasModeProfile(mode) || state.loading || state.saving
       || (usesGameAudio() && (!audioProcessId || state.audioProcessesLoading))))) return;
-  if (!activeSession() && mode === "dualsense" && !document.documentElement.classList.contains("bridge-isolated")
-      && !confirm("当前未隔离实体手柄，Steam 可能在 Xbox 和 DS 之间切换。可安装 HidHide 并用 --isolated 启动完整版。仍要启动双输入模式吗？")) return;
+  const isolatePhysical = mode === "dualsense" && isolationRequested();
+  if (!activeSession() && mode === "dualsense") {
+    if (!isolatePhysical && !await confirmVisiblePad()) return;
+    // Polling continues behind the dialog. Never interpret confirmation as a stop
+    // or start another device if the selection changed in the meantime.
+    if (activeSession() || state.busy || mode !== state.mode || selection !== state.loadRevision
+        || edit !== state.editRevision || device.id !== state.selectedId || state.loading || state.saving
+        || dsStartIssue(selectedDevice(), state.devices, state.drivers, isolatePhysical)) return;
+  }
   state.busy = true;
   $("setupFeedback").hidden = true;
   renderSession(state.session);
@@ -47,7 +54,8 @@ async function toggleSession() {
       await request("/api/session/start", {
         method: "POST",
         headers: tag ? { "If-Match": tag } : {},
-        body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id, ...(audioProcessId && { audioProcessId }) })
+        body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id,
+          ...(mode === "dualsense" && { isolatePhysical }), ...(audioProcessId && { audioProcessId }) })
       });
     }
     await pollStatus();
@@ -119,6 +127,16 @@ function bindRange(id, outputId, suffix = "%") {
 export function bindEvents() {
   for (const key of effectFields) bindRange("mix-" + key, "mix-" + key + "-value");
   $("mix-dynamic").addEventListener("change", () => markDirty("audio"));
+  $("blendEnabled").addEventListener("change", () => {
+    if ($("blendEnabled").checked && $("gripEnabled").checked && $("gripSource").value !== "audio") {
+      $("gripSource").value = "audio";
+      $("gripSource").dispatchEvent(new Event("change"));
+      toast("已切到音频握把，建议关闭游戏内震动。");
+    }
+    updateAudioResponseControls();
+    markDirty();
+  });
+  $("blendRatio").addEventListener("input", () => { renderBlendRatio(); markDirty(); });
   bindRack();
   bindSticks();
   bindGameLibrary();
@@ -137,6 +155,21 @@ export function bindEvents() {
     select.value = state.selectedId;
     if (device) await selectDevice(device);
   });
+  $("basicView").onclick = () => {
+    if (location.hash === "#tuning") navigateTo("workspace");
+    setView(true);
+  };
+  $("proView").onclick = () => setView(false);
+  $("basicGain").oninput = () => {
+    $("gripGain").value = $("basicGain").value;
+    $("basicValue").textContent = $("basicGain").value + "%";
+    $("gripGain").dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  $("basicSave").onclick = saveProfile;
+  $("basicReset").onclick = () => {
+    if (state.mode === "dualsense") setMode("audio");
+    resetProfile();
+  };
   $("setupMotorTest").addEventListener("click", testSetupMotor);
   $("setupGamepadTest").addEventListener("click", () => {
     const mode = state.mode === "dualsense" ? "dualsense" : "native";
@@ -154,6 +187,12 @@ export function bindEvents() {
       if (confirm("将当前预设列表替换为上一版（" + presets.length + " 个预设）？")) await savePresetList(presets);
     } catch (error) { toast(error.message, true); }
   });
+  $("dsCancel").onclick = () => $("dsConfirm").close("cancel");
+  $("dsContinue").onclick = () => $("dsConfirm").close("continue");
+  $("dsIsolation").onchange = event => {
+    setIsolationChoice(event.target.checked);
+    renderSession(state.session);
+  };
   $("sessionButton").addEventListener("click", toggleSession);
   $("topbarStop").addEventListener("click", toggleSession);
   for (const link of document.querySelectorAll("a[data-route]")) {

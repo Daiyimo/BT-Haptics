@@ -13,6 +13,10 @@ function useGameMix(game) {
   if (!game || gameBusy() || !(state.demo || selectedDevice()?.nativeRhythm)) return;
   if (!confirmDiscardUnsaved("套用游戏方案会替换未保存的音频参数。继续吗？", "audio")) return;
   const settings = buildGameProfile(game, gameLevels(game), state.profile);
+  if (state.profile.blendEnabled) {
+    settings.blendEnabled = true;
+    settings.adaptiveShare = state.profile.adaptiveShare;
+  }
   if (activeSession()) {
     // Applying a game tuning must not take the grips away from the game.
     const current = state.profile;
