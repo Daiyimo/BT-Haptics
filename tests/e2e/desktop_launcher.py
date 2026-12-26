@@ -17,7 +17,7 @@ class TrayId(ct.Structure):
 
 
 def registered(pid):
-    found = False
+    found = None
 
     @ct.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
     def check(window, _):
@@ -26,7 +26,8 @@ def registered(pid):
         ct.windll.user32.GetWindowThreadProcessId(win.HWND(window), ct.byref(owner))
         if owner.value == pid:
             key = TrayId(ct.sizeof(TrayId), window, 1)
-            found = ct.windll.shell32.Shell_NotifyIconGetRect(ct.byref(key), ct.byref(win.RECT())) >= 0
+            if ct.windll.shell32.Shell_NotifyIconGetRect(ct.byref(key), ct.byref(win.RECT())) >= 0:
+                found = window
         return not found
 
     ct.windll.user32.EnumWindows(check, 0)
@@ -47,7 +48,7 @@ def check_desktop(exe, startup):
         listener.bind(('127.0.0.1', 0))
         port = listener.getsockname()[1]
     with tempfile.TemporaryDirectory() as temp, open(Path(temp, "startup.log"), "wb") as log:
-        env = dict(os.environ, BT_HAPTICS_DATA_DIR=temp, DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(Path(temp, 'bundle')))
+        env = dict(os.environ, BT_HAPTICS_DATA_DIR=temp)
         # Never request the HTML ourselves. Only a real browser visit should satisfy the launcher.
         command = [str(exe), '--port', str(port)]
         proc = subprocess.Popen(command + (['--startup'] if startup else []), env=env, stderr=log)
@@ -69,6 +70,11 @@ def check_desktop(exe, startup):
                     if not list(Path(temp, 'ds-bridge').glob('*/KunpengBridge.Preview.exe')):
                         raise RuntimeError('Expected the bundled DualSense launcher, got the audio-only build')
                     route = 'Edge retry' if b'Trying Edge once' in Path(log.name).read_bytes() else 'default browser'
+                    window = registered(proc.pid)
+                    if not window or not ct.windll.user32.PostMessageW(win.HWND(window), 0x0010, 0, 0):
+                        raise RuntimeError("Could not request tray shutdown")
+                    if proc.wait(timeout=8) != 0 or (Path(temp) / "api-token.txt").exists() or registered(proc.pid):
+                        raise RuntimeError("Tray shutdown or token cleanup failed")
                     print(f'PASS: cold start, Explorer tray, {route}, icon, DualSense bridge')
                     return
                 time.sleep(0.2)

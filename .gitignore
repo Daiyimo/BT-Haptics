@@ -50,3 +50,7 @@ nul
 /src/BT-Haptics.Web/wwwroot/device-*.jpg
 /src/BT-Haptics.Web/wwwroot/favicon.svg
 /src/BT-Haptics.Web/wwwroot/game-levels.js
+
+/desktop/target/
+/padlink/target/
+/target/

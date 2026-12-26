@@ -1,33 +1,25 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Called from the repository root after publishing with the pinned .NET runtime.
-param([string]$vendor, [string]$legal, [string]$RuntimeVersion)
+param([string]$vendor, [string]$legal, [switch]$Full)
 $ErrorActionPreference = 'Stop'
-Push-Location -LiteralPath engine
-try {
-    if ((Test-Path -LiteralPath '.cargo/config.toml') -and (Test-Path -LiteralPath 'vendor')) {
-        # The exported public source already contains the locked crates.
-        Copy-Item -LiteralPath 'vendor' -Destination $vendor -Recurse
-    } else {
-        & cargo vendor --locked $vendor
-        if ($LASTEXITCODE) { throw 'cargo vendor failed' }
-    }
-    $sysroot = & rustc --print sysroot
-    if ($LASTEXITCODE) { throw 'Cannot find Rust library notices' }
-} finally { Pop-Location }
-New-Item -ItemType Directory -Path $legal | Out-Null
-$packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
-foreach ($id in @('microsoft.netcore.app.runtime.win-x64','microsoft.aspnetcore.app.runtime.win-x64','microsoft.windowsdesktop.app.runtime.win-x64')) {
-    $runtime = Join-Path (Join-Path $packages $id) $RuntimeVersion
-    $target = Join-Path $legal $id
-    New-Item -ItemType Directory -Path $target | Out-Null
-    if (!(Test-Path -LiteralPath "$runtime/$id.nuspec")) { throw "Runtime package not found: $runtime" }
-    Get-ChildItem -LiteralPath $runtime -File | Where-Object Name -Match '^(LICENSE|THIRD-PARTY-NOTICES)|\.nuspec$' | Copy-Item -Destination $target
+if ((Test-Path -LiteralPath '.cargo/config.toml') -and (Test-Path -LiteralPath 'engine/vendor')) {
+    Copy-Item -LiteralPath 'engine/vendor' -Destination $vendor -Recurse
+} else {
+    $sync = @('--sync','desktop/Cargo.toml')
+    if ($Full) { $sync += @('--sync','padlink/Cargo.toml') }
+    & cargo vendor --locked --manifest-path engine/Cargo.toml @sync $vendor
+    if ($LASTEXITCODE) { throw 'Cargo vendor failed.' }
 }
-$mit = Join-Path $legal 'microsoft.netcore.app.runtime.win-x64/LICENSE.TXT'
-$asp = Join-Path $legal 'microsoft.aspnetcore.app.runtime.win-x64/LICENSE.TXT'
-if (!(Test-Path -LiteralPath $asp)) { Copy-Item -LiteralPath $mit -Destination $asp }
+$sysroot = & rustc --print sysroot
+if ($LASTEXITCODE) { throw 'Cannot find Rust library notices' }
+New-Item -ItemType Directory -Path $legal | Out-Null
 foreach ($crate in Get-ChildItem -LiteralPath $vendor -Directory) {
     $notices = @(Get-ChildItem -LiteralPath $crate.FullName -File | Where-Object Name -Match '^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT)')
+    # r-efi publishes the full MIT grant and copyright holders in AUTHORS.
+    if ($crate.Name -eq 'r-efi') {
+        $authors = Get-Item -LiteralPath (Join-Path $crate.FullName 'AUTHORS')
+        if (!(Select-String -LiteralPath $authors.FullName -Pattern '^AUTHORS-MIT:')) { throw 'Missing r-efi terms' }
+        $notices += $authors
+    }
     if ($notices.Count -eq 0) { throw "Missing licence file: $($crate.Name)" }
     $target = Join-Path $legal "rust-$($crate.Name)"
     New-Item -ItemType Directory -Path $target | Out-Null

@@ -22,15 +22,11 @@ if (Test-Path -LiteralPath $dest) { throw "Use a new output directory: $dest" }
 Push-Location -LiteralPath $repo
 try {
     & ./tools/build-engine.ps1
-    dotnet publish src/BT-Haptics.Web -c Release -p:UsePrebuiltRust=true -p:EnableBridgeLab=true -p:RuntimeFrameworkVersion=10.0.16 -o $dest
-    if ($LASTEXITCODE) { throw 'Web package failed.' }
-    $audit = "$dest-verification"
-    & $Python tools/public_release.py audit "$dest/BT-Haptics.exe" $audit
+    . "$PSScriptRoot/cargo.ps1"
+    Build-Desktop $dest -Lab
+    & $Python tools/public_release.py audit "$dest/BT-Haptics.exe" "$dest-verification" engine/target/release/bt-haptics-engine.exe
     if ($LASTEXITCODE) { throw 'Unexpected Web payload.' }
-    dotnet run --project tools/PublicBundleAudit -c Release -- $audit engine/target/release/bt-haptics-engine.exe
-    if ($LASTEXITCODE) { throw 'Unexpected embedded resource.' }
-    dotnet publish src/KunpengBridge.Preview -c Release -p:UsePrebuiltRust=true -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:RuntimeFrameworkVersion=10.0.16 -o $dest
-    if ($LASTEXITCODE) { throw 'Preview package failed.' }
+    Build-PadLink $dest
     & "$dest/KunpengBridge.Preview.exe" --self-test
     if ($LASTEXITCODE) { throw 'Feedback self-test failed.' }
     & "$dest/KunpengBridge.Preview.exe" --test-output "$repo/engine/target/release/bt-haptics-engine.exe"

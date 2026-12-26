@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![windows_subsystem = "windows"]
+#![recursion_limit = "256"]
+mod config;
+mod hardware;
+mod http;
+mod platform;
+mod probe;
+mod session;
+mod tray;
+use anyhow::{Context, Result, bail, ensure};
+use platform::Object;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicUsize},
+    time::Duration,
+};
+use uuid::Uuid;
+include!(concat!(env!("OUT_DIR"), "/bundle.rs"));
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+static ENGINE_PATH: OnceLock<PathBuf> = OnceLock::new();
+fn engine() -> &'static Path {
+    ENGINE_PATH.get().expect("engine must precede server")
+}
+fn hidden(path: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    cmd.creation_flags(0x08000000);
+    cmd
+}
+fn digest(bytes: &[u8]) -> String {
+    hex::encode_upper(Sha256::digest(bytes))
+}
+fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let r = (|| -> std::io::Result<()> {
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        for retry in 0..6 {
+            match fs::rename(&tmp, path) {
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    std::thread::sleep(Duration::from_millis(10 << retry))
+                }
+                other => return other,
+            }
+        }
+        fs::rename(&tmp, path)
+    })();
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(r?)
+}
+fn unpack(folder: &Path, (name, bytes): (&str, &[u8])) -> Result<PathBuf> {
+    ensure!(
+        !bytes.is_empty(),
+        "缺少内置组件 {name}，请使用发布脚本重新构建。"
+    );
+    fs::create_dir_all(folder)?;
+    let path = folder.join(name);
+    let valid = || fs::read(&path).is_ok_and(|v| v == bytes);
+    if !valid() {
+        atomic_write(&path, bytes)?;
+        ensure!(valid(), "{name} 校验失败。")
+    }
+    Ok(path)
+}
+struct Token {
+    file: PathBuf,
+    secret: String,
+}
+impl Token {
+    fn create(root: &Path) -> Result<Self> {
+        let mut random = [0u8; 24];
+        getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("无法生成本地令牌。"))?;
+        let secret = hex::encode(random);
+        let file = root.join("api-token.txt");
+        atomic_write(&file, secret.as_bytes())?;
+        Ok(Self { file, secret })
+    }
+}
+impl Drop for Token {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Storage::FileSystem::*;
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .access_mode(0x80010000)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(&self.file)
+        {
+            let mut data = String::new();
+            if (&mut f).take(128).read_to_string(&mut data).is_ok() && data.trim() == self.secret {
+                let flag = 1i32;
+                unsafe {
+                    SetFileInformationByHandle(
+                        f.as_raw_handle(),
+                        FileDispositionInfo,
+                        (&flag as *const i32).cast(),
+                        4,
+                    );
+                }
+            }
+        }
+    }
+}
+#[derive(Default)]
+struct Launch {
+    port: u16,
+    quiet: bool,
+    help: bool,
+    native: bool,
+    isolated: bool,
+    cycle: bool,
+    bridge: Option<PathBuf>,
+}
+impl Launch {
+    fn parse(args: impl IntoIterator<Item = String>, port: u16) -> Result<Self> {
+        let mut opt = Self {
+            port,
+            ..Self::default()
+        };
+        let mut startup = false;
+        let mut iter = args.into_iter();
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--port" => {
+                    opt.port = iter
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .filter(|n| *n >= 1024)
+                        .context("--port 需要 1024 至 65535 之间的整数。")?
+                }
+                "--startup" => {
+                    opt.quiet = true;
+                    startup = true
+                }
+                "--no-browser" => opt.quiet = true,
+                "--help" | "-h" => opt.help = true,
+                "--cycle-port" => opt.cycle = true,
+                "--isolated" if cfg!(feature = "full") && !opt.isolated && opt.bridge.is_none() => {
+                    opt.isolated = true
+                }
+                "--ds-loopback-preview" | "--ds-native-preview" | "--ds-isolated-preview"
+                    if cfg!(any(feature = "full", feature = "lab"))
+                        && !opt.isolated
+                        && opt.bridge.is_none() =>
+                {
+                    let p = PathBuf::from(iter.next().context("需要指定桥接程序路径。")?);
+                    ensure!(
+                        p.is_absolute()
+                            && p.is_file()
+                            && p.file_name().is_some_and(
+                                |s| s.eq_ignore_ascii_case("KunpengBridge.Preview.exe")
+                            )
+                            && p.with_file_name("libVIIPER.dll").is_file(),
+                        "请指定带有 libVIIPER.dll 的 KunpengBridge.Preview.exe 绝对路径。"
+                    );
+                    opt.native = arg != "--ds-loopback-preview";
+                    opt.isolated = arg == "--ds-isolated-preview";
+                    opt.bridge = Some(p);
+                }
+                _ => bail!("无效或冲突的启动参数 {arg}，请使用 --help 查看可用参数。"),
+            }
+        }
+        ensure!(
+            !opt.cycle || opt.isolated,
+            "--cycle-port 需要显式启用隔离。"
+        );
+        ensure!(
+            !startup || (!opt.isolated && opt.bridge.is_none()),
+            "桥接实验不能设置为开机启动。"
+        );
+        if opt.bridge.is_none() {
+            opt.native = cfg!(feature = "full")
+        }
+        Ok(opt)
+    }
+    fn loopback(&self) -> bool {
+        !self.native && self.bridge.is_some()
+    }
+    fn classes(&self) -> String {
+        let mut s = "public-release".to_owned();
+        for (flag, class) in [
+            (self.native, " bridge-native"),
+            (self.isolated, " bridge-isolated"),
+            (self.cycle, " bridge-cycle"),
+            (cfg!(feature = "local-art"), " local-art"),
+        ] {
+            if flag {
+                s.push_str(class)
+            }
+        }
+        s
+    }
+}
+#[derive(Default)]
+struct Studio {
+    devices: Vec<Value>,
+    session: session::Session,
+    closing: bool,
+}
+struct App {
+    root: PathBuf,
+    opt: Launch,
+    build: String,
+    secret: String,
+    warning: Option<String>,
+    visits: AtomicUsize,
+    studio: Mutex<Studio>,
+}
+impl App {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Studio> {
+        self.studio.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
+    let (_instance, first) = Object::mutex(r"Local\BTHaptics.Web.Instance")?;
+    let activate = Object::event(r"Local\BTHaptics.Web.Show", false)?;
+    let build = digest(&fs::read(exe)?);
+    let id = format!(
+        r"Local\BT.Desktop.{}.{}.{}.{}",
+        opt.port,
+        build,
+        opt.classes(),
+        opt.loopback()
+    );
+    if !first {
+        let (_, different) = Object::mutex(&id)?;
+        if different {
+            let message = "已有不同版本、端口或模式的实例，请先停止会话并从托盘退出。";
+            eprintln!("{message}");
+            if !opt.quiet {
+                tray::alert(message)
+            }
+            return Ok(2);
+        }
+        if !opt.quiet {
+            activate.signal()
+        }
+        return Ok(0);
+    }
+    let root = config::data_dir();
+    let eng = unpack(&root.join("rust-engine").join(digest(ENGINE.1)), ENGINE)?;
+    ENGINE_PATH.set(eng).unwrap();
+    let mut warning = None;
+    if opt.native && opt.bridge.is_none() {
+        let dir = root.join("ds-bridge").join(&build[..32]);
+        unpack(&dir, VIIPER)?;
+        unpack(&dir, MAP_DLL)?;
+        let bridge = unpack(&dir, PAD)?;
+        if root.join("isolation.json").exists()
+            && probe::execute(&bridge, &["--recover-pending"], vec![], 18).is_err()
+        {
+            warning = Some(
+                "上次的手柄隔离尚未恢复，请关闭 HidHide 配置窗口并退出其他桥接程序后重启。".into(),
+            );
+        }
+        opt.bridge = Some(bridge);
+    }
+    let _token = Token::create(&root)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(3)
+        .enable_all()
+        .build()?;
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind(("127.0.0.1", opt.port)))
+        .context("无法启动本地配置服务，请检查端口。")?;
+    let app = Arc::new(App {
+        root,
+        opt,
+        build,
+        secret: _token.secret.clone(),
+        warning,
+        visits: AtomicUsize::new(0),
+        studio: Mutex::default(),
+    });
+    let router = axum::Router::new()
+        .fallback(http::serve)
+        .with_state(app.clone());
+    let server = rt.spawn(async move { axum::serve(listener, router).await });
+    let (_identity, _) = Object::mutex(&id)?;
+    let result = tray::run(app, activate);
+    server.abort();
+    rt.shutdown_timeout(Duration::from_secs(2));
+    result.map(|()| 0)
+}
+fn main() -> std::process::ExitCode {
+    let Ok(exe) = env::current_exe() else {
+        return 1.into();
+    };
+    let opt = match Launch::parse(env::args().skip(1), config::port(exe.parent().unwrap())) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2.into();
+        }
+    };
+    if opt.help {
+        tray::alert(
+            "BT-Haptics\n--port <端口>  默认 18821\n--no-browser  仅启动本地服务\n--startup  登录时驻留托盘\n--isolated  兼容模式下临时隔离实体手柄\n--cycle-port  隔离时重连接收器",
+        );
+        return 0.into();
+    }
+    let quiet = opt.quiet;
+    match launch(opt, &exe) {
+        Ok(n) => (n as u8).into(),
+        Err(e) => {
+            eprintln!("{e:#}");
+            if !quiet {
+                tray::alert(&format!("{e:#}"))
+            }
+            1.into()
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn launch_boundaries() {
+        for args in [
+            vec!["--cycle-port"],
+            vec!["--port", "1023"],
+            vec!["--startup", "--isolated"],
+            vec!["--bad"],
+        ] {
+            assert!(Launch::parse(args.into_iter().map(String::from), 18821).is_err())
+        }
+    }
+    #[test]
+    fn old_token_does_not_delete_new_owner() -> Result<()> {
+        let root = env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&root)?;
+        let a = Token::create(&root)?;
+        let b = Token::create(&root)?;
+        drop(a);
+        assert_eq!(fs::read_to_string(&b.file)?, b.secret);
+        drop(b);
+        fs::remove_dir(root)?;
+        Ok(())
+    }
+}

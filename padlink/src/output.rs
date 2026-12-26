@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Latest-sample producer for engine/src/win/bridge.rs.
+use crate::{
+    Result,
+    feedback::Feedback,
+    ipc::{self, FRAME, Handle, Mapping, Timing, cleanup, ticks},
+};
+use std::{
+    process::Child,
+    sync::mpsc::{Receiver, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        },
+        Threading::{
+            CreateEventW, CreateMutexW, OpenThread, ResumeThread, SetEvent, SuspendThread,
+            THREAD_SUSPEND_RESUME,
+        },
+    },
+    core::HSTRING,
+};
+const ACK_TIMEOUT: u64 = 1000;
+
+pub struct Output {
+    map: Mapping<1552>,
+    stop: Handle,
+    gate: Handle,
+    frame: [u8; 25],
+    request: u64,
+    received: bool,
+    process: Option<(Child, Receiver<String>)>,
+}
+impl Output {
+    pub fn start(engine: &str, product: u16, path: &str) -> Result<Self> {
+        let name = format!(
+            r"Local\BTHaptics.Feedback.v2.{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let map = Mapping::create(&name)?;
+        let stop = Handle(unsafe {
+            CreateEventW(None, true, false, &HSTRING::from(format!("{name}_stop")))?
+        });
+        let gate =
+            Handle(unsafe { CreateMutexW(None, false, &HSTRING::from(format!("{name}_lock")))? });
+        let mut output = Self {
+            map,
+            stop,
+            gate,
+            frame: [0; 25],
+            request: 0,
+            received: false,
+            process: None,
+        };
+        output.frame[22..24].copy_from_slice(b"B2");
+        output.publish()?;
+        let mut child = ipc::command(engine)
+            .args([
+                "--bridge-feedback-v2",
+                &name,
+                &std::process::id().to_string(),
+                &format!("{product:04X}"),
+                path,
+            ])
+            .spawn()?;
+        let lines = ipc::lines(&mut child);
+        output.process = Some((child, lines));
+        let began = Instant::now();
+        loop {
+            match output
+                .process
+                .as_ref()
+                .unwrap()
+                .1
+                .recv_timeout(Duration::from_millis(15))
+            {
+                Ok(line) if line == "FEEDBACK_READY v1" => return Ok(output),
+                Err(RecvTimeoutError::Timeout) if began.elapsed() < Duration::from_secs(3) => {
+                    output.publish()?
+                }
+                Err(RecvTimeoutError::Timeout) => return Err("Feedback startup timeout.".into()),
+                _ => return Err("Native feedback unavailable.".into()),
+            }
+        }
+    }
+    fn check_worker(&mut self) -> Result<()> {
+        if let Some((child, _)) = &mut self.process
+            && child.try_wait()?.is_some()
+        {
+            return Err("Native feedback stopped unexpectedly.".into());
+        }
+        Ok(())
+    }
+    fn publish(&mut self) -> Result<()> {
+        self.check_worker()?;
+        let lock = self.gate.lock(20)?;
+        self.frame[..8].copy_from_slice(&ticks().to_le_bytes());
+        self.map.publish(&self.frame, self.request, &lock);
+        Ok(())
+    }
+    pub fn send(
+        &mut self,
+        feedback: &mut Feedback,
+        gains: [i32; 4],
+        enabled: bool,
+        pos: [u8; 2],
+        motion: bool,
+    ) -> Result<u64> {
+        self.received = feedback.received_trigger();
+        self.frame[24] = motion as u8;
+        self.frame[8..22].copy_from_slice(&feedback.levels(gains, enabled, pos, Instant::now()));
+        self.request = self.request.wrapping_add(1);
+        self.publish()?;
+        Ok(self.request)
+    }
+    pub fn check_alive(&mut self) -> Result<()> {
+        self.check_worker()?;
+        let ack = self.map.ack(32);
+        if ack == 0 || ticks().saturating_sub(ack) >= ACK_TIMEOUT {
+            return Err("Native feedback worker stopped responding.".into());
+        }
+        Ok(())
+    }
+    pub fn telemetry(&self, motion: bool) -> String {
+        let v = self.frame;
+        format!(
+            "BRIDGE_LEVELS {} {} {} {} {} {} {} {}",
+            v[8], v[9], v[10], v[11], v[16], v[20], motion as u8, self.received as u8
+        )
+    }
+    pub fn close(&mut self) -> Result<()> {
+        let Some((mut worker, rx)) = self.process.take() else {
+            return Ok(());
+        };
+        let signal = unsafe { SetEvent(self.stop.0) };
+        let Some(status) = ipc::wait(&mut worker, 1500)? else {
+            ipc::terminate(&mut worker, 1000);
+            return Err(
+                "Native feedback cleanup unconfirmed: worker killed after stop timeout.".into(),
+            );
+        };
+        signal?;
+        let mut closed = false;
+        while let Ok(line) = rx.recv_timeout(Duration::from_secs(1)) {
+            if line.starts_with("PERF ") {
+                println!("{line}")
+            }
+            if line == "FEEDBACK_CLOSED v1" {
+                closed = true
+            }
+        }
+        if !status.success() || !closed {
+            return Err("Native feedback cleanup unconfirmed.".into());
+        }
+        Ok(())
+    }
+    fn sample(&self, expected: &str) -> Result<()> {
+        let line = self
+            .process
+            .as_ref()
+            .unwrap()
+            .1
+            .recv_timeout(Duration::from_secs(1))?;
+        if line != expected {
+            return Err(format!("Feedback sample mismatch: {line}").into());
+        }
+        Ok(())
+    }
+    fn wait_ack(&self, request: u64, spin: bool) -> Result<()> {
+        let start = Instant::now();
+        while self.map.ack(40) != request {
+            if start.elapsed() > Duration::from_secs(1) {
+                return Err("Feedback acknowledgement timed out.".into());
+            }
+            if spin {
+                std::hint::spin_loop()
+            } else {
+                thread::sleep(Duration::from_millis(1))
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Output {
+    fn drop(&mut self) {
+        if let Err(e) = self.close() {
+            eprintln!("Bridge cleanup after failure: {e}")
+        }
+    }
+}
+
+// Only the dry-run child process created by --test-output is ever suspended.
+struct Suspended(Vec<Handle>);
+impl Suspended {
+    fn child(worker: &mut Child) -> Result<Self> {
+        let mut threads = Self(Vec::new());
+        let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)? });
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        unsafe { Thread32First(snapshot.0, &mut entry)? };
+        loop {
+            if entry.th32OwnerProcessID == worker.id()
+                && let Ok(handle) =
+                    unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) }
+            {
+                let thread = Handle(handle);
+                if unsafe { SuspendThread(thread.0) } != u32::MAX {
+                    threads.0.push(thread)
+                }
+            }
+            if unsafe { Thread32Next(snapshot.0, &mut entry) }.is_err() {
+                break;
+            }
+        }
+        if threads.0.is_empty() || worker.try_wait()?.is_some() {
+            return Err("Could not suspend the owned feedback worker.".into());
+        }
+        Ok(threads)
+    }
+}
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            unsafe { ResumeThread(handle.0) };
+        }
+    }
+}
+
+pub fn self_test(engine: &str) -> Result<()> {
+    let start = || Output::start(engine, 0, "-");
+    let mut out = start()?;
+    let mut feedback = Feedback::default();
+    let mut audio = [0; 19];
+    audio[0] = 2;
+    audio[1] = 16;
+    audio[7..9].fill(255);
+    feedback.accept(&audio, Instant::now());
+    let id = out.send(&mut feedback, [100; 4], false, [0; 2], false)?;
+    out.sample("SAMPLE [0, 0, 255, 0, 0, 0]")?;
+    out.wait_ack(id, false)?;
+    thread::sleep(Duration::from_millis(60));
+    if out.map.ack(40) != id {
+        return Err("Feedback acknowledgement advanced without a new request.".into());
+    }
+    out.close()?;
+
+    let mut out = start()?;
+    let mut feedback = Feedback::default();
+    let mut hid = [0; 33];
+    hid[..7].copy_from_slice(&[1, 30, 0, 13, 0, 200, 100]);
+    hid[8] = 0x26;
+    hid[9] = 1;
+    hid[17] = 50;
+    hid[19] = 0x21;
+    hid[20] = 1;
+    feedback.accept(&hid, Instant::now());
+    out.send(&mut feedback, [100; 4], true, [0; 2], true)?;
+    out.sample("SAMPLE [50, 100, 100, 200, 255, 255]")?;
+    if out.telemetry(true) != "BRIDGE_LEVELS 50 100 100 200 8 10 1 1" {
+        return Err("Six-channel feedback mismatch.".into());
+    }
+    out.close()?;
+
+    let mut stalled = start()?;
+    if ipc::wait(&mut stalled.process.as_mut().unwrap().0, 1500)?.is_none_or(|s| s.success()) {
+        return Err("Expired feedback did not stop the worker.".into());
+    }
+    let _ = stalled.close();
+
+    let mut hung = start()?;
+    hung.send(&mut Feedback::default(), [0; 4], false, [0; 2], false)?;
+    let worker = &mut hung.process.as_mut().unwrap().0;
+    let _suspended = Suspended::child(worker)?;
+    let process = Handle(unsafe {
+        windows::Win32::System::Threading::OpenProcess(
+            windows::Win32::System::Threading::PROCESS_SYNCHRONIZE,
+            false,
+            worker.id(),
+        )?
+    });
+    thread::sleep(Duration::from_millis(ACK_TIMEOUT + 200));
+    let Err(primary) = hung.check_alive() else {
+        return Err("A suspended feedback worker was not detected.".into());
+    };
+    if !primary.to_string().contains("stopped responding") {
+        return Err(primary);
+    }
+    if hung.close().is_ok() {
+        return Err("Suspended worker cleanup unexpectedly confirmed.".into());
+    }
+    if process.alive() {
+        return Err("A stopped feedback worker was not killed.".into());
+    }
+    let cleanup_errors = cleanup(Err("cleanup".into()), Err("neutral".into()));
+    if cleanup_errors.unwrap_err().to_string() != "cleanup" {
+        return Err("Cleanup error priority mismatch.".into());
+    }
+    println!(
+        "PASS: native IPC dry run, channel order, close and expiry, stalled worker acknowledgement"
+    );
+    Ok(())
+}
+
+pub fn benchmark(engine: &str) -> Result<()> {
+    let mut out = Output::start(engine, 0, "-")?;
+    let mut feedback = Feedback::default();
+    let (mut ack, mut period) = (Timing::default(), Timing::default());
+    let started = Instant::now();
+    let mut next = started + FRAME;
+    let mut previous = None;
+    let mut frames = 0;
+    while started.elapsed() < Duration::from_secs(3) {
+        while Instant::now() < next {
+            std::hint::spin_loop()
+        }
+        let sent = Instant::now();
+        let request = out.send(&mut feedback, [100; 4], false, [0; 2], false)?;
+        out.wait_ack(request, true)?;
+        let done = Instant::now();
+        ack.add(done - sent);
+        if let Some(last) = previous.replace(sent) {
+            period.add(sent - last)
+        }
+        frames += 1;
+        out.check_alive()?;
+        next += FRAME;
+        if next < done {
+            next = done + FRAME
+        }
+    }
+    println!(
+        "BRIDGE_BENCH mode=feedback-dry-run frames={frames} elapsed_ms={:.0} target_period_us=4000 {} {}",
+        started.elapsed().as_secs_f64() * 1000.,
+        ack.fields("ack_roundtrip"),
+        period.fields("send_period")
+    );
+    out.close()
+}

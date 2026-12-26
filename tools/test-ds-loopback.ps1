@@ -181,22 +181,8 @@ try {
     Remove-Loopback $current
     $nt = $null
     if ($TestWorkerStall) {
-        if (!('BridgeLabTest.NativeThread' -as [type])) {
-            Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-namespace BridgeLabTest {
-    public static class NativeThread {
-        [DllImport("kernel32.dll", SetLastError=true)]
-        public static extern IntPtr OpenThread(uint access, bool inherit, uint id);
-        [DllImport("kernel32.dll", SetLastError=true)]
-        public static extern uint SuspendThread(IntPtr handle);
-        [DllImport("kernel32.dll", SetLastError=true)]
-        public static extern bool CloseHandle(IntPtr handle);
-    }
-}
-"@
-        }
+        . "$PSScriptRoot/cargo.ps1"
+        $check = Build-WindowsChecks
         Assert ((Submit 'api/session/bridge-loopback' '{}').StatusCode -eq 200) 'Failed to start the stall test.'
         $null = Wait-Stage 'loopback-ready'
         $pidClause = "Name='KunpengBridge.Preview.exe' AND ParentProcessId=$($p.Id)"
@@ -204,14 +190,7 @@ namespace BridgeLabTest {
         Assert ($matches.Count -eq 1) 'Could not verify the owned candidate worker to suspend.'
         $nt = Get-Process -Id $matches[0].ProcessId
         try {
-            $count = 0
-            foreach ($thread in $nt.Threads) {
-                $handle = [BridgeLabTest.NativeThread]::OpenThread(2,$false,$thread.Id)
-                if ($handle -eq [IntPtr]::Zero) { continue }
-                try {
-                    if ([BridgeLabTest.NativeThread]::SuspendThread($handle) -ne [uint32]::MaxValue) { $count++ }
-                } finally { $null = [BridgeLabTest.NativeThread]::CloseHandle($handle) }
-            }
+            $count = [int](& $check stall-owned $nt.Id $nt.Threads.Id)
             Assert ($count -gt 0) 'Test could not suspend owned worker threads.'
             $end = (Get-Date).AddSeconds(8)
             do {

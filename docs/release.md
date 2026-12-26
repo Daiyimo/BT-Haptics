@@ -2,11 +2,12 @@
 
 ## 构建
 
- 前置条件：Windows 11 x64、.NET 10 SDK（10.0.405）、Rust 1.100.0 MSVC、VS C++ Build Tools、Windows SDK。重建 libVIIPER 另需 Go 1.26.12 与 LLVM-MinGW 20260826 UCRT。
+ 前置条件：Windows 11 x64、PowerShell 7、Python 3.12、Rust 1.100.0 MSVC、VS C++ Build Tools、Windows SDK。重建 libVIIPER 另需 Go 1.26.12 与 LLVM-MinGW 20260826 UCRT。
 
 ```powershell
-dotnet restore BT-Haptics.sln
-dotnet test BT-Haptics.sln -c Release
+./tools/build-engine.ps1
+cargo test --locked --manifest-path desktop/Cargo.toml
+cargo test --locked --manifest-path padlink/Cargo.toml
 .\tools\publish.ps1 -ViiperDll .\.tools\libviiper-out\libVIIPER.dll -InstallRoot
 ```
 
@@ -28,7 +29,7 @@ dotnet test BT-Haptics.sln -c Release
 
 - [ ] CI 全部通过。
 - [ ] `docs/testing.md` 的手工验收项有记录，未执行项已说明。
-- [ ] 产品版本以 Directory.Build.props 为准，普通版和桥接预览默认读取该值。同步更新 engine/Cargo.toml 和 Cargo.lock，完整版打包检查 Rust 包版本。
+- [ ] 产品版本以 desktop/Cargo.toml 为准，普通版和桥接预览默认读取该值。同步更新 engine 和 padlink 的 Cargo.toml 及三份 Cargo.lock，完整版打包检查 Rust 包版本。
 - [ ] 推送 v<产品版本> 标签后，CI 从锁定工具链及源码重建 DLL、测试完整版并上传附件，使用同一批文件创建 GitHub Release 草稿。核对两个 ZIP 中的 BUILD-INFO.json 与独立清单一致，variant 为 full，commit 等于候选提交，dirty 为 false。检查 EXE 及四项内嵌资源摘要，确认托盘及真机验收后再发布草稿。
 - [ ] 更新 `CHANGELOG.md` 与 README 的支持范围。
 - [ ] 检查 `THIRD_PARTY_NOTICES.md` 与实际随包组件一致，确认 GPL 组件源码获取方式与专有组件授权。

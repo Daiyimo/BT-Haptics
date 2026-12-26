@@ -17,7 +17,7 @@ TAG = re.compile(r"^v(?P<version>[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)$")
 
 REPOSITORY = "https://github.com/Daiyimo/BT-Haptics"
 UPGRADE_NOTE = ("升级前请停止触觉或 DS 兼容会话，从托盘退出旧版本，再打开新 EXE。"
-                "完整版自带 .NET 运行时和本次重建的桥接组件，无需另外替换 DLL。")
+                "完整版自带 Rust 引擎和桥接组件，无需另外替换 DLL。")
 
 
 def version_from_tag(tag):

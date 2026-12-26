@@ -55,11 +55,12 @@
 <details>
 <summary>从源码构建</summary>
 
-在 Windows 11 x64 上安装 .NET 10 SDK（10.0.405，版本由 `global.json` 指定）、Rust 1.100.0（MSVC，支持 Rust 2024）、Node.js 24（仅前端测试）、Visual Studio C++ 构建工具和 Windows SDK。重建桥接 DLL 另需 Go 1.26.12 与 LLVM-MinGW 20260826。首次构建需要获取依赖。在源码根目录运行以下命令。
+在 Windows 11 x64 上安装 PowerShell 7、Python 3.12、Rust 1.100.0（MSVC，支持 Rust 2024）、Node.js 24（仅前端测试）、Visual Studio C++ 构建工具和 Windows SDK。重建桥接 DLL 另需 Go 1.26.12 与 LLVM-MinGW 20260826。首次构建需要获取依赖。在源码根目录运行以下命令。
 
 ```powershell
-dotnet restore BT-Haptics.sln
-dotnet test BT-Haptics.sln -c Release
+./tools/build-engine.ps1
+cargo test --locked --manifest-path desktop/Cargo.toml
+cargo test --locked --manifest-path padlink/Cargo.toml
 .\tools\publish.ps1 -ViiperDll .\.tools\libviiper-out\libVIIPER.dll -InstallRoot
 ```
 

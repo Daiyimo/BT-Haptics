@@ -1,12 +1,12 @@
 # BT-Haptics 开源桥接实验
 
-基于 `release/1.3.0-rc.2-public` 的 `92faf5d`（历史清理后的基线）。公开版仍使用原生 HID 枚举和 Rust 引擎。当前完整版使用 Rust 桥接核心与 C# 守护进程，可做软件回环或在用户明确启动后尝试实体设备。旧 EXE 没有取得新的授权，以下实验也无法证明旧程序的源码归属。
+基于 `release/1.3.0-rc.2-public` 的 `92faf5d`（历史清理后的基线）。公开版仍使用原生 HID 枚举和 Rust 引擎。当前完整版使用 Rust 桥接核心与 Rust 守护进程，可做软件回环或在用户明确启动后尝试实体设备。旧 EXE 没有取得新的授权，以下实验也无法证明旧程序的源码归属。
 
 ## 当前 USB/IP 会话
 
 从 1.3.0-rc.11 起，`bt-haptics-engine.exe --ds-usb-v1` 加载 ASB14，负责 USB/IP 服务、挂接与重试、反馈回调、中立输入和释放。两种模式和每次尝试均绑定 `127.0.0.1:0`，端口由系统分配。Windows 原生挂接使用 IPv4 数字地址。上游备用客户端传入 `localhost`，其地址解析仍需在目标机器验证。程序不添加防火墙规则。
 
-C# 会话进程管理 XInput 选择、滤波、体感、反馈混合、隔离和恢复。它通过匿名管道发送 33 字节 ASB14 输入，每次等待反馈和确认。Rust 回调只向有界队列投递，管道关闭时发送中立报告并拆除设备。实体输出另用引擎的 `--bridge-feedback-v2` 模式，保留独立的失联静音保护。
+Rust 会话进程管理 XInput 选择、滤波、体感、反馈混合、隔离和恢复。它通过匿名管道发送 33 字节 ASB14 输入，每次等待反馈和确认。Rust 回调只向有界队列投递，管道关闭时发送中立报告并拆除设备。实体输出另用引擎的 `--bridge-feedback-v2` 模式，保留独立的失联静音保护。
 
 发布脚本调用 `python tests/usbip_loopback.py <引擎路径> <libVIIPER.dll路径>`，检查进程监听地址、导入 DualSense、读取描述符、双向 HID 和退出。测试不安装驱动。真机验收还需在启用 usbip-win2 的 Windows 上启动 DS，确认出现一个虚拟手柄、游戏能收到输入并回传震动、停止后设备消失，再重启一次会话。记录实际驱动及客户端版本、是否触发防火墙提示，以及备用客户端是否成功。
 
@@ -30,7 +30,7 @@ C# 会话进程管理 XInput 选择、滤波、体感、反馈混合、隔离和
 | KunpengBridge | 0x6240 | 另有映射读取路径，不能把所有映射都解释成 DS5 控制帧 |
 | KP70HapticsEngine | 0x1000 | 包含映射打开与视图建立分支。其中一条路径请求 1544 字节，不能当作当前 Rust 协议的总长度 |
 
-新实现以仓库中的 C# 调用方、ASB 14 补丁和已有 Rust NativeMotors 为依据。源码采用项目的 GPL-3.0-only 标识。旧扫描进程、音频失败后切换旧引擎、旧桥接启动与 Native 目录通配嵌入已移除。旧构建开关 `IncludeLegacyPayloads=true` 会报错。移出当前索引不会删除旧提交、标签、远端包或本地样本。发布前仍要单独审查这些位置。
+新实现以基准版本的会话协议、ASB 14 补丁和已有 Rust NativeMotors 为依据。源码采用项目的 GPL-3.0-only 标识。旧扫描进程、音频失败后切换旧引擎、旧桥接启动与 Native 目录通配嵌入已移除。移出当前索引不会删除旧提交、标签、远端包或本地样本。发布前仍要单独审查这些位置。
 
 ## 完整版与实验启动方式
 
@@ -67,16 +67,18 @@ C# 会话进程管理 XInput 选择、滤波、体感、反馈混合、隔离和
 
 ## 构建与复验
 
-Windows 11 x64，使用 .NET SDK 10.0.405、运行时 10.0.16、Rust 1.100.0、Node 24、Go 1.26.12 与 LLVM-MinGW 20260826 UCRT。详见[公开版说明](public-release.md)与 [VIIPER 构建说明](../third_party/libviiper/README.md)。以下测试不附加虚拟设备，不修改 HidHide 或写实体手柄。
+Windows 11 x64，使用 PowerShell 7、Python 3.12、Rust 1.100.0、Node 24、Go 1.26.12 与 LLVM-MinGW 20260826 UCRT。详见[公开版说明](public-release.md)与 [VIIPER 构建说明](../third_party/libviiper/README.md)。以下测试不附加虚拟设备，不修改 HidHide 或写实体手柄。
 
 ~~~powershell
-dotnet test BT-Haptics.sln -c Release
-dotnet test BT-Haptics.sln -c Release -p:EnableBridgeLab=true
+./tools/build-engine.ps1
+cargo test --locked --manifest-path desktop/Cargo.toml
+cargo test --locked --manifest-path padlink/Cargo.toml
+cargo test --locked --manifest-path desktop/Cargo.toml --features full
 cargo test --locked --manifest-path engine/Cargo.toml
 node --test "tests/web/*.test.mjs"
-dotnet run --project src/KunpengBridge.Preview -c Release -- --self-test
-dotnet run --project src/KunpengBridge.Preview -c Release -- --test-output "$PWD/engine/target/release/bt-haptics-engine.exe"
-dotnet run --project src/KunpengBridge.Preview -c Release -- --bench-feedback "$PWD/engine/target/release/bt-haptics-engine.exe"
+cargo run --locked --manifest-path padlink/Cargo.toml --release -- --self-test
+cargo run --locked --manifest-path padlink/Cargo.toml --release -- --test-output "$PWD/engine/target/release/bt-haptics-engine.exe"
+cargo run --locked --manifest-path padlink/Cargo.toml --release -- --bench-feedback "$PWD/engine/target/release/bt-haptics-engine.exe"
 ~~~
 
 最后两项会让心跳过期，出现 Missing or stale bridge feedback 后应看到 PASS。`--test-output` 还会挂起所属 Rust worker 约 1.2 秒，验证回执超过 1000ms 未刷新时以 stopped responding 失败、保持该主错误并终止卡住的 worker。`--bench-feedback` 以 250Hz 目标节拍发送，每帧等待“该次 Send 的请求序号被 worker 处理并回显”，做 3 秒 dry-run 串行往返测量，输出一行 `BRIDGE_BENCH ...`（`ack_roundtrip` 与 `send_period` 的 n、p50/p95/p99/max，单位微秒）。本机 2026-12-14 修正请求序号回执后的两次测量为 `frames=647 elapsed_ms=3001 ack_roundtrip_p50_us=2442 p95_us=4478 p99_us=4988 max_us=5067 send_period_p50_us=4000 p95_us=8479 p99_us=8989 max_us=9069` 和 `frames=658 elapsed_ms=3002 ack_roundtrip_p50_us=2344 p95_us=4492 p99_us=4994 max_us=5348 send_period_p50_us=4000 p95_us=8494 p99_us=8994 max_us=9348`；worker 活动时启用 1ms 计时器粒度（退出时恢复）。这是未走 HID 的软件回执往返，不是实体手柄写延迟，也不能外推正式循环的吞吐。此前把 worker 每轮自增序号当作请求回执得到的 `2210µs` 等数字无效，已废弃。原生模式每秒的 `INPUT_RATE` 现在附带 `loop_period_*_us`；真实 HID 写入的 `PERF hid_write count=... p50_le_us=... p95_le_us=... p99_le_us=... max_us=...` 由 Rust 在 worker 退出时经 Preview 透传到宿主日志，仍需真机验收。使用新的空目标目录生成本机预览并测试。两个打包脚本都会调用 tools/build-engine.ps1，统一 Rust 源码路径并检查本机目录残留。
@@ -87,7 +89,7 @@ dotnet run --project src/KunpengBridge.Preview -c Release -- --bench-feedback "$
 ./tools/test-ds-loopback.ps1 -Candidate artifacts/bridge-web-lab-v2 -TestWorkerStall
 ~~~
 
-开发源码包用 python tools/bridge_source.py artifacts/open-bridge-v2-source.zip 生成。在 Git 工作树中运行时，源码清单来自 `git ls-files --cached`；打包会写入包内的 `SOURCE-MANIFEST.txt`，所以解压后没有 `.git` 的源码目录也能按该清单重建（桥接源码包与公开版源码包都支持）。本地未跟踪文件不会进入包中。省略历史二进制与 Go 原始模块缓存，自带 VIIPER 上游源码、补丁和编译 DLL 及测试所需的依赖源码。首次恢复 .NET 与 Rust 依赖仍需网络或本地缓存。纯音频包由 `tools/publish.ps1 -AudioOnly` 独立生成。开发构建仅供本机测试。
+开发源码包用 python tools/bridge_source.py artifacts/open-bridge-v2-source.zip 生成。在 Git 工作树中运行时，源码清单来自 `git ls-files --cached`；打包会写入包内的 `SOURCE-MANIFEST.txt`，所以解压后没有 `.git` 的源码目录也能按该清单重建（桥接源码包与公开版源码包都支持）。本地未跟踪文件不会进入包中。省略历史二进制与 Go 原始模块缓存，自带 VIIPER 上游源码、补丁和编译 DLL 及测试所需的依赖源码。首次恢复 Rust 依赖仍需网络或本地缓存。纯音频包由 `tools/publish.ps1 -AudioOnly` 独立生成。开发构建仅供本机测试。
 
 ## rc.12 接收器实测
 

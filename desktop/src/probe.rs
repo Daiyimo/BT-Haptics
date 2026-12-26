@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::json;
+use std::{process::Stdio, thread, time::Instant};
+
+pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Result<String> {
+    let mut child = hidden(path)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let write = thread::spawn(move || stdin.write_all(&input));
+    let read = thread::spawn(move || {
+        let mut s = String::new();
+        stdout.read_to_string(&mut s).map(|_| s)
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if start.elapsed().as_secs() >= seconds {
+            child.kill()?;
+            child.wait()?;
+            bail!("引擎响应超时。")
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    write.join().ok().context("写入引擎失败")??;
+    ensure!(status.success(), "引擎未完成操作。");
+    Ok(read.join().ok().context("读取引擎失败")??)
+}
+pub fn audio(action: &str, request: &Value) -> Result<Value> {
+    let preview = action == "preview";
+    let mut profile = request["profile"].clone();
+    ensure!(profile.is_object(), "请提供有效的触觉配置。");
+    if preview && !(profile["blendEnabled"] == true && profile["audioResponse"] == "rhythm") {
+        profile["audioResponse"] = json!("adaptive")
+    }
+    let model = json!({"pid":"5173","shoulders":true,"forceTriggers":true,"nativeButtons":true,"nativeRhythm":true,"direct":true,"channelCount":6,"access":"ready","input":true});
+    let p = config::normalize(&model, profile);
+    ensure!(!p.is_null(), "配置格式无效。");
+    let mut input = config::settings(&model, &p, 0, 0);
+    if preview {
+        let signal = request["signal"].as_str().unwrap_or("");
+        ensure!(
+            matches!(
+                signal,
+                "impact" | "background" | "bass" | "burst" | "ramp" | "release"
+            ),
+            "请选择支持的预览信号。"
+        );
+        let rows: Vec<[u8; 6]> =
+            serde_json::from_str(&execute(engine(), &["--preview", signal], input, 2)?)?;
+        ensure!(
+            rows.len() == 220 && rows.iter().flatten().all(|&n| n <= 100),
+            "引擎预览数据异常。"
+        );
+        Ok(json!(rows))
+    } else {
+        let mode = request["profile"]["audioResponse"].as_str().unwrap_or("");
+        let pcm = STANDARD.decode(request["pcm"].as_str().unwrap_or(""))?;
+        ensure!(
+            matches!(mode, "adaptive" | "rhythm")
+                && (1..=3072000).contains(&pcm.len())
+                && pcm.len().is_multiple_of(8),
+            "请选择不超过 8 秒的音频。"
+        );
+        input.extend(pcm);
+        let csv = execute(engine(), &["--replay", mode], input, 6)?;
+        ensure!(csv.starts_with("ms,lb,rb,"), "回放未完成。");
+        Ok(json!({"csv":csv}))
+    }
+}
+pub fn list(action: &str) -> Result<Value> {
+    if action == "default-playback" {
+        return Ok(
+            json!({"name":execute(engine(),&["--default-playback"],vec![],2).ok().map(|s|s.trim().to_owned())}),
+        );
+    }
+    let mut data = vec![];
+    if action == "processes" {
+        for line in execute(engine(), &["--audio-processes"], vec![], 2)?.lines() {
+            if let [id, pid, name] = line.splitn(3, '\t').collect::<Vec<_>>()[..]
+                && let Ok(pid) = pid.parse::<u32>()
+            {
+                data.push(json!({"id":id,"pid":pid,"name":name}));
+            }
+        }
+        data.sort_by_key(|v| {
+            (
+                v["name"].as_str().unwrap().to_lowercase(),
+                v["pid"].as_u64(),
+            )
+        });
+    } else {
+        let output = execute(engine(), &["--list-render-formats"], vec![], 2)?;
+        let mut lines = output.lines();
+        ensure!(
+            lines.next() == Some("ENDPOINT\tCHANNELS\tRATE_HZ\tMASK\tNAME"),
+            "播放设备格式无效。"
+        );
+        for line in lines {
+            let fields = line.splitn(5, '\t').collect::<Vec<_>>();
+            ensure!(
+                fields.len() >= 4 && !fields[0].is_empty(),
+                "播放设备信息不完整。"
+            );
+            let format = fields[1]
+                .parse::<u32>()
+                .ok()
+                .zip(fields[2].parse::<u32>().ok())
+                .filter(|(c, r)| *c > 0 && *r > 0);
+            data.push(json!({"name":fields.get(4).filter(|s|!s.trim().is_empty()).unwrap_or(&"未命名播放设备"),"channels":format.map(|v|v.0),"rateHz":format.map(|v|v.1)}))
+        }
+    }
+    Ok(json!(data))
+}

@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+//! Windows controller discovery, telemetry and diagnostics. Device values passed
+//! here come from scan(), never from client-supplied JSON. The two HID paths
+//! belong to the process and are omitted from the HTTP representation.
+mod art;
+mod catalog;
+mod discovery;
+mod monitor;
+mod native;
+mod system;
+mod xinput;
+
+pub use art::art;
+pub use catalog::compatible_pids;
+pub use discovery::{scan, scan_display, serial, supported, vendor_running};
+pub use monitor::{observe, rates};
+pub use native::buttons;
+pub use system::{drivers, login, preview_drivers, recover, set_login, usbip};
+pub use xinput::{can_grip, input};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn from_wide(s: &[u16]) -> String {
+    String::from_utf16_lossy(s.split(|c| *c == 0).next().unwrap_or_default())
+}
+
+fn field<'a>(device: &'a Value, key: &str) -> &'a str {
+    device[key].as_str().unwrap_or_default()
+}
+
+pub fn motor(device: &Value, channel: i32) -> Result<()> {
+    ensure!(
+        device["nativeRhythm"] == true,
+        "当前型号尚未验证原生马达测试。"
+    );
+    ensure!(
+        (0..6).contains(&channel),
+        "马达通道编号必须在 0 到 5 之间。"
+    );
+    ensure!(
+        device["access"] == "ready" && device["sessionAttached"] != true,
+        "控制接口尚未就绪，请重新检测手柄后再测试。"
+    );
+    if channel < 2 && device["shoulders"] != true {
+        bail!(
+            "当前设备的{}肩键通道不可用，请重新检测手柄。",
+            if channel == 0 { "左" } else { "右" }
+        );
+    }
+    let (path, pid) = (field(device, "path"), field(device, "pid"));
+    ensure!(
+        discovery::supported(path) == Some(pid),
+        "控制接口与所选手柄不匹配。"
+    );
+    ensure!(
+        !vendor_running(),
+        "请先从托盘退出北通智控，避免两个程序同时控制马达。"
+    );
+    let mut child = Command::new(crate::engine())
+        .args(["--motor-test", path, pid, &channel.to_string()])
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null())
+        .spawn()
+        .context("无法启动静音马达测试。")?;
+    let started = Instant::now();
+    while child.try_wait()?.is_none() {
+        if started.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("马达测试超时，请重新连接手柄后重试。");
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let result = child.wait_with_output()?;
+    verify_motor(result.status.success(), &result.stdout, &result.stderr)
+}
+
+fn verify_motor(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<()> {
+    let out = String::from_utf8_lossy(stdout);
+    ensure!(
+        !out.contains("NATIVE_HID_CLEAR_UNCONFIRMED"),
+        "测试结束时未确认手柄停止震动和释放扳机，请重新连接手柄。"
+    );
+    ensure!(
+        success && out.lines().any(|line| line.trim() == "MOTOR_TEST_COMPLETE"),
+        "静音马达测试未完成。请检查手柄连接并退出北通智控。{}",
+        String::from_utf8_lossy(stderr).trim()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn motor_rejects_unsupported_channels_before_launch() {
+        let mut device = json!({
+            "access": "ready", "nativeRhythm": true,
+            "shoulders": false, "sessionAttached": false
+        });
+        for channel in [-1, 0, 1, 6] {
+            assert!(motor(&device, channel).is_err());
+        }
+        device["sessionAttached"] = json!(true);
+        assert!(motor(&device, 2).is_err());
+    }
+
+    #[test]
+    fn motor_requires_completion_and_confirmed_release() {
+        let complete = b"MOTOR_TEST_COMPLETE\r\n";
+        assert!(verify_motor(true, complete, b"").is_ok());
+        assert!(verify_motor(false, complete, b"failure").is_err());
+        assert!(verify_motor(true, b"", b"").is_err());
+        let warning = b"MOTOR_TEST_COMPLETE\nNATIVE_HID_CLEAR_UNCONFIRMED write error\n";
+        assert!(
+            verify_motor(true, warning, b"")
+                .unwrap_err()
+                .to_string()
+                .contains("释放扳机")
+        );
+    }
+}

@@ -4,7 +4,7 @@
 
 - Windows 11 x64。Windows 10 已于 2025-10-14 终止支持，不在受支持平台内。
 - 自适应游戏触觉按 Windows 内部版本判断，20348 及以上才开放进程音频采集。低于该版本可使用节奏模式。
-- 单文件发布自带 .NET 10 运行时与 Rust worker，不需要用户安装 Node.js
+- 单文件发布自带 Rust 宿主和引擎，不需要用户安装 Node.js
 
 ## 设备
 
@@ -12,7 +12,7 @@
 
 标准鲲鹏 70 6D 沿用内置产品图。其他型号优先从本机已安装的北通软件读取匹配的正面 PNG（已核对 BetopGame 2.6.2），无需启动北通软件。未安装、版本不匹配或文件不可读时，使用内置分型号绘图。联名款绘图保留主色和按键布局，不包含联名人物图案。70 4D 与 70 精英版 4D 共用白色正面图。
 
-Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID 和可写的厂商 HID 集合识别手柄。仅有 20DD 待机接收器时需先唤醒手柄。型号参照[北通产品页](https://www.betop-cn.com/productPage/0)，部分 PID 可交叉核对 [xpad 补丁](https://lkml.iu.edu/2607.3/03247.html)和[接收器实测记录](https://github.com/675076143/xpad-beitong-dkms)。完整目录见 [DeviceCatalog.cs](../src/BT-Haptics.Core/DeviceCatalog.cs)。
+Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID 和可写的厂商 HID 集合识别手柄。仅有 20DD 待机接收器时需先唤醒手柄。型号参照[北通产品页](https://www.betop-cn.com/productPage/0)，部分 PID 可交叉核对 [xpad 补丁](https://lkml.iu.edu/2607.3/03247.html)和[接收器实测记录](https://github.com/675076143/xpad-beitong-dkms)。完整目录见 [设备目录](../desktop/src/hardware/catalog.rs)。
 
 | 目录型号 | PID（十六进制） | 输出路径 |
 |---|---|---|
@@ -60,7 +60,7 @@ Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID �
 当前自动化验证范围：
 
 - Rust 单元测试、格式与 clippy。
-- .NET 配置、API 边界、启动令牌与错误处理测试；会话停止清理与退出路径回归测试。
+- Rust 配置、API 边界、启动令牌与错误处理测试；会话停止清理与退出路径回归测试。
 - 前端纯逻辑测试。
 - Release 构建。
 - 无手柄浏览器加载、模拟双设备切换与独立回报率、M 键和游戏映射分离、DS 图示高亮、音频与 DS 配置部分读取失败后的保存及桥接软件回环启停。

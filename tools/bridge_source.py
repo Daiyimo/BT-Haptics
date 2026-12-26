@@ -9,12 +9,13 @@ from public_release import SOURCE_MANIFEST, manifest_text, source_files, tracked
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTRA = (
-    "tools/publish-github-exe.ps1", "tools/build-viiper-ci.ps1",
+    "tools/publish-github-exe.ps1", "tools/build-viiper-ci.ps1", "tools/release_notes.py",
     "tools/test-bridge-output.ps1", ".github/workflows/ci.yml",
     "docs/open-bridge.md", "docs/binary-inventory.md", "docs/release.md",
+    "docs/architecture.md", "docs/testing.md", "docs/compatibility.md",
     "docs/bridge-web-loopback-2026-12-14.md", "tools/package-bridge-web-lab.ps1",
     "tools/test-ds-loopback.ps1", "tools/test-desktop-release.ps1", "tools/bridge_source.py", "tools/publish-local.ps1",
-    "src/KunpengBridge.Preview/README.md", "src/KunpengBridge.Preview/KunpengBridge.Preview.csproj",
+    "src/KunpengBridge.Preview/README.md", "padlink/Cargo.toml", "padlink/Cargo.lock",
     "third_party/libviiper/licenses/COPYING",
     "third_party/libviiper/licenses/COPYING.MinGW-w64-runtime.txt",
     "third_party/libviiper/licenses/COPYING.MinGW-w64.txt",
@@ -35,7 +36,8 @@ EXTRA = (
 
 
 def preview_sources(root, tracked):
-    return sorted(path for path in (root / "src/KunpengBridge.Preview").glob("*.cs")
+    return sorted(path for folder in ("padlink/src", "padlink/tests")
+                  for path in (root / folder).rglob("*.rs")
                   if path.relative_to(root).as_posix() in tracked)
 
 
@@ -72,7 +74,7 @@ def main():
                 raise SystemExit(f"Unexpected {name} archive")
     files = bridge_files(ROOT)
     output.parent.mkdir(parents=True, exist_ok=True)
-    with ZipFile(output, "x", ZIP_DEFLATED) as archive:
+    with ZipFile(output, "x", ZIP_DEFLATED, strict_timestamps=False) as archive:
         for path in sorted(files):
             if path.is_symlink() or path.read_bytes().startswith(b"MZ"):
                 raise SystemExit(f"Unexpected payload: {path}")
@@ -83,9 +85,9 @@ def main():
         if args.vendor:
             for path in vendor_files:
                 archive.write(path, "engine/vendor/" + path.relative_to(args.vendor).as_posix())
-            archive.writestr("engine/.cargo/config.toml",
+            archive.writestr(".cargo/config.toml",
                 '[source.crates-io]\nreplace-with = "vendored-sources"\n'
-                '[source.vendored-sources]\ndirectory = "vendor"\n')
+                '[source.vendored-sources]\ndirectory = "engine/vendor"\n')
         archive.writestr("README.md", "# BT-Haptics\n\n[完整版构建](docs/release.md) · [桥接开发说明](docs/open-bridge.md) · [纯音频版](docs/public-release.md)\n")
     with ZipFile(output) as archive:
         expected = len(files) + 2 + int(bool(args.info)) + (len(vendor_files) + 1 if args.vendor else 0)

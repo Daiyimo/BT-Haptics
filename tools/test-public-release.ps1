@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 param([Parameter(Mandatory)][string]$PlayerDirectory, [string]$ExpectedVersion, [switch]$Bundled)
 if (!$ExpectedVersion) {
-    $ExpectedVersion = ([xml](Get-Content -LiteralPath "$PSScriptRoot/../Directory.Build.props" -Raw)).Project.PropertyGroup.Version
+    . "$PSScriptRoot/cargo.ps1"
+    $ExpectedVersion = $ProductVersion
 }
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Net.Http

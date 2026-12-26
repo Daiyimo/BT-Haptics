@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 #[allow(dead_code)] // Some fields are reserved for the host.
 mod layout {
-    include!(concat!(env!("OUT_DIR"), "/layout.rs"));
+    include!("settings.rs");
 }
 use layout::*;
 pub use layout::{BAND_COUNT, SETTINGS_SIZE};

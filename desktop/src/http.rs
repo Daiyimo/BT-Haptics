@@ -1,0 +1,577 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use super::*;
+use axum::{
+    Json,
+    body::to_bytes,
+    extract::{Request, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde_json::json;
+use session::field;
+use std::{collections::HashMap, sync::atomic::Ordering};
+use subtle::ConstantTimeEq;
+
+fn error(code: u16, msg: &str) -> Response {
+    (
+        StatusCode::from_u16(code).unwrap(),
+        Json(json!({"error":msg})),
+    )
+        .into_response()
+}
+fn missing() -> Response {
+    error(404, "未找到该接口。")
+}
+fn header<'a>(headers: &'a HeaderMap, key: &str) -> &'a str {
+    let mut it = headers.get_all(key).iter();
+    let first = it.next();
+    if it.next().is_some() {
+        return "";
+    }
+    first.and_then(|v| v.to_str().ok()).unwrap_or_default()
+}
+fn check(h: &HeaderMap, path: &str, method: &str, port: u16, token: &str) -> u16 {
+    let host = header(h, "host").to_ascii_lowercase();
+    let origin = header(h, "origin");
+    let allowed = ["localhost", "127.0.0.1"];
+    if !allowed
+        .iter()
+        .any(|s| host == *s || host == format!("{s}:{port}"))
+        || h.contains_key("origin")
+            && !allowed
+                .iter()
+                .any(|s| origin == format!("http://{s}:{port}"))
+    {
+        return 403;
+    }
+    if !matches!(method, "GET" | "HEAD" | "OPTIONS")
+        && (header(h, "x-bt-haptics-request") != "1"
+            || !header(h, "content-type")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json"))
+    {
+        return 403;
+    }
+    if (path.starts_with("/api/") || path == "/api")
+        && path != "/api/health"
+        && (token.is_empty()
+            || !bool::from(
+                token
+                    .as_bytes()
+                    .ct_eq(header(h, "x-bt-haptics-token").as_bytes()),
+            ))
+    {
+        return 401;
+    }
+    200
+}
+pub async fn serve(State(app): State<Arc<App>>, req: Request) -> Response {
+    let mut path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_owned();
+    let method = req.method().as_str().to_owned();
+    let code = check(req.headers(), &path, &method, app.opt.port, &app.secret);
+    let nonce = Uuid::new_v4().simple().to_string();
+    let mut result = if code != 200 {
+        error(
+            code,
+            if code == 401 {
+                "缺少或无效的本地访问令牌，请从托盘菜单重新打开配置页面。"
+            } else {
+                "请求来源不受支持"
+            },
+        )
+    } else if path == "/api/health" && matches!(method.as_str(), "GET" | "HEAD") {
+        Json(json!({"ok":true})).into_response()
+    } else if path.starts_with("/api/") {
+        let tag = header(req.headers(), "if-match").to_owned();
+        let limit = if path.trim_end_matches('/').ends_with("/presets/import") {
+            2 * 1024 * 1024
+        } else {
+            6 * 1024 * 1024
+        };
+        let read =
+            tokio::time::timeout(Duration::from_secs(10), to_bytes(req.into_body(), limit)).await;
+        match read {
+            Ok(Ok(data)) => {
+                let parsed = if data.is_empty() && matches!(method.as_str(), "GET" | "HEAD") {
+                    Ok(Value::Null)
+                } else {
+                    serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data))
+                };
+                if let (Ok(body), Ok(params)) = (parsed, serde_urlencoded::from_str(&query)) {
+                    let method = if method == "HEAD" {
+                        "GET".to_owned()
+                    } else {
+                        method
+                    };
+                    tokio::task::spawn_blocking(move || {
+                        api(&app, &method, &path, &params, &tag, body)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Ok(error(500, "请求处理失败。")))
+                    .unwrap_or_else(|e| {
+                        let code = if e.is::<NotConnected>() {
+                            404
+                        } else if e.is::<std::io::Error>() {
+                            503
+                        } else if e.is::<serde_json::Error>() {
+                            400
+                        } else {
+                            409
+                        };
+                        error(code, &e.to_string())
+                    })
+                } else {
+                    error(400, "无法读取 JSON 配置或查询参数。")
+                }
+            }
+            Ok(Err(_)) => error(400, "请求体过大或读取失败。"),
+            Err(_) => error(408, "读取请求超时。"),
+        }
+    } else if matches!(method.as_str(), "GET" | "HEAD") {
+        if path == "/release" {
+            path.push('/')
+        }
+        let nonce = nonce.clone();
+        tokio::task::spawn_blocking(move || resource(&app, &path, &nonce))
+            .await
+            .unwrap_or_else(|_| missing())
+    } else {
+        missing()
+    };
+    let inline = if result.headers().contains_key("x-lab") {
+        result.headers_mut().remove("x-lab");
+        format!(" 'nonce-{nonce}'")
+    } else {
+        String::new()
+    };
+    let policy = format!(
+        "default-src 'none'; script-src 'self'{inline}; style-src 'self'{inline}; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    );
+    for (name, value) in [
+        ("content-security-policy", policy.as_str()),
+        ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        ("x-frame-options", "DENY"),
+        ("cross-origin-resource-policy", "same-origin"),
+    ] {
+        result.headers_mut().insert(name, value.parse().unwrap());
+    }
+    result
+}
+fn resource(app: &App, path: &str, nonce: &str) -> Response {
+    let name = match path {
+        "/" | "/release/" => {
+            app.visits.fetch_add(1, Ordering::Relaxed);
+            return axum::response::Html(
+                include_str!("../../src/BT-Haptics.Web/wwwroot/index.html").replace(
+                    "<html lang=\"zh-CN\">",
+                    &format!("<html lang=\"zh-CN\" class=\"{}\">", app.opt.classes()),
+                ),
+            )
+            .into_response();
+        }
+        "/bridge-lab/" if app.opt.loopback() => {
+            app.visits.fetch_add(1, Ordering::Relaxed);
+            return (
+                [("x-lab", "1")],
+                axum::response::Html(include_str!("lab.html").replace("{{nonce}}", nonce)),
+            )
+                .into_response();
+        }
+        "/favicon.ico" | "/app-icon.ico" => {
+            return (
+                [("content-type", "image/x-icon")],
+                include_bytes!("../../src/BT-Haptics.Web/tray.ico").as_slice(),
+            )
+                .into_response();
+        }
+        "/favicon.svg" if !cfg!(feature = "local-art") => "public-pad.svg",
+        "/ps5.png" => "ds5.png",
+        "/game-levels.js" => "public-game-levels.js",
+        name if name.starts_with("/pad/") => {
+            let id = &name[5..];
+            let (mime, bytes) = hardware::art(id.trim_end_matches(".svg"), !id.ends_with(".svg"));
+            return if bytes.is_empty() {
+                missing()
+            } else {
+                ([("content-type", mime)], bytes).into_response()
+            };
+        }
+        other => other.trim_start_matches('/'),
+    };
+    let asset: Option<(&str, &'static [u8])> = include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+    match asset {
+        Some((mime, bytes)) => ([("content-type", mime)], bytes).into_response(),
+        None => missing(),
+    }
+}
+fn etag(v: &Value) -> String {
+    format!("\"{}\"", digest(v.to_string().as_bytes()))
+}
+fn versioned(v: Value) -> Response {
+    let tag = etag(v.get("presets").unwrap_or(&v));
+    ([("etag", tag)], Json(v)).into_response()
+}
+fn public(mut d: Value) -> Value {
+    if let Some(m) = d.as_object_mut() {
+        m.remove("path");
+        m.remove("reportPath");
+    }
+    d
+}
+impl Studio {
+    pub(crate) fn scan(&mut self, display: bool) -> Result<Value> {
+        let mut result = if display {
+            hardware::scan_display()?
+        } else {
+            hardware::scan()?
+        };
+        let mut devices = result["devices"]
+            .take()
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if display {
+            let mut active = self.session.device();
+            if !active.is_null() && !devices.iter().any(|d| d["id"] == active["id"]) {
+                active["sessionAttached"] = json!(true);
+                active["status"] = json!("当前会话使用中，设备可能暂时隐藏");
+                devices.push(active);
+            }
+            if !devices.is_empty() {
+                result["issue"] = Value::Null
+            }
+        } else if let Some(issue) = result["issue"].as_str() {
+            bail!("{issue}")
+        }
+        self.devices = devices;
+        hardware::observe(&self.devices);
+        result["devices"] = Value::Array(self.devices.iter().cloned().map(public).collect());
+        Ok(result)
+    }
+    fn device(&self, key: &str, id: Option<&str>) -> Result<Value> {
+        ensure!(
+            matches!(key.len(), 4 | 64) && key.bytes().all(|v| v.is_ascii_hexdigit()),
+            "无效的手柄标识。"
+        );
+        let mut found = self.devices.iter().filter(|d| {
+            (field(d, "pid").eq_ignore_ascii_case(key) || d["id"] == key)
+                && id.is_none_or(|s| d["id"] == s)
+        });
+        let d = found.next().context(NotConnected)?;
+        ensure!(found.next().is_none(), "请从同型号手柄中选择一台。");
+        Ok(d.clone())
+    }
+}
+#[derive(Debug)]
+struct NotConnected;
+impl std::fmt::Display for NotConnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("设备已断开或连接方式已改变，请重新检测。")
+    }
+}
+fn uuid(v: &Value) -> Option<Uuid> {
+    Uuid::parse_str(v.as_str()?).ok().filter(|v| !v.is_nil())
+}
+fn options(root: &Path) -> Result<Value> {
+    let mut opts = config::read(root, &Value::Null, "options")?;
+    opts["startAtLogin"] = json!(hardware::login());
+    Ok(opts)
+}
+fn save_options(root: &Path, mut value: Value, current: Value) -> Result<Value> {
+    ensure!(value.is_object(), "选项格式不正确。");
+    let enabled = value["startAtLogin"].as_bool().unwrap_or(false);
+    let before = current["startAtLogin"] == true;
+    value["playbackGains"] = current["playbackGains"].clone();
+    if enabled != before {
+        hardware::set_login(enabled)?
+    }
+    if let Err(e) = config::write(root, &Value::Null, "options", value) {
+        if enabled != before {
+            hardware::set_login(before).context("保存失败且无法恢复开机启动项。")?
+        }
+        return Err(e);
+    }
+    options(root)
+}
+type Query = HashMap<String, String>;
+fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -> Result<Response> {
+    let parts = path[5..]
+        .trim_end_matches('/')
+        .split('/')
+        .collect::<Vec<_>>();
+    let route = (method, parts.as_slice());
+    let root = &app.root;
+    let need = || error(428, "请先读取最新配置再修改。");
+    let stale = || error(412, "配置已更新，请重新读取后再修改。");
+    let invalid = || error(400, "无效的请求参数，请刷新页面后重试。");
+    match route {
+        ("GET", ["drivers"]) => return Ok(Json(hardware::drivers()).into_response()),
+        (
+            "GET",
+            [
+                "audio",
+                action @ ("default-playback" | "render-formats" | "processes"),
+            ],
+        ) => return Ok(Json(probe::list(action)?).into_response()),
+        ("POST", ["session", "start"]) => {
+            let ds = body["mode"] == "dualsense";
+            if (ds && !app.opt.native)
+                || (!ds && (body["mode"] != "audio" || body["isolatePhysical"] == true))
+                || field(&body, "pid").trim().is_empty()
+                || field(&body, "deviceId").trim().is_empty()
+            {
+                return Ok(invalid());
+            }
+            if tag.is_empty() {
+                return Ok(need());
+            }
+        }
+        ("PUT", ["options"] | ["devices", _, "profile" | "dualsense" | "presets"])
+        | ("POST", ["devices", _, "presets", "import"])
+            if tag.is_empty() =>
+        {
+            return Ok(need());
+        }
+        _ => (),
+    }
+    let mut studio = app.lock();
+    ensure!(!studio.closing, "程序正在退出。");
+    let id = q.get("deviceId").map(String::as_str);
+    let result = match route {
+        ("GET", ["status"]) => {
+            let active = studio.session.device();
+            json!({"version":VERSION,"port":app.opt.port,"build":app.build,"profileDirectory":root,"logDirectory":root.join("logs"),
+    "selectedDevicePid":field(&active,"pid"),"session":studio.session.status(),"activeDevice":public(active),
+    "inputRates":hardware::rates(),"drivers":hardware::drivers(),"configurationWarning":app.warning.clone().or_else(config::warning)})
+        }
+        ("GET", ["devices"]) => {
+            let scan = studio.scan(true)?;
+            if q.get("details").is_some_and(|s| s == "true") {
+                scan
+            } else {
+                scan["devices"].clone()
+            }
+        }
+        ("GET", ["options"]) => return Ok(versioned(options(root)?)),
+        ("PUT", ["options"]) => {
+            let current = options(root)?;
+            if tag != etag(&current) {
+                return Ok(stale());
+            }
+            return Ok(versioned(save_options(root, body, current)?));
+        }
+        ("GET", ["devices", key, "serial"]) => {
+            json!({"serial":hardware::serial(&studio.device(key,None)?)?})
+        }
+        ("GET", ["devices", key, "defaults"]) => config::defaults(&studio.device(key, None)?),
+        ("GET", ["devices", key, "backup", mode]) => {
+            config::backup(root, &studio.device(key, None)?, mode)?
+        }
+        ("GET", ["devices", key, "presets", "export"]) => {
+            let d = studio.device(key, None)?;
+            let pack = json!({"version":1,"model":d["name"],"modelCode":d["modelCode"],"productId":d["pid"],"presets":config::read(root,&d,"presets")?});
+            let file = format!(
+                "attachment; filename=\"{}-{}-presets.json\"",
+                field(&d, "modelCode"),
+                field(&d, "pid")
+            );
+            return Ok(([("content-disposition", file)], Json(pack)).into_response());
+        }
+        ("POST", ["devices", key, "presets", "import"]) => {
+            let d = studio.device(key, None)?;
+            if tag != etag(&config::read(root, &d, "presets")?) {
+                return Ok(stale());
+            }
+            return Ok(versioned(config::import(root, &d, body)?));
+        }
+        ("GET" | "PUT", ["devices", key, kind @ ("profile" | "presets" | "dualsense")]) => {
+            let d = studio.device(key, id)?;
+            let current = config::read(root, &d, kind)?;
+            if method == "GET" {
+                return Ok(versioned(current));
+            }
+            if tag != etag(&current) {
+                return Ok(stale());
+            }
+            let saved = if *kind == "presets" {
+                config::write(root, &d, kind, body)?
+            } else {
+                studio
+                    .session
+                    .save(root, &d, kind, body, q.get("deviceId"), q.get("sessionId"))?
+            };
+            return Ok(versioned(saved));
+        }
+        ("GET", ["session"]) => studio.session.status(),
+        ("POST", ["session", "bridge-loopback"]) if app.opt.loopback() => {
+            studio.session.start(app, &body, Value::Null, Value::Null)?;
+            studio.session.status()
+        }
+        ("POST", ["session", "start"]) => {
+            ensure!(!studio.session.active(), "请先停止当前会话。");
+            ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
+            studio.scan(false)?;
+            let d = studio.device(field(&body, "pid"), Some(field(&body, "deviceId")))?;
+            let ds = body["mode"] == "dualsense";
+            if ds {
+                ensure!(
+                    d["input"] == true
+                        && d["access"] == "ready"
+                        && d["nativeButtons"] == true
+                        && d["nativeRhythm"] == true
+                        && d["sessionAttached"] != true
+                        && hardware::supported(field(&d, "path")) == d["pid"].as_str()
+                        && studio
+                            .devices
+                            .iter()
+                            .filter(|x| x["pid"] == d["pid"])
+                            .count()
+                            == 1,
+                    "请连接唯一一台可用的鲲鹏 70 6D 并切换为 XInput 模式。"
+                );
+                let drivers =
+                    hardware::preview_drivers(app.opt.isolated || body["isolatePhysical"] == true);
+                ensure!(
+                    drivers["previewReady"] == true,
+                    "{}",
+                    field(&drivers, "message")
+                );
+            }
+            let profile = config::read(root, &d, if ds { "dualsense" } else { "profile" })?;
+            if tag != etag(&profile) {
+                return Ok(stale());
+            }
+            studio.session.start(app, &body, d, profile)?;
+            studio.session.status()
+        }
+        ("POST", ["session", "stop"]) => {
+            let Some(id) = uuid(&body["sessionId"]) else {
+                return Ok(invalid());
+            };
+            studio.session.stop(Some(id))?;
+            studio.session.status()
+        }
+        ("PUT", ["session", "playback-gain"]) => {
+            let (Some(rev), Some(gain)) = (
+                uuid(&body["playbackRevision"]),
+                body["gain"].as_i64().and_then(|n| i32::try_from(n).ok()),
+            ) else {
+                return Ok(invalid());
+            };
+            studio.session.gain(root, rev, gain)?;
+            studio.session.status()
+        }
+        ("POST", ["test", "motor"]) => {
+            ensure!(!studio.session.active(), "请先停止当前会话。");
+            let Some(channel @ 0..=5) = body["channel"].as_i64() else {
+                return Ok(invalid());
+            };
+            studio.scan(false)?;
+            let d = studio.device(field(&body, "pid"), Some(field(&body, "deviceId")))?;
+            hardware::motor(&d, channel as i32)?;
+            json!({"ok":true,"message":"测试指令已完成，请以实际手感确认通道。"})
+        }
+        ("GET", ["test", action @ ("input" | "buttons"), pid]) => {
+            let Some(id) = id else { return Ok(invalid()) };
+            let d = studio.device(pid, Some(id))?;
+            if *action == "input" {
+                if d["sessionAttached"] == true
+                    || studio
+                        .devices
+                        .iter()
+                        .filter(|x| x["pid"] == d["pid"])
+                        .count()
+                        != 1
+                {
+                    Value::Null
+                } else {
+                    hardware::input(&d)?
+                }
+            } else if studio.session.active() || hardware::vendor_running() {
+                json!({"deviceId":id,"available":false,"mask":0,"buttons":null,"axes":null,"triggers":null,"extraButtons":null,"message":"请先停止会话并退出北通智控。"})
+            } else {
+                hardware::buttons(&d)?
+            }
+        }
+        ("POST", ["audio", action @ ("preview" | "replay")]) => {
+            ensure!(!studio.session.active(), "请先停止当前会话。");
+            probe::audio(action, &body)?
+        }
+        _ => return Ok(missing()),
+    };
+    Ok(Json(result).into_response())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profile_round_trip_and_revision_guard() -> Result<()> {
+        let root = env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&root)?;
+        let app = App {
+            root: root.clone(),
+            opt: Launch::default(),
+            build: String::new(),
+            secret: String::new(),
+            warning: None,
+            visits: AtomicUsize::new(0),
+            studio: Mutex::default(),
+        };
+        let d = json!({"pid":"5173","id":"a","path":"fixture","shoulders":true,"direct":true,
+            "nativeRhythm":true,"forceTriggers":true,"nativeButtons":true,"access":"ready"});
+        app.lock().devices.push(d.clone());
+        let path = "/api/devices/5173/profile";
+        let q = Query::from([("deviceId".to_owned(), "a".to_owned())]);
+        let mut p = config::defaults(&d)["profile"].clone();
+        p["base"] = json!(27);
+        let current = api(&app, "GET", path, &q, "", Value::Null)?;
+        let tag = header(current.headers(), "etag");
+        assert!(!tag.is_empty());
+        assert_eq!(api(&app, "PUT", path, &q, "", p.clone())?.status(), 428);
+        assert_eq!(api(&app, "PUT", path, &q, tag, p.clone())?.status(), 200);
+        assert_eq!(config::read(&root, &d, "profile")?["base"], 27);
+        assert_eq!(api(&app, "PUT", path, &q, tag, p)?.status(), 412);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn policy() {
+        let mut h = HeaderMap::new();
+        h.insert("host", "localhost:8000".parse().unwrap());
+        let test = |h: &HeaderMap, m| check(h, "/api/session", m, 8000, "test");
+        assert_eq!(test(&h, "GET"), 401);
+        h.insert("x-bt-haptics-token", "test".parse().unwrap());
+        assert_eq!(test(&h, "GET"), 200);
+        assert_eq!(test(&h, "POST"), 403);
+        h.insert("x-bt-haptics-request", "1".parse().unwrap());
+        h.insert(
+            "content-type",
+            "application/json; charset=utf-8".parse().unwrap(),
+        );
+        assert_eq!(test(&h, "POST"), 200);
+        h.insert("origin", "http://example.com".parse().unwrap());
+        assert_eq!(test(&h, "GET"), 403);
+        h.remove("origin");
+        h.append("host", "localhost:8000".parse().unwrap());
+        assert_eq!(test(&h, "GET"), 403);
+    }
+    #[test]
+    fn identity_and_privacy() {
+        let mut studio = Studio::default();
+        studio
+            .devices
+            .push(json!({"id":"a","pid":"5173","path":"secret","reportPath":"secret"}));
+        studio.devices.push(json!({"id":"b","pid":"5173"}));
+        assert!(studio.device("5173", None).is_err());
+        assert_eq!(
+            public(studio.device("5173", Some("a")).unwrap()),
+            json!({"pid":"5173","id":"a"})
+        );
+    }
+}
