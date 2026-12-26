@@ -4,7 +4,7 @@ use super::{discovery, field, xinput};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::cell::UnsafeCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::{LazyLock, Mutex, mpsc};
@@ -99,8 +99,16 @@ const KEYS: u8 = 0x25;
 const STATUS: u8 = 0x21;
 const BATTERY: u8 = 0x15;
 
-fn exchange(file: &OwnedHandle, len: u16, command: u8, ms: u64) -> Result<Option<Vec<u8>>> {
-    let end = Instant::now() + Duration::from_millis(ms);
+const DRAINING: &str = "正在等待手柄取消上次按键查询，请稍后重试。";
+
+fn exchange(
+    file: &OwnedHandle,
+    len: u16,
+    command: u8,
+    ms: u64,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>> {
+    let end = deadline.min(Instant::now() + Duration::from_millis(ms));
     let left = || end.saturating_duration_since(Instant::now()).as_millis() as u32;
     let mut read = Request::new(file, len)?;
     let mut write = Request::new(file, 64)?;
@@ -109,7 +117,11 @@ fn exchange(file: &OwnedHandle, len: u16, command: u8, ms: u64) -> Result<Option
     if command == STATUS {
         write.data[3] = 0x10;
     }
+    ensure!(Instant::now() < end, DRAINING);
     read.begin(false)?;
+    // A driver can stall even when submitting overlapped I/O. In particular,
+    // never send a retry after the caller's timeout has released the session.
+    ensure!(Instant::now() < end, DRAINING);
     write.begin(true)?;
     let Some(sent) = write.wait(left())? else {
         return Ok(None);
@@ -127,7 +139,7 @@ fn exchange(file: &OwnedHandle, len: u16, command: u8, ms: u64) -> Result<Option
     Ok(None)
 }
 
-fn read(device: &Value, command: u8) -> Result<Value> {
+fn read(device: &Value, command: u8, deadline: Instant) -> Result<Value> {
     let (pid, path) = (field(device, "pid"), field(device, "path"));
     ensure!(
         discovery::supported(path) == Some(pid)
@@ -146,25 +158,46 @@ fn read(device: &Value, command: u8) -> Result<Value> {
     unsafe {
         HidD_SetNumInputBuffers(file.as_raw_handle(), 128);
     }
+    let poll = |cmd, ms| exchange(&file, len, cmd, ms, deadline);
     if command == BATTERY {
-        let report = exchange(&file, len, BATTERY, 180)?;
+        let report = poll(BATTERY, 180)?;
         return Ok(decode_battery(report.as_deref().unwrap_or_default()));
     }
-    let mut report = exchange(&file, len, KEYS, 120)?;
-    if report.is_none() {
-        exchange(&file, len, STATUS, 120)?;
-        report = exchange(&file, len, KEYS, 240)?;
-    }
-    Ok(decode(
-        field(device, "id"),
-        report.as_deref().unwrap_or_default(),
-    ))
+    read_keys(field(device, "id"), poll)
 }
 
-// Bound cancellation to one background worker per physical control path. A
-// stalled driver cannot block a later session start or accumulate new requests.
-static BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
-struct Permit(String);
+fn read_keys(id: &str, mut poll: impl FnMut(u8, u64) -> Result<Option<Vec<u8>>>) -> Result<Value> {
+    let mut report = poll(KEYS, 120)?;
+    if report.is_none() {
+        poll(STATUS, 120)?;
+        report = poll(KEYS, 240)?;
+    }
+    Ok(decode(id, report.as_deref().unwrap_or_default()))
+}
+
+// Battery and keys use different commands and independent per-handle queues.
+// A battery refresh must neither suppress a live key sample nor be cached as
+// unavailable for 15 seconds just because the tester is polling. Allow one of
+// each, but once a request times out, block both until its kernel I/O drains.
+type Flight = (String, u8);
+static BUSY: LazyLock<Mutex<HashMap<Flight, Instant>>> = LazyLock::new(Default::default);
+struct Permit(Flight);
+impl Permit {
+    fn reserve(id: &str, command: u8, deadline: Instant) -> Result<Self> {
+        let mut busy = BUSY.lock().unwrap();
+        let now = Instant::now();
+        ensure!(
+            !busy
+                .iter()
+                .any(|((other, _), end)| other == id && *end <= now),
+            DRAINING
+        );
+        let key = (id.to_owned(), command);
+        ensure!(!busy.contains_key(&key), "正在进行其他设备操作。");
+        busy.insert(key.clone(), deadline);
+        Ok(Self(key))
+    }
+}
 impl Drop for Permit {
     fn drop(&mut self) {
         BUSY.lock().unwrap().remove(&self.0);
@@ -183,24 +216,20 @@ fn query(device: &Value, command: u8) -> Result<Value> {
         !discovery::vendor_running(),
         "北通智控正在运行，请从托盘退出后读取原生物理按键。"
     );
-    let id = field(device, "id").to_owned();
-    ensure!(
-        BUSY.lock().unwrap().insert(id.clone()),
-        "正在进行其他设备操作。"
-    );
-    let permit = Permit(id);
+    let timeout = if command == KEYS { 650 } else { 250 };
+    let deadline = Instant::now() + Duration::from_millis(timeout);
+    let permit = Permit::reserve(field(device, "id"), command, deadline)?;
     let device = device.clone();
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("hid-control".into())
         .spawn(move || {
-            let value = read(&device, command);
+            let value = read(&device, command, deadline);
             drop(permit);
             let _ = tx.send(value);
         })?;
-    let timeout = if command == KEYS { 650 } else { 250 };
-    rx.recv_timeout(Duration::from_millis(timeout))
-        .context("正在等待手柄取消上次按键查询，请稍后重试。")?
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .context(DRAINING)?
 }
 pub fn buttons(device: &Value) -> Result<Value> {
     Ok(query(device, KEYS).unwrap_or_else(|e| unavailable(field(device, "id"), &e.to_string())))
@@ -244,6 +273,43 @@ fn decode(id: &str, data: &[u8]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_and_keys_have_separate_queues_but_stalled_io_blocks_both() {
+        let end = Instant::now() + Duration::from_secs(60);
+        let keys = Permit::reserve("pad", KEYS, end).unwrap();
+        let battery = Permit::reserve("pad", BATTERY, end).unwrap();
+        assert!(Permit::reserve("pad", KEYS, end).is_err());
+        assert!(Permit::reserve("pad", BATTERY, end).is_err());
+        drop((keys, battery));
+        let stalled = Permit::reserve("pad", KEYS, Instant::now()).unwrap();
+        assert_eq!(
+            Permit::reserve("pad", BATTERY, end)
+                .err()
+                .unwrap()
+                .to_string(),
+            DRAINING
+        );
+        assert!(Permit::reserve("other", BATTERY, end).is_ok());
+        drop(stalled);
+        assert!(Permit::reserve("pad", BATTERY, end).is_ok());
+    }
+
+    #[test]
+    fn key_timeout_polls_status_then_retries_once() {
+        let mut commands = Vec::new();
+        let value = read_keys("test", |cmd, ms| {
+            commands.push((cmd, ms));
+            Ok((ms == 240).then(|| vec![2, KEYS, 128, 128, 128, 128, 0, 0, 0, 0, 3, 0]))
+        })
+        .unwrap();
+        assert_eq!(commands, [(KEYS, 120), (STATUS, 120), (KEYS, 240)]);
+        assert_eq!(value["mask"], 3);
+        assert_eq!(
+            read_keys("test", |_, _| Ok(None)).unwrap()["available"],
+            false
+        );
+    }
 
     #[test]
     fn overlapped_read_keeps_storage_until_completion() {

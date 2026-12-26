@@ -445,11 +445,16 @@ mod tests {
             "handle_kp20eb_img.png":{"size":40,"offset":"-1"},
             "handle_kp70_img.png":{"size":40,"offset":"18446744073709551615"},
             "handle_kp40e_img.png":{"size":40,"offset":"1"},
+            "handle_kp70c_img.png":{"size":40,"offset":"0"},
+            "handle_kp50B_img.png":{"size":40,"offset":"0","link":"path"},
+            "handle_kp50C_img.png":{"size":40,"offset":"0","unpacked":true},
             "handle_fake_img.png":{"size":40,"offset":"0"}
         });
-        let index =
-            json!({"files":{"third":{"files":{"clientv2":{"files":{"img":{"files":entries}}}}}}})
-                .to_string();
+        let index = json!({"files":{"third":{"files":{
+            "clientv2":{"files":{"img":{"files":entries}}},
+            "gen3":{"files":{"img":{"files":{"kpForty.png":{"size":40,"offset":"0"}}}}}
+        }}}})
+        .to_string();
         let n = index.len() as u32;
         let mut archive = [4, n + 8, n + 4, n]
             .into_iter()
@@ -460,6 +465,15 @@ mod tests {
         let images = parse(&mut Cursor::new(&archive)).unwrap();
         assert_eq!(images.len(), 1);
         assert_eq!(images["kp20"], png);
+        // The plain KP40 image has a different source size and directory.
+        let base = 16 + n as usize;
+        archive[base + 16..base + 20].copy_from_slice(&436u32.to_be_bytes());
+        archive[base + 20..base + 24].copy_from_slice(&294u32.to_be_bytes());
+        let plain = parse(&mut Cursor::new(&archive)).unwrap();
+        assert_eq!(plain.len(), 1);
+        assert!(plain.contains_key("kp40plain"));
+        archive[base] = 0;
+        assert!(parse(&mut Cursor::new(&archive)).unwrap().is_empty());
         archive[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(parse(&mut Cursor::new(&archive)).is_none());
     }

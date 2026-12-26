@@ -32,14 +32,23 @@ fn identify(slot: u32) -> Option<(u16, u16)> {
         (read(1, slot, 0, &mut id) == 0).then_some((id.vendor, id.product))
     }
 }
-fn slot_for(pid: &str) -> Option<u32> {
+// Test input must sample the slot before checking identity. A disconnected
+// slot can still report capabilities and must not shadow a connected pad.
+fn single_match<T>(
+    pid: &str,
+    mut read: impl FnMut(u32) -> Option<T>,
+    mut identity: impl FnMut(u32) -> Option<(u16, u16)>,
+) -> Option<T> {
     let product = u16::from_str_radix(pid, 16).ok()?;
-    let mut matching = (0..4).filter(|&slot| identify(slot) == Some((0x20bc, product)));
+    let mut matching = (0..4).filter_map(|slot| {
+        let sample = read(slot)?;
+        (identity(slot) == Some((0x20bc, product))).then_some(sample)
+    });
     matching.next().filter(|_| matching.next().is_none())
 }
 
 pub(super) fn unique(pid: &str) -> bool {
-    slot_for(pid).is_some()
+    single_match(pid, Some, identify).is_some()
 }
 
 pub fn can_grip(device: &Value, profile: &Value) -> bool {
@@ -57,14 +66,12 @@ pub fn input(device: &Value) -> Result<Value> {
     if device["sessionAttached"] == true {
         return Ok(Value::Null);
     }
-    let mut state = XINPUT_STATE::default();
-    let Some(slot) = slot_for(field(device, "pid")) else {
-        return Ok(Value::Null);
+    let read = |slot| {
+        let mut state = XINPUT_STATE::default();
+        (unsafe { XInputGetState(slot, &mut state) } == 0).then_some(state.Gamepad)
     };
-    if unsafe { XInputGetState(slot, &mut state) } != 0 {
-        return Ok(Value::Null);
-    }
-    Ok(decode(field(device, "id"), state.Gamepad))
+    Ok(single_match(field(device, "pid"), read, identify)
+        .map_or(Value::Null, |pad| decode(field(device, "id"), pad)))
 }
 
 pub(super) fn diagram_bits(low: u16) -> u16 {
@@ -85,6 +92,23 @@ fn decode(id: &str, g: XINPUT_GAMEPAD) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn test_input_requires_one_connected_matching_slot() {
+        let identify = |slot| match slot {
+            0 => Some((0x045e, 0x5173)),
+            1 => Some((0x20bc, 0x5174)),
+            _ => Some((0x20bc, 0x5173)),
+        };
+        assert_eq!(single_match("5173", Some, identify), None);
+        let read = |slot| (slot != 2).then_some(slot);
+        assert_eq!(single_match("5173", read, identify), Some(3));
+        assert_eq!(single_match("5173", read, |_| None), None);
+        assert_eq!(
+            single_match("5173", |slot| (slot < 2).then_some(slot), identify),
+            None
+        );
+        assert_eq!(single_match("bad pid", Some, identify), None);
+    }
     #[test]
     fn correct_identity_offsets_and_stick_polarity() {
         assert_eq!(std::mem::offset_of!(Identity, vendor), 20);

@@ -16,13 +16,14 @@ pub use catalog::compatible_pids;
 pub use discovery::{scan, scan_display, serial, supported, vendor_running};
 pub use monitor::{observe, rates};
 pub use native::buttons;
-pub use system::{drivers, login, preview_drivers, recover, set_login, usbip};
+pub use system::{drivers, fresh_drivers, login, preview_drivers, recover, set_login, usbip};
 pub use xinput::{can_grip, input};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
+use std::io::Read;
 use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn wide(s: &str) -> Vec<u16> {
@@ -37,7 +38,7 @@ fn field<'a>(device: &'a Value, key: &str) -> &'a str {
     device[key].as_str().unwrap_or_default()
 }
 
-pub fn motor(device: &Value, channel: i32) -> Result<()> {
+fn motor_target(device: &Value, channel: i32) -> Result<(&str, &str)> {
     ensure!(
         device["nativeRhythm"] == true,
         "当前型号尚未验证原生马达测试。"
@@ -61,11 +62,16 @@ pub fn motor(device: &Value, channel: i32) -> Result<()> {
         discovery::supported(path) == Some(pid),
         "控制接口与所选手柄不匹配。"
     );
+    Ok((path, pid))
+}
+
+pub fn motor(device: &Value, channel: i32) -> Result<()> {
+    let (path, pid) = motor_target(device, channel)?;
     ensure!(
         !vendor_running(),
         "请先从托盘退出北通智控，避免两个程序同时控制马达。"
     );
-    let mut child = Command::new(crate::engine())
+    let child = Command::new(crate::engine())
         .args(["--motor-test", path, pid, &channel.to_string()])
         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .stdout(Stdio::piped())
@@ -73,17 +79,41 @@ pub fn motor(device: &Value, channel: i32) -> Result<()> {
         .stdin(Stdio::null())
         .spawn()
         .context("无法启动静音马达测试。")?;
-    let started = Instant::now();
-    while child.try_wait()?.is_none() {
-        if started.elapsed() > Duration::from_secs(5) {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("马达测试超时，请重新连接手柄后重试。");
+    wait_motor(child)
+}
+
+// Drain both pipes during the test. Waiting for exit first can deadlock the
+// engine on a full diagnostics pipe before it clears the motors.
+fn wait_motor(mut child: Child) -> Result<()> {
+    let mut out = child.stdout.take().expect("piped stdout");
+    let mut err = child.stderr.take().expect("piped stderr");
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let success = std::thread::scope(|scope| -> Result<bool> {
+        let output = scope.spawn(|| out.read_to_end(&mut stdout));
+        let diagnostics = scope.spawn(|| err.read_to_end(&mut stderr));
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                pending => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    pending.context("无法确认马达测试是否完成。")?;
+                    bail!("马达测试超时，请重新连接手柄后重试。");
+                }
+            }
+        };
+        for reader in [output, diagnostics] {
+            reader
+                .join()
+                .map_err(|_| anyhow::anyhow!("无法读取马达测试输出。"))??;
         }
-        std::thread::sleep(Duration::from_millis(15));
-    }
-    let result = child.wait_with_output()?;
-    verify_motor(result.status.success(), &result.stdout, &result.stderr)
+        Ok(status.success())
+    })?;
+    verify_motor(success, &stdout, &stderr)
 }
 
 fn verify_motor(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<()> {
@@ -109,13 +139,18 @@ mod tests {
     fn motor_rejects_unsupported_channels_before_launch() {
         let mut device = json!({
             "access": "ready", "nativeRhythm": true,
-            "shoulders": false, "sessionAttached": false
+            "shoulders": false, "sessionAttached": false,
+            "path":r"\\?\hid#vid_20bc&pid_5126&mi_02#test","pid":"5126"
         });
         for channel in [-1, 0, 1, 6] {
-            assert!(motor(&device, channel).is_err());
+            assert!(motor_target(&device, channel).is_err());
         }
+        assert!(motor_target(&device, 2).is_ok());
         device["sessionAttached"] = json!(true);
-        assert!(motor(&device, 2).is_err());
+        assert!(motor_target(&device, 2).is_err());
+        device["sessionAttached"] = json!(false);
+        device["pid"] = json!("5174");
+        assert!(motor_target(&device, 2).is_err());
     }
 
     #[test]

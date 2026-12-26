@@ -6,6 +6,7 @@ use crate::{
     ipc::{self, FRAME, Handle, Mapping, Timing, cleanup, ticks},
 };
 use std::{
+    io::{self, Write},
     process::Child,
     sync::mpsc::{Receiver, RecvTimeoutError},
     thread,
@@ -24,6 +25,10 @@ use windows::{
     core::HSTRING,
 };
 const ACK_TIMEOUT: u64 = 1000;
+
+fn live_ack(ack: u64, now: u64) -> bool {
+    ack > 0 && now.checked_sub(ack).is_some_and(|age| age < ACK_TIMEOUT)
+}
 
 pub struct Output {
     map: Mapping<1552>,
@@ -119,7 +124,7 @@ impl Output {
     pub fn check_alive(&mut self) -> Result<()> {
         self.check_worker()?;
         let ack = self.map.ack(32);
-        if ack == 0 || ticks().saturating_sub(ack) >= ACK_TIMEOUT {
+        if !live_ack(ack, ticks()) {
             return Err("Native feedback worker stopped responding.".into());
         }
         Ok(())
@@ -146,7 +151,7 @@ impl Output {
         let mut closed = false;
         while let Ok(line) = rx.recv_timeout(Duration::from_secs(1)) {
             if line.starts_with("PERF ") {
-                println!("{line}")
+                let _ = writeln!(io::stdout(), "{line}");
             }
             if line == "FEEDBACK_CLOSED v1" {
                 closed = true
@@ -187,7 +192,7 @@ impl Output {
 impl Drop for Output {
     fn drop(&mut self) {
         if let Err(e) = self.close() {
-            eprintln!("Bridge cleanup after failure: {e}")
+            let _ = writeln!(io::stderr(), "Bridge cleanup after failure: {e}");
         }
     }
 }
@@ -296,13 +301,14 @@ pub fn self_test(engine: &str) -> Result<()> {
     if process.alive() {
         return Err("A stopped feedback worker was not killed.".into());
     }
-    let cleanup_errors = cleanup(Err("cleanup".into()), Err("neutral".into()));
+    let cleanup_errors = cleanup::<()>(Err("cleanup".into()), Err("neutral".into()));
     if cleanup_errors.unwrap_err().to_string() != "cleanup" {
         return Err("Cleanup error priority mismatch.".into());
     }
-    println!(
+    writeln!(
+        io::stdout(),
         "PASS: native IPC dry run, channel order, close and expiry, stalled worker acknowledgement"
-    );
+    )?;
     Ok(())
 }
 
@@ -333,11 +339,22 @@ pub fn benchmark(engine: &str) -> Result<()> {
             next = done + FRAME
         }
     }
-    println!(
+    writeln!(
+        io::stdout(),
         "BRIDGE_BENCH mode=feedback-dry-run frames={frames} elapsed_ms={:.0} target_period_us=4000 {} {}",
         started.elapsed().as_secs_f64() * 1000.,
         ack.fields("ack_roundtrip"),
         period.fields("send_period")
-    );
+    )?;
     out.close()
+}
+
+#[test]
+fn ack_must_be_positive_recent_and_observed_before_now() {
+    assert!(live_ack(1, 1));
+    assert!(live_ack(1, 1000));
+    assert!(!live_ack(1, 1001));
+    assert!(!live_ack(0, 10));
+    assert!(!live_ack(45, 44));
+    assert!(!live_ack(u64::MAX, 44));
 }

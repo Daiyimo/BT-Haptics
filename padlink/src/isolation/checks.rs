@@ -196,3 +196,165 @@ pub(super) fn hanging_guard() -> Result<()> {
 fn recovery_selection() {
     selection_and_recovery().unwrap()
 }
+
+#[test]
+fn journal_rejects_positional_fields_and_wrong_identity() {
+    let paths = Paths {
+        root: PathBuf::from(r"C:\data"),
+        preview: format!(r"C:\app\{PREVIEW}"),
+        hash: "B".repeat(64),
+    };
+    let engine = paths.engine(&paths.hash).to_string_lossy().into_owned();
+    let delta = Delta {
+        pid: "5173".into(),
+        devices: [
+            r"HID\VID_20BC&PID_5173&IG_00\1&2",
+            r"USB\VID_20BC&PID_5173\1&3",
+            r"USB\VID_20BC&PID_5173&MI_00\1&4",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        apps: vec![paths.preview.clone(), engine],
+        enable: true,
+        preview_hash: Some(paths.hash.clone()),
+    };
+    assert!(delta.valid(&paths, true));
+    let positional = serde_json::json!([
+        delta.pid,
+        delta.devices,
+        delta.apps,
+        true,
+        delta.preview_hash
+    ]);
+    assert!(Delta::parse(&positional.to_string()).is_err());
+    let mut json = serde_json::to_value(&delta).unwrap();
+    json.as_object_mut().unwrap().remove("Enable");
+    assert!(Delta::parse(&json.to_string()).is_err());
+    for bad in [
+        format!(r"C:\old\{PREVIEW}\"),
+        format!(r"C:\old\{PREVIEW}\."),
+        format!(r"\\host\share\{PREVIEW}"),
+        r"C:\data\rust-engine\123\bt-haptics-engine.exe".into(),
+        paths
+            .engine(&paths.hash.to_ascii_lowercase())
+            .to_string_lossy()
+            .into_owned(),
+    ] {
+        let mut change = delta.clone();
+        change.apps[0] = bad;
+        assert!(!change.valid(&paths, false));
+    }
+    assert!(eq(r"C:\遊戲\É.PAD", r"c:\遊戲\é.pad"));
+    assert!(!eq(r"C:\Straße\game", r"C:\Strasse\game"));
+    let mut legacy = delta.clone();
+    legacy.preview_hash = None;
+    assert!(legacy.valid(&paths, false));
+    assert!(!legacy.valid(&paths, true));
+    let mut duplicate = delta.clone();
+    duplicate
+        .devices
+        .push(duplicate.devices[0].to_ascii_lowercase());
+    assert!(!duplicate.valid(&paths, false));
+    let mut foreign = delta;
+    foreign
+        .devices
+        .push(r"HID\VID_20BC&PID_5173&MI_01\1&5".into());
+    assert!(!foreign.valid(&paths, true));
+}
+
+#[test]
+fn monitor_rolls_back_after_loss_and_preserves_unconfirmed_changes() -> Result<()> {
+    let root = env::temp_dir().join(format!("bth-lease-{}", uuid::Uuid::new_v4().simple()));
+    let paths = Paths {
+        root,
+        preview: format!(r"C:\session\{PREVIEW}"),
+        hash: "D".repeat(64),
+    };
+    let engine = paths.engine(&paths.hash).to_string_lossy().into_owned();
+    let ids = [
+        r"HID\VID_20BC&PID_5173&IG_00\1&2",
+        r"USB\VID_20BC&PID_5173\1&3",
+        r"USB\VID_20BC&PID_5173&MI_00\1&4",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let before = State {
+        apps: vec![engine.clone()],
+        ..State::default()
+    };
+    let delta = Delta::plan(&before, "5173", ids.clone(), &paths, &engine)?;
+    let mut mock = Mock {
+        state: before.clone(),
+        commands: vec![],
+        restored: Some(before.clone()),
+    };
+    let journal = paths.journal();
+    let mut post = false;
+    let error = delta
+        .with_journal(
+            &paths,
+            &mut mock,
+            |driver| {
+                assert!(journal.is_file());
+                driver.state = State {
+                    on: true,
+                    devices: ids.clone(),
+                    apps: vec![paths.preview.clone(), engine.clone()],
+                };
+                driver.state.verify(&ids, &paths.preview, &engine)?;
+                let (_tx, rx) = mpsc::channel();
+                let mut passes = 0;
+                watch(rx, Duration::from_millis(1), || {
+                    passes += 1;
+                    if passes == 2 {
+                        driver.state.devices.remove(0);
+                    }
+                    driver.snapshot()?.verify(&ids, &paths.preview, &engine)
+                })
+            },
+            || {
+                post = true;
+                assert!(!journal.exists());
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "HidHide isolation lost.");
+    assert!(post);
+    assert!(contains(&mock.commands, "--cloak-off"));
+    assert!(contains(&mock.commands, &paths.preview));
+    assert!(!contains(&mock.commands, &engine));
+    assert!(!contains(&mock.commands, &ids[0]));
+    assert_eq!(mock.state.apps, before.apps);
+
+    // The lease is closed, but the driver ignored a rollback. Do not remove
+    // its journal, cycle the USB port or let another transaction overwrite it.
+    delta
+        .with_journal(
+            &paths,
+            &mut mock,
+            |driver| {
+                driver.state.devices = ids;
+                driver.state.on = true;
+                let (tx, rx) = mpsc::channel();
+                drop(tx);
+                watch(rx, Duration::from_secs(5), || {
+                    panic!("unexpected monitor poll after EOF")
+                })
+            },
+            || panic!("unexpected port cycle"),
+        )
+        .unwrap_err();
+    let saved = fs::read(&journal)?;
+    assert!(
+        delta
+            .with_journal(&paths, &mut mock, |_| panic!("must not apply"), || Ok(()))
+            .is_err()
+    );
+    assert_eq!(fs::read(&journal)?, saved);
+    mock.restored = Some(before);
+    paths.recover(true, &mut mock)?;
+    assert!(!journal.exists());
+    fs::remove_dir(paths.root)?;
+    Ok(())
+}

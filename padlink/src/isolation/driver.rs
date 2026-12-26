@@ -146,6 +146,9 @@ fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<io::Result<
 }
 fn decode(data: Vec<u8>) -> Result<String> {
     let text = if data.len() > 1 && (data[1] == 0 || data[0] == 255) {
+        if !data.len().is_multiple_of(2) {
+            return Err("Truncated UTF-16 HidHide response.".into());
+        }
         let units: Vec<_> = data
             .as_chunks::<2>()
             .0
@@ -158,6 +161,21 @@ fn decode(data: Vec<u8>) -> Result<String> {
         String::from_utf8(data)?
     };
     Ok(text.trim_start_matches('\u{feff}').to_owned())
+}
+
+#[test]
+fn cli_text_encodings_and_corrupt_data() {
+    let text = "--cloak-off\r\n--inv-off\r\n--app-reg \"C:\\游戏\\例.exe\"\r\n";
+    let mut wide: Vec<_> = format!("\u{feff}{text}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(decode(wide.clone()).unwrap(), text);
+    assert_eq!(decode(wide[2..].to_vec()).unwrap(), text);
+    assert_eq!(decode(text.as_bytes().to_vec()).unwrap(), text);
+    wide.pop();
+    assert!(decode(wide).is_err());
+    assert!(decode(vec![0xff, 0xfe, 0x00, 0xd8]).is_err());
 }
 
 pub fn invoke(args: &[&str]) -> Result<String> {

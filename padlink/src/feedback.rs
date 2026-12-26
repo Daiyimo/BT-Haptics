@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! ASB14 feedback. Each HID update renews only the fields it carries.
-use std::time::{Duration, Instant};
+use std::{
+    io::{self, Write},
+    time::{Duration, Instant},
+};
 
 fn word(p: &[u8]) -> u16 {
     u16::from_le_bytes([p[0], p[1]])
@@ -148,7 +151,11 @@ impl Trigger {
         if log && self.raw.as_ref() != Some(bytes) {
             self.raw = Some(*bytes);
             let hex = bytes.iter().map(|x| format!("{x:02X}")).collect::<String>();
-            println!("TRIG_RAW side={side} mode=0x{:02X} bytes={hex}", bytes[0]);
+            let _ = writeln!(
+                io::stdout(),
+                "TRIG_RAW side={side} mode=0x{:02X} bytes={hex}",
+                bytes[0]
+            );
         }
     }
     fn render(&mut self, pos: u8, now: Instant, side: &str, log: bool) -> [u8; 5] {
@@ -179,7 +186,8 @@ impl Trigger {
         let result = [active, mode, start, force, param];
         if log && self.last != result {
             self.last = result;
-            println!(
+            let _ = writeln!(
+                io::stdout(),
                 "TRIG_OUT side={side} pos={pos} active={active} hw_mode={mode} start={start} force={force} param={param}"
             );
         }
@@ -448,4 +456,66 @@ pub fn self_test() {
 #[test]
 fn asb_feedback() {
     self_test();
+}
+
+// Seeded fixture generated against Feedback.cs from c78dded. Each update
+// contributes its acceptance bit, trigger status, and six timed observations
+// of both 16-bit grips and all 14 output bytes. Include both sides of expiry.
+#[test]
+fn matches_reference_feedback_stream() {
+    use sha2::{Digest, Sha256};
+    let mut seed = 0x0c78_dded_u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 24) as u8
+    };
+    let modes = [
+        0, 1, 2, 5, 6, 0x11, 0x12, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x88,
+    ];
+    let types = [
+        (1, 30),
+        (1, 30),
+        (1, 30),
+        (1, 30),
+        (2, 16),
+        (3, 36),
+        (3, 64),
+        (4, 96),
+        (7, 12),
+    ];
+    let mut state = Feedback::default();
+    let mut output = Vec::with_capacity(50_000 * 110);
+    let mut now = Instant::now();
+    for _ in 0..50_000 {
+        let (kind, size) = types[next() as usize % types.len()];
+        let mut frame = [0u8; 99];
+        frame[0] = kind;
+        frame[1] = size as u8;
+        for b in &mut frame[3..size + 3] {
+            *b = next()
+        }
+        if kind == 1 {
+            for i in [8, 19] {
+                frame[i] = modes[next() as usize % modes.len()];
+                if frame[i] >= 0x21 {
+                    frame[i + 2] &= 3
+                }
+            }
+        }
+        now += Duration::from_micros(u64::from(next()) * 100);
+        output.push(state.accept(&frame[..size + 3], now) as u8);
+        output.push(state.received_trigger() as u8);
+        let gains = std::array::from_fn(|_| i32::from(next()) - 10);
+        for age in [0, 4, 119, 120, 349, 350] {
+            let at = now + Duration::from_millis(age);
+            for grip in state.grips(at) {
+                output.extend(grip.to_le_bytes());
+            }
+            output.extend(state.levels(gains, next() % 4 != 0, [next(), next()], at));
+        }
+    }
+    assert_eq!(
+        format!("{:X}", Sha256::digest(output)),
+        "C4F730B93FAFC7DB9DED69EDCD83ADE73369A5B642CE1EAA209BA28E3159D5BA"
+    );
 }

@@ -9,6 +9,7 @@ use crate::{
     viiper::Viiper,
 };
 use std::{
+    io::{self, Write},
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -158,7 +159,7 @@ pub fn run(args: &[&str]) -> Result<()> {
         cleanup(result, bridge.stop())
     })();
     cleanup(result, guard.map_or(Ok(()), |mut g| g.close()))?;
-    println!("BTH_LOOPBACK_CLOSED v1");
+    writeln!(io::stdout(), "BTH_LOOPBACK_CLOSED v1")?;
     Ok(())
 }
 
@@ -184,7 +185,7 @@ fn stream(
         if !host.requested()? {
             return Ok(());
         }
-        println!("BTH_LOOPBACK_READY v1");
+        writeln!(io::stdout(), "BTH_LOOPBACK_READY v1")?;
         let mut cadence = native.is_some().then(Cadence::start);
         let mut started = ticks();
         let mut next_pulse = started + 300;
@@ -226,17 +227,18 @@ fn stream(
                 if let Some(guard) = &mut guard {
                     guard.check()?
                 }
-                println!("BTH_LOOPBACK_PULSE v1");
+                writeln!(io::stdout(), "BTH_LOOPBACK_PULSE v1")?;
                 if let Some(out) = &output {
-                    println!("{}", out.telemetry(motion_live))
+                    writeln!(io::stdout(), "{}", out.telemetry(motion_live))?;
                 }
                 next_pulse = now + 300;
                 if native.is_some() && now - started >= 1000 {
-                    println!(
+                    writeln!(
+                        io::stdout(),
                         "INPUT_RATE elapsed_ms={} ds_writes={sent} {}",
                         now - started,
                         period.fields("loop_period")
-                    );
+                    )?;
                     started = now;
                     sent = 0;
                 }

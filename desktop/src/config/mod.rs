@@ -32,8 +32,38 @@ mod tests;
 mod wire;
 
 use profile::{Device, Profile};
+pub(crate) use store::decode_text;
 use store::{Kind, Paths};
 pub use store::{data_dir, port, warning};
+
+// Distinguish invalid data from a valid configuration that conflicts with
+// the running session. Only the latter should prompt the client to retry.
+#[derive(Debug)]
+enum ConfigError {
+    MissingBackup,
+    Invalid(String),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        f.write_str(match self {
+            Self::MissingBackup=>"当前连接暂无可恢复的备份。完成两次保存后可恢复上一版。",
+            Self::Invalid(message)=>message,
+        })
+    }
+}
+impl std::error::Error for ConfigError {}
+
+fn invalid_data(message:impl Into<String>)->ConfigError {
+    ConfigError::Invalid(message.into())
+}
+
+pub(crate) fn error_status(e:&anyhow::Error)->Option<u16> {
+    Some(match e.downcast_ref::<ConfigError>()? {
+        ConfigError::MissingBackup=>404,
+        ConfigError::Invalid(_)=>400,
+    })
+}
 
 record!(DualSense {
     gains: Option<Vec<i32>> = None,
@@ -104,75 +134,88 @@ static FIELDS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     fields
 });
 
-fn canonicalize(value: &mut Value) -> Result<()> {
-    if let Some(list) = value.as_array() {
-        ensure!(
-            list.iter().all(|item| item.is_null() || item.is_object()),
-            "预设列表中的项目需要对象。"
-        );
-    }
-    canonicalize_fields(value)
+// Only validate nesting where the current record defines that field. An
+// extension named "Right" on Profile has no relation to Stick.Right.
+#[derive(Clone, Copy)]
+enum Scope {
+    Profile,
+    DualSense,
+    Options,
+    Presets,
+    Preset,
+    Pack,
+    Stick,
+    Overrides,
+    Rack,
+    Channel,
+    Leaf,
 }
 
-fn canonicalize_fields(value: &mut Value) -> Result<()> {
-    match value {
-        Value::Array(items) => items.iter_mut().try_for_each(canonicalize_fields)?,
-        Value::Object(map) => {
-            for (key, mut val) in std::mem::take(map) {
-                let Some(name) = FIELDS.get(&key.to_ascii_lowercase()) else {
-                    continue;
-                };
-                // Serde also accepts positional arrays for named structs. A
-                // hand-edited [] must not become a default record on save.
-                match name.as_str() {
-                    "previousChannels" | "triggers" | "left" | "right" | "effects" | "rack"
-                    | "mixer" | "sticks" | "lt" | "rt" | "shortcut" | "settings" => {
-                        ensure!(
-                            val.is_null() || val.is_object(),
-                            "配置字段 {name} 需要对象。"
-                        );
-                    }
-                    "nodes" | "channels" | "presets" => {
-                        if let Some(list) = val.as_array() {
-                            ensure!(
-                                list.iter().all(|item| item.is_null() || item.is_object()),
-                                "配置字段 {name} 中的项目需要对象。"
-                            );
-                        }
-                    }
-                    "points"
-                        if val
-                            .as_array()
-                            .is_some_and(|points| points.iter().any(Value::is_null)) =>
-                    {
-                        val = Value::Null;
-                    }
-                    _ => {}
-                }
-                if name != "playbackGains" {
-                    canonicalize_fields(&mut val)?;
-                }
-                if val.is_null()
-                    && matches!(
-                        name.as_str(),
-                        "curve"
-                            | "theme"
-                            | "closeAction"
-                            | "audioResponse"
-                            | "adaptiveGripCurve"
-                            | "voiceFilter"
-                    )
-                {
-                    continue;
-                }
-                map.insert(name.clone(), val);
-            }
-        }
-        _ => {}
+fn records(value: &mut Value, scope: Scope) -> Result<()> {
+    let items = value
+        .as_array_mut()
+        .ok_or_else(|| invalid_data("配置列表格式无效。"))?;
+    for item in items.iter_mut().filter(|v| !v.is_null()) {
+        canonicalize(item, scope)?;
     }
     Ok(())
 }
 
+fn canonicalize(value: &mut Value, scope: Scope) -> Result<()> {
+    if matches!(scope, Scope::Presets) {
+        return records(value, Scope::Preset);
+    }
+    // Serde also accepts positional arrays for named structs. A hand-edited
+    // [] must not become a default record on save.
+    let map = value
+        .as_object_mut()
+        .ok_or_else(|| invalid_data("配置格式无效，需要对象。"))?;
+    for (key, mut val) in std::mem::take(map) {
+        let Some(name) = FIELDS.get(&key.to_ascii_lowercase()) else {
+            continue;
+        };
+        if val.is_null() {
+            if matches!(
+                name.as_str(),
+                "curve"
+                    | "theme"
+                    | "closeAction"
+                    | "audioResponse"
+                    | "adaptiveGripCurve"
+                    | "voiceFilter"
+            ) {
+                continue;
+            }
+        } else {
+            match (scope, name.as_str()) {
+                (Scope::Pack, "presets") => records(&mut val, Scope::Preset)?,
+                (Scope::Preset, "settings") => canonicalize(&mut val, Scope::Profile)?,
+                (Scope::Profile, "channels") => records(&mut val, Scope::Channel)?,
+                (Scope::Profile, "triggers") => canonicalize(&mut val, Scope::Overrides)?,
+                (Scope::Profile, "rack") => canonicalize(&mut val, Scope::Rack)?,
+                (Scope::Rack, "nodes") => records(&mut val, Scope::Leaf)?,
+                (Scope::DualSense, "sticks") | (Scope::Stick, "right") => {
+                    canonicalize(&mut val, Scope::Stick)?
+                }
+                (Scope::Profile, "effects" | "previousChannels")
+                | (Scope::Rack, "mixer")
+                | (Scope::Overrides, "left" | "right")
+                | (Scope::Stick, "lt" | "rt")
+                | (Scope::Options, "shortcut") => canonicalize(&mut val, Scope::Leaf)?,
+                (Scope::Channel, "points")
+                    if val
+                        .as_array()
+                        .is_some_and(|points| points.iter().any(Value::is_null)) =>
+                {
+                    val = Value::Null
+                }
+                _ => {}
+            }
+        }
+        map.insert(name.clone(), val);
+    }
+    Ok(())
+}
 impl DualSense {
     fn normalized(mut self) -> Self {
         let gains = self
@@ -204,6 +247,25 @@ fn is_game(key: &str) -> bool {
     key.get(.."game-process:".len())
         .is_some_and(|s| s.eq_ignore_ascii_case("game-process:"))
 }
+// Match the old ordinal comparison: never expand a single letter into
+// several (e.g. ß -> SS) or fold dotless i and long s into ASCII.
+fn ordinal_key(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii() {
+                return c.to_ascii_uppercase();
+            }
+            let mut upper = c.to_uppercase();
+            let first = upper.next().unwrap_or(c);
+            if first.is_ascii() || upper.next().is_some() {
+                c
+            } else {
+                first
+            }
+        })
+        .collect()
+}
 pub fn gain_key(endpoint: &str, preset: &str) -> String {
     if is_game(endpoint) && !preset.is_empty() {
         format!("{endpoint}:{preset}")
@@ -213,11 +275,11 @@ pub fn gain_key(endpoint: &str, preset: &str) -> String {
 }
 pub fn playback_gain(gains: &Value, key: &str) -> i32 {
     let lookup = |s: &str| {
-        let folded = s.to_uppercase();
+        let folded = ordinal_key(s);
         gains
             .as_object()?
             .iter()
-            .find(|(id, _)| id.to_uppercase() == folded)?
+            .find(|(id, _)| ordinal_key(id) == folded)?
             .1
             .as_i64()
     };
@@ -248,7 +310,7 @@ impl Options {
             if key.trim().is_empty() || (value == 0 && !is_game(&key)) {
                 continue;
             }
-            let id = ids.entry(key.to_uppercase()).or_insert(key);
+            let id = ids.entry(ordinal_key(&key)).or_insert(key);
             normalized.insert(id.clone(), value.clamp(-24, 24));
         }
         self.playback_gains = Some(normalized);
@@ -261,8 +323,7 @@ pub fn defaults(device: &Value) -> Value {
 }
 
 fn normalized_profile(device: &Value, mut profile: Value) -> Result<Profile> {
-    ensure!(profile.is_object(), "配置格式无效。");
-    canonicalize(&mut profile)?;
+    canonicalize(&mut profile, Scope::Profile)?;
     let mut p = serde_json::from_value::<Profile>(profile)?;
     p.normalize(device.into());
     Ok(p)
@@ -274,6 +335,30 @@ pub fn normalize(device: &Value, profile: Value) -> Value {
 }
 pub fn validate(profile: &Value) -> Result<()> {
     serde_json::from_value::<Profile>(profile.clone())?.validate()
+}
+/// Session status depends on the effective trigger output, including independent
+/// left/right overrides. Compute these once whenever the active profile changes.
+pub fn audio_flags(device: &Value, profile: &Value) -> (bool, bool, bool) {
+    let Ok(p) = normalized_profile(device, profile.clone()) else {
+        return (false, false, false);
+    };
+    let d = Device::from(device);
+    let blending = p.blending();
+    let shoulder_press = d.shoulders && p.shoulder && p.shoulder_press;
+    let requires_binding = shoulder_press
+        || if p.audio_response == "continuous" {
+            (p.grip && p.audio_grip) || (d.direct && p.trigger && (!d.linear || p.trigger_press))
+        } else {
+            let resistance = (p.audio_response == "adaptive" || blending) && p.adaptive_resistance;
+            d.direct
+                && p.active_trigger()
+                && p.trigger_press
+                && (4..=5).any(|i| {
+                    let tuning = p.output(d, i);
+                    tuning.kick > 0 || (resistance && tuning.base > 0)
+                })
+        };
+    (requires_binding, blending, p.dialogue_level() > 0)
 }
 pub fn settings(device: &Value, profile: &Value, generation: i32, gain: i32) -> Vec<u8> {
     match normalized_profile(device, profile.clone()) {
@@ -288,7 +373,7 @@ const MAX_PRESETS: usize = 200;
 fn normalize_presets(d: Device, presets: &mut Presets, current: &Presets) -> Result<()> {
     ensure!(
         presets.len() <= MAX_PRESETS || presets.len() < current.len(),
-        TOO_MANY
+        invalid_data(TOO_MANY)
     );
     let old_names: HashSet<_> = current
         .iter()
@@ -297,18 +382,17 @@ fn normalize_presets(d: Device, presets: &mut Presets, current: &Presets) -> Res
         .collect();
     let mut names = HashSet::new();
     for (i, item) in presets.iter_mut().enumerate() {
-        let invalid = || anyhow!("第 {} 个预设名称无效。", i + 1);
+        let invalid = || invalid_data(format!("第 {} 个预设名称无效。", i + 1));
         let p = item.as_mut().ok_or_else(invalid)?;
         let name = p.name.as_mut().ok_or_else(invalid)?;
         let settings = p.settings.as_mut().ok_or_else(invalid)?;
         ensure!(!name.trim().is_empty(), invalid());
         ensure!(
             name.trim().encode_utf16().count() <= 40 || old_names.contains(name.as_str()),
-            "第 {} 个预设名称不能超过 40 个字符。",
-            i + 1
+            invalid_data(format!("第 {} 个预设名称不能超过 40 个字符。",i+1))
         );
         *name = name.trim().into();
-        ensure!(names.insert(name.to_uppercase()), "预设名称不能重复。");
+        ensure!(names.insert(ordinal_key(name)), invalid_data("预设名称不能重复。"));
         settings.restore(d);
     }
     Ok(())
@@ -359,15 +443,7 @@ pub fn write(root: &Path, device: &Value, kind: &str, mut body: Value) -> Result
     let paths = Paths::new(root, device, kind)?;
     let path = &paths.own;
     let d = device.into();
-    ensure!(
-        if paths.kind == Kind::Presets {
-            body.is_array()
-        } else {
-            body.is_object()
-        },
-        "配置格式无效。"
-    );
-    canonicalize(&mut body)?;
+    canonicalize(&mut body, paths.kind.scope())?;
     match paths.kind {
         Kind::Profile => {
             let mut p: Profile = serde_json::from_value(body)?;
@@ -394,15 +470,20 @@ pub fn write(root: &Path, device: &Value, kind: &str, mut body: Value) -> Result
 pub fn import(root: &Path, device: &Value, mut body: Value) -> Result<Value> {
     const INVALID: &str = "文件里没有有效的工坊预设。";
     let paths = Paths::new(root, device, "presets")?;
-    canonicalize(&mut body)?;
+    let scope = if body.is_array() {
+        Scope::Presets
+    } else {
+        Scope::Pack
+    };
+    canonicalize(&mut body, scope)?;
     let imported: Presets = if body.is_array() {
         serde_json::from_value(body)?
     } else {
         let pack: Pack = serde_json::from_value(body)?;
-        ensure!(pack.version == 1, "不支持此预设文件的版本。");
-        pack.presets.ok_or_else(|| anyhow!(INVALID))?
+        ensure!(pack.version == 1, invalid_data("不支持此预设文件的版本。"));
+        pack.presets.ok_or_else(|| invalid_data(INVALID))?
     };
-    ensure!(!imported.is_empty(), INVALID);
+    ensure!(!imported.is_empty(), invalid_data(INVALID));
     let _guard = GATE.lock().unwrap_or_else(|e| e.into_inner());
     let d = device.into();
     let current = load_presets(&paths.existing(), d)?;
@@ -411,7 +492,7 @@ pub fn import(root: &Path, device: &Value, mut body: Value) -> Result<Value> {
         .iter()
         .flatten()
         .filter_map(|p| p.name.as_deref())
-        .map(str::to_uppercase)
+        .map(ordinal_key)
         .collect();
     for preset in imported {
         let Some(Preset {
@@ -419,14 +500,14 @@ pub fn import(root: &Path, device: &Value, mut body: Value) -> Result<Value> {
             settings: Some(mut settings),
         }) = preset
         else {
-            bail!(INVALID)
+            bail!(invalid_data(INVALID))
         };
         let name = name.trim();
-        ensure!(!name.is_empty(), INVALID);
-        if !names.insert(name.to_uppercase()) {
+        ensure!(!name.is_empty(), invalid_data(INVALID));
+        if !names.insert(ordinal_key(name)) {
             continue;
         }
-        ensure!(merged.len() < MAX_PRESETS, TOO_MANY);
+        ensure!(merged.len() < MAX_PRESETS, invalid_data(TOO_MANY));
         // A file shared by another player cannot authorize local adapter input.
         settings.adapter_input = false;
         merged.push(Some(Preset {
@@ -435,7 +516,7 @@ pub fn import(root: &Path, device: &Value, mut body: Value) -> Result<Value> {
         }));
     }
     let count = merged.len() - current.len();
-    ensure!(count > 0, "同名预设已存在。");
+    ensure!(count > 0, invalid_data("同名预设已存在。"));
     normalize_presets(d, &mut merged, &current)?;
     let presets = store::write(&paths.own, &merged)?;
     Ok(
@@ -449,7 +530,7 @@ pub fn backup(root: &Path, device: &Value, mode: &str) -> Result<Value> {
     let kind = match mode {
         "audio" => "profile",
         "dualsense" | "presets" => mode,
-        _ => bail!("未知配置类型。"),
+        _ => bail!(invalid_data("未知配置类型。")),
     };
     let paths = Paths::new(root, device, kind)?;
     let path = paths.backup();

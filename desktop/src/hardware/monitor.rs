@@ -7,7 +7,7 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::windows::io::AsRawHandle;
 use std::ptr::null_mut;
 use std::sync::{
@@ -91,6 +91,27 @@ struct Reader {
     stats: Arc<Counter>,
     last: Option<f64>,
 }
+
+// A detached reader still owns the kernel buffers until cancellation
+// completes. Do not stack new readers on its path during hotplug churn.
+static READING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+struct Reading(String);
+impl Reading {
+    fn try_start(path: &str) -> Option<Self> {
+        let key = path.to_uppercase();
+        READING
+            .lock()
+            .unwrap()
+            .insert(key.clone())
+            .then(|| Self(key))
+    }
+}
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.lock().unwrap().remove(&self.0);
+    }
+}
+
 impl Drop for Reader {
     fn drop(&mut self) {
         self.stats.stop.store(true, Relaxed);
@@ -133,9 +154,14 @@ impl Reader {
         };
         let stats = reader.stats.clone();
         let pid = pid.to_owned();
+        let Some(lease) = Reading::try_start(&path) else {
+            reader.stats.failed.store(true, Relaxed);
+            return reader;
+        };
         if thread::Builder::new()
             .name("hid-reports".into())
             .spawn(move || {
+                let _lease = lease;
                 if collect(&path, &pid, &stats).is_err() {
                     stats.failed.store(true, Relaxed);
                 }
@@ -168,7 +194,7 @@ static MONITOR: LazyLock<(Mutex<State>, Condvar)> = LazyLock::new(Default::defau
 pub fn observe(devices: &[Value]) {
     let (lock, signal) = &*MONITOR;
     let mut state = lock.lock().unwrap();
-    if devices == state.devices {
+    if devices == state.devices && (state.running || devices.is_empty()) {
         return;
     }
     state.devices = devices.to_vec();
@@ -187,10 +213,31 @@ pub fn rates() -> Value {
     Value::Array(MONITOR.0.lock().unwrap().latest.clone())
 }
 
+type Batteries = HashMap<String, (Instant, Value)>;
+fn update_battery(
+    device: &Value,
+    batteries: &mut Batteries,
+    now: Instant,
+    read: impl FnOnce(&Value) -> Value,
+) {
+    let id = field(device, "id");
+    if device["sessionAttached"] == true
+        || device["access"] != "ready"
+        || device["nativeButtons"] != true
+    {
+        batteries.remove(id);
+    } else if batteries
+        .get(id)
+        .is_none_or(|(at, _)| now.duration_since(*at) >= Duration::from_secs(15))
+    {
+        batteries.insert(id.into(), (now, read(device)));
+    }
+}
+
 fn run() {
     let (lock, signal) = &*MONITOR;
     let mut readers: HashMap<String, Reader> = HashMap::new();
-    let mut batteries: HashMap<String, (Instant, Value)> = HashMap::new();
+    let mut batteries = Batteries::new();
     loop {
         let devices = {
             let mut state = lock.lock().unwrap();
@@ -207,16 +254,7 @@ fn run() {
         let mut latest = vec![];
         for d in &devices {
             let (id, pid) = (field(d, "id"), field(d, "pid"));
-            if d["sessionAttached"] == true || d["access"] != "ready" || d["nativeButtons"] != true
-            {
-                batteries.remove(id);
-            } else if batteries
-                .get(id)
-                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(15))
-            {
-                let value = native::battery(d);
-                batteries.insert(id.into(), (Instant::now(), value));
-            }
+            update_battery(d, &mut batteries, Instant::now(), native::battery);
             let battery = batteries.get(id).map(|(_, v)| v);
             let unique = devices.iter().filter(|v| v["pid"] == pid).count() == 1;
             let path = if inputs.iter().any(|i| i.pid == pid) {
@@ -276,6 +314,48 @@ fn run() {
 mod tests {
     use super::*;
     #[test]
+    fn a_draining_reader_owns_its_path_until_completion() {
+        let first = Reading::try_start("TEST-INPUT").unwrap();
+        assert!(Reading::try_start("test-input").is_none());
+        assert!(Reading::try_start("another").is_some());
+        drop(first);
+        assert!(Reading::try_start("test-input").is_some());
+    }
+
+    #[test]
+    fn cache_battery_per_device_and_forget_hidden_sessions() {
+        let mut batteries = Batteries::new();
+        let pad = json!({"id":"one","sessionAttached":false,"access":"ready","nativeButtons":true});
+        let now = Instant::now();
+        let never = |_: &Value| -> Value { panic!("battery query not expected") };
+        update_battery(&pad, &mut batteries, now, |_| json!({"percent":0}));
+        update_battery(&pad, &mut batteries, now + Duration::from_secs(14), never);
+        assert_eq!(batteries["one"].1["percent"], 0);
+        update_battery(
+            &pad,
+            &mut batteries,
+            now + Duration::from_secs(15),
+            |_| json!({"percent":71}),
+        );
+        assert_eq!(batteries["one"].1["percent"], 71);
+        for (key, value) in [
+            ("sessionAttached", json!(true)),
+            ("access", json!("grip")),
+            ("nativeButtons", json!(false)),
+        ] {
+            let mut hidden = pad.clone();
+            hidden[key] = value;
+            update_battery(
+                &hidden,
+                &mut batteries,
+                now + Duration::from_secs(32),
+                never,
+            );
+            assert!(batteries.is_empty());
+        }
+    }
+
+    #[test]
     fn half_second_window_minimum() {
         let mut reader = Reader {
             path: String::new(),
@@ -291,5 +371,12 @@ mod tests {
             Some(250.)
         );
         assert_eq!(reader.stats.completed.load(Relaxed), 0);
+        reader.stats.completed.store(2, Relaxed);
+        assert_eq!(reader.sample(start + Duration::from_millis(1500)), Some(2.));
+        reader.stats.completed.store(1000, Relaxed);
+        assert_eq!(
+            reader.sample(start + Duration::from_millis(2500)),
+            Some(1000.)
+        );
     }
 }

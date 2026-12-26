@@ -151,24 +151,30 @@ fn hid_string(handle: &OwnedHandle, serial: bool) -> Option<String> {
 
 pub fn serial(device: &Value) -> Result<Option<String>> {
     let pid = field(device, "pid");
-    for path in [field(device, "path"), field(device, "reportPath")] {
-        if supported(path) != Some(pid) {
-            continue;
-        }
-        let Ok(handle) = open(path, 0, false) else {
-            continue;
-        };
+    Ok(serial_from(device, |path| {
+        let handle = open(path, 0, false).ok()?;
         if !matches_id(&handle, pid) {
-            continue;
+            return None;
         }
-        if let Some(value) = hid_string(&handle, true) {
+        hid_string(&handle, true)
+    }))
+}
+
+// A composite receiver may publish the string on its input collection only.
+// Never probe another controller with the same PID, or invent a serial from
+// the path when neither collection has a valid string.
+fn serial_from(device: &Value, mut read: impl FnMut(&str) -> Option<String>) -> Option<String> {
+    let pid = field(device, "pid");
+    let control = field(device, "path");
+    let input = field(device, "reportPath");
+    std::iter::once(control)
+        .chain((!input.eq_ignore_ascii_case(control)).then_some(input))
+        .filter(|path| supported(path) == Some(pid))
+        .find_map(|path| {
+            let value = read(path)?;
             let s = value.trim();
-            if !s.chars().all(|c| c == '0') && !s.chars().any(char::is_control) {
-                return Ok(Some(s.to_owned()));
-            }
-        }
-    }
-    Ok(None)
+            (!s.chars().all(|c| c == '0') && !s.chars().any(char::is_control)).then(|| s.to_owned())
+        })
 }
 
 fn pid_for(path: &str, prefix: &str) -> Option<&'static str> {
@@ -390,13 +396,54 @@ fn inspect(display: bool) -> Result<Value> {
         std::thread::sleep(Duration::from_millis(delay));
         result = probe()?;
     }
-    super::observe(result["devices"].as_array().unwrap());
+    // Studio publishes the final list once, after merging a hidden active
+    // device. Observing the intermediate list would tear down its reader.
     Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_fallback_only_probes_the_matched_distinct_input() {
+        let path = r"\\?\hid#vid_20bc&pid_5174&mi_02#one";
+        let report = r"\\?\hid#vid_20bc&pid_5174&mi_03#one";
+        let mut device = json!({"pid":"5174","path":path,"reportPath":report});
+        for bad in ["", "  ", " 00000 ", "A\nB"] {
+            assert_eq!(
+                serial_from(&device, |p| Some(
+                    if p == path { bad } else { " serial " }.into()
+                ))
+                .as_deref(),
+                Some("serial")
+            );
+        }
+        assert_eq!(
+            serial_from(&device, |p| {
+                assert_eq!(p, path);
+                Some("first".into())
+            })
+            .as_deref(),
+            Some("first")
+        );
+        for alternate in [
+            path.to_uppercase(),
+            report.replace("5174", "5173"),
+            String::new(),
+        ] {
+            device["reportPath"] = json!(alternate);
+            let mut calls = 0;
+            assert_eq!(
+                serial_from(&device, |_| {
+                    calls += 1;
+                    None
+                }),
+                None
+            );
+            assert_eq!(calls, 1);
+        }
+    }
 
     #[test]
     #[ignore = "live Windows enumeration only, no HID writes or serial reads"]

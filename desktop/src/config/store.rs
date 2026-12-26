@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::{Device, DualSense, Options, Presets, Profile, canonicalize};
+use super::{ConfigError,Device, DualSense, Options, Presets, Profile, Scope, canonicalize,invalid_data};
 use crate::hardware::{compatible_pids, supported};
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     env, fs,
     io::{self, Write},
     os::windows::ffi::OsStrExt,
@@ -33,13 +34,57 @@ pub fn data_dir() -> PathBuf {
         .join("BT-Haptics-Public")
 }
 
+// File.ReadAllText and StreamReader detected all Unicode BOMs, including
+// UTF-16 LE, a common encoding for files saved in Windows PowerShell.
+pub(crate) fn decode_text(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    match bytes {
+        // Check UTF-32 first because its LE signature starts with the UTF-16 BOM.
+        [0xff, 0xfe, 0, 0, rest @ ..] | [0, 0, 0xfe, 0xff, rest @ ..] => {
+            let (words, tail) = rest.as_chunks::<4>();
+            if !tail.is_empty() {
+                return None;
+            }
+            let decode = if bytes[0] == 0xff {
+                u32::from_le_bytes
+            } else {
+                u32::from_be_bytes
+            };
+            words
+                .iter()
+                .map(|&w| char::from_u32(decode(w)))
+                .collect::<Option<String>>()
+                .map(Cow::Owned)
+        }
+        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+            let (words, tail) = rest.as_chunks::<2>();
+            if !tail.is_empty() {
+                return None;
+            }
+            let decode = if bytes[0] == 0xff {
+                u16::from_le_bytes
+            } else {
+                u16::from_be_bytes
+            };
+            char::decode_utf16(words.iter().copied().map(decode))
+                .collect::<Result<String, _>>()
+                .ok()
+                .map(Cow::Owned)
+        }
+        _ => std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+            .ok()
+            .map(Cow::Borrowed),
+    }
+}
+
 pub fn port(directory: &Path) -> u16 {
-    let Ok(contents) = fs::read_to_string(directory.join("BT-Haptics.ini")) else {
+    let Ok(bytes) = fs::read(directory.join("BT-Haptics.ini")) else {
+        return 18821;
+    };
+    let Some(contents) = decode_text(&bytes) else {
         return 18821;
     };
     contents
-        .trim_start_matches('\u{feff}')
-        .lines()
+        .split(['\r', '\n'])
         .rev()
         .find_map(|line| {
             let (key, val) = line.split_once('=')?;
@@ -57,6 +102,16 @@ pub(super) enum Kind {
     DualSense,
     Presets,
     Options,
+}
+impl Kind {
+    pub fn scope(&self) -> Scope {
+        match self {
+            Self::Profile => Scope::Profile,
+            Self::Presets => Scope::Presets,
+            Self::Options => Scope::Options,
+            Self::DualSense => Scope::DualSense,
+        }
+    }
 }
 pub(super) struct Paths {
     pub kind: Kind,
@@ -102,7 +157,7 @@ impl Paths {
                     direct: false,
                 });
             }
-            _ => bail!("未知配置类型。"),
+            _ => bail!(invalid_data("未知配置类型。")),
         };
         let pid = device["pid"].as_str().unwrap_or("");
         ensure!(
@@ -211,13 +266,19 @@ fn warn(path: &Path, message: &str) -> String {
 }
 
 pub(super) trait Document: DeserializeOwned + Serialize {
-    const LIST: bool = false;
+    const KIND: Kind;
 }
-impl Document for Profile {}
-impl Document for Options {}
-impl Document for DualSense {}
+impl Document for Profile {
+    const KIND: Kind = Kind::Profile;
+}
+impl Document for Options {
+    const KIND: Kind = Kind::Options;
+}
+impl Document for DualSense {
+    const KIND: Kind = Kind::DualSense;
+}
 impl Document for Presets {
-    const LIST: bool = true;
+    const KIND: Kind = Kind::Presets;
 }
 
 enum Loaded<T> {
@@ -244,17 +305,12 @@ fn load<T: Document>(path: &Path) -> Result<Loaded<T>> {
             }
         }
     };
-    let Ok(mut value) =
-        serde_json::from_slice::<Value>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+    let Some(mut value) =
+        decode_text(&bytes).and_then(|text| serde_json::from_str::<Value>(&text).ok())
     else {
         return Ok(Loaded::Corrupt);
     };
-    let valid_root = if T::LIST {
-        value.is_array()
-    } else {
-        value.is_object()
-    };
-    if !valid_root || canonicalize(&mut value).is_err() {
+    if canonicalize(&mut value, T::KIND.scope()).is_err() {
         return Ok(Loaded::Corrupt);
     }
     Ok(match serde_json::from_value(value) {
@@ -311,7 +367,7 @@ pub(super) fn read<T: Document>(path: &Path) -> Result<Option<T>> {
 pub(super) fn backup<T: Document>(path: &Path) -> Result<T> {
     match load(path)? {
         Loaded::Valid(v, _) => Ok(v),
-        _ => bail!("当前连接暂无可恢复的备份。完成两次保存后可恢复上一版。"),
+        _ => bail!(ConfigError::MissingBackup),
     }
 }
 
@@ -319,7 +375,7 @@ pub(super) fn write<T: Document>(path: &Path, v: &T) -> Result<Value> {
     let backup = match load::<T>(path)? {
         Loaded::Missing => None,
         Loaded::Valid(..) => Some(append(path, ".bak")),
-        Loaded::Corrupt => bail!("原配置损坏，请先重新加载并核对恢复结果。"),
+        Loaded::Corrupt => bail!(invalid_data("原配置损坏，请先重新加载并核对恢复结果。")),
     };
     let data = serde_json::to_value(v)?;
     replace(path, &serde_json::to_vec_pretty(&data)?, backup.as_deref())?;
@@ -333,13 +389,22 @@ pub(super) fn write<T: Document>(path: &Path, v: &T) -> Result<Value> {
 fn replace(path: &Path, bytes: &[u8], backup: Option<&Path>) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
+    // std::fs handles long Windows paths automatically. Direct calls to
+    // MoveFileW/ReplaceFileW need the extended absolute path as well.
+    let dir = fs::canonicalize(dir)?;
     let temp = dir.join(format!("{}.tmp", Uuid::new_v4().simple()));
     let mut file = fs::File::create_new(&temp)?;
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        let wide = |p: &Path| {
+            dir.join(p.file_name().expect("configuration file name"))
+                .as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<_>>()
+        };
         let dest = wide(path);
         let source = wide(&temp);
         // Keep backup and replacement in a single filesystem operation.

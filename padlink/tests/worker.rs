@@ -120,3 +120,66 @@ fn host_contract_before_device_start() {
         );
     }
 }
+
+#[test]
+fn disconnected_stdout_is_a_reported_error_not_a_panic() {
+    use std::process::Stdio;
+    let mut child = worker()
+        .arg("--self-test")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("panicked"));
+}
+
+#[test]
+fn malformed_cli_never_starts_a_device() {
+    for (args, error) in [
+        (
+            &["--preview", "--pid", "0000", "--library", "invalid"][..],
+            "Use --self-test",
+        ),
+        (
+            &["--preview", "--pid", "0x5173", "--library", "invalid"][..],
+            "Use --self-test",
+        ),
+        (
+            &["--web-loopback-v1", "malformed", "1", "1", "-", "-"][..],
+            "Invalid managed loopback arguments.",
+        ),
+        (
+            &[
+                "--web-native-v1",
+                "malformed",
+                "1",
+                "1",
+                "-",
+                "-",
+                "-",
+                "-",
+                "--unknown",
+            ][..],
+            "Invalid managed loopback arguments.",
+        ),
+        (
+            &["--probe-library", "-", "--engine", "relative.exe"][..],
+            "Missing Rust engine.",
+        ),
+        (
+            &["--loopback-test", "-", "--engine", "relative.exe"][..],
+            "Missing Rust engine.",
+        ),
+    ] {
+        let result = worker().args(args).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{args:?} -> {result:?}");
+        assert!(result.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).starts_with(error),
+            "{args:?} -> {result:?}"
+        );
+    }
+}

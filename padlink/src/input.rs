@@ -160,7 +160,17 @@ impl Mapper {
         }
         let cfg = if let Some(text) = json {
             let cfg = camel(serde_json::from_str(text)?);
-            if !valid_sticks(&cfg) {
+            if cfg.is_null() {
+                return Err("Missing stick settings.".into());
+            }
+            // JSON records must have named fields. serde also supports
+            // positional struct arrays, which are outside the bridge contract.
+            if !cfg.is_object()
+                || ["right", "lt", "rt"]
+                    .iter()
+                    .any(|key| !cfg[*key].is_null() && !cfg[*key].is_object())
+                || !valid_sticks(&cfg)
+            {
                 return Err("Invalid stick settings.".into());
             }
             cfg
@@ -198,6 +208,19 @@ impl Mapper {
             frame[13] = 1;
         }
         frame
+    }
+}
+
+#[test]
+fn stick_options_require_named_records() {
+    for json in [
+        r#"[true]"#,
+        r#"{"enabled":true,"right":[true]}"#,
+        r#"{"Enabled":true,"Lt":[5,90,"linear"]}"#,
+        r#"{"enabled":true,"rt":[]}"#,
+        "null",
+    ] {
+        assert!(Mapper::new(Some(json)).is_err(), "{json}");
     }
 }
 

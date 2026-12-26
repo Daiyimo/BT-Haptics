@@ -13,6 +13,7 @@ mod viiper;
 use input::{Controller, Pad};
 use ipc::{Cadence, Handle, cleanup};
 use std::{
+    io::{self, Write},
     process::ExitCode,
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
@@ -46,9 +47,10 @@ fn preview(product: u16, library: &str, engine: Option<&str>) -> Result<()> {
     let mut bridge = Viiper::start(library, engine, true, || true)?.unwrap();
     let result = (|| -> Result<()> {
         bridge.send(&Pad::default().report())?;
-        println!(
+        writeln!(
+            io::stdout(),
             "PREVIEW_READY basic input and grip feedback; no auto-isolation, gyro, or adaptive triggers"
-        );
+        )?;
         let mut cadence = Cadence::start();
         let mut sent = 0u64;
         let mut last = [0; 2];
@@ -62,10 +64,11 @@ fn preview(product: u16, library: &str, engine: Option<&str>) -> Result<()> {
             }
             cadence.next();
         }
-        println!(
+        writeln!(
+            io::stdout(),
             "INPUT_RATE elapsed_ms={} ds_writes={sent}",
             clock.elapsed().as_millis()
-        );
+        )?;
         Ok(())
     })();
     let result = if pad.matches(slot) {
@@ -86,9 +89,10 @@ fn run(args: &[&str]) -> Result<()> {
             feedback::self_test();
             motion::self_test()?;
             isolation::self_test()?;
-            println!(
+            writeln!(
+                io::stdout(),
                 "PASS: ASB input/feedback, motion, scaling, expiry and simulated isolation recovery"
-            );
+            )?;
             return Ok(());
         }
         [
@@ -127,7 +131,7 @@ fn main() -> ExitCode {
     match run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            let _ = writeln!(io::stderr(), "{error}");
             ExitCode::FAILURE
         }
     }

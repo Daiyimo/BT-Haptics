@@ -258,26 +258,45 @@ pub fn preview_drivers(isolated: bool) -> Value {
         registered("HidHide"),
     )
 }
-pub fn drivers() -> Value {
+// The explicit drivers endpoint and session preflight must observe changes
+// immediately. Only periodic status polling is allowed to reuse a snapshot.
+pub fn fresh_drivers() -> Value {
     let has = |key: &str| std::env::args_os().any(|s| s == key);
     let software = has("--ds-loopback-preview");
     let isolated = has("--isolated") || has("--ds-isolated-preview");
     if !software && (cfg!(feature = "full") || has("--ds-native-preview") || isolated) {
-        static CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
-        let mut cached = CACHE.lock().unwrap();
-        if let Some((t, v)) = &*cached
-            && t.elapsed() < Duration::from_secs(2)
-        {
-            return v.clone();
-        }
-        let fresh = preview_drivers(isolated);
-        *cached = Some((Instant::now(), fresh.clone()));
-        return fresh;
+        return preview_drivers(isolated);
     }
     json!({"hidHideInstalled":false,"hidHideLocation":null,"usbInstalled":false,"usbVersion":null,
         "usbUninstaller":null,"usbReady":false,"canInstall":false,"usbUpgradeAvailable":false,
         "message":if software{"软件回环无需驱动。"}else{"普通模式不使用虚拟手柄，无需安装驱动。"},
         "usbControllerCount":null,"usbMessage":"","previewReady":false,"hidHideCliAvailable":false})
+}
+
+type Snapshot = Mutex<Option<(Instant, Value)>>;
+
+fn polling_status(cache: &Snapshot, now: Instant, probe: impl FnOnce() -> Value) -> Value {
+    if let Some((at, value)) = &*cache.lock().unwrap()
+        && now.duration_since(*at) < Duration::from_secs(2)
+    {
+        return value.clone();
+    }
+    // A slow registry walk must not hold the cache lock or overwrite a newer
+    // result obtained by a concurrent request.
+    let fresh = probe();
+    let mut cached = cache.lock().unwrap();
+    if let Some((at, value)) = &*cached
+        && *at >= now
+    {
+        return value.clone();
+    }
+    *cached = Some((now, fresh.clone()));
+    fresh
+}
+
+pub fn drivers() -> Value {
+    static CACHE: Snapshot = Mutex::new(None);
+    polling_status(&CACHE, Instant::now(), fresh_drivers)
 }
 
 fn select(ids: Vec<String>) -> Result<String> {
@@ -311,6 +330,15 @@ fn select(ids: Vec<String>) -> Result<String> {
     )
 }
 
+fn restart_arguments(confirmed: &str, current: Vec<String>) -> Result<String> {
+    let target = select(current)?;
+    ensure!(
+        target.eq_ignore_ascii_case(confirmed),
+        "接收器已改变，请重新确认。"
+    );
+    Ok(format!("/restart-device \"{target}\""))
+}
+
 // This operation is tray-only. Detect again after user confirmation and pass
 // the validated USB parent directly to the system utility without a shell.
 pub fn recover() -> Result<()> {
@@ -340,10 +368,7 @@ pub fn recover() -> Result<()> {
     {
         return Ok(());
     }
-    ensure!(
-        select(enumerate(None)?)? == target,
-        "接收器已改变，请重新确认。"
-    );
+    let params = wide(&restart_arguments(&target, enumerate(None)?)?);
     let mut system = [0u16; 32768];
     let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
     ensure!(
@@ -351,7 +376,6 @@ pub fn recover() -> Result<()> {
         "无法读取 Windows 系统目录。"
     );
     let exe = wide(&format!(r"{}\pnputil.exe", from_wide(&system)));
-    let params = wide(&format!("/restart-device \"{target}\""));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
@@ -394,6 +418,45 @@ pub fn recover() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn polling_expires_after_two_seconds_and_older_probe_cannot_overwrite_newer() {
+        let cache = Snapshot::default();
+        let start = Instant::now();
+        assert_eq!(polling_status(&cache, start, || json!(1)), 1);
+        assert_eq!(
+            polling_status(&cache, start + Duration::from_millis(1999), || panic!(
+                "cache miss"
+            )),
+            1
+        );
+        let now = start + Duration::from_secs(2);
+        let result = polling_status(&cache, now, || {
+            assert_eq!(
+                polling_status(&cache, now + Duration::from_millis(1), || json!(3)),
+                3
+            );
+            json!(2)
+        });
+        assert_eq!(result, 3);
+    }
+    #[test]
+    fn recovery_rechecks_the_exact_usb_parent_after_confirmation() {
+        let id = r"USB\VID_20DD&PID_518B\A&1";
+        assert_eq!(
+            restart_arguments(id, vec![id.to_lowercase()]).unwrap(),
+            format!("/restart-device \"{id}\"")
+        );
+        for current in [
+            vec![],
+            vec![id.replace("20DD", "20BC")],
+            vec![id.replace("A&1", "A&2")],
+            vec![id.to_owned(), id.replace("A&1", "A&2")],
+            vec![format!("{id}\" /remove-device \"X")],
+        ] {
+            assert!(restart_arguments(id, current).is_err());
+        }
+    }
+
     #[test]
     fn parent_only_and_no_ambiguity() {
         let ok = r"USB\VID_20BC&PID_5174\8&83B98&0&6";

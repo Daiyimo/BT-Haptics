@@ -3,7 +3,7 @@
 use crate::{Result, input::Report};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::PathBuf,
     sync::{
@@ -85,7 +85,8 @@ impl Motion {
                     let mut s = sample.lock().unwrap();
                     if !s.logged {
                         s.logged = true;
-                        println!("MOTION_UNAVAILABLE")
+                        drop(s);
+                        let _ = writeln!(io::stdout(), "MOTION_UNAVAILABLE");
                     }
                 }
             }));

@@ -87,7 +87,8 @@ pub async fn serve(State(app): State<Arc<App>>, req: Request) -> Response {
         Json(json!({"ok":true})).into_response()
     } else if path.starts_with("/api/") {
         let tag = header(req.headers(), "if-match").to_owned();
-        let limit = if path.trim_end_matches('/').ends_with("/presets/import") {
+        let import = path.trim_end_matches('/').ends_with("/presets/import");
+        let limit = if import {
             2 * 1024 * 1024
         } else {
             6 * 1024 * 1024
@@ -97,11 +98,13 @@ pub async fn serve(State(app): State<Arc<App>>, req: Request) -> Response {
         match read {
             Ok(Ok(data)) => {
                 let parsed = if data.is_empty() && matches!(method.as_str(), "GET" | "HEAD") {
-                    Ok(Value::Null)
+                    Some(Value::Null)
+                } else if import {
+                    config::decode_text(&data).and_then(|text| serde_json::from_str(&text).ok())
                 } else {
-                    serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data))
+                    serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data)).ok()
                 };
-                if let (Ok(body), Ok(params)) = (parsed, serde_urlencoded::from_str(&query)) {
+                if let (Some(body), Ok(params)) = (parsed, serde_urlencoded::from_str(&query)) {
                     let method = if method == "HEAD" {
                         "GET".to_owned()
                     } else {
@@ -311,7 +314,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
     let stale = || error(412, "配置已更新，请重新读取后再修改。");
     let invalid = || error(400, "无效的请求参数，请刷新页面后重试。");
     match route {
-        ("GET", ["drivers"]) => return Ok(Json(hardware::drivers()).into_response()),
+        ("GET", ["drivers"]) => return Ok(Json(hardware::fresh_drivers()).into_response()),
         (
             "GET",
             [

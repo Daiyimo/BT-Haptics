@@ -20,10 +20,12 @@ use windows::{
 };
 
 pub fn valid_id(id: &str, pid: &str) -> bool {
-    if !matches!(
-        pid,
-        "5173" | "5174" | "518A" | "518B" | "518C" | "518D" | "519B" | "519C" | "519D" | "519E"
-    ) {
+    if !id.is_ascii()
+        || !matches!(
+            pid,
+            "5173" | "5174" | "518A" | "518B" | "518C" | "518D" | "519B" | "519C" | "519D" | "519E"
+        )
+    {
         return false;
     }
     let mut parts = id.split('\\');

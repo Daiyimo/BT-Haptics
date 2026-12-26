@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use crate::Result;
 use std::{
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Write},
     os::windows::process::CommandExt,
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
@@ -193,13 +193,14 @@ pub fn terminate(worker: &mut Child, ms: u32) -> bool {
 }
 
 // Preserve the first failure but always run every cleanup step.
-pub fn cleanup(primary: Result<()>, step: Result<()>) -> Result<()> {
+pub fn cleanup<T>(primary: Result<T>, step: Result<()>) -> Result<T> {
     match (primary, step) {
         (Err(error), Err(other)) => {
-            eprintln!("Bridge cleanup after failure: {other}");
+            let _ = writeln!(io::stderr(), "Bridge cleanup after failure: {other}");
             Err(error)
         }
-        (primary, step) => primary.and(step),
+        (Ok(_), Err(error)) => Err(error),
+        (primary, Ok(())) => primary,
     }
 }
 

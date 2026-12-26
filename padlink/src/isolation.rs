@@ -13,6 +13,7 @@ use driver::{Driver, HidHide};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::Cell,
     env, fs,
     io::{self, IsTerminal, Write},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
@@ -25,6 +26,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::HANDLE,
+        Globalization::{CSTR_EQUAL, CompareStringOrdinal},
         System::{
             JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject},
             Threading::CreateMutexW,
@@ -107,16 +109,22 @@ fn wait_guard(child: &mut Child, job: Option<&Handle>, timeout: u32) -> Result<(
 }
 
 fn eq(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_uppercase() == b.to_uppercase())
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(b);
+    }
+    // The CLI emits Unicode paths. Full uppercase conversion can turn one
+    // character into multiple characters and alias distinct applications.
+    unsafe { CompareStringOrdinal(&HSTRING::from(a), &HSTRING::from(b), true) == CSTR_EQUAL }
 }
 fn contains(list: &[String], item: &str) -> bool {
     list.iter().any(|x| eq(x, item))
 }
 fn file_is(path: &str, name: &str) -> bool {
-    Path::new(path)
-        .file_name()
-        .and_then(|p| p.to_str())
-        .is_some_and(|s| eq(s, name))
+    !path.ends_with(['\\', '/'])
+        && Path::new(path)
+            .file_name()
+            .and_then(|p| p.to_str())
+            .is_some_and(|s| eq(s, name))
 }
 fn file_hash(path: &str) -> Result<String> {
     let mut digest = Sha256::new();
@@ -192,7 +200,7 @@ impl Paths {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         };
-        let saved: Delta = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+        let saved = Delta::parse(&text)?;
         if !saved.valid(self, automatic) {
             return Err(
                 "Invalid isolation journal. Check isolation.json before manual recovery.".into(),
@@ -274,6 +282,17 @@ struct Delta {
     preview_hash: Option<String>,
 }
 impl Delta {
+    fn parse(text: &str) -> Result<Self> {
+        let text = text.trim_start_matches('\u{feff}').trim_start();
+        // serde also accepts a positional sequence for a record. An isolation
+        // journal must explicitly identify its fields, especially Enable.
+        if !text.starts_with('{') {
+            return Err(
+                "Invalid isolation journal. Check isolation.json before manual recovery.".into(),
+            );
+        }
+        Ok(serde_json::from_str(text)?)
+    }
     fn plan(
         before: &State,
         pid: &str,
@@ -362,6 +381,35 @@ impl Delta {
         }
         Ok(())
     }
+
+    // Persist before the first CLI mutation, even when that mutation only
+    // partially succeeds. Keep the journal until rollback is confirmed.
+    fn with_journal<D: Driver>(
+        &self,
+        paths: &Paths,
+        driver: &mut D,
+        active: impl FnOnce(&mut D) -> Result<()>,
+        restored: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        fs::create_dir_all(&paths.root)?;
+        let journal = paths.journal();
+        {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(&journal)?;
+            serde_json::to_writer(&mut file, self)?;
+            file.sync_all()?;
+        }
+        let result = active(driver);
+        let restore = (|| -> Result<()> {
+            self.restore(driver)?;
+            fs::remove_file(journal)?;
+            restored()
+        })();
+        ipc::cleanup(result, restore)
+    }
 }
 
 #[derive(Deserialize)]
@@ -427,6 +475,17 @@ fn history(live: &[String], pid: &str, json: &str) -> Result<Vec<String>> {
     Ok(ids)
 }
 
+fn watch(
+    closed: mpsc::Receiver<()>,
+    interval: Duration,
+    mut verify: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    while closed.recv_timeout(interval) == Err(RecvTimeoutError::Timeout) {
+        verify()?;
+    }
+    Ok(())
+}
+
 fn isolate(paths: &Paths, pid: &str, path: &str, engine: &str, cycle: bool) -> Result<()> {
     if io::stdin().is_terminal()
         || io::stdout().is_terminal()
@@ -454,57 +513,42 @@ fn isolate(paths: &Paths, pid: &str, path: &str, engine: &str, cycle: bool) -> R
     let before = driver.snapshot()?;
     before.no_steam()?;
     let delta = Delta::plan(&before, pid, devices, paths, engine)?;
-    fs::create_dir_all(&paths.root)?;
-    let journal = paths.journal();
-    {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .share_mode(0)
-            .open(&journal)?;
-        serde_json::to_writer(&mut file, &delta)?;
-        file.sync_all()?;
-    }
-
-    let mut cycled = false;
-    let result = (|| -> Result<()> {
-        driver.apply(&delta.flags(&before, false))?;
-        driver
-            .snapshot()?
-            .verify(&delta.devices, &paths.preview, engine)?;
-        if let Some(port) = &port {
-            port.cycle()?;
-            cycled = true;
-            usb::wait_return(&delta.devices, scan, 6000)?;
-            driver
-                .snapshot()?
-                .verify(&delta.devices, &paths.preview, engine)?;
-        }
-        // A broken stdout pipe must take the same rollback path as EOF on stdin.
-        writeln!(io::stdout(), "ISOLATED")?;
-        let (tx, rx) = mpsc::channel();
-        thread::Builder::new().spawn(move || {
-            let _ = io::stdin().read_line(&mut String::new());
-            let _ = tx.send(());
-        })?;
-        while rx.recv_timeout(Duration::from_secs(5)) == Err(RecvTimeoutError::Timeout) {
-            driver
-                .snapshot()?
-                .verify(&delta.devices, &paths.preview, engine)?;
-        }
-        Ok(())
-    })();
-    let restore = (|| -> Result<()> {
-        delta.restore(&mut driver)?;
-        fs::remove_file(journal)?;
-        if let Some(port) = port.filter(|_| cycled) {
-            usb::verify(&delta.devices, &scan()?)?;
-            port.cycle()?;
-            usb::wait_return(&delta.devices, scan, 6000)?;
-        }
-        Ok(())
-    })();
-    ipc::cleanup(result, restore)
+    let cycled = Cell::new(false);
+    delta.with_journal(
+        paths,
+        &mut driver,
+        |driver| {
+            driver.apply(&delta.flags(&before, false))?;
+            let mut verify = || {
+                driver
+                    .snapshot()?
+                    .verify(&delta.devices, &paths.preview, engine)
+            };
+            verify()?;
+            if let Some(port) = &port {
+                port.cycle()?;
+                cycled.set(true);
+                usb::wait_return(&delta.devices, scan, 6000)?;
+                verify()?;
+            }
+            // A broken stdout pipe must take the same rollback path as EOF on stdin.
+            writeln!(io::stdout(), "ISOLATED")?;
+            let (tx, rx) = mpsc::channel();
+            thread::Builder::new().spawn(move || {
+                let _ = io::stdin().read_line(&mut String::new());
+                let _ = tx.send(());
+            })?;
+            watch(rx, Duration::from_secs(5), verify)
+        },
+        || {
+            if let Some(port) = port.as_ref().filter(|_| cycled.get()) {
+                usb::verify(&delta.devices, &scan()?)?;
+                port.cycle()?;
+                usb::wait_return(&delta.devices, scan, 6000)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 pub fn run(args: &[&str]) -> Result<()> {
@@ -527,7 +571,7 @@ pub fn run(args: &[&str]) -> Result<()> {
     match args {
         [mode @ ("--recover-isolation" | "--recover-pending")] => {
             paths.recover(*mode == "--recover-pending", &mut HidHide)?;
-            println!("HidHide recovery complete.");
+            writeln!(io::stdout(), "HidHide recovery complete.")?;
             Ok(())
         }
         ["--isolation-guard", pid, path, engine] => isolate(&paths, pid, path, engine, false),

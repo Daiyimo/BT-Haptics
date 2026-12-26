@@ -7,7 +7,7 @@ use crate::{
     ipc,
 };
 use std::{
-    io::{BufReader, Read, Write},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout},
     time::{Duration, Instant},
@@ -48,13 +48,16 @@ pub fn probe(library: &str, engine: Option<&str>) -> Result<()> {
         .take()
         .unwrap()
         .read_to_string(&mut response)?;
-    print!("{response}");
+    write!(io::stdout(), "{response}")?;
     Ok(())
 }
 pub fn loopback_test(library: &str, engine: Option<&str>) -> Result<()> {
     let mut bridge = Viiper::start(library, engine, false, || true)?.unwrap();
     ipc::cleanup(bridge.send(&Pad::default().report()), bridge.stop())?;
-    println!("PASS: native loopback lifecycle with auto-attach disabled");
+    writeln!(
+        io::stdout(),
+        "PASS: native loopback lifecycle with auto-attach disabled"
+    )?;
     Ok(())
 }
 fn explain(code: u8, issue: u8) -> &'static str {
@@ -113,7 +116,7 @@ impl Viiper {
                 if !requested() {
                     return Ok(false);
                 }
-                println!("BTH_DS_ATTACH_RETRY");
+                writeln!(io::stdout(), "BTH_DS_ATTACH_RETRY")?;
                 std::thread::sleep(Duration::from_millis(450));
                 if !requested() {
                     return Ok(false);
@@ -134,10 +137,7 @@ impl Viiper {
                 bridge.stop()?;
                 Ok(None)
             }
-            Err(e) => {
-                ipc::cleanup(Err(e), bridge.stop())?;
-                unreachable!()
-            }
+            Err(e) => ipc::cleanup(Err(e), bridge.stop()),
         }
     }
     fn code(&mut self) -> Result<u8> {
