@@ -122,6 +122,8 @@ impl Voice {
         self.lp = [0.; 3];
         self.hold = 0;
         self.probability = 0.;
+        self.unavailable = matches!(self.backend, Backend::Failed);
+        self.in_block = 0;
         self.pending.clear();
         self.sent_at.clear();
         if let Backend::Inline(net) = &mut self.backend {
@@ -309,10 +311,14 @@ mod tests {
         v.seq = 1;
         v.apply_score((1, 0.9));
         assert!(v.speech());
+        v.unavailable = true;
         v.reset();
+        assert!(!v.unavailable);
         v.apply_score((1, 1.));
         assert!(!v.speech());
         v.backend = Backend::Failed;
+        v.reset();
+        assert!(v.unavailable);
         v.feed(&[[0.; 2]; 1536]);
         assert!(v.unavailable && !v.speech());
     }

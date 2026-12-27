@@ -190,13 +190,13 @@ impl Pipeline {
         }
     }
 
-    fn advance_silence(&mut self, elapsed: Duration, rate: u32) {
+    fn advance_silence(&mut self, elapsed: Duration, gain: f32) {
         // A paused endpoint can stop delivering buffers mid-pulse. Advance the
         // envelope on audio time, bounding work after a long scheduler stall.
         let elapsed = elapsed.min(Duration::from_millis(10));
-        let frames = (elapsed.as_secs_f64() * f64::from(rate)).round() as u32;
+        let frames = (elapsed.as_secs_f64() * f64::from(self.rate)).round() as u32;
         for _ in 0..frames {
-            self.push([0.0; 2], 1.0);
+            self.push([0.0; 2], gain);
         }
     }
 }
@@ -619,7 +619,7 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
                 motors.discard_pending();
                 motors.silence()?;
             }
-            telemetry!("FORZA {}", u8::from(active));
+            super::report::control(format!("FORZA {}", u8::from(active)))?;
         }
         let mix = settings.mix;
         for i in [0, 2] {
@@ -745,14 +745,14 @@ pub fn run(
         let mut timing_window = report;
         let mut capture_dsp_timing = Timing::default();
         let mut map_timing = Timing::default();
-        telemetry!(
+        crate::win::report::control(format!(
             "AUDIO_WAKE {}",
             if capture.ready_event.is_some() {
                 "event"
             } else {
                 "timer"
             }
-        );
+        ))?;
         while !session.wait_for_audio_or_stop(capture.ready_event.as_ref(), 5)? {
             let now = Instant::now();
             if now >= stable_at {
@@ -787,7 +787,10 @@ pub fn run(
             if last_audio.is_some_and(|last| now.duration_since(last) >= Duration::from_millis(100))
             {
                 dsp.reset_gap();
-                guards = Default::default();
+                // The default endpoint can pause while adapter PCM still drives recoil.
+                if adapter.pcm.is_none() {
+                    guards = Default::default();
+                }
                 last_audio = None;
             }
             dsp.configure(&settings);
@@ -815,13 +818,13 @@ pub fn run(
                     }) =>
                 {
                     let elapsed = now.duration_since(last_dsp_tick);
-                    dsp.advance_silence(elapsed, capture.rate());
+                    dsp.advance_silence(elapsed, gain);
                     // Carry the short release delay forward instead of dropping audio time.
                     last_dsp_tick += elapsed.min(Duration::from_millis(10));
                 }
                 Ok(false) => {}
                 Err(error) => {
-                    telemetry!("AUDIO_CAPTURE_ERROR {error}");
+                    crate::win::report::control(format!("AUDIO_CAPTURE_ERROR {error}"))?;
                     break;
                 }
             }

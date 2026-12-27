@@ -187,14 +187,14 @@ fn dispatch() -> Result<()> {
             motors.take_successful_writes();
         }
 
-        telemetry!(
+        crate::win::report::control(format!(
             "AUDIO_WAKE {}",
             if capture.ready_event.is_some() {
                 "event"
             } else {
                 "timer"
             }
-        );
+        ))?;
         while !session.wait_for_audio_or_stop(capture.ready_event.as_ref(), POLL_MS)? {
             now = Instant::now();
             if now >= stable_at {
@@ -215,7 +215,7 @@ fn dispatch() -> Result<()> {
                     }
                 }
                 Err(error) => {
-                    telemetry!("AUDIO_CAPTURE_ERROR {error}");
+                    crate::win::report::control(format!("AUDIO_CAPTURE_ERROR {error}"))?;
                     break;
                 }
             }
