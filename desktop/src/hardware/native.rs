@@ -23,7 +23,7 @@ use windows_sys::Win32::{
 // them until completion, even on a timeout or a failed second request.
 pub(super) struct Request<'a> {
     file: &'a OwnedHandle,
-    signal: OwnedHandle,
+    signal: Option<OwnedHandle>,
     op: Box<UnsafeCell<OVERLAPPED>>,
     data: Vec<u8>,
     pending: bool,
@@ -34,7 +34,7 @@ impl<'a> Request<'a> {
         ensure!(!event.is_null(), "无法创建输入事件。");
         Ok(Self {
             file,
-            signal: unsafe { OwnedHandle::from_raw_handle(event) },
+            signal: Some(unsafe { OwnedHandle::from_raw_handle(event) }),
             op: Box::default(),
             data: vec![0; size as usize],
             pending: false,
@@ -42,7 +42,7 @@ impl<'a> Request<'a> {
     }
     pub fn begin(&mut self, write: bool) -> Result<()> {
         ensure!(!self.pending, "上次输入查询尚未结束。");
-        let event = self.signal.as_raw_handle();
+        let event = self.signal.as_ref().unwrap().as_raw_handle();
         *self.op.get_mut() = OVERLAPPED {
             hEvent: event,
             ..Default::default()
@@ -69,7 +69,7 @@ impl<'a> Request<'a> {
 
     pub fn wait(&mut self, millis: u32) -> Result<Option<&[u8]>> {
         unsafe {
-            match WaitForSingleObject(self.signal.as_raw_handle(), millis) {
+            match WaitForSingleObject(self.signal.as_ref().unwrap().as_raw_handle(), millis) {
                 WAIT_TIMEOUT => return Ok(None),
                 WAIT_OBJECT_0 => {}
                 _ => bail!("等待原生输入失败。"),
@@ -82,14 +82,40 @@ impl<'a> Request<'a> {
         }
     }
 }
+// A cancelled driver request may still refer to the event and both allocations.
+// Only transfer ownership to the waiter, never inspect the in-flight buffers.
+struct Cancelled {
+    event: OwnedHandle,
+    _op: Box<UnsafeCell<OVERLAPPED>>,
+    _data: Vec<u8>,
+}
+// SAFETY: no thread accesses the OVERLAPPED or buffer until the kernel signals.
+unsafe impl Send for Cancelled {}
+impl Cancelled {
+    fn drain(self) {
+        if unsafe { WaitForSingleObject(self.event.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+            std::mem::forget(self);
+        }
+    }
+}
 impl Drop for Request<'_> {
     fn drop(&mut self) {
         if self.pending {
             unsafe {
                 let file = self.file.as_raw_handle();
                 CancelIoEx(file, self.op.get());
-                let mut done = 0;
-                GetOverlappedResult(file, self.op.get(), &mut done, 1);
+                let event = self.signal.take().unwrap();
+                if WaitForSingleObject(event.as_raw_handle(), 100) != WAIT_OBJECT_0 {
+                    // A failed thread creation must not drop pending I/O either.
+                    let retired = std::mem::ManuallyDrop::new(Cancelled {
+                        event,
+                        _op: std::mem::take(&mut self.op),
+                        _data: std::mem::take(&mut self.data),
+                    });
+                    let _ = std::thread::Builder::new()
+                        .name("hid-drain".into())
+                        .spawn(move || std::mem::ManuallyDrop::into_inner(retired).drain());
+                }
             }
         }
     }
@@ -184,7 +210,7 @@ static BUSY: LazyLock<Mutex<HashMap<Flight, Instant>>> = LazyLock::new(Default::
 struct Permit(Flight);
 impl Permit {
     fn reserve(id: &str, command: u8, deadline: Instant) -> Result<Self> {
-        let mut busy = BUSY.lock().unwrap();
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         ensure!(
             !busy
@@ -200,7 +226,9 @@ impl Permit {
 }
 impl Drop for Permit {
     fn drop(&mut self) {
-        BUSY.lock().unwrap().remove(&self.0);
+        BUSY.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
     }
 }
 fn query(device: &Value, command: u8) -> Result<Value> {

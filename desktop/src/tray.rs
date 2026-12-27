@@ -116,17 +116,17 @@ fn exit(app: &App) -> Result<()> {
     {
         let mut state = app.lock();
         state.closing = true;
-        state.session.stop(None)?;
+        app.session().stop(None)?;
     }
     let start = Instant::now();
-    while app.lock().session.active() {
+    while app.session().active() {
         ensure!(
             start.elapsed().as_secs() < 50,
             "未能确认输出已停止，请检查手柄并重试退出。"
         );
         thread::sleep(Duration::from_millis(50));
     }
-    let status = app.lock().session.status();
+    let status = app.session().status();
     if status["state"] == "error" {
         alert(status["message"].as_str().unwrap_or_default())
     }
@@ -206,12 +206,12 @@ pub fn run(app: Arc<App>, activate: Object) -> Result<()> {
                 WM_TIMER if activate.fired() => open(app.clone()),
                 RESTART => {
                     let mut state = app.lock();
-                    if state.session.active() {
+                    if app.session().active() {
                         alert("请先停止当前会话。")
                     } else if let Err(e) = hardware::recover() {
                         alert(&e.to_string())
                     } else {
-                        let _ = state.scan(true);
+                        let _ = state.scan(&app, true);
                     }
                 }
                 m if m == WM_APP + 4 => match exit(&app) {

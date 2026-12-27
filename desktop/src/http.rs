@@ -241,7 +241,7 @@ fn public(mut d: Value) -> Value {
     d
 }
 impl Studio {
-    pub(crate) fn scan(&mut self, display: bool) -> Result<Value> {
+    pub(crate) fn scan(&mut self, app: &App, display: bool) -> Result<Value> {
         let mut result = if display {
             hardware::scan_display()?
         } else {
@@ -253,7 +253,7 @@ impl Studio {
             .cloned()
             .unwrap_or_default();
         if display {
-            let mut active = self.session.device();
+            let mut active = app.session().device();
             if !active.is_null() && !devices.iter().any(|d| d["id"] == active["id"]) {
                 active["sessionAttached"] = json!(true);
                 active["status"] = json!("当前会话使用中，设备可能暂时隐藏");
@@ -273,7 +273,7 @@ impl Studio {
     fn device(&self, key: &str, id: Option<&str>) -> Result<Value> {
         ensure!(
             matches!(key.len(), 4 | 64) && key.bytes().all(|v| v.is_ascii_hexdigit()),
-            "无效的手柄标识。"
+            config::invalid("无效的手柄标识。")
         );
         let mut found = self.devices.iter().filter(|d| {
             (field(d, "pid").eq_ignore_ascii_case(key) || d["id"] == key)
@@ -330,6 +330,28 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
     let invalid = || error(400, "无效的请求参数，请刷新页面后重试。");
     let mut start_request = None;
     match route {
+        ("GET", ["status"]) => {
+            let session = app.session();
+            let active = session.device();
+            return Ok(Json(json!({"version":VERSION,"port":app.opt.port,"build":app.build,"profileDirectory":root,"logDirectory":root.join("logs"),
+    "selectedDevicePid":field(&active,"pid"),"session":session.status(),"activeDevice":public(active),
+    "inputRates":hardware::rates(),"drivers":hardware::drivers(),"configurationWarning":app.warning.clone().or_else(config::warning)})).into_response());
+        }
+        ("GET", ["session"]) => return Ok(Json(app.session().status()).into_response()),
+        ("GET", ["session", "diagnostics"]) => {
+            return Ok(Json(app.session().diagnostics()).into_response());
+        }
+        ("GET", ["session", "diagnostics", "export"]) => {
+            let data = app.session().diagnostics();
+            return Ok((
+                [(
+                    "content-disposition",
+                    "attachment; filename=\"BT-Haptics-diagnostics.json\"",
+                )],
+                Json(data),
+            )
+                .into_response());
+        }
         ("GET", ["drivers"]) => return Ok(Json(hardware::fresh_drivers()).into_response()),
         (
             "GET",
@@ -405,14 +427,8 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
     ensure!(!studio.closing, "程序正在退出。");
     let id = q.get("deviceId").map(String::as_str);
     let result = match route {
-        ("GET", ["status"]) => {
-            let active = studio.session.device();
-            json!({"version":VERSION,"port":app.opt.port,"build":app.build,"profileDirectory":root,"logDirectory":root.join("logs"),
-    "selectedDevicePid":field(&active,"pid"),"session":studio.session.status(),"activeDevice":public(active),
-    "inputRates":hardware::rates(),"drivers":hardware::drivers(),"configurationWarning":app.warning.clone().or_else(config::warning)})
-        }
         ("GET", ["devices"]) => {
-            let scan = studio.scan(true)?;
+            let scan = studio.scan(app, true)?;
             if q.get("details").is_some_and(|s| s == "true") {
                 scan
             } else {
@@ -469,7 +485,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 Some(Value::String(s)) => Uuid::parse_str(s).ok(),
                 _ => None,
             };
-            studio.session.prepare_grip_switch(&d, expected)?;
+            app.session().prepare_grip_switch(&d, expected)?;
             return Ok(versioned(config::write_grip_compatible(
                 root, &d, &current, next,
             )?));
@@ -486,34 +502,23 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let saved = if *kind == "presets" {
                 config::write(root, &d, kind, body)?
             } else {
-                studio
-                    .session
+                app.session()
                     .save(root, &d, kind, body, q.get("deviceId"), q.get("sessionId"))?
             };
             return Ok(versioned(saved));
         }
-        ("GET", ["session"]) => studio.session.status(),
-        ("GET", ["session", "diagnostics"]) => studio.session.diagnostics(),
-        ("GET", ["session", "diagnostics", "export"]) => {
-            let data = studio.session.diagnostics();
-            return Ok((
-                [(
-                    "content-disposition",
-                    "attachment; filename=\"BT-Haptics-diagnostics.json\"",
-                )],
-                Json(data),
-            )
-                .into_response());
-        }
         ("POST", ["session", "bridge-loopback"]) if app.opt.loopback() => {
-            studio.session.start(app, &body, Value::Null, Value::Null)?;
-            studio.session.status()
+            app.session
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .start(app, &body, Value::Null, Value::Null)?;
+            app.session().status()
         }
         ("POST", ["session", "start"]) => {
             let request = start_request.context("启动请求未校验。")?;
-            ensure!(!studio.session.active(), "请先停止当前会话。");
+            ensure!(!app.session().active(), "请先停止当前会话。");
             ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
-            studio.scan(false)?;
+            studio.scan(app, false)?;
             let pid = request.pid.as_deref().unwrap_or_default();
             let device_id = request.device_id.as_deref().unwrap_or_default();
             let d = studio.device(pid, Some(device_id))?;
@@ -553,15 +558,18 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "audioProcessId": request.audio_process_id,
                 "isolatePhysical": request.isolate_physical,
             });
-            studio.session.start(app, &body, d, profile)?;
-            studio.session.status()
+            app.session
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .start(app, &body, d, profile)?;
+            app.session().status()
         }
         ("POST", ["session", "stop"]) => {
             let Some(id) = uuid(&body["sessionId"]) else {
                 return Ok(invalid());
             };
-            studio.session.stop(Some(id))?;
-            studio.session.status()
+            app.session().stop(Some(id))?;
+            app.session().status()
         }
         ("PUT", ["session", "playback-gain"]) => {
             let (Some(rev), Some(gain)) = (
@@ -570,15 +578,15 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             ) else {
                 return Ok(invalid());
             };
-            studio.session.gain(root, rev, gain)?;
-            studio.session.status()
+            app.session().gain(root, rev, gain)?;
+            app.session().status()
         }
         ("POST", ["test", "motor"]) => {
-            ensure!(!studio.session.active(), "请先停止当前会话。");
+            ensure!(!app.session().active(), "请先停止当前会话。");
             let Some(channel @ 0..=5) = body["channel"].as_i64() else {
                 return Ok(invalid());
             };
-            studio.scan(false)?;
+            studio.scan(app, false)?;
             let d = studio.device(field(&body, "pid"), Some(field(&body, "deviceId")))?;
             hardware::motor(&d, channel as i32)?;
             json!({"ok":true,"message":"测试指令已完成，请以实际手感确认通道。"})
@@ -599,14 +607,14 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 } else {
                     hardware::input(&d)?
                 }
-            } else if studio.session.active() || hardware::vendor_running() {
+            } else if app.session().active() || hardware::vendor_running() {
                 json!({"deviceId":id,"available":false,"mask":0,"buttons":null,"axes":null,"triggers":null,"extraButtons":null,"message":"请先停止会话并退出北通智控。"})
             } else {
                 hardware::buttons(&d)?
             }
         }
         ("POST", ["audio", action @ ("preview" | "replay")]) => {
-            ensure!(!studio.session.active(), "请先停止当前会话。");
+            ensure!(!app.session().active(), "请先停止当前会话。");
             probe::audio(action, &body)?
         }
         _ => return Ok(missing()),
@@ -616,6 +624,28 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_polling_does_not_wait_for_studio_operations() {
+        let app = test_app(&env::temp_dir());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let busy = app.lock();
+        let polling = app.clone();
+        let worker = std::thread::spawn(move || {
+            let result = api(
+                &polling,
+                "GET",
+                "/api/session",
+                &Query::default(),
+                "",
+                Value::Null,
+            );
+            tx.send(result.unwrap().status()).unwrap();
+        });
+        let status = rx.recv_timeout(Duration::from_secs(1));
+        drop(busy);
+        worker.join().unwrap();
+        assert_eq!(status.unwrap(), 200);
+    }
     #[test]
     fn profile_round_trip_and_revision_guard() -> Result<()> {
         let root = env::temp_dir().join(Uuid::new_v4().to_string());
@@ -628,6 +658,7 @@ mod tests {
             warning: None,
             visits: AtomicUsize::new(0),
             studio: Mutex::default(),
+            session: Default::default(),
         };
         let d = json!({"pid":"5173","id":"a","path":"fixture","shoulders":true,"direct":true,
             "nativeRhythm":true,"forceTriggers":true,"nativeButtons":true,"access":"ready"});
@@ -689,6 +720,7 @@ mod tests {
             warning: None,
             visits: AtomicUsize::new(0),
             studio: Mutex::default(),
+            session: Default::default(),
         })
     }
     fn call_response(

@@ -449,15 +449,29 @@ impl Session {
         if diagnostics::enabled() {
             command.env("BT_HAPTICS_DIAGNOSTICS", "1");
         }
+        // Reserve the monitor thread before a child can acquire a device.
+        let root = app.root.clone();
+        let shared = Arc::new(Mutex::new(run));
+        let watch = shared.clone();
+        let (tx, rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("session-monitor".into())
+            .spawn(move || {
+                if let Ok(child) = rx.recv() {
+                    monitor(child, watch, root, id);
+                }
+            })?;
         let child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null())
             .spawn()?;
-        let root = app.root.clone();
-        let shared = Arc::new(Mutex::new(run));
-        self.run = Some(shared.clone());
-        thread::spawn(move || monitor(child, shared, root, id));
+        if let Err(mpsc::SendError(mut child)) = tx.send(child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("无法启动输出监控。");
+        }
+        self.run = Some(shared);
         Ok(())
     }
     pub fn save(
@@ -571,8 +585,10 @@ impl Session {
             refresh_gain(&mut run.status, &run.endpoint, &saved, &run.gains, false);
         }
         publish(run);
-        run.metrics
-            .refresh(&mut run.status, &run.profile, run.flags);
+        if run.mode == Mode::Audio {
+            run.metrics
+                .refresh(&mut run.status, &run.profile, run.flags);
+        }
         Ok(saved)
     }
     pub fn gain(&self, root: &Path, revision: Uuid, value: i32) -> Result<()> {
@@ -694,6 +710,9 @@ impl Run {
                 }
             }
             "AUDIO_RECONNECT" => {
+                if self.status["state"] != "reconnecting" {
+                    self.pulse = Instant::now();
+                }
                 self.metrics = Telemetry::default();
                 self.diag.reset();
                 self.diag_rises = [0; 6];
@@ -752,6 +771,9 @@ impl Run {
                 .diag
                 .record("engine", "audioIn", None, None, "ready", None),
             "AUDIO_RECONNECT" => {
+                if self.status["state"] != "reconnecting" {
+                    self.pulse = Instant::now();
+                }
                 self.diag
                     .record("engine", "audioIn", None, None, "reconnect", None)
             }
@@ -980,7 +1002,7 @@ impl Run {
                 } else if self.mode == Mode::Audio {
                     10
                 } else {
-                    5
+                    12
                 }
             {
                 return Some("输出进程退出超时，未确认清零。");
@@ -1005,6 +1027,13 @@ impl Run {
                 self.mix_gain = None;
                 self.status["dualSenseAudio"] = json!("ready");
             }
+        } else if self.status["running"] != true && self.pulse.elapsed() >= Duration::from_secs(15)
+        {
+            return Some(if self.status["state"] == "reconnecting" {
+                "播放设备重连超时，请检查音源后重新启动。"
+            } else {
+                "音频引擎启动超时，请检查播放设备。"
+            });
         } else if self.status["playbackGainPending"] == true
             && let Ok(_guard) = link.lock.lock()
         {
@@ -1122,6 +1151,15 @@ fn is_cleanup_line(text: &str) -> bool {
         || text.contains("清理")
         || text.contains("未确认")
 }
+fn drain_lines(pipe: impl Read, mut accept: impl FnMut(String) -> bool) {
+    for bytes in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&bytes);
+        if !accept(line.trim_end_matches('\r').to_owned()) {
+            break;
+        }
+    }
+}
+
 fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
     let start = Instant::now();
     let (tx, rx) = mpsc::channel();
@@ -1130,13 +1168,19 @@ fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
     let outputs: [Box<dyn Read + Send>; 2] = [Box::new(stdout), Box::new(stderr)];
     for (i, pipe) in outputs.into_iter().enumerate() {
         let tx = tx.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                if tx.send((i, line)).is_err() {
-                    break;
-                }
-            }
-        });
+        if thread::Builder::new()
+            .spawn(move || {
+                drain_lines(pipe, |line| tx.send((i, line)).is_ok());
+            })
+            .is_err()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            let mut run = shared.lock().unwrap_or_else(|e| e.into_inner());
+            run.failure = "无法监控输出进程，未确认手柄退振。".into();
+            run.finish(false, &root);
+            return;
+        }
     }
     drop(tx);
     let logs = root.join("logs");
@@ -1275,6 +1319,32 @@ mod tests {
     }
 
     #[test]
+    fn monitor_preserves_control_lines_and_times_out_only_stuck_transitions() {
+        let mut lines = vec![];
+        drain_lines(&b"\xffbad\r\nREADY\r\n"[..], |line| {
+            lines.push(line);
+            true
+        });
+        assert_eq!(lines[1], "READY");
+        let (_, shared) = fake_session("watchdog");
+        let mut r = shared.lock().unwrap();
+        let now = Instant::now();
+        r.stop_at = Some(now - Duration::from_secs(10));
+        assert_eq!(r.tick(now), None);
+        r.stop_at = None;
+        r.mode = Mode::Audio;
+        r.pulse = now - Duration::from_secs(16);
+        assert_eq!(r.tick(now), None);
+        r.status["running"] = json!(false);
+        assert!(r.tick(now).unwrap().contains("启动"));
+        r.line("AUDIO_RECONNECT");
+        assert_eq!(r.tick(now), None);
+        r.pulse = now - Duration::from_secs(16);
+        r.line("AUDIO_RECONNECT");
+        assert!(r.tick(now).unwrap().contains("重连"));
+    }
+
+    #[test]
     fn ds_audio_retries_endpoint_gain_when_the_settings_lock_was_busy() {
         let (_session, shared) = fake_session(&Uuid::new_v4().to_string());
         let mut run = shared.lock().unwrap();
@@ -1343,6 +1413,9 @@ mod tests {
     fn slow_save_does_not_block_bridge_lease() {
         let root = sandbox();
         let (session, shared) = fake_session("slow-save");
+        shared.lock().unwrap().line("BTH_LOOPBACK_READY v1");
+        let initial_message = session.status()["message"].clone();
+        assert!(initial_message.as_str().unwrap().contains("重复输入"));
         let device = device();
         let requested = "a".repeat(64);
         let _delay = Delay::new(&root, 1700);
@@ -1391,6 +1464,7 @@ mod tests {
         );
         assert_eq!(saved["gains"][0], 10);
         let r = shared.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(r.status["message"], initial_message);
         assert_eq!(r.profile["gains"][0], 10);
         assert_eq!(r.profile_version, 1);
         drop(r);
@@ -1505,6 +1579,7 @@ mod tests {
             warning: None,
             visits: AtomicUsize::new(0),
             studio: Mutex::default(),
+            session: Default::default(),
         };
         let device = json!({"pid":"5173","id":"a".repeat(64),"path":"fixture",
             "shoulders":true,"direct":true,"nativeRhythm":true});

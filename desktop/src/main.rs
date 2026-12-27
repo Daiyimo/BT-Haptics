@@ -203,7 +203,6 @@ impl Launch {
 #[derive(Default)]
 struct Studio {
     devices: Vec<Value>,
-    session: session::Session,
     closing: bool,
 }
 struct App {
@@ -214,8 +213,13 @@ struct App {
     warning: Option<String>,
     visits: AtomicUsize,
     studio: Mutex<Studio>,
+    session: std::sync::RwLock<session::Session>,
 }
 impl App {
+    fn session(&self) -> std::sync::RwLockReadGuard<'_, session::Session> {
+        self.session.read().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Studio> {
         self.studio.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -287,6 +291,7 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         warning,
         visits: AtomicUsize::new(0),
         studio: Mutex::default(),
+        session: Default::default(),
     });
     let router = axum::Router::new()
         .fallback(http::serve)

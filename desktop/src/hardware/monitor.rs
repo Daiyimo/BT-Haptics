@@ -101,14 +101,17 @@ impl Reading {
         let key = path.to_uppercase();
         READING
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(key.clone())
             .then(|| Self(key))
     }
 }
 impl Drop for Reading {
     fn drop(&mut self) {
-        READING.lock().unwrap().remove(&self.0);
+        READING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
     }
 }
 
@@ -193,7 +196,7 @@ static MONITOR: LazyLock<(Mutex<State>, Condvar)> = LazyLock::new(Default::defau
 
 pub fn observe(devices: &[Value]) {
     let (lock, signal) = &*MONITOR;
-    let mut state = lock.lock().unwrap();
+    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
     if devices == state.devices && (state.running || devices.is_empty()) {
         return;
     }
@@ -210,7 +213,14 @@ pub fn observe(devices: &[Value]) {
     signal.notify_one();
 }
 pub fn rates() -> Value {
-    Value::Array(MONITOR.0.lock().unwrap().latest.clone())
+    Value::Array(
+        MONITOR
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .latest
+            .clone(),
+    )
 }
 
 type Batteries = HashMap<String, (Instant, Value)>;
@@ -240,7 +250,7 @@ fn run() {
     let mut batteries = Batteries::new();
     loop {
         let devices = {
-            let mut state = lock.lock().unwrap();
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             if state.devices.is_empty() {
                 state.running = false;
                 return;
@@ -302,10 +312,14 @@ fn run() {
                 json!({"deviceId":id,"hertz":hz,"state":state,"message":message,"battery":battery}),
             );
         }
-        let mut state = lock.lock().unwrap();
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         if devices == state.devices {
             state.latest = latest;
-            drop(signal.wait_timeout(state, Duration::from_secs(1)).unwrap());
+            drop(
+                signal
+                    .wait_timeout(state, Duration::from_secs(1))
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
         }
     }
 }

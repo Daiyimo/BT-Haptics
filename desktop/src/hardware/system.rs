@@ -276,7 +276,7 @@ pub fn fresh_drivers() -> Value {
 type Snapshot = Mutex<Option<(Instant, Value)>>;
 
 fn polling_status(cache: &Snapshot, now: Instant, probe: impl FnOnce() -> Value) -> Value {
-    if let Some((at, value)) = &*cache.lock().unwrap()
+    if let Some((at, value)) = &*cache.lock().unwrap_or_else(|e| e.into_inner())
         && now.duration_since(*at) < Duration::from_secs(2)
     {
         return value.clone();
@@ -284,7 +284,7 @@ fn polling_status(cache: &Snapshot, now: Instant, probe: impl FnOnce() -> Value)
     // A slow registry walk must not hold the cache lock or overwrite a newer
     // result obtained by a concurrent request.
     let fresh = probe();
-    let mut cached = cache.lock().unwrap();
+    let mut cached = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, value)) = &*cached
         && *at >= now
     {
