@@ -745,7 +745,10 @@ pub fn run(
             if target.as_ref().is_some_and(ProcessTarget::exited) {
                 return Err("AUDIO_PROCESS_EXITED".into());
             }
-            let settings = session.settings(0)?;
+            let mut settings = session.settings(0)?;
+            if let Some(audio) = &mix {
+                audio.mask_triggers(&mut settings);
+            }
             let adaptive = settings.adaptive_mode.unwrap_or(target.is_some());
             if previous_settings != Some(settings) {
                 if let Some(motors) = &mut motors {

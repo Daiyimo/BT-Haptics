@@ -102,6 +102,15 @@ impl AudioMix {
         self.0.lock().unwrap().latest = None;
     }
 
+    pub(super) fn mask_triggers(&self, settings: &mut crate::protocol::Settings) {
+        let state = self.0.lock().unwrap();
+        // Mask before DSP priority mixing so an inaudible trigger cannot
+        // duck the grips or shoulders while the game controls both triggers.
+        if state.audio_triggers_since.is_none() {
+            settings.enabled[4..].fill(false);
+        }
+    }
+
     fn merge(&self, out: &mut Output, ds_triggers: bool, now: Instant) -> bool {
         let mut state = self.0.lock().unwrap();
         let changed = state.audio_triggers_since.is_none() != ds_triggers;
@@ -366,6 +375,58 @@ mod tests {
         );
         mix.merge(&mut audio, false, t + Duration::from_millis(12));
         assert_eq!(audio.levels, [11, 22, 33, 44, 190, 0]);
+    }
+
+    #[test]
+    fn ds_audio_hidden_trigger_cannot_duck_grip_impacts() {
+        use super::super::rhythm_worker::Pipeline;
+        use crate::{effect_rack::Rack, protocol::Settings};
+        // Same transient routed to the grip and a higher priority bass recoil.
+        let mut rack = [0u8; 196];
+        rack[..4].copy_from_slice(&(-70701i32).to_le_bytes());
+        rack[4..7].copy_from_slice(&[1, 100, 100]);
+        rack[16..22].copy_from_slice(&[1, 1, 100, 100, 0, 10]);
+        rack[32..38].copy_from_slice(&[1, 2, 100, 250, 0, 90]);
+        let settings = Settings {
+            enabled: [true; 6],
+            trigger: [[2, 30, 30]; 2],
+            rack: Rack::decode(&rack),
+            ..Default::default()
+        };
+        let mix = AudioMix::default();
+        let run = |settings: Settings| {
+            let mut dsp = Pipeline::new(48000, true, false);
+            dsp.configure(&settings);
+            let mut result = Vec::new();
+            for block in 0..160 {
+                for i in 0..120 {
+                    let x = if (80..95).contains(&block) {
+                        ((block * 120 + i) as f32 * 0.012).sin()
+                    } else {
+                        0.
+                    };
+                    dsp.push([x, x], 1.);
+                }
+                result.push(dsp.output(&settings)[2]);
+            }
+            result
+        };
+        let mut off = settings;
+        off.enabled[4..].fill(false);
+        let mut ds = settings;
+        mix.merge(&mut Output::default(), true, Instant::now());
+        mix.mask_triggers(&mut ds);
+        let reference = run(off);
+        let both = run(settings);
+        let with_ds = run(ds);
+        println!(
+            "PROBE grip with competing trigger={} ds={} reference={}",
+            both.iter().max().unwrap(),
+            with_ds.iter().max().unwrap(),
+            reference.iter().max().unwrap()
+        );
+        assert!(reference.iter().zip(&both).any(|(a, b)| a > b));
+        assert_eq!(with_ds, reference);
     }
 
     #[test]
