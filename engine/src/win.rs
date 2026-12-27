@@ -66,7 +66,9 @@ fn dispatch() -> Result<()> {
     }
     if args.as_slice() == ["--default-playback"] {
         let _com = Com::initialize()?;
-        println!("{}", field(&audio::default_endpoint_name()?));
+        if let Some(name) = audio::default_endpoint_name()? {
+            println!("{name}");
+        }
         return Ok(());
     }
     if args.as_slice() == ["--audio-processes"] {

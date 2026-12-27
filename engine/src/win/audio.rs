@@ -184,8 +184,16 @@ fn endpoint_name(device: &IMMDevice) -> Result<String> {
     }
 }
 
-pub fn default_endpoint_name() -> Result<String> {
-    endpoint_name(&default_device()?)
+// GetDefaultAudioEndpoint returns E_NOTFOUND when Windows has no active render endpoint.
+const E_NOTFOUND: i32 = 0x8007_0490_u32 as i32;
+
+pub fn default_endpoint_name() -> Result<Option<String>> {
+    let enumerator = device_enumerator()?;
+    match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
+        Ok(device) => Ok(Some(endpoint_name(&device)?)),
+        Err(error) if error.code().0 == E_NOTFOUND => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 impl Capture {
