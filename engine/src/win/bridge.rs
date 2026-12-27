@@ -261,18 +261,17 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
         pulse::enabled(std::env::var("BT_PULSE_GUARD").ok().as_deref()).then(PulseLimits::default);
     let result = (|| -> Result<()> {
         while !session.wait_for_stop(4)? {
-            let packet = session
-                .read_locked::<56>(20)?
-                .ok_or("Bridge feedback lock timed out")?;
+            let packet = session.read_locked::<56>(20)?;
+            if session.wait_for_stop(0)? {
+                break;
+            }
+            let packet = packet.ok_or("Bridge feedback lock timed out")?;
             let frame: [u8; 25] = packet[..25].try_into().unwrap();
             let request = u64::from_le_bytes(
                 packet[REQUEST_SEQUENCE_OFFSET..REQUEST_SEQUENCE_OFFSET + 8]
                     .try_into()
                     .unwrap(),
             );
-            if session.wait_for_stop(0)? {
-                break;
-            }
             let mut out = decode(frame, unsafe { GetTickCount64() })?;
             let switched = mix_and_limit(
                 &mut out,
