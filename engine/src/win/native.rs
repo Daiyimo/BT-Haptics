@@ -195,6 +195,10 @@ impl NativeMotors {
         ];
         self.drive_modes(levels, trigger, modes)
     }
+    pub(super) fn trigger_handoff(&mut self) {
+        self.schedule.trigger_handoff();
+    }
+
     pub fn drive_modes(
         &mut self,
         levels: [u8; 6],
@@ -320,6 +324,12 @@ fn silent(i: usize, p: &[u8; 64]) -> bool {
 }
 
 impl Schedule {
+    fn trigger_handoff(&mut self) {
+        // The old source's 20 ms update interval must not swallow the new
+        // source's first command. Keep continuous pulse time and release retries.
+        self.active_at[3..].fill(None);
+    }
+
     fn release(&self, i: usize, now: Instant, final_tick: bool) -> Option<[u8; 64]> {
         let due = self.retry_at[i]?;
         self.last[i].filter(|packet| silent(i, packet) && (final_tick || now >= due))
@@ -737,6 +747,32 @@ mod tests {
         // pulse budget guard covers that pattern independently.
         assert_eq!(s.next(3, stop, t + Duration::from_millis(660)), None);
         assert_eq!(s.next(3, hit, t + Duration::from_millis(680)), Some(hit));
+    }
+
+    #[test]
+    fn ds_audio_handoff_sends_the_first_game_command_immediately() {
+        let start = Instant::now();
+        for (old, new) in [(1, 3), (1, 2), (2, 2), (2, 3)] {
+            let mut s = Schedule::default();
+            let audio = packets_with_modes([255; 6], [[2, 25, 10]; 2], [old; 2]);
+            let game = packets_with_modes([255; 6], [[20, 55, 22]; 2], [new; 2]);
+            for (i, packet) in audio.iter().enumerate().skip(3) {
+                assert!(s.next(i, *packet, start).is_some());
+                s.record(i, *packet, start);
+            }
+            s.trigger_handoff();
+            for (i, packet) in game.iter().enumerate().skip(3) {
+                let next = s.next(i, *packet, start + Duration::from_millis(4));
+                assert_eq!(next, Some(*packet), "old={old} new={new} side={i}");
+                s.record(i, *packet, start + Duration::from_millis(4));
+                if old == 2 && new == 2 {
+                    let stopped = s
+                        .next(i, *packet, start + Duration::from_millis(650))
+                        .unwrap();
+                    assert!(silent(i, &stopped));
+                }
+            }
+        }
     }
 
     #[test]

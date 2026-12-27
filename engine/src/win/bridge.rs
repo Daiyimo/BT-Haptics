@@ -42,7 +42,15 @@ struct Output {
 // WASAPI capture can block or reconnect. The bridge always drives the device
 // on its own clock and only reads the latest fully rendered audio sample.
 #[derive(Clone, Default)]
-pub(super) struct AudioMix(Arc<Mutex<Option<(Instant, Output)>>>);
+pub(super) struct AudioMix(Arc<Mutex<MixState>>);
+
+#[derive(Default)]
+struct MixState {
+    latest: Option<(Instant, Output)>,
+    // None while DS owns triggers. Ignore audio blocks that began before
+    // ownership returned, including blocks still being processed at handoff.
+    audio_triggers_since: Option<Instant>,
+}
 
 impl AudioMix {
     fn start(name: String, parent: u32, product: u16) -> Self {
@@ -88,29 +96,33 @@ impl AudioMix {
             }),
             motion: false,
         };
-        *self.0.lock().unwrap() = Some((now, sample));
+        self.0.lock().unwrap().latest = Some((now, sample));
     }
     pub(super) fn clear(&self) {
-        *self.0.lock().unwrap() = None;
+        self.0.lock().unwrap().latest = None;
     }
-    fn merge(&self, out: &mut Output, ds_triggers: bool, now: Instant) {
-        let latest = self.0.lock().unwrap();
-        let Some((at, sample)) = latest.as_ref() else {
-            return;
+
+    fn merge(&self, out: &mut Output, ds_triggers: bool, now: Instant) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let changed = state.audio_triggers_since.is_none() != ds_triggers;
+        if changed {
+            state.audio_triggers_since = (!ds_triggers).then_some(now);
+        }
+        let Some((at, sample)) = &state.latest else {
+            return changed;
         };
         if now.duration_since(*at) >= Duration::from_millis(120) {
-            return;
+            return changed;
         }
         for i in 0..4 {
             out.levels[i] = out.levels[i].max(sample.levels[i]);
         }
-        // Ownership follows the DS switch, including explicit release,
-        // inactive zones and pulse cooldown, never just the current force.
-        if !ds_triggers {
+        if state.audio_triggers_since.is_some_and(|start| *at >= start) {
             out.levels[4..].copy_from_slice(&sample.levels[4..]);
             out.trigger = sample.trigger;
             out.trigger_mode = sample.trigger_mode;
         }
+        changed
     }
 }
 
@@ -220,10 +232,13 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
             if let Some(limits) = &mut limits {
                 limits.apply(&mut out, Instant::now());
             }
-            if let Some(mix) = &audio {
-                mix.merge(&mut out, frame[24] & 2 != 0, Instant::now());
-            }
+            let switched = audio
+                .as_ref()
+                .is_some_and(|mix| mix.merge(&mut out, frame[24] & 2 != 0, Instant::now()));
             if let Some(m) = &mut motors {
+                if switched {
+                    m.trigger_handoff();
+                }
                 m.drive_modes(out.levels, out.trigger, out.trigger_mode)?;
                 let now = unsafe { GetTickCount64() };
                 if out.motion && now >= next_motion {
@@ -301,6 +316,13 @@ mod tests {
         assert_eq!(off.trigger_mode, [0; 2]);
         assert_eq!(off.levels[4..], [0; 2]);
         mix.merge(&mut off, false, t);
+        mix.publish(
+            [11, 2, 240, 0, 90, 200],
+            [[60, 75, 20]; 2],
+            [false, true],
+            t,
+        );
+        mix.merge(&mut off, false, t);
         assert_eq!(off.levels[4..], [90, 200]);
         assert_eq!(off.trigger_mode, [2, 1]);
         assert_eq!(off.trigger, [[40, 60, 20], [40, 36, 20]]);
@@ -311,6 +333,41 @@ mod tests {
         mix.merge(&mut stale, false, t);
         assert_eq!(stale, Output::default());
     }
+    #[test]
+    fn ds_audio_handoff_never_replays_an_old_audio_trigger() {
+        let t = Instant::now();
+        let mix = AudioMix::default();
+        mix.publish(
+            [11, 22, 33, 44, 255, 255],
+            [[5, 30, 25]; 2],
+            [false, true],
+            t,
+        );
+        let mut ds = Output::default();
+        assert!(!mix.merge(&mut ds, true, t));
+        let mut audio = Output::default();
+        assert!(mix.merge(&mut audio, false, t + Duration::from_millis(8)));
+        assert_eq!(audio.trigger_mode, [0, 0]);
+        // A slow capture can finish an older block after the switch.
+        mix.publish(
+            [11, 22, 33, 44, 255, 255],
+            [[5, 30, 25]; 2],
+            [false, true],
+            t + Duration::from_millis(6),
+        );
+        assert!(!mix.merge(&mut audio, false, t + Duration::from_millis(9)));
+        assert_eq!(audio.levels, [11, 22, 33, 44, 0, 0]);
+        assert_eq!(audio.trigger_mode, [0, 0]);
+        mix.publish(
+            [11, 22, 33, 44, 190, 0],
+            [[5, 30, 25]; 2],
+            [false, true],
+            t + Duration::from_millis(10),
+        );
+        mix.merge(&mut audio, false, t + Duration::from_millis(12));
+        assert_eq!(audio.levels, [11, 22, 33, 44, 190, 0]);
+    }
+
     #[test]
     fn ds_audio_synthetic_pcm_reaches_grips_while_game_detent_stays_active() {
         use crate::protocol::Settings;
