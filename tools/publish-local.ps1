@@ -11,15 +11,20 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($DesktopCandidate -and $InstallRoot) { throw 'Choose either -DesktopCandidate or -InstallRoot.' }
 . "$PSScriptRoot/cargo.ps1"
-$check=Build-WindowsChecks
 function Get-LauncherZone([string]$FilePath) {
     $zone = & $check zone ([uri]$FilePath).AbsoluteUri
     if ($LASTEXITCODE) { throw 'File zone check failed.' }
     return [int]$zone
 }
 if (!$Version) { $Version=$ProductVersion }
-if ($Version -ne $ProductVersion) { throw 'Update the Cargo version before packaging.' }
+if ($Version -cne $ProductVersion) { throw 'Update the Cargo version before packaging.' }
 if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$') { throw 'Invalid local version' }
+foreach ($project in 'engine','padlink') {
+    $manifest = Join-Path $ProjectRoot "$project/Cargo.toml"
+    $componentVersion = (Select-String -LiteralPath $manifest -Pattern '^version = "([^"]+)"$').Matches.Groups[1].Value
+    if ($componentVersion -cne $ProductVersion) { throw "$project version differs from desktop." }
+}
+$check=Build-WindowsChecks
 $source = (Resolve-Path -LiteralPath $ViiperDll).ProviderPath
 $allowed = @(
     '6BBB42AD59D633EC48744DBF373DCBFAB323C9A338921BC0CA3D6C92332FB8B3'

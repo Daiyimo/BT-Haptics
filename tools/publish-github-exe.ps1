@@ -39,7 +39,7 @@ try {
     $engine=Join-Path $root 'engine/target/release/bt-haptics-engine.exe'
     $before = (Get-FileHash -LiteralPath $engine).Hash
     $rustVersion = (Get-Content engine/Cargo.toml | Select-String '^version = "([^"]+)"$').Matches.Groups[1].Value
-    if ($rustVersion -ne $version) { throw 'Cargo and product versions must match.' }
+    if ($rustVersion -cne $version) { throw 'Cargo and product versions must match.' }
     Build-PadLink $bridge
     $preview=Join-Path $bridge 'KunpengBridge.Preview.exe'
     $library=Join-Path $bridge 'libVIIPER.dll'

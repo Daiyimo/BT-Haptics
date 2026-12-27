@@ -30,7 +30,7 @@ if (!$AudioOnly) {
 if ($DesktopCandidate -or $InstallRoot -or $ViiperDll) { throw 'The audio-only package cannot replace the desktop launcher or embed a bridge.' }
 . "$PSScriptRoot/cargo.ps1"
 if (!$Version) { $Version=$ProductVersion }
-if ($Version -ne $ProductVersion) { throw 'Version differs from Cargo manifest.' }
+if ($Version -cne $ProductVersion) { throw 'Version differs from Cargo manifest.' }
 if (!$OutputRoot) { $OutputRoot = Join-Path $root 'artifacts' }
 $dest = Join-Path ([IO.Path]::GetFullPath($OutputRoot)) "public-$Version"
 if (Test-Path -LiteralPath $dest) { throw "Release output already exists. Use a new version or move the prior artifact: $dest" }

@@ -69,7 +69,7 @@ try{
     Assert ((Request 'api/status' -NoToken).Code -eq 401) 'Web API accepted a request without the local token.'
     Assert ((Request 'api/status').Code -eq 200) 'Web API rejected the local token.'
     $status=ConvertFrom-Json (Request 'api/status').Body
-    Assert ($status.version -eq $ExpectedVersion) 'Not the intended public release candidate.'
+    Assert ($status.version -ceq $ExpectedVersion) 'Not the intended public release candidate.'
     $marker = if ($Bundled) { 'class="public-release bridge-native"' } else { 'class="public-release"' }
     Assert ((Request 'release/').Body.Contains($marker)) 'Unexpected default mode or isolation enabled.'
     if ($Bundled) {

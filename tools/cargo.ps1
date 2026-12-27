@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
-$ProductVersion = (Select-String -Path "$ProjectRoot/desktop/Cargo.toml" -Pattern '^version = "([^"]+)"$').Matches.Groups[1].Value
+$ProductVersion = (Select-String -LiteralPath "$ProjectRoot/desktop/Cargo.toml" -Pattern '^version = "([^"]+)"$').Matches.Groups[1].Value
 
 function Build-WindowsChecks {
     $folder = Join-Path $ProjectRoot 'artifacts/build-tools'
@@ -17,7 +17,7 @@ function Build-RustProgram([string]$Project, [string]$Target, [string[]]$Extra =
         if ($LASTEXITCODE) { throw 'Locked Rust metadata unavailable.' }
         $flags = @('-C','link-arg=/Brepro',"--remap-path-prefix=$ProjectRoot=bt")
         foreach ($pkg in ($meta | ConvertFrom-Json).packages) {
-            if (!$pkg.source -and $pkg.version -ne $ProductVersion) { throw 'Cargo versions do not match.' }
+            if (!$pkg.source -and $pkg.version -cne $ProductVersion) { throw 'Cargo versions do not match.' }
             $path = Split-Path -Parent $pkg.manifest_path
             $flags += "--remap-path-prefix=$path=$($pkg.name)-$($pkg.version)"
         }

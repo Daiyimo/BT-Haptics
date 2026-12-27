@@ -63,16 +63,23 @@ fn main() {
             "unexpected {forbidden}"
         );
     }
-    for path in [
-        "src/BT-Haptics.Web/tray.ico",
-        "src/BT-Haptics.Web/wwwroot/index.html",
-        "src/BT-Haptics.Web/wwwroot/ds5.png",
-        "src/BT-Haptics.Web/wwwroot/kunpeng706d.png",
-    ] {
-        assert!(
-            occurrences(&blob, &fs::read(path).unwrap()) >= 1,
-            "missing {path}"
-        );
+    // Resolve each source next to this checker at compile time. The release
+    // audit may run in a staging directory outside the checkout.
+    macro_rules! require_asset {
+        ($path:literal) => {
+            assert!(
+                occurrences(
+                    &blob,
+                    include_bytes!(concat!("../src/BT-Haptics.Web/", $path))
+                ) >= 1,
+                "missing {}",
+                $path
+            );
+        };
     }
+    require_asset!("tray.ico");
+    require_asset!("wwwroot/index.html");
+    require_asset!("wwwroot/ds5.png");
+    require_asset!("wwwroot/kunpeng706d.png");
     println!("PASS: native x64 launcher, embedded modules and UI resources verified");
 }
