@@ -72,6 +72,8 @@ def redact(text):
     for path, label in ((ROOT, "<repo>"), (pathlib.Path.home(), "<home>")):
         for form in {str(path), path.as_posix(), str(path).replace("\\", "\\\\")}:
             text = re.sub(re.escape(form), label, text, flags=re.I)
+    # Format-Table may truncate a path inside the checkout or user name.
+    text = re.sub(r"(?im)[a-z]:[\\/][^\r\n]*…$", "<path>", text)
     return re.sub(r"(?i)[a-z]:[\\/]+users[\\/]+[^\\/\r\n]+", "<home>", text)
 
 
@@ -223,6 +225,8 @@ def main(argv=None):
                 [CARGO, "test", "--locked", "--manifest-path", f"{project}/Cargo.toml"], timeout=1200)
     rec.run("test-desktop-full", "cargo test --locked --manifest-path desktop/Cargo.toml --features full",
             [CARGO, "test", "--locked", "--manifest-path", "desktop/Cargo.toml", "--features", "full"], timeout=1200)
+    rec.run("test-desktop-lab", "cargo test --locked --manifest-path desktop/Cargo.toml --features lab",
+            [CARGO, "test", "--locked", "--manifest-path", "desktop/Cargo.toml", "--features", "lab"], timeout=1200)
     rec.run("test-web", "node --test tests/web/*.test.mjs",
             ["node", "--test", *[str(p) for p in sorted(ROOT.glob("tests/web/*.test.mjs"))]], timeout=300)
     rec.run("test-source-pack", "python tests/test_source_pack.py", ["python", "-X", "utf8", "tests/test_source_pack.py"])
@@ -251,26 +255,27 @@ def main(argv=None):
     zip_path = source_dir / "out" / f"BT-Haptics-{TOOL_VERSION}-full-source.zip"
     rec.run("source-export", f"python tools/bridge_source.py {zip_path.as_posix()} --vendor {vendor.as_posix()}",
             ["python", "-X", "utf8", "tools/bridge_source.py", str(zip_path), "--vendor", str(vendor)], timeout=600)
-    extract = pathlib.Path(tempfile.mkdtemp(prefix="bt-full-src-"))
     clean_ok = False
     if zip_path.is_file():
-        shutil.unpack_archive(str(zip_path), str(extract))
-        clean_code, clean_text = rec.run(
-            "source-clean-build",
-            f"pwsh -NoProfile -File tools/publish-local.ps1 -ViiperDll {dll} -OutputRoot <extract>/artifacts/feedback-clean",
-            ["pwsh", "-NoProfile", "-File", "tools/publish-local.ps1", "-ViiperDll", str(dll),
-             "-OutputRoot", str(extract / "artifacts/feedback-clean")],
-            cwd=extract, timeout=1800,
-        )
-        extracted_exe = extract / f"artifacts/feedback-clean/local-{TOOL_VERSION}/player/BT-Haptics.exe"
-        if clean_code == 0 and extracted_exe.is_file():
-            extracted_hash = sha256_file(extracted_exe)
-            shutil.copy2(extracted_exe, source_dir / "player" / "BT-Haptics.exe")
-            (source_dir / "source-build.txt").write_text(
-                f"extracted-source build BT-Haptics.exe sha256={extracted_hash}\n", encoding="utf-8")
-            rec.texts["source-clean-build"] += f"\nextracted-source build BT-Haptics.exe sha256={extracted_hash}\n"
-            (rec.logs / "source-clean-build.log").write_text(rec.texts["source-clean-build"], encoding="utf-8")
-            clean_ok = extracted_hash == build["candidate_sha256"]
+        with tempfile.TemporaryDirectory(prefix="bt-full-src-") as temp:
+            extract = pathlib.Path(temp)
+            shutil.unpack_archive(str(zip_path), str(extract))
+            clean_code, _ = rec.run(
+                "source-clean-build",
+                f"pwsh -NoProfile -File tools/publish-local.ps1 -ViiperDll {dll} -OutputRoot <extract>/artifacts/feedback-clean",
+                ["pwsh", "-NoProfile", "-File", "tools/publish-local.ps1", "-ViiperDll", str(dll),
+                 "-OutputRoot", str(extract / "artifacts/feedback-clean")],
+                cwd=extract, timeout=1800,
+            )
+            extracted_exe = extract / f"artifacts/feedback-clean/local-{TOOL_VERSION}/player/BT-Haptics.exe"
+            if clean_code == 0 and extracted_exe.is_file():
+                extracted_hash = sha256_file(extracted_exe)
+                shutil.copy2(extracted_exe, source_dir / "player" / "BT-Haptics.exe")
+                (source_dir / "source-build.txt").write_text(
+                    f"extracted-source build BT-Haptics.exe sha256={extracted_hash}\n", encoding="utf-8")
+                rec.texts["source-clean-build"] += f"\nextracted-source build BT-Haptics.exe sha256={extracted_hash}\n"
+                (rec.logs / "source-clean-build.log").write_text(rec.texts["source-clean-build"], encoding="utf-8")
+                clean_ok = extracted_hash == build["candidate_sha256"]
     else:
         rec.run("source-clean-build", "source export missing", ["python", "-c", "raise SystemExit(1)"], timeout=30)
     rec.finish_raw()
@@ -384,8 +389,9 @@ def main(argv=None):
             "gap": "真实硬件等价性未定。",
         },
         "G03": {
-            "state": "离线通过", "commands": command("test-desktop", "test-web", "test-feedback-evidence"),
+            "state": "离线通过", "commands": command("test-desktop", "test-desktop-full", "test-desktop-lab", "test-web", "test-feedback-evidence"),
             "assertions": fmt_clippy_tests("desktop") + [
+                exit_ok("test-desktop-full"), exit_ok("test-desktop-lab"),
                 contains("test-desktop", "session::tests::diagnostics_deduplicate_input_summary_and_split_input_edges ... ok"),
                 contains("test-desktop", "session::tests::diagnostics_count_frames_once_across_edges_and_summaries ... ok"),
                 contains("test-desktop", "session::tests::diagnostics_separate_zero_writes_failures_and_software_loopback ... ok"),
@@ -609,8 +615,8 @@ def main(argv=None):
         },
         "Z03": {
             "state": "离线通过", "commands": command("publish-local", "source-export", "source-clean-build"),
-            "assertions": [exit_ok("publish-local"), exit_ok("source-export")] + clean_assertions,
-            "actual": f"{action}。候选 SHA-256 {rec.build}。解包重建匹配 {clean_ok}。",
+            "assertions": [exit_ok("publish-local")] + clean_assertions,
+            "actual": f"{action}。候选 SHA-256 {rec.build}。解包重建{'一致' if clean_ok else '未通过'}。",
             "gap": "未运行真实游戏/驱动变更。",
         },
     }
@@ -624,7 +630,7 @@ def main(argv=None):
     }
     results_path = out / "results.json"
     results_path.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {results_path}")
+    print(redact(f"wrote {results_path}"))
     print(json.dumps(build, indent=2))
 
 

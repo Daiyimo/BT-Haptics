@@ -447,7 +447,7 @@ def main(argv=None):
     counts = {}
     for result in evaluated.values():
         counts[result["state"]] = counts.get(result["state"], 0) + 1
-    print(f"wrote {len(rows)} task dirs under {base} for run {run_id}; states={counts}")
+    print(f"wrote {len(rows)} task dirs for run {run_id}; states={counts}")
 
 
 if __name__ == "__main__":

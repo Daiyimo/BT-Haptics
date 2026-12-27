@@ -1,5 +1,9 @@
 # 测试指南
 
+## 离线反馈验证
+
+运行 `python tools/feedback_collect.py` 会在 artifacts/feedback 下构建候选并从解包源码重建，根目录启动器保持原样。需要安装时显式传入 `--install-root`，已有启动器会先备份到本次运行目录的 BT-Haptics.previous.exe。结果文件以候选哈希标识命令，另记录安装参数和旧文件哈希。
+
 ## 自动化测试
 
 ### 桌面程序和桥接
