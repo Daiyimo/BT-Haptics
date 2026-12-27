@@ -163,17 +163,18 @@ impl Paths {
             }
             _ => bail!(invalid_data("未知配置类型。")),
         };
-        let pid = device["pid"].as_str().unwrap_or("");
+        let canonical_pid = device["pid"].as_str().unwrap_or("").to_ascii_uppercase();
+        let pid = canonical_pid.as_str();
         ensure!(
             pid.len() == 4 && pid.bytes().all(|c| c.is_ascii_hexdigit()),
-            "无效的设备型号。"
+            invalid_data("无效的设备型号。")
         );
         let model = root.join(format!("{pid}{suffix}"));
         let own = if supported(device["path"].as_str().unwrap_or("")) == Some(pid) {
             let id = device["id"].as_str().unwrap_or("");
             ensure!(
                 id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()),
-                "无效的设备标识。"
+                invalid_data("无效的设备标识。")
             );
             root.join(format!("{pid}-{id}{suffix}"))
         } else {

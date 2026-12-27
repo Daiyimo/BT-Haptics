@@ -126,7 +126,7 @@ fn exit(app: &App) -> Result<()> {
     let start = Instant::now();
     while app.session().active() {
         ensure!(
-            start.elapsed().as_secs() < 90,
+            start.elapsed().as_secs() < session::ISOLATED_STOP_SECS + 5,
             "未能确认输出已停止，请检查手柄并重试退出。"
         );
         thread::sleep(Duration::from_millis(50));

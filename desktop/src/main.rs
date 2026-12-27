@@ -321,7 +321,9 @@ fn encode_cli(args: &[String]) -> Option<std::process::ExitCode> {
     if config::validate(&profile).is_err() {
         return Some(2.into());
     }
-    let bytes = config::settings(&device, &profile, 0, 0);
+    let Ok(bytes) = config::settings(&device, &profile, 0, 0) else {
+        return Some(2.into());
+    };
     let _ = writeln!(std::io::stdout(), "{}", hex::encode_upper(bytes));
     Some(0.into())
 }

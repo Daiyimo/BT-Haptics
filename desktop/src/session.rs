@@ -14,6 +14,7 @@ use std::{
     time::Instant,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
+pub(crate) const ISOLATED_STOP_SECS: u64 = 105;
 mod diagnostics;
 mod telemetry;
 use diagnostics::Diagnostics;
@@ -101,18 +102,20 @@ fn mix_settings(device: &Value, audio: &Value, ds_triggers: bool) -> Result<Vec<
         p["audioResponse"] = json!("rhythm");
     }
     p["adapterInput"] = json!(false);
-    let bytes = config::settings(device, &p, 0, 0);
+    let bytes = config::settings(device, &p, 0, 0)?;
     ensure!(
         bytes[abi::SHOULDER] != 0
             || bytes[abi::GRIP] != 0
             || (!ds_triggers && bytes[abi::TRIGGER] != 0),
-        "请先在音频震动页启用可用的音频通道并保存。开启 DS 自适应扳机时，请启用肩键或音频握把。"
+        config::invalid(
+            "请先在音频震动页启用可用的音频通道并保存。开启 DS 自适应扳机时，请启用肩键或音频握把。"
+        )
     );
     Ok(bytes)
 }
 
-fn publish(run: &Run) {
-    let Some(link) = &run.link else { return };
+fn publish(run: &Run) -> Result<()> {
+    let Some(link) = &run.link else { return Ok(()) };
     let m = &link.map;
     let p = &run.profile;
     match run.mode {
@@ -147,10 +150,11 @@ fn publish(run: &Run) {
                     .as_i64()
                     .unwrap_or_default() as i32,
                 run.status["playbackGain"].as_i64().unwrap_or_default() as i32,
-            );
+            )?;
             link.write_audio(&bytes);
         }
     }
+    Ok(())
 }
 impl Session {
     fn current(&self) -> Option<std::sync::MutexGuard<'_, Run>> {
@@ -249,12 +253,17 @@ impl Session {
             expected.is_some() && expected == current_id,
             "会话已改变，请刷新后重试。"
         );
+        let stop_budget = if r.status["dualSenseIsolation"] == true {
+            ISOLATED_STOP_SECS + 5
+        } else {
+            15
+        };
         drop(current);
         self.stop(expected)?;
         let started = Instant::now();
         while self.active() {
             ensure!(
-                started.elapsed() < Duration::from_secs(15),
+                started.elapsed() < Duration::from_secs(stop_budget),
                 "未能确认当前会话已停止，原配置未改动。"
             );
             thread::sleep(Duration::from_millis(15));
@@ -299,7 +308,7 @@ impl Session {
             let native = matches!(response, "adaptive" | "rhythm" | "forza");
             ensure!(
                 !native || device["nativeRhythm"] == true,
-                "所选响应方式需要支持原生振动的鲲鹏手柄。"
+                config::invalid("所选响应方式需要支持原生振动的鲲鹏手柄。")
             );
             ensure!(
                 native || hardware::can_grip(&device, &profile),
@@ -421,7 +430,11 @@ impl Session {
                 gains,
             )
         };
-        let flags = config::audio_flags(&device, &profile);
+        let flags = if mode == Mode::Audio {
+            config::audio_flags(&device, &profile)?
+        } else {
+            Default::default()
+        };
         let run = Run {
             mix_gain: None,
             mix,
@@ -445,7 +458,7 @@ impl Session {
             diag_rises: [0; 6],
             diag_feedback: [(0, "none", false); 2],
         };
-        publish(&run);
+        publish(&run)?;
         if diagnostics::enabled() {
             command.env("BT_HAPTICS_DIAGNOSTICS", "1");
         }
@@ -579,12 +592,12 @@ impl Session {
         let run = &mut *current;
         run.profile = saved.clone();
         run.profile_version = run.profile_version.wrapping_add(1);
-        run.flags = config::audio_flags(&run.device, &run.profile);
         if run.mode == Mode::Audio {
+            run.flags = config::audio_flags(&run.device, &run.profile)?;
             run.status["engine"] = json!(label(&run.device, &saved));
             refresh_gain(&mut run.status, &run.endpoint, &saved, &run.gains, false);
         }
-        publish(run);
+        publish(run)?;
         if run.mode == Mode::Audio {
             run.metrics
                 .refresh(&mut run.status, &run.profile, run.flags);
@@ -631,7 +644,7 @@ impl Session {
         let run = &mut *r;
         run.gains = saved["playbackGains"].clone();
         run.status["playbackGain"] = json!(gain);
-        publish(run);
+        publish(run)?;
         Ok(())
     }
 }
@@ -998,7 +1011,7 @@ impl Run {
         if let Some(at) = self.stop_at {
             if at.elapsed().as_secs()
                 >= if isolated {
-                    85
+                    ISOLATED_STOP_SECS
                 } else if self.mode == Mode::Audio {
                     10
                 } else {
@@ -1012,7 +1025,7 @@ impl Run {
                 if self.pulse.elapsed().as_secs() >= 2 {
                     return Some("桥接工作进程心跳中断，未确认清理。");
                 }
-            } else if start.elapsed().as_secs() >= if isolated { 90 } else { 20 } {
+            } else if start.elapsed().as_secs() >= if isolated { 110 } else { 20 } {
                 return Some("虚拟手柄启动超时。");
             }
             link.map.put(24, unsafe { GetTickCount() } as i32);
@@ -1037,7 +1050,9 @@ impl Run {
         } else if self.status["playbackGainPending"] == true
             && let Ok(_guard) = link.lock.lock()
         {
-            publish(self);
+            if publish(self).is_err() {
+                return Some("音频配置编码失败，请检查配置后重试。");
+            }
             self.status["playbackGainPending"] = json!(false);
         }
         None
@@ -1128,7 +1143,7 @@ fn redact_paths(text: &str) -> String {
     }
     out
 }
-fn sanitize_error(line: &str) -> String {
+pub(crate) fn sanitize_error(line: &str) -> String {
     let cleaned: String = line
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -1277,7 +1292,7 @@ mod tests {
         let lock = Arc::new(Object::mutex(&format!("{name}_lock")).unwrap().0);
         let device = device();
         let profile = json!({"gains":[65,65,65,65],"enabled":[true,true,true,true]});
-        let flags = config::audio_flags(&device, &profile);
+        let flags = Default::default();
         let mut status = idle();
         status["sessionId"] = json!(id);
         status["state"] = json!("running");

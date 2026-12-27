@@ -437,10 +437,8 @@ pub fn validate_options(body: &Value) -> Result<()> {
 }
 /// Session status depends on the effective trigger output, including independent
 /// left/right overrides. Compute these once whenever the active profile changes.
-pub fn audio_flags(device: &Value, profile: &Value) -> (bool, bool, bool) {
-    let Ok(p) = normalized_profile(device, profile.clone()) else {
-        return (false, false, false);
-    };
+pub fn audio_flags(device: &Value, profile: &Value) -> Result<(bool, bool, bool)> {
+    let p = normalized_profile(device, profile.clone())?;
     let d = Device::from(device);
     let blending = p.blending();
     let shoulder_press = d.shoulders && p.shoulder && p.shoulder_press;
@@ -457,13 +455,11 @@ pub fn audio_flags(device: &Value, profile: &Value) -> (bool, bool, bool) {
                     tuning.kick > 0 || (resistance && tuning.base > 0)
                 })
         };
-    (requires_binding, blending, p.dialogue_level() > 0)
+    Ok((requires_binding, blending, p.dialogue_level() > 0))
 }
-pub fn settings(device: &Value, profile: &Value, generation: i32, gain: i32) -> Vec<u8> {
-    match normalized_profile(device, profile.clone()) {
-        Ok(p) => wire::encode(device.into(), &p, generation, gain),
-        Err(_) => vec![0; layout::SETTINGS_SIZE],
-    }
+pub fn settings(device: &Value, profile: &Value, generation: i32, gain: i32) -> Result<Vec<u8>> {
+    let p = normalized_profile(device, profile.clone())?;
+    Ok(wire::encode(device.into(), &p, generation, gain))
 }
 
 const TOO_MANY: &str = "预设数量过多，请先删除部分预设。";

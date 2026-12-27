@@ -331,7 +331,7 @@ mod tests {
         let device = json!({"shoulders":true,"direct":true,"nativeRhythm":true});
         let profile = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,
             "kick":0,"base":0,"grip":true,"audioGrip":true,"shoulder":false,"dialogue":false});
-        let flags = config::audio_flags(&device, &profile);
+        let flags = config::audio_flags(&device, &profile).unwrap();
         assert_eq!(flags, (false, false, false));
         let mut t = Telemetry::default();
         let mut s = idle();
@@ -372,7 +372,7 @@ mod tests {
     fn dialogue_and_blend_messages_use_effective_flags() {
         let device = json!({"shoulders":true,"direct":true,"nativeRhythm":true});
         let mut profile = json!({"audioResponse":"rhythm","dialogue":true,"blendEnabled":true,"adaptiveShare":30});
-        let flags = config::audio_flags(&device, &profile);
+        let flags = config::audio_flags(&device, &profile).unwrap();
         assert_eq!(flags, (false, true, true));
         let mut t = Telemetry::default();
         let mut s = idle();
@@ -382,12 +382,12 @@ mod tests {
         t.accept("DIALOGUE_UNAVAILABLE", &mut s, &profile, flags);
         assert_eq!(s["message"], "人声对白抑制不可用，音频震动继续运行。");
         profile["dialogueStrength"] = json!(0);
-        let flags = config::audio_flags(&device, &profile);
+        let flags = config::audio_flags(&device, &profile).unwrap();
         assert_eq!(flags, (false, true, false));
         t.accept("STUDIO 1 0 0 0 0 0 0 0 0 0", &mut s, &profile, flags);
         assert_eq!(s["message"], "音频混合 · 节奏脉冲 70% · 自适应触觉 30%");
         profile["blendEnabled"] = json!(false);
-        let flags = config::audio_flags(&device, &profile);
+        let flags = config::audio_flags(&device, &profile).unwrap();
         assert_eq!(flags, (false, false, false));
         t.accept("STUDIO 1 0 0 0 0 0 0 0 0 0", &mut s, &profile, flags);
         assert_eq!(s["message"], "");
@@ -405,10 +405,10 @@ mod tests {
             "READY",
             &mut s,
             &before,
-            config::audio_flags(&device, &before),
+            config::audio_flags(&device, &before).unwrap(),
         );
         assert_eq!(s["state"], "running");
-        let flags = config::audio_flags(&device, &after);
+        let flags = config::audio_flags(&device, &after).unwrap();
         assert!(flags.0);
         t.refresh(&mut s, &after, flags);
         assert_eq!(s["state"], "waiting");

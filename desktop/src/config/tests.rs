@@ -328,7 +328,7 @@ fn wire_layout_preserves_flags_rack_and_generation() {
         "adapterInput":true,"lowLatencyDialogue":true,"effects":{"impact":-1,"tail":23,"recoil":50,"damping":76,"separation":0,"dynamicFrequency":true},
         "rack":{"enabled":true,"mixer":{"duck":150,"recovery":2000,"knee":-5,"fatigue":90},
             "nodes":[{"enabled":true,"target":1,"priority":110,"gain":75,"sensitivity":999,"threshold":3,"attack":20,"hold":15,"release":125,"cooldown":80}]}});
-    let bytes = settings(&device(), &p, 45, -8);
+    let bytes = settings(&device(), &p, 45, -8).unwrap();
     assert_eq!(bytes.len(), 1552);
     assert_eq!(word(&bytes, 360), 2024 | 2048);
     assert_eq!(
@@ -357,7 +357,7 @@ fn routing_preserves_silence_and_separate_trigger_strength() {
         "channels":[{"curve":[0,0,0,0,0,0,0],"points":[[0,0],[0.5,1],[1,0]]},null,null,null,
             {"gain":20,"followTriggerResponse":true,"curve":[90,75,20,0,0,0,0]},null],
         "triggers":{"left":{"strength":15},"right":{"strength":0,"followShared":true}}});
-    let bytes = settings(&d, &p, 0, 0);
+    let bytes = settings(&d, &p, 0, 0).unwrap();
     assert_eq!(word(&bytes, SOUND_FLAGS), 8192 | 4096 | 1024 | 100 << 16);
     assert_eq!(word(&bytes, TRIGGER), 1);
     assert_eq!(word(&bytes, GRIP), 0);
@@ -378,7 +378,7 @@ fn routing_preserves_silence_and_separate_trigger_strength() {
     assert_eq!(word(&bytes, CURVE_BASE), 3);
     assert_eq!(word(&bytes, CURVE_BASE + 12), 5000);
     let linear = json!({"direct":true,"nativeRhythm":true,"linear":true,"linearEffects":true});
-    let bytes = settings(&linear, &p, 0, 0);
+    let bytes = settings(&linear, &p, 0, 0).unwrap();
     assert_eq!(word(&bytes, TRIGGER), 0);
     assert_eq!(word(&bytes, TRIGGER_START), 279);
     assert_eq!(word(&bytes, TRIGGER_FREQUENCY), 100);
@@ -674,47 +674,47 @@ fn audio_binding_considers_each_trigger_after_overrides() {
     let mut p = json!({"AudioResponse":"adaptive","Trigger":true,"TriggerPress":true,
         "Kick":48,"Triggers":{"Left":{"Strength":0,"Base":0},"Right":{"Strength":15,"Base":0}}});
     // A legacy trigger switch is ignored until adaptive triggers are enabled.
-    assert_eq!(audio_flags(&d, &p), (false, false, false));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (false, false, false));
     p["AdaptiveTriggers"] = json!(true);
-    assert!(audio_flags(&d, &p).0);
+    assert!(audio_flags(&d, &p).unwrap().0);
     p["Triggers"]["Right"]["Strength"] = json!(0);
-    assert!(!audio_flags(&d, &p).0);
+    assert!(!audio_flags(&d, &p).unwrap().0);
     p["Triggers"]["Left"]["FollowShared"] = json!(true);
-    assert!(audio_flags(&d, &p).0);
+    assert!(audio_flags(&d, &p).unwrap().0);
     p["Kick"] = json!(0);
     p["AdaptiveResistance"] = json!(true);
-    assert!(audio_flags(&d, &p).0);
+    assert!(audio_flags(&d, &p).unwrap().0);
     p["AudioResponse"] = json!("rhythm");
-    assert_eq!(audio_flags(&d, &p), (false, false, false));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (false, false, false));
     p["BlendEnabled"] = json!(true);
-    assert_eq!(audio_flags(&d, &p), (true, true, false));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (true, true, false));
     p["AudioResponse"] = json!("forza");
-    assert_eq!(audio_flags(&d, &p), (false, false, false));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (false, false, false));
     p["Triggers"]["Left"]["Strength"] = json!(16);
     p["Triggers"]["Left"]["FollowShared"] = json!(false);
-    assert_eq!(audio_flags(&d, &p), (true, false, false));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (true, false, false));
     p["TriggerPress"] = json!(false);
-    assert_eq!(audio_flags(&d, &p), (false, false, false));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (false, false, false));
 }
 
 #[test]
 fn audio_binding_uses_real_controls_and_effective_dialogue() {
     let d = device();
     let mut p = json!({"grip":true,"audioGrip":true,"dialogue":true,"blendEnabled":true});
-    assert_eq!(audio_flags(&d, &p), (true, false, true));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (true, false, true));
     p["dialogueStrength"] = json!(0);
-    assert_eq!(audio_flags(&d, &p), (true, false, false));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (true, false, false));
     p["audioResponse"] = json!("rhythm");
-    assert_eq!(audio_flags(&d, &p), (false, true, false));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (false, true, false));
     p["shoulderPress"] = json!(true);
-    assert_eq!(audio_flags(&d, &p), (true, true, false));
+    assert_eq!(audio_flags(&d, &p).unwrap(), (true, true, false));
     let linear = json!({"direct":true,"linear":true,"nativeRhythm":true,"shoulders":false});
-    assert_eq!(audio_flags(&linear, &p), (false, true, false));
+    assert_eq!(audio_flags(&linear, &p).unwrap(), (false, true, false));
     p["trigger"] = json!(true);
     p["triggerPress"] = json!(true);
-    assert!(audio_flags(&linear, &p).0);
+    assert!(audio_flags(&linear, &p).unwrap().0);
     p["audioGrip"] = json!(false);
-    assert!(!audio_flags(&linear, &p).0);
+    assert!(!audio_flags(&linear, &p).unwrap().0);
 }
 
 #[test]
@@ -890,5 +890,20 @@ fn grip_only_retains_audio_preferences_and_non_direct_put_matches_get() -> Resul
         json!({"audioResponse":"adaptive","trigger":true}),
     )?;
     assert_eq!(saved, read(&root.0, &d, "profile")?);
+    Ok(())
+}
+
+#[test]
+fn malformed_audio_never_becomes_a_silent_frame_and_pid_case_preserves_identity() -> Result<()> {
+    let bad = json!({"trigger":"false"});
+    assert!(settings(&device(), &bad, 0, 0).is_err());
+    assert!(audio_flags(&device(), &bad).is_err());
+    let id = "a".repeat(64);
+    let d = json!({"pid":"516d","path":r"\\?\hid#vid_20bc&pid_516d&mi_02#test","id":id});
+    let paths = Paths::new(Path::new("fixtures"), &d, "profile")?;
+    assert_eq!(
+        paths.own,
+        Path::new("fixtures").join(format!("516D-{id}.json"))
+    );
     Ok(())
 }
