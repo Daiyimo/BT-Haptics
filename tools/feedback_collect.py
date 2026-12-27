@@ -69,11 +69,12 @@ def find_env():
 
 
 def redact(text):
+    text = text.replace("\r\n", "\n")
     for path, label in ((ROOT, "<repo>"), (pathlib.Path.home(), "<home>")):
         for form in {str(path), path.as_posix(), str(path).replace("\\", "\\\\")}:
             text = re.sub(re.escape(form), label, text, flags=re.I)
     # Format-Table may truncate a path inside the checkout or user name.
-    text = re.sub(r"(?im)[a-z]:[\\/][^\r\n]*…$", "<path>", text)
+    text = re.sub(r"(?im)[a-z]:[\\/][^\r\n]*…(?=\r*$)", "<path>", text)
     return re.sub(r"(?i)[a-z]:[\\/]+users[\\/]+[^\\/\r\n]+", "<home>", text)
 
 
@@ -158,7 +159,7 @@ def parse_e03(text):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run-id", default=datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     parser.add_argument("--out", type=pathlib.Path)
     parser.add_argument("--libviiper", type=pathlib.Path, default=ROOT / ".tools/libviiper-out/libVIIPER.dll")

@@ -207,7 +207,9 @@ class EvidenceTests(unittest.TestCase):
                 collect.publish(rec, "test.dll", exe, True)
             self.assertEqual(rec.run.call_count, 2)
             self.assertNotIn(str(Path.home()), collect.redact(str(Path.home() / "demo")))
-            self.assertEqual(collect.redact(r"SHA256   X   G:\checkout\trunc…"), "SHA256   X   <path>")
+            for ending in ("", "\r\n", "\r\r\n"):
+                self.assertEqual(collect.redact(r"SHA256   X   G:\checkout\trunc…" + ending).strip(),
+                                 "SHA256   X   <path>")
 
     def test_standalone_candidate_with_different_root_and_dynamic_version(self):
         with tempfile.TemporaryDirectory() as temp:
