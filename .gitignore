@@ -38,6 +38,8 @@ node_modules/
 
 # Development directories
 /.tools/
+/.workbuddy/
+/promo/
 /reference/
 
 nul

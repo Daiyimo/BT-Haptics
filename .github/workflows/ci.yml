@@ -33,6 +33,15 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           cargo test --locked --manifest-path desktop/Cargo.toml --features full
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path desktop/Cargo.toml --features lab
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          . ./tools/cargo.ps1
+          $check = Build-WindowsChecks
+          $zone = & $check zone ([uri]$check).AbsoluteUri
+          if ($LASTEXITCODE -or $zone -ne '0') { throw 'Local file zone check failed' }
+      - name: Offline evidence tests
+        run: python -X utf8 -B tests/test_feedback_evidence.py
       - name: Bridge software tests
         run: |
           . ./tools/cargo.ps1
