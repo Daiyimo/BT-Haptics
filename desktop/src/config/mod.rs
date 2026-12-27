@@ -339,7 +339,12 @@ pub fn defaults(device: &Value) -> Value {
 fn normalized_profile(device: &Value, mut profile: Value) -> Result<Profile> {
     canonicalize(&mut profile, Scope::Profile)?;
     let mut p = serde_json::from_value::<Profile>(profile)?;
-    p.normalize(device.into());
+    let d = Device::from(device);
+    if d.direct {
+        p.normalize(d);
+    } else {
+        p.restore(d);
+    }
     Ok(p)
 }
 pub fn normalize(device: &Value, profile: Value) -> Value {
@@ -369,6 +374,8 @@ pub fn grip_compatible(device: &Value, profile: &Value) -> Result<Value> {
             trigger: p.trigger,
             trigger_press: p.trigger_press,
         });
+    } else {
+        return Ok(profile.clone());
     }
     p.audio_response = "continuous".into();
     p.shoulder = false;
@@ -547,8 +554,7 @@ pub fn write(root: &Path, device: &Value, kind: &str, mut body: Value) -> Result
     canonicalize(&mut body, paths.kind.scope())?;
     match paths.kind {
         Kind::Profile => {
-            let mut p: Profile = serde_json::from_value(body)?;
-            p.normalize(d);
+            let p = normalized_profile(device, body)?;
             p.validate()?;
             store::write(path, &p)
         }

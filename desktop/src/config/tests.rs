@@ -871,3 +871,24 @@ fn grip_switch_failure_preserves_existing_recovery_point() -> Result<()> {
     assert_eq!(backup(root, &d, "audio")?["gripGain"], current["gripGain"]);
     Ok(())
 }
+
+#[test]
+fn grip_only_retains_audio_preferences_and_non_direct_put_matches_get() -> Result<()> {
+    let root = Sandbox::new();
+    let mut d = device();
+    let p = json!({"audioResponse":"continuous","grip":true,"audioGrip":true,"trigger":false,
+        "triggerPress":false,"shoulder":false,"dialogueStrength":35,"bgm":true});
+    assert_eq!(grip_compatible(&d, &p)?, p);
+    let mut bad = p.clone();
+    bad["trigger"] = json!(true);
+    assert_eq!(error_status(&validate(&bad).unwrap_err()), Some(400));
+    d["direct"] = json!(false);
+    let saved = write(
+        &root.0,
+        &d,
+        "profile",
+        json!({"audioResponse":"adaptive","trigger":true}),
+    )?;
+    assert_eq!(saved, read(&root.0, &d, "profile")?);
+    Ok(())
+}

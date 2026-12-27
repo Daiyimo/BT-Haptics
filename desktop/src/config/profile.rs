@@ -387,12 +387,12 @@ impl Profile {
         if self.audio_response == "continuous" {
             ensure!(
                 self.grip_only(),
-                "连续模式仅支持音频握把，请关闭肩键和扳机并开启音频握把。"
+                super::invalid_data("连续模式仅支持音频握把，请关闭肩键和扳机并开启音频握把。")
             );
         } else {
             ensure!(
                 self.dialogue_level() == 0 && !self.bgm_enabled(),
-                "对白频段和背景声抑制仅适用于连续模式。"
+                super::invalid_data("对白频段和背景声抑制仅适用于连续模式。")
             );
         }
         Ok(())
