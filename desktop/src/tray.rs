@@ -74,43 +74,48 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     }
 }
 fn open(app: Arc<App>) {
-    thread::spawn(move || {
-        let route = if app.opt.loopback() {
-            "bridge-lab"
-        } else {
-            "release"
-        };
-        let url = format!(
-            "http://127.0.0.1:{}/{route}/#bth-token={}",
-            app.opt.port, app.secret
-        );
-        let n = app.visits.load(Ordering::Relaxed);
-        for prefix in ["", "microsoft-edge:"] {
-            if !prefix.is_empty() {
-                eprintln!("Trying Edge once")
-            }
-            let code = unsafe {
-                ShellExecuteW(
-                    null_mut(),
-                    wide("open").as_ptr(),
-                    wide(&format!("{prefix}{url}")).as_ptr(),
-                    null_mut(),
-                    null_mut(),
-                    SW_SHOWNORMAL,
-                )
+    if thread::Builder::new()
+        .spawn(move || {
+            let route = if app.opt.loopback() {
+                "bridge-lab"
+            } else {
+                "release"
             };
-            if code as usize > 32 {
-                for _ in 0..50 {
-                    thread::sleep(Duration::from_millis(100));
-                    if app.visits.load(Ordering::Relaxed) != n {
-                        eprintln!("Desktop browser reached");
-                        return;
+            let url = format!(
+                "http://127.0.0.1:{}/{route}/#bth-token={}",
+                app.opt.port, app.secret
+            );
+            let n = app.visits.load(Ordering::Relaxed);
+            for prefix in ["", "microsoft-edge:"] {
+                if !prefix.is_empty() {
+                    eprintln!("Trying Edge once")
+                }
+                let code = unsafe {
+                    ShellExecuteW(
+                        null_mut(),
+                        wide("open").as_ptr(),
+                        wide(&format!("{prefix}{url}")).as_ptr(),
+                        null_mut(),
+                        null_mut(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if code as usize > 32 {
+                    for _ in 0..50 {
+                        thread::sleep(Duration::from_millis(100));
+                        if app.visits.load(Ordering::Relaxed) != n {
+                            eprintln!("Desktop browser reached");
+                            return;
+                        }
                     }
                 }
             }
-        }
-        alert("未收到浏览器访问，请检查默认浏览器后从托盘菜单重新打开配置页面。")
-    });
+            alert("未收到浏览器访问，请检查默认浏览器后从托盘菜单重新打开配置页面。")
+        })
+        .is_err()
+    {
+        alert("无法启动浏览器，请从托盘重试。");
+    }
 }
 fn exit(app: &App) -> Result<()> {
     {

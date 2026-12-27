@@ -13,11 +13,20 @@ pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Resu
         .spawn()?;
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
-    let write = thread::spawn(move || stdin.write_all(&input));
-    let read = thread::spawn(move || {
-        let mut s = String::new();
-        stdout.read_to_string(&mut s).map(|_| s)
-    });
+    let mut failed = |error: std::io::Error| {
+        let _ = child.kill();
+        let _ = child.wait();
+        error
+    };
+    let write = thread::Builder::new()
+        .spawn(move || stdin.write_all(&input))
+        .map_err(&mut failed)?;
+    let read = thread::Builder::new()
+        .spawn(move || {
+            let mut s = String::new();
+            stdout.read_to_string(&mut s).map(|_| s)
+        })
+        .map_err(failed)?;
     let start = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait()? {
@@ -37,13 +46,16 @@ pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Resu
 pub fn audio(action: &str, request: &Value) -> Result<Value> {
     let preview = action == "preview";
     let mut profile = request["profile"].clone();
-    ensure!(profile.is_object(), "请提供有效的触觉配置。");
+    ensure!(
+        profile.is_object(),
+        config::invalid("请提供有效的触觉配置。")
+    );
     if preview && !(profile["blendEnabled"] == true && profile["audioResponse"] == "rhythm") {
         profile["audioResponse"] = json!("adaptive")
     }
     let model = json!({"pid":"5173","shoulders":true,"forceTriggers":true,"nativeButtons":true,"nativeRhythm":true,"direct":true,"channelCount":6,"access":"ready","input":true});
     let p = config::normalize(&model, profile);
-    ensure!(!p.is_null(), "配置格式无效。");
+    ensure!(!p.is_null(), config::invalid("配置格式无效。"));
     let mut input = config::settings(&model, &p, 0, 0);
     if preview {
         let signal = request["signal"].as_str().unwrap_or("");
@@ -52,7 +64,7 @@ pub fn audio(action: &str, request: &Value) -> Result<Value> {
                 signal,
                 "impact" | "background" | "bass" | "burst" | "ramp" | "release"
             ),
-            "请选择支持的预览信号。"
+            config::invalid("请选择支持的预览信号。")
         );
         let rows: Vec<[u8; 6]> =
             serde_json::from_str(&execute(engine(), &["--preview", signal], input, 2)?)?;
@@ -63,12 +75,14 @@ pub fn audio(action: &str, request: &Value) -> Result<Value> {
         Ok(json!(rows))
     } else {
         let mode = request["profile"]["audioResponse"].as_str().unwrap_or("");
-        let pcm = STANDARD.decode(request["pcm"].as_str().unwrap_or(""))?;
+        let pcm = STANDARD
+            .decode(request["pcm"].as_str().unwrap_or(""))
+            .map_err(|_| config::invalid("音频编码无效。"))?;
         ensure!(
             matches!(mode, "adaptive" | "rhythm")
                 && (1..=3072000).contains(&pcm.len())
                 && pcm.len().is_multiple_of(8),
-            "请选择不超过 8 秒的音频。"
+            config::invalid("请选择不超过 8 秒的音频。")
         );
         input.extend(pcm);
         let csv = execute(engine(), &["--replay", mode], input, 6)?;
