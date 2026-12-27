@@ -30,11 +30,10 @@ function Build-RustProgram([string]$Project, [string]$Target, [string[]]$Extra =
 function Build-PadLink([string]$Destination) {
     Build-RustProgram padlink $Destination
     Copy-Item -LiteralPath "$ProjectRoot/padlink/target/release/padlink.exe" -Destination "$Destination/KunpengBridge.Preview.exe" -Force
-    Copy-Item -LiteralPath "$ProjectRoot/engine/target/release/bt_haptics_bridge.dll" -Destination $Destination -Force
 }
 function Build-Desktop([string]$Destination,[string]$BridgeDir,[string]$Art,[switch]$Lab) {
     $before=@{}
-    foreach ($key in 'BT_EMBED_ENGINE','BT_EMBED_PAD','BT_EMBED_VIIPER','BT_EMBED_MAP_DLL','BT_LOCAL_ART') {
+    foreach ($key in 'BT_EMBED_ENGINE','BT_EMBED_PAD','BT_EMBED_VIIPER','BT_LOCAL_ART') {
         $before[$key]=[Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key,$null)
     }
@@ -46,7 +45,6 @@ function Build-Desktop([string]$Destination,[string]$BridgeDir,[string]$Art,[swi
             $features+='full'
             $env:BT_EMBED_PAD=Join-Path $BridgeDir 'KunpengBridge.Preview.exe'
             $env:BT_EMBED_VIIPER=Join-Path $BridgeDir 'libVIIPER.dll'
-            $env:BT_EMBED_MAP_DLL=Join-Path $BridgeDir 'bt_haptics_bridge.dll'
         }
         if ($Art) {
             $features+='local-art'

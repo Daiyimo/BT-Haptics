@@ -75,9 +75,7 @@ try{
     if ($Bundled) {
         $bridge = @(Get-ChildItem -Path "$dataDir/ds-bridge/*/KunpengBridge.Preview.exe")
         Assert ($bridge.Count -eq 1) 'Bridge was not extracted.'
-        foreach ($file in 'libVIIPER.dll','bt_haptics_bridge.dll') {
-            Assert (Test-Path (Join-Path $bridge[0].DirectoryName $file)) "Missing $file"
-        }
+        Assert (Test-Path (Join-Path $bridge[0].DirectoryName 'libVIIPER.dll')) 'Missing libVIIPER.dll'
     }
     Assert ((Request 'bridge-lab/').Code -eq 404) 'Local-only bridge lab is unexpectedly available.'
     Assert ((Request 'api/session/bridge-native' '{}').Code -eq 404) 'Native bridge API unexpectedly available.'

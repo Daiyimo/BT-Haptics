@@ -20,7 +20,7 @@ fn occurrences(blob: &[u8], needle: &[u8]) -> usize {
 fn main() {
     let files: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
     assert!(
-        matches!(files.len(), 2 | 5),
+        matches!(files.len(), 2 | 4),
         "expected audio or full payload list"
     );
     let blob = fs::read(&files[0]).unwrap();
@@ -29,7 +29,6 @@ fn main() {
         "bt-haptics-engine.exe",
         "KunpengBridge.Preview.exe",
         "libVIIPER.dll",
-        "bt_haptics_bridge.dll",
     ];
     for (file, name) in files[1..].iter().zip(names) {
         assert_eq!(file.file_name().unwrap(), name);

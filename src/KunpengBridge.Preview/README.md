@@ -1,6 +1,6 @@
 # KunpengBridge 重建预览
 
-这是独立实现。Rust 引擎的 `engine/src/win/ds_usb.rs` 负责 USB/IP 回环、挂接与清理。`engine/src/ds_bridge.rs` 提供输入映射库 `bt_haptics_bridge.dll`。Rust 宿主负责会话、反馈处理、体感与隔离。Web 实验支持软件回环和原生六路输出预览，实体效果尚未验收。旧桥接缺失原始源码和分发授权。构建方式、已知差异和反编译核对结果见[开源桥接记录](../../docs/open-bridge.md)。
+这是独立实现。Rust 引擎的 `engine/src/win/ds_usb.rs` 负责 USB/IP 回环、挂接与清理。`padlink/src/input.rs` 直接完成输入和触摸映射。Rust 宿主负责会话、反馈处理、体感与隔离。Web 实验支持软件回环和原生六路输出预览，实体效果尚未验收。旧桥接缺失原始源码和分发授权。构建方式、已知差异和反编译核对结果见[开源桥接记录](../../docs/open-bridge.md)。
 
 以下为独立 CLI 功能，仅提供 XInput 双握把反馈。六路输出需要从 Web 实验入口启动。
 

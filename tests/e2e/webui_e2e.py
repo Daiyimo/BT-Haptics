@@ -892,7 +892,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             if bundled:
                 preview, = (data_dir / 'ds-bridge').glob('*/KunpengBridge.Preview.exe')
                 library = preview.with_name('libVIIPER.dll')
-                check('bundled bridge is present with ASB14', preview.stat().st_size > 0 and preview.with_name('bt_haptics_bridge.dll').is_file() and
+                check('bundled bridge is present with ASB14', preview.stat().st_size > 0 and
                       hashlib.sha256(library.read_bytes()).hexdigest() in {
                           VIIPER_DLL_SHA256})
                 check('audio and DualSense are visible in professional configuration', ds.is_visible() and ds.is_enabled()

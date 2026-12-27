@@ -31,16 +31,15 @@ SOFTWARE.
 
 ## Windows x64 完整版
 
-随同一个版本的 EXE 提供 `source.zip`、`runtime-licenses.zip`、`BUILD-INFO.json` 和 `SHA256SUMS.txt`。文件名带产品版本前缀。构建清单记录源码提交、工作树状态、成品和以下四个嵌入资源的 SHA-256。项目源码使用 GPL-3.0-only，第三方组件各自保留原许可。
+随同一个版本的 EXE 提供 `source.zip`、`runtime-licenses.zip`、`BUILD-INFO.json` 和 `SHA256SUMS.txt`。文件名带产品版本前缀。构建清单记录源码提交、工作树状态、成品和以下三个嵌入资源的 SHA-256。项目源码使用 GPL-3.0-only，第三方组件各自保留原许可。
 
 | 随包资源 | 对应源码与版本依据 |
 |---|---|
 | `bt-haptics-engine.exe` | `engine/src/main.rs`、`engine/src/win/` 等，Rust 音频、实体输出、ASB14 绑定和 USB/IP 设备生命周期 |
-| `bt_haptics_bridge.dll` | `engine/src/ds_bridge.rs`，Rust 手柄输入和触摸映射 |
-| `KunpengBridge.Preview.exe` | `padlink/src/` 和 `desktop/src/config/sticks.rs`，Rust 会话、反馈、体感、隔离守护和清理 |
+| `KunpengBridge.Preview.exe` | `padlink/src/` 和 `desktop/src/config/sticks.rs`，Rust 输入和触摸映射、会话、反馈、体感、隔离守护和清理 |
 | `libVIIPER.dll` | [VIIPER v0.7.0、ASB14 补丁及构建说明](third_party/libviiper/README.md)，随源码提供上游文件、原补丁、Go 模块和构建脚本 |
 
-前三项共用产品版本和提交。独立的 `-AudioOnly` 构建只嵌入表中第一项。公开完整版包含 libVIIPER。HidHide 和 usbip-win2 由用户另行安装，程序只提供项目链接和本机检测。
+前两项共用产品版本和提交。独立的 `-AudioOnly` 构建只嵌入表中第一项。公开完整版包含 libVIIPER。HidHide 和 usbip-win2 由用户另行安装，程序只提供项目链接和本机检测。
 
 ### VIIPER 修改与上游许可
 
@@ -53,7 +52,7 @@ VIIPER © 2025–2026 Peter Repukat。VIIPER 和 [ApexSenseBridge](https://githu
 - Rust 标准库声明来自锁定工具链的 `share/doc/rust/COPYRIGHT-library.html` 与 `licenses/`，crates 许可来自 Cargo 锁定依赖，完整源码位于源码包 `engine/vendor/`。
 - Go 1.26.12 运行时和标准库随 libVIIPER 链接。[Go 许可原文](https://go.dev/LICENSE) 随两个 ZIP 提供，文件名为 `Go-LICENSE.txt`。Go 模块清单和许可分别位于源码中的 `viiper-go-sources.zip` 和许可包中的 `libviiper/vendor/`。
 - Go c-shared 使用 LLVM-MinGW 20260826 UCRT x64 构建。工具链的 LLVM 许可、LLVM 例外及 MinGW-w64 CRT 声明来自原始压缩包 `LICENSE.TXT` 和 `x86_64-w64-mingw32/share/mingw32/COPYING*`，在源码中位于 `third_party/libviiper/licenses/`，在许可包中位于 `libviiper/`。工具链压缩包摘要见构建说明。
-- Windows x64 导入表中 Rust 引擎和桥接库使用 Microsoft Visual C++ 运行库 `VCRUNTIME140.dll` 与 Windows Universal CRT（`api-ms-win-crt-*`），libVIIPER 使用 UCRT。Windows 的 HID、XInput、WASAPI、配置管理器等由系统提供。没有另行打包 VC++ 运行库安装程序。
+- Windows x64 导入表中 Rust 引擎和桥接程序使用 Microsoft Visual C++ 运行库 `VCRUNTIME140.dll` 与 Windows Universal CRT（`api-ms-win-crt-*`），libVIIPER 使用 UCRT。Windows 的 HID、XInput、WASAPI、配置管理器等由系统提供。没有另行打包 VC++ 运行库安装程序。
 
 ### 已排除的历史文件
 

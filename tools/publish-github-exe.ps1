@@ -37,9 +37,7 @@ try {
     $legal = Join-Path $work 'licenses'
     & ./tools/build-engine.ps1
     $engine=Join-Path $root 'engine/target/release/bt-haptics-engine.exe'
-    $core=Join-Path $root 'engine/target/release/bt_haptics_bridge.dll'
-    $before = @{}
-    foreach ($bin in $engine,$core) { $before[$bin] = (Get-FileHash -LiteralPath $bin).Hash }
+    $before = (Get-FileHash -LiteralPath $engine).Hash
     $rustVersion = (Get-Content engine/Cargo.toml | Select-String '^version = "([^"]+)"$').Matches.Groups[1].Value
     if ($rustVersion -ne $version) { throw 'Cargo and product versions must match.' }
     Build-PadLink $bridge
@@ -54,10 +52,8 @@ try {
     Run $preview @('--test-output',$engine)
     Build-Desktop $player $bridge
     $exe=Join-Path $player 'BT-Haptics.exe'
-    foreach ($bin in $engine,$core) {
-        if ((Get-FileHash -LiteralPath $bin).Hash -ne $before[$bin]) { throw "Rust binary changed during publish: $bin" }
-    }
-    Run $Python @('tools/public_release.py','audit',$exe,$audit,$engine,$preview,$library,$core)
+    if ((Get-FileHash -LiteralPath $engine).Hash -ne $before) { throw "Rust binary changed during publish: $engine" }
+    Run $Python @('tools/public_release.py','audit',$exe,$audit,$engine,$preview,$library)
     $ship=Join-Path $work 'attachments'
     $null=New-Item -ItemType Directory -Path $ship
     $name="BT-Haptics-$version-win-x64.exe"
@@ -65,9 +61,9 @@ try {
     & ./tools/collect-licenses.ps1 $vendor $legal -Full
     Copy-Item -LiteralPath 'third_party/libviiper/licenses' -Destination "$legal/libviiper" -Recurse
     Copy-Item -LiteralPath 'third_party/libviiper/LICENSE.txt','third_party/libviiper/README.md' -Destination "$legal/libviiper"
-    # Record the four exact resources compared against the final bundle above.
+    # Record the three exact resources compared against the final bundle above.
     $hashes = [ordered]@{}
-    foreach ($component in $engine,$core,$preview,$library) {
+    foreach ($component in $engine,$preview,$library) {
         $hashes[[IO.Path]::GetFileName($component)] = (Get-FileHash -LiteralPath $component).Hash.ToLowerInvariant()
     }
     $commit = $null

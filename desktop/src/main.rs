@@ -257,7 +257,6 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
     if opt.native && opt.bridge.is_none() {
         let dir = root.join("ds-bridge").join(&build[..32]);
         unpack(&dir, VIIPER)?;
-        unpack(&dir, MAP_DLL)?;
         let bridge = unpack(&dir, PAD)?;
         let data_dir = root.to_string_lossy().into_owned();
         if root.join("isolation.json").exists()

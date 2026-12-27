@@ -69,7 +69,6 @@ fn main() {
         ("ENGINE", "bt-haptics-engine.exe"),
         ("PAD", "KunpengBridge.Preview.exe"),
         ("VIIPER", "libVIIPER.dll"),
-        ("MAP_DLL", "bt_haptics_bridge.dll"),
     ] {
         let key = format!("BT_EMBED_{var}");
         println!("cargo:rerun-if-env-changed={key}");

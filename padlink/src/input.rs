@@ -126,7 +126,7 @@ impl Pad {
     pub fn signature(&self) -> (u16, u8, u8) {
         (self.buttons, self.lt, self.rt)
     }
-    // Wire layout shared with engine/src/ds_bridge.rs. Keep the raw right stick
+    // ASB14 input report. Keep the raw right stick
     // for touch coordinates even when the filtered stick is centered.
     pub fn report(self) -> Report {
         let mut frame = [0; 33];
@@ -260,6 +260,15 @@ pub fn self_test() -> Result<()> {
     assert_eq!(neutral[..4], [128; 4]);
     assert_eq!(neutral[4..32], [0; 28]);
     assert_eq!(neutral[32], 0xc0);
+    let edge = Pad {
+        buttons: 0x1009,
+        lx: i16::MIN,
+        ly: i16::MAX,
+        lt: 31,
+        rt: 30,
+        ..Pad::default()
+    };
+    assert_eq!(edge.report()[..9], [0, 0, 128, 128, 31, 30, 9, 32, 4]);
     let mut seed = 431u32;
     let mut axis = || {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
