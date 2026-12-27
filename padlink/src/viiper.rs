@@ -291,6 +291,8 @@ mod tests {
 import msvcrt,os
 msvcrt.setmode(sys.stdin.fileno(),os.O_BINARY)
 msvcrt.setmode(sys.stdout.fileno(),os.O_BINARY)
+sys.stdout.buffer.write(b"R")
+sys.stdout.buffer.flush()
 count=0
 first=True
 while True:
@@ -315,7 +317,12 @@ print("PROBE face_reports="+str(count),file=sys.stderr)
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let output = Replies::new(child.stdout.take().unwrap()).unwrap();
+            // Wait for the interpreter to start before timing any exchange.
+            let mut stdout = child.stdout.take().unwrap();
+            let mut ready = [0u8; 1];
+            stdout.read_exact(&mut ready).unwrap();
+            assert_eq!(ready, *b"R");
+            let output = Replies::new(stdout).unwrap();
             let mut v = Viiper {
                 worker: child,
                 output,
