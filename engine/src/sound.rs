@@ -326,6 +326,23 @@ impl Sound {
         }
     }
 
+    pub fn reset_gap(&mut self) {
+        self.count = 0;
+        self.silent = 0;
+        self.recent_speech = 0;
+        self.status = Analysis::default();
+        self.sides = Default::default();
+        if let Some(harmonics) = &mut self.harmonics {
+            *harmonics = std::array::from_fn(|_| Harmonics::new(self.filters.rate));
+        }
+        if let Some(gain) = &mut self.gain {
+            *gain = Gain::default();
+        }
+        if let Some(net) = &mut self.voice {
+            net.reset();
+        }
+    }
+
     pub fn push(&mut self, frame: [f32; 2], mut emit: impl FnMut([f32; 2], u8)) {
         self.pcm[self.count] = frame.map(|s| if s.is_finite() { s.clamp(-4., 4.) } else { 0. });
         self.count += 1;

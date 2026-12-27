@@ -57,23 +57,40 @@ impl AudioMix {
     fn start(name: String, parent: u32, product: u16) -> Self {
         let audio = Self::default();
         let producer = audio.clone();
-        std::thread::spawn(move || {
-            let result = super::rhythm_worker::run(
-                &name,
-                parent,
-                product,
-                "-",
-                false,
-                None,
-                Some(producer.clone()),
-            );
-            producer.clear();
-            if let Err(error) = result {
-                eprintln!("DualSense audio stopped: {error}");
-                println!("DS_AUDIO_ERROR");
-            }
-        });
+        let started = std::thread::Builder::new()
+            .name("ds-audio".into())
+            .spawn(move || {
+                if !producer.produce(|| {
+                    super::rhythm_worker::run(
+                        &name,
+                        parent,
+                        product,
+                        "-",
+                        false,
+                        None,
+                        Some(producer.clone()),
+                    )
+                }) {
+                    let _ = super::report::control("DS_AUDIO_ERROR".into());
+                }
+            });
+        if started.is_err() {
+            let _ = super::report::control("DS_AUDIO_ERROR".into());
+        }
         audio
+    }
+
+    fn produce(&self, run: impl FnOnce() -> Result<()>) -> bool {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        self.clear();
+        match result {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                eprintln!("DualSense audio stopped: {error}");
+                false
+            }
+            Err(_) => false,
+        }
     }
 
     pub(super) fn publish(
@@ -97,14 +114,14 @@ impl AudioMix {
             }),
             motion: false,
         };
-        self.0.lock().unwrap().latest = Some((now, sample));
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).latest = Some((now, sample));
     }
     pub(super) fn clear(&self) {
-        self.0.lock().unwrap().latest = None;
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).latest = None;
     }
 
     pub(super) fn input(&self, settings: &mut crate::protocol::Settings) -> (u16, [u8; 2]) {
-        let state = self.0.lock().unwrap();
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // Mask before DSP priority mixing so an inaudible trigger cannot
         // duck the grips or shoulders while the game controls both triggers.
         if state.audio_triggers_since.is_none() {
@@ -114,7 +131,7 @@ impl AudioMix {
     }
 
     fn merge(&self, out: &mut Output, ds_triggers: bool, raw: [u8; 4], now: Instant) -> bool {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.buttons = (u16::from_le_bytes([raw[0], raw[1]]), [raw[2], raw[3]]);
         let changed = state.audio_triggers_since.is_none() != ds_triggers;
         if changed {
@@ -293,6 +310,23 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn producer_failure_clears_poisoned_audio_without_interrupting_ds() {
+        let mix = AudioMix::default();
+        let now = Instant::now();
+        mix.publish([100; 6], [[1, 5, 6]; 2], [false; 2], now);
+        assert!(!mix.produce(|| {
+            let _guard = mix.0.lock().unwrap();
+            panic!("producer failure")
+        }));
+        let mut ds = Output {
+            levels: [2; 6],
+            ..Default::default()
+        };
+        mix.merge(&mut ds, true, [0; 4], now);
+        assert_eq!(ds.levels, [2; 6]);
+    }
+
     #[test]
     fn game_and_audio_recoil_share_final_output_budget() {
         let t = Instant::now();

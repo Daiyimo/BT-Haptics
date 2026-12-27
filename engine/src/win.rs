@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+// Only periodic telemetry is lossy. Keep control messages on the same FIFO
+// across reconnects so stale levels cannot follow a new endpoint.
+macro_rules! telemetry {
+    ($($arg:tt)*) => { crate::win::report::level(format!($($arg)*)) };
+}
 mod adapter;
 mod audio;
 mod bridge;
@@ -10,6 +15,7 @@ mod ipc;
 mod native;
 mod perf;
 mod pulse;
+mod report;
 mod rhythm_worker;
 mod xinput;
 
@@ -32,6 +38,12 @@ const ENDPOINT_CHECK_PERIOD: Duration = Duration::from_secs(1);
 const RECONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run() -> Result<()> {
+    let result = dispatch();
+    report::flush();
+    result
+}
+
+fn dispatch() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [cmd, path, mode] = args.as_slice()
         && cmd == "--ds-usb-v1"
@@ -156,12 +168,12 @@ pub fn run() -> Result<()> {
             break;
         };
         generation = generation.saturating_add(1);
-        println!(
+        crate::win::report::control(format!(
             "AUDIO_ENDPOINT {generation}\t{}\t{}",
             field(&capture.id),
             field(&capture.name)
-        );
-        println!("READY");
+        ))?;
+        crate::win::report::control("READY".into())?;
 
         let mut dsp = GripDsp::new(capture.rate());
         let mut filter = Suppression::new(capture.rate());
@@ -175,7 +187,7 @@ pub fn run() -> Result<()> {
             motors.take_successful_writes();
         }
 
-        println!(
+        telemetry!(
             "AUDIO_WAKE {}",
             if capture.ready_event.is_some() {
                 "event"
@@ -203,7 +215,7 @@ pub fn run() -> Result<()> {
                     }
                 }
                 Err(error) => {
-                    println!("AUDIO_CAPTURE_ERROR {error}");
+                    telemetry!("AUDIO_CAPTURE_ERROR {error}");
                     break;
                 }
             }
@@ -223,7 +235,7 @@ pub fn run() -> Result<()> {
             if elapsed >= Duration::from_secs(1) {
                 if let Some(motors) = &mut motors {
                     let hz = motors.take_successful_writes() as f64 / elapsed.as_secs_f64();
-                    println!("OUTPUT_RATE {hz:.1}");
+                    telemetry!("OUTPUT_RATE {hz:.1}");
                 }
                 rate_started = measured_at;
             }
@@ -234,7 +246,7 @@ pub fn run() -> Result<()> {
                 } else {
                     [0; 2]
                 };
-                println!(
+                telemetry!(
                     "STUDIO {} {} 0 0 {} {} 0 0 0 0",
                     u8::from(bound),
                     dsp.level(),
@@ -264,7 +276,7 @@ fn wait_for_reconnect(session: &Session, deadline: &mut Option<Instant>) -> Resu
     if now >= *deadline.get_or_insert(now + RECONNECT_LIMIT) {
         return Err("Windows playback could not be restored".into());
     }
-    println!("AUDIO_RECONNECT");
+    crate::win::report::control("AUDIO_RECONNECT".into())?;
     Ok(!session.wait_for_stop(250)?)
 }
 

@@ -54,7 +54,7 @@ impl Timing {
         if self.count == 0 {
             return;
         }
-        println!(
+        telemetry!(
             "PERF {label} count={} p50_le_us={} p95_le_us={} p99_le_us={} max_us={}",
             self.count,
             self.quantile(50),

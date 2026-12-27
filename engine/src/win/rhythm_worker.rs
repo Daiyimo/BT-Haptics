@@ -180,10 +180,20 @@ impl Pipeline {
     fn resistance(&self) -> [f32; 2] {
         self.dsp.resistance()
     }
+    fn reset_gap(&mut self) {
+        if let Some(front) = &mut self.front {
+            front.reset_gap();
+        }
+        self.dsp = OutputDsp::new(self.rate, self.adaptive || self.rhythm_layer.is_some());
+        if self.rhythm_layer.is_some() {
+            self.rhythm_layer = Some(OutputDsp::new(self.rate, false));
+        }
+    }
+
     fn advance_silence(&mut self, elapsed: Duration, rate: u32) {
         // A paused endpoint can stop delivering buffers mid-pulse. Advance the
         // envelope on audio time, bounding work after a long scheduler stall.
-        let elapsed = elapsed.min(Duration::from_millis(100));
+        let elapsed = elapsed.min(Duration::from_millis(10));
         let frames = (elapsed.as_secs_f64() * f64::from(rate)).round() as u32;
         for _ in 0..frames {
             self.push([0.0; 2], 1.0);
@@ -553,14 +563,14 @@ impl Diagnostics {
         let [a, b, c, d, e, f] = self.peaks.map(|x| (u32::from(x) * 100 + 127) / 255);
         let [g, h, i, j, k, l] = self.rises;
         let [m, n, o, p, q, r] = self.reasons;
-        println!("D6 {a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m} {n} {o} {p} {q} {r}");
+        telemetry!("D6 {a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m} {n} {o} {p} {q} {r}");
         self.peaks = [0; 6];
     }
 }
 
 fn report_levels(bound: bool, level: u8, output: [u8; 6], effects: &TriggerEffects) {
     let values = output.map(|x| (u32::from(x) * 100 + 127) / 255);
-    println!(
+    telemetry!(
         "STUDIO {} {} {} {} {} {} {} {} {} {}",
         u8::from(bound),
         level,
@@ -592,7 +602,7 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
     let mut rate = report;
     let mut active = false;
     let mut previous = None;
-    println!("READY");
+    crate::win::report::control("READY".into())?;
     while !session.wait_for_stop(5)? {
         let now = Instant::now();
         let settings = session.settings(0)?;
@@ -609,7 +619,7 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
                 motors.discard_pending();
                 motors.silence()?;
             }
-            println!("FORZA {}", u8::from(active));
+            telemetry!("FORZA {}", u8::from(active));
         }
         let mix = settings.mix;
         for i in [0, 2] {
@@ -643,7 +653,7 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
         }
         if now.duration_since(report) >= Duration::from_millis(30) {
             if let Some([speed, gear, throttle, brake]) = race.dashboard() {
-                println!("FH5 {speed} {gear} {throttle} {brake}");
+                telemetry!("FH5 {speed} {gear} {throttle} {brake}");
                 diagnostics.emit();
             }
             report_levels(
@@ -655,7 +665,7 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
             report = now;
         }
         if now.duration_since(rate) >= Duration::from_secs(1) {
-            println!(
+            telemetry!(
                 "OUTPUT_RATE {:.1}",
                 motors.take_writes() as f64 / now.duration_since(rate).as_secs_f64()
             );
@@ -708,12 +718,12 @@ pub fn run(
             break;
         };
         generation = generation.saturating_add(1);
-        println!(
+        crate::win::report::control(format!(
             "AUDIO_ENDPOINT {generation}\t{}\t{}",
             super::field(&capture.id),
             super::field(&capture.name)
-        );
-        println!("READY");
+        ))?;
+        crate::win::report::control("READY".into())?;
         let mut dsp = Pipeline::new(
             capture.rate(),
             initial.adaptive_mode.unwrap_or(target.is_some()),
@@ -735,7 +745,7 @@ pub fn run(
         let mut timing_window = report;
         let mut capture_dsp_timing = Timing::default();
         let mut map_timing = Timing::default();
-        println!(
+        telemetry!(
             "AUDIO_WAKE {}",
             if capture.ready_event.is_some() {
                 "event"
@@ -774,11 +784,10 @@ pub fn run(
                 }
                 previous_settings = Some(settings);
             }
-            if target.is_none()
-                && last_audio
-                    .is_some_and(|last| now.duration_since(last) >= Duration::from_millis(100))
+            if last_audio.is_some_and(|last| now.duration_since(last) >= Duration::from_millis(100))
             {
-                dsp = Pipeline::new(capture.rate(), adaptive, true);
+                dsp.reset_gap();
+                guards = Default::default();
                 last_audio = None;
             }
             dsp.configure(&settings);
@@ -801,18 +810,18 @@ pub fn run(
                     last_dsp_tick = now;
                 }
                 Ok(false)
-                    if (target.is_some() || last_audio.is_some())
-                        && last_audio.is_none_or(|last| {
-                            now.duration_since(last)
-                                >= Duration::from_millis(crate::dsp::RELEASE_MS)
-                        }) =>
+                    if last_audio.is_some_and(|last| {
+                        now.duration_since(last) >= Duration::from_millis(crate::dsp::RELEASE_MS)
+                    }) =>
                 {
-                    dsp.advance_silence(now.duration_since(last_dsp_tick), capture.rate());
-                    last_dsp_tick = now;
+                    let elapsed = now.duration_since(last_dsp_tick);
+                    dsp.advance_silence(elapsed, capture.rate());
+                    // Carry the short release delay forward instead of dropping audio time.
+                    last_dsp_tick += elapsed.min(Duration::from_millis(10));
                 }
                 Ok(false) => {}
                 Err(error) => {
-                    println!("AUDIO_CAPTURE_ERROR {error}");
+                    telemetry!("AUDIO_CAPTURE_ERROR {error}");
                     break;
                 }
             }
@@ -877,7 +886,7 @@ pub fn run(
             }
             if now.duration_since(rate) >= Duration::from_secs(1) {
                 if let Some(motors) = &mut motors {
-                    println!(
+                    telemetry!(
                         "OUTPUT_RATE {:.1}",
                         motors.take_writes() as f64 / now.duration_since(rate).as_secs_f64()
                     );
@@ -895,7 +904,7 @@ pub fn run(
             if now.duration_since(report) >= Duration::from_millis(30) {
                 diagnostics.emit();
                 let z = analysis;
-                println!(
+                telemetry!(
                     "SOUND {} {} {} {} {} {}",
                     z.probability,
                     z.protected,
@@ -933,6 +942,24 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_clears_output_but_keeps_the_voice_front_end() {
+        let mut settings = Settings::default();
+        settings.sound.voice = 1;
+        settings.enabled.fill(true);
+        let mut dsp = Pipeline::new(48000, false, true);
+        dsp.configure(&settings);
+        let front = std::ptr::from_ref(dsp.front.as_deref().unwrap());
+        for _ in 0..1000 {
+            dsp.push([0.9; 2], 1.);
+        }
+        dsp.reset_gap();
+        dsp.configure(&settings);
+        assert_eq!(front, std::ptr::from_ref(dsp.front.as_deref().unwrap()));
+        assert_eq!(dsp.level(), 0);
+        assert_eq!(dsp.output(&settings), [0; 6]);
+    }
 
     #[test]
     fn same_pcm_blends_every_channel_and_preserves_endpoints() {
