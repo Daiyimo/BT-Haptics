@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setApiToken } from "../../src/BT-Haptics.Web/wwwroot/api.js";
 import { diagnosticsV1Summary, lightbarLabel, refreshAudioProcesses } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
-import { outputIssue } from "../../src/BT-Haptics.Web/wwwroot/audio-controls.js";
+import { outputIssue, refreshOutputIssue } from "../../src/BT-Haptics.Web/wwwroot/audio-controls.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 
 test("stale audio process responses do not overwrite the latest request", async () => {
@@ -93,4 +93,26 @@ test("silent audio profiles report a reason and do not auto-enable channels", ()
   assert.match(outputIssue({ audioResponse: "rhythm", shoulder: false, grip: false, trigger: false }, device), /没有启用的音频触觉输出通道/);
   assert.equal(outputIssue({ audioResponse: "continuous", grip: true, audioGrip: true }, device), "");
   assert.equal(outputIssue({ audioResponse: "rhythm", grip: true, audioGrip: false, shoulder: false, trigger: false }, device) === "", false);
+});
+
+test("restoring the grip hides the warning before saving the profile", () => {
+  const saved = state.profile;
+  const form = { audioResponse: { value: "rhythm" }, gripEnabled: { checked: false },
+    gripSource: { value: "native" }, shoulderEnabled: {}, triggerEnabled: {},
+    audioOutputIssue: {}, restoreAudioGrip: {} };
+  state.profile = { audioResponse: "rhythm", grip: false, audioGrip: false };
+  globalThis.document = { getElementById: id => form[id] };
+  try {
+    refreshOutputIssue({});
+    assert.equal(form.audioOutputIssue.hidden, false);
+    form.gripEnabled.checked = true;
+    form.gripSource.value = "audio";
+    refreshOutputIssue({});
+    assert.equal(form.audioOutputIssue.hidden, true);
+    assert.equal(form.restoreAudioGrip.hidden, true);
+    assert.equal(state.profile.grip, false);
+  } finally {
+    delete globalThis.document;
+    state.profile = saved;
+  }
 });

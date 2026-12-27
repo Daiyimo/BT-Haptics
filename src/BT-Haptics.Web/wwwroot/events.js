@@ -272,8 +272,6 @@ export function bindEvents() {
     $("gripEnabled").checked = true;
     $("gripSource").value = "audio";
     $("gripEnabled").dispatchEvent(new Event("change"));
-    updateAudioResponseControls();
-    markDirty();
     toast("已开启音频握把。保存配置后生效。");
   });
   $("exportDiagnostics").addEventListener("click", async () => {
@@ -309,7 +307,6 @@ export function bindEvents() {
       markDirty();
       if (["gripEnabled","gripSource","shoulderEnabled","triggerEnabled"].includes(id)) {
         syncGripRoute(id);
-        updateAudioResponseControls();
         renderSession(state.session);
         if (usesGameAudio() && !state.audioProcessId) refreshAudioProcesses();
       } else if (id === "adaptiveResistance") {

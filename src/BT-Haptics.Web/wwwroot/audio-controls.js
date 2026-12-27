@@ -64,6 +64,7 @@ export function syncGripRoute(changed) {
   triggers.disabled = !split && source.value === "native" && $("gripEnabled").checked;
   updateGripControls();
   updateResistanceControls();
+  refreshOutputIssue(device);
 }
 
 export function updateGripControls() {
@@ -85,6 +86,17 @@ export function outputIssue(profile, device) {
   const trigger = device?.direct === true && (response === "adaptive" ? !!profile.adaptiveTriggers : !!profile.trigger);
   if (shoulder || grip || trigger) return "";
   return "当前没有启用的音频触觉输出通道。如需程序震动，请开启握把或使用「恢复音频握把」；程序不会在后台打开你关闭的通道。";
+}
+
+export function refreshOutputIssue(device = editableDevice()) {
+  const issue = state.profile ? outputIssue({
+    audioResponse: $("audioResponse").value, shoulder: $("shoulderEnabled").checked,
+    grip: $("gripEnabled").checked, audioGrip: $("gripSource").value === "audio",
+    trigger: $("triggerEnabled").checked, adaptiveTriggers: $("triggerEnabled").checked
+  }, device) : "";
+  $("audioOutputIssue").textContent = issue;
+  $("audioOutputIssue").hidden = !issue;
+  $("restoreAudioGrip").hidden = !issue;
 }
 
 export function updateResistanceControls() {
@@ -150,14 +162,7 @@ export function updateAudioResponseControls() {
     : response === "rhythm"
     ? "开启音效优先可减弱居中的歌声，保留鼓点。轻击过弱时可关闭。冲刺后仍有余震时，可开启扳机「按住才输出」。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回原生模式时恢复原来的开关。";
-  const issue = state.profile ? outputIssue({
-    audioResponse: response, shoulder: $("shoulderEnabled").checked,
-    grip: $("gripEnabled").checked, audioGrip: $("gripSource").value === "audio",
-    trigger: $("triggerEnabled").checked, adaptiveTriggers: $("triggerEnabled").checked
-  }, device) : "";
-  $("audioOutputIssue").textContent = issue;
-  $("audioOutputIssue").hidden = !issue;
-  $("restoreAudioGrip").hidden = !issue;
+  refreshOutputIssue(device);
   const gripButton = $("gripCompatible");
   gripButton.disabled = state.loading || !state.profile || !device?.input;
   gripButton.title = !device ? "请先选择手柄"

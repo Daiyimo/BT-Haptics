@@ -877,7 +877,7 @@ fn grip_only_retains_audio_preferences_and_non_direct_put_matches_get() -> Resul
     let root = Sandbox::new();
     let mut d = device();
     let p = json!({"audioResponse":"continuous","grip":true,"audioGrip":true,"trigger":false,
-        "triggerPress":false,"shoulder":false,"dialogueStrength":35,"bgm":true});
+        "triggerPress":true,"shoulder":false,"dialogueStrength":35,"bgm":true});
     assert_eq!(grip_compatible(&d, &p)?, p);
     let mut bad = p.clone();
     bad["trigger"] = json!(true);

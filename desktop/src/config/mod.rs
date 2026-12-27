@@ -360,13 +360,7 @@ pub fn validate(profile: &Value) -> Result<()> {
 // press-gated or game-preset selections can be restored later.
 pub fn grip_compatible(device: &Value, profile: &Value) -> Result<Value> {
     let mut p = normalized_profile(device, profile.clone())?;
-    if p.audio_response != "continuous"
-        || p.shoulder
-        || p.trigger
-        || p.trigger_press
-        || !p.grip
-        || !p.audio_grip
-    {
+    if p.audio_response != "continuous" || p.shoulder || p.trigger || !p.grip || !p.audio_grip {
         p.previous_channels = Some(profile::Switches {
             shoulder: p.shoulder,
             grip: p.grip,
