@@ -37,6 +37,7 @@ import html
 import json
 import pathlib
 import re
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 RUN_SCHEMA = "bt-feedback-results-v1"
@@ -299,6 +300,9 @@ def evaluate_task(task_id, entry, results_dir, expected_build, build_errors):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--results", required=True, type=pathlib.Path)
     parser.add_argument("--final", type=pathlib.Path)
