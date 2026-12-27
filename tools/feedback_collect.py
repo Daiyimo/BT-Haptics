@@ -7,6 +7,9 @@ Usage:
       [--libviiper .tools/libviiper-out/libVIIPER.dll] \
       [--vendor artifacts/codex-rust/src/engine/vendor]
 
+By default only build the candidate. --install-root explicitly confirms
+replacement of BT-Haptics.exe after backing it up in the run directory.
+
 The generated results.json follows bt-feedback-results-v1 and records each
 command, actual exit code, start time, duration, build hash and captured log.
 It never sets pass/fail state by hand: tools/feedback_evidence.py validates
@@ -27,7 +30,7 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-TOOL_VERSION = "1.3.0-rc.12"
+TOOL_VERSION = re.search(r'^version = "([^"]+)"', (ROOT / "desktop/Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
 CARGO = str(pathlib.Path.home() / ".cargo" / "bin" / "cargo.exe")
 if not pathlib.Path(CARGO).is_file():
     CARGO = "cargo"
@@ -65,6 +68,27 @@ def find_env():
     return env
 
 
+def redact(text):
+    for path, label in ((ROOT, "<repo>"), (pathlib.Path.home(), "<home>")):
+        for form in {str(path), path.as_posix(), str(path).replace("\\", "\\\\")}:
+            text = re.sub(re.escape(form), label, text, flags=re.I)
+    return re.sub(r"(?i)[a-z]:[\\/]+users[\\/]+[^\\/\r\n]+", "<home>", text)
+
+
+def publish(rec, dll, root_exe, install=False):
+    args = ["pwsh", "-NoProfile", "-File", "tools/publish-local.ps1",
+            "-ViiperDll", str(dll), "-OutputRoot", str(rec.out)]
+    if install:
+        if root_exe.is_file():
+            backup = rec.out / "BT-Haptics.previous.exe"
+            with root_exe.open("rb") as src, backup.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            if sha256_file(backup) != sha256_file(root_exe):
+                raise SystemExit("root backup mismatch")
+        args.append("-InstallRoot")
+    return rec.run("publish-local", subprocess.list2cmdline(args), args, timeout=1800)
+
+
 class Recorder:
     def __init__(self, out):
         self.out = out
@@ -92,6 +116,7 @@ class Recorder:
         except OSError as error:
             code = 127
             text = f"launch failed: {error}\n"
+        text, display = redact(text), redact(display)
         duration_ms = round((time.perf_counter() - t0) * 1000)
         log_rel = f"logs/{key}.log"
         (self.logs / f"{key}.log").write_text(text, encoding="utf-8")
@@ -136,6 +161,7 @@ def main(argv=None):
     parser.add_argument("--out", type=pathlib.Path)
     parser.add_argument("--libviiper", type=pathlib.Path, default=ROOT / ".tools/libviiper-out/libVIIPER.dll")
     parser.add_argument("--vendor", type=pathlib.Path, default=ROOT / "artifacts/codex-rust/src/engine/vendor")
+    parser.add_argument("--install-root", action="store_true", help="confirm root launcher replacement with backup")
     args = parser.parse_args(argv)
     run_id = args.run_id
     if not re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
@@ -159,25 +185,23 @@ def main(argv=None):
     zelda_path = out / "zelda-profile.json"
     zelda_path.write_text(json.dumps(ZELDA_PROFILE, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # 1. Build release binaries and install the root launcher first.
-    code, _ = rec.run(
-        "publish-local",
-        f"pwsh -NoProfile -File tools/publish-local.ps1 -ViiperDll {dll.relative_to(ROOT).as_posix()} -OutputRoot {out} -InstallRoot",
-        ["pwsh", "-NoProfile", "-File", "tools/publish-local.ps1", "-ViiperDll", str(dll),
-         "-OutputRoot", str(out), "-InstallRoot"], timeout=1800,
-    )
+    code, _ = publish(rec, dll, root_exe, args.install_root)
     if code != 0:
         rec.finish_raw()
         raise SystemExit("publish-local failed; see logs/publish-local.log")
     build = {
-        "root_exe_sha256": sha256_file(ROOT / "BT-Haptics.exe"),
         "candidate_sha256": sha256_file(player_exe),
         "engine_release_sha256": sha256_file(engine_exe),
         "desktop_release_sha256": sha256_file(ROOT / "desktop/target/release/BT-Haptics.exe"),
     }
-    rec.build = build["root_exe_sha256"]
+    if args.install_root:
+        build["root_exe_sha256"] = sha256_file(root_exe)
+        if build["root_exe_sha256"] != build["candidate_sha256"]:
+            raise SystemExit("installed launcher mismatch")
+    action = "已通过 --install-root 安装根目录 EXE" if args.install_root else "仅构建候选，未安装根目录 EXE"
+    rec.build = build["candidate_sha256"]
     for record in rec.records.values():
-        record["build"] = build["root_exe_sha256"]
+        record["build"] = build["candidate_sha256"]
 
     # 2. Source and environment records.
     rec.run("git-head", "git rev-parse HEAD", ["git", "rev-parse", "HEAD"])
@@ -209,15 +233,15 @@ def main(argv=None):
              "win::rhythm_worker::tests::music_rejection_keeps_impacts", "--", "--nocapture"], timeout=600)
 
     # 4. Loopback, bridge output and replay checks.
-    rec.run("usbip", f"python tests/usbip_loopback.py engine/target/release/bt-haptics-engine.exe {dll.relative_to(ROOT).as_posix()}",
+    rec.run("usbip", f"python tests/usbip_loopback.py engine/target/release/bt-haptics-engine.exe {dll.as_posix()}",
             ["python", "-X", "utf8", "tests/usbip_loopback.py", "engine/target/release/bt-haptics-engine.exe", str(dll)], timeout=600)
-    rec.run("bridge-output", f"pwsh -NoProfile -File tools/test-bridge-output.ps1 -Preview {bridge_exe.relative_to(ROOT).as_posix()} -Engine engine/target/release/bt-haptics-engine.exe",
+    rec.run("bridge-output", f"pwsh -NoProfile -File tools/test-bridge-output.ps1 -Preview {bridge_exe.as_posix()} -Engine engine/target/release/bt-haptics-engine.exe",
             ["pwsh", "-NoProfile", "-File", "tools/test-bridge-output.ps1", "-Preview", str(bridge_exe), "-Engine", str(engine_exe)], timeout=300)
     rec.run("kp40e-default", "python tools/kp40e_replay.py --live",
             ["python", "-X", "utf8", "tools/kp40e_replay.py", "--live"], timeout=300)
     rec.run("kp40e-background", "python tools/kp40e_replay.py --background --live",
             ["python", "-X", "utf8", "tools/kp40e_replay.py", "--background", "--live"], timeout=300)
-    rec.run("kp40e-zelda-background", f"python tools/kp40e_replay.py --profile {zelda_path.relative_to(ROOT).as_posix()} --background --live",
+    rec.run("kp40e-zelda-background", f"python tools/kp40e_replay.py --profile {zelda_path.as_posix()} --background --live",
             ["python", "-X", "utf8", "tools/kp40e_replay.py", "--profile", str(zelda_path), "--background", "--live"], timeout=300)
 
     # 5. Export full source and rebuild it cleanly outside the workspace.
@@ -225,22 +249,20 @@ def main(argv=None):
     (source_dir / "out").mkdir(parents=True, exist_ok=True)
     (source_dir / "player").mkdir(parents=True, exist_ok=True)
     zip_path = source_dir / "out" / f"BT-Haptics-{TOOL_VERSION}-full-source.zip"
-    rec.run("source-export", f"python tools/bridge_source.py {zip_path.relative_to(ROOT).as_posix()} --vendor {vendor.relative_to(ROOT).as_posix()}",
+    rec.run("source-export", f"python tools/bridge_source.py {zip_path.as_posix()} --vendor {vendor.as_posix()}",
             ["python", "-X", "utf8", "tools/bridge_source.py", str(zip_path), "--vendor", str(vendor)], timeout=600)
     extract = pathlib.Path(tempfile.mkdtemp(prefix="bt-full-src-"))
-    (source_dir / "extract_path.txt").write_text(str(extract), encoding="utf-8")
     clean_ok = False
     if zip_path.is_file():
         shutil.unpack_archive(str(zip_path), str(extract))
-        (source_dir / "full_extract_path.txt").write_text(str(extract), encoding="utf-8")
         clean_code, clean_text = rec.run(
             "source-clean-build",
-            f"pwsh -NoProfile -File tools/publish-local.ps1 -ViiperDll {dll} -OutputRoot <extract>/artifacts/feedback-clean -InstallRoot",
+            f"pwsh -NoProfile -File tools/publish-local.ps1 -ViiperDll {dll} -OutputRoot <extract>/artifacts/feedback-clean",
             ["pwsh", "-NoProfile", "-File", "tools/publish-local.ps1", "-ViiperDll", str(dll),
-             "-OutputRoot", str(extract / "artifacts/feedback-clean"), "-InstallRoot"],
+             "-OutputRoot", str(extract / "artifacts/feedback-clean")],
             cwd=extract, timeout=1800,
         )
-        extracted_exe = extract / "BT-Haptics.exe"
+        extracted_exe = extract / f"artifacts/feedback-clean/local-{TOOL_VERSION}/player/BT-Haptics.exe"
         if clean_code == 0 and extracted_exe.is_file():
             extracted_hash = sha256_file(extracted_exe)
             shutil.copy2(extracted_exe, source_dir / "player" / "BT-Haptics.exe")
@@ -248,7 +270,7 @@ def main(argv=None):
                 f"extracted-source build BT-Haptics.exe sha256={extracted_hash}\n", encoding="utf-8")
             rec.texts["source-clean-build"] += f"\nextracted-source build BT-Haptics.exe sha256={extracted_hash}\n"
             (rec.logs / "source-clean-build.log").write_text(rec.texts["source-clean-build"], encoding="utf-8")
-            clean_ok = extracted_hash == build["root_exe_sha256"]
+            clean_ok = extracted_hash == build["candidate_sha256"]
     else:
         rec.run("source-clean-build", "source export missing", ["python", "-c", "raise SystemExit(1)"], timeout=30)
     rec.finish_raw()
@@ -324,8 +346,8 @@ def main(argv=None):
     clean_assertions = [
         exit_ok("source-export"),
         exit_ok("source-clean-build"),
-        contains("source-clean-build", f"extracted-source build BT-Haptics.exe sha256={build['root_exe_sha256']}",
-                 "解包源码干净重建 EXE 哈希与根目录一致"),
+        contains("source-clean-build", f"extracted-source build BT-Haptics.exe sha256={build['candidate_sha256']}",
+                 "解包源码干净重建 EXE 哈希与候选一致"),
     ]
     if not clean_ok:
         clean_assertions.append(assertion("解包重建哈希匹配", False, "解包重建未完成或哈希不一致"))
@@ -333,9 +355,11 @@ def main(argv=None):
     env = {
         "task": "G01", "date": datetime.date.today().isoformat(), "workspace": ROOT.name, "branch": log("git-branch").strip(),
         "head": line_matching(log("git-head"), "") or "",
-        "review_baseline": {"reviewed_head": "b5f7c0c", "parent": "c78dded", "snapshot_commit": "eabcb26"},
+        "review_baseline": {"reviewed_head": log("git-head").strip(), "baseline": "c78dded"},
+        "version": TOOL_VERSION, "install_root": args.install_root,
+        "root_backup": "BT-Haptics.previous.exe" if args.install_root and previous_root else None,
         "worktree": log("git-status").strip(),
-        "previous_root_exe_sha256": previous_root,
+        "previous_root_sha256": previous_root,
         "os": platform.platform(),
         "toolchain": {**{key: log(key).strip() for key in ("rustc","cargo","node")}, "python": platform.python_version()},
         "device": {"pid": None, "model": None, "firmware": None, "connection": None, "count": None, "mapping_software": None},
@@ -349,8 +373,8 @@ def main(argv=None):
         "G01": {
             "state": "离线通过", "commands": command("git-head", "git-status", "publish-local"),
             "assertions": [exit_ok("git-head"), exit_ok("git-status"), exit_ok("publish-local"),
-                           contains("publish-local", "Verified local desktop launcher")],
-            "actual": "已记录 HEAD、工作树、构建哈希、时间与工具链版本；根 EXE 已重建。",
+                           assertion("候选与桌面构建一致", rec.build == build["desktop_release_sha256"])],
+            "actual": f"已记录 HEAD、工作树、构建哈希、时间与工具链版本。{action}。",
             "gap": "未执行真实手柄或游戏测试，相关字段按规格写 null。",
         },
         "G02": {
@@ -586,7 +610,7 @@ def main(argv=None):
         "Z03": {
             "state": "离线通过", "commands": command("publish-local", "source-export", "source-clean-build"),
             "assertions": [exit_ok("publish-local"), exit_ok("source-export")] + clean_assertions,
-            "actual": f"经用户明确要求，用 tools/publish-local.ps1 -InstallRoot 重新生成根目录 BT-Haptics.exe；SHA-256 与最终候选及解包源码干净重建一致：{build['root_exe_sha256']}；已记录本次构建前的根 EXE 哈希；未推送或公开发布。",
+            "actual": f"{action}。候选 SHA-256 {rec.build}。解包重建匹配 {clean_ok}。",
             "gap": "未运行真实游戏/驱动变更。",
         },
     }

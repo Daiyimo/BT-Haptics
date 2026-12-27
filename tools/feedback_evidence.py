@@ -18,7 +18,7 @@ Results schema (bt-feedback-results-v1):
   "runId": "20261227-153000",
   "generatedAt": "2026-12-27T15:30:00Z",
   "environment": { ... },
-  "build": {"root_exe_sha256": "...", ...},
+  "build": {"candidate_sha256": "...", ...},
   "tasks": {
     "E02": {
       "state": "离线通过",              # or "受限交付" / manual states
@@ -102,9 +102,9 @@ def default_spec_path():
     )
 
 
-def build_hashes_from_files(final):
+def build_hashes_from_files(final, version):
     root_exe = ROOT / "BT-Haptics.exe"
-    candidate = final / "local-1.3.0-rc.12/player/BT-Haptics.exe"
+    candidate = final / f"local-{version}/player/BT-Haptics.exe"
     out = {}
     if root_exe.is_file():
         out["root_exe_sha256"] = sha256_file(root_exe)
@@ -285,17 +285,30 @@ def main(argv=None):
     if not re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
         raise SystemExit("results.runId must contain only letters, digits, '.', '_' or '-'")
     build = results.get("build")
-    if not isinstance(build, dict) or not isinstance(build.get("root_exe_sha256"), str) or not build["root_exe_sha256"].strip():
-        raise SystemExit("results.build.root_exe_sha256 is required")
-    expected_build = build["root_exe_sha256"].strip().upper()
+    if not isinstance(build, dict):
+        raise SystemExit("results.build is required")
+    # Legacy runs identify the installed launcher. Candidate-only runs need no root file.
+    primary = "root_exe_sha256" if "root_exe_sha256" in build else "candidate_sha256"
+    if not isinstance(build.get(primary), str) or not build[primary].strip():
+        raise SystemExit(f"results.build.{primary} is required")
+    expected_build = build[primary].strip().upper()
     base = args.base.resolve()
     final = args.final.resolve() if args.final else base / f"final-{run_id}"
     spec = args.spec.resolve() if args.spec else default_spec_path()
     rows = parse_spec_rows(spec)
     if not rows:
         raise SystemExit(f"no task rows found in spec: {spec}")
-    file_hashes = build_hashes_from_files(final)
+    environment = results.get("environment")
+    if not isinstance(environment, dict):
+        raise SystemExit("results.environment is required")
+    version = environment.get("version") or re.search(
+        r'^version = "([^"]+)"', (ROOT / "desktop/Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
+    file_hashes = build_hashes_from_files(final, version)
     build_errors = []
+    if primary == "candidate_sha256" and primary not in file_hashes:
+        build_errors.append("候选 EXE 缺失")
+    if environment.get("install_root") and "root_exe_sha256" not in file_hashes:
+        build_errors.append("根目录 EXE 缺失")
     for key in ("root_exe_sha256", "candidate_sha256", "desktop_release_sha256", "engine_release_sha256"):
         if key not in build:
             continue
@@ -304,7 +317,7 @@ def main(argv=None):
             build_errors.append(f"{key} 哈希格式错误")
             continue
         if key != "engine_release_sha256" and declared.upper() != expected_build:
-            build_errors.append(f"{key} 与根 EXE 哈希不匹配")
+            build_errors.append(f"{key} 与构建哈希不匹配")
         if key in file_hashes and declared.upper() != file_hashes[key].upper():
             build_errors.append(f"{key} 实际哈希与结果文件不一致")
     # Refuse to overwrite a previous evidence run.
@@ -315,9 +328,6 @@ def main(argv=None):
         if (base / row["id"] / run_id).exists():
             raise SystemExit(f"refusing to overwrite existing task run: {base / row['id'] / run_id}")
     final.mkdir(parents=True, exist_ok=True)
-    environment = results.get("environment")
-    if not isinstance(environment, dict):
-        raise SystemExit("results.environment is required")
     environment = {**environment, "build": build, "verifiedFileHashes": file_hashes}
     dump(final / "environment.json", environment)
     dump(final / "settings-redacted.json", SETTINGS)
@@ -327,7 +337,13 @@ def main(argv=None):
     results_tasks = results.get("tasks")
     if not isinstance(results_tasks, dict):
         raise SystemExit("results.tasks must be an object")
-    rel_final = final.relative_to(ROOT).as_posix() if final.is_relative_to(ROOT) else str(final)
+    def reference(path):
+        for parent in (ROOT, base.parent, final.parent):
+            if path.is_relative_to(parent) and parent.parent != parent:
+                return path.relative_to(parent).as_posix()
+        return path.name
+
+    rel_final = reference(final)
     evaluated = {}
     tasks_output = []
     runs_tasks = {}
@@ -371,8 +387,8 @@ def main(argv=None):
             f"# {task_id} · 预期与实际\n\n- 状态：{status_label}\n"
             + (f"- 判定说明：{result['reason']}\n" if result["reason"] else "")
             + f"- 原始记录：{result['actual'] or '（无）'}\n- 残余/缺口：{result['gap'] or '（无）'}\n"
-            f"- 原始结果：`{results_path}`\n- 最终记录：`{rel_final}/test.log`\n"
-            f"- 构建标识：root `{build.get('root_exe_sha256')}` / engine `{build.get('engine_release_sha256')}`\n",
+            f"- 原始结果：`{reference(results_path)}`\n- 最终记录：`{rel_final}/test.log`\n"
+            f"- 构建标识：player `{expected_build}` / engine `{build.get('engine_release_sha256')}`\n",
             encoding="utf-8",
         )
         command_text = "\n".join(
@@ -386,7 +402,7 @@ def main(argv=None):
         (d / "test.log").write_text(
             f"{task_id} state={result['state']} status={result['status']}\n"
             + (f"reason={result['reason']}\n" if result["reason"] else "")
-            + f"build={build.get('root_exe_sha256')}\ncommands:\n{command_text}\n"
+            + f"build={expected_build}\ncommands:\n{command_text}\n"
             f"assertions:\n{assertion_text}\nmeasured:\n"
             + ("\n".join(result["measured"]) or "(none)")
             + f"\n{result['actual']}\n{result['gap']}\n",
@@ -402,15 +418,14 @@ def main(argv=None):
             "reason": result["reason"],
             "commands": result["commands"],
             "assertions": result["assertions"],
-            "build": build.get("root_exe_sha256"),
+            "build": expected_build,
             "log": f"{rel_final}/test.log",
-            "results": str(results_path),
-            "expectedVsActual": (d / "expected-vs-actual.md").relative_to(ROOT).as_posix()
-                if d.is_relative_to(ROOT) else str(d / "expected-vs-actual.md"),
+            "results": reference(results_path),
+            "expectedVsActual": reference(d / "expected-vs-actual.md"),
             "measured": result["measured"],
         }
     output = {
-        "spec": "bt-five-spec-20261227-v1", "baseline": "c78dded", "headAtReview": "b5f7c0c",
+        "spec": "bt-five-spec-20261227-v1", "baseline": "c78dded", "headAtReview": environment.get("head"),
         "exported": results.get("generatedAt") or results.get("exported") or "",
         "tasks": tasks_output,
     }
@@ -424,7 +439,7 @@ def main(argv=None):
         "build": build,
         "verifiedFileHashes": file_hashes,
         "rawLog": f"{rel_final}/test.log",
-        "results": str(results_path),
+        "results": reference(results_path),
         "tasks": runs_tasks,
     }
     dump(acceptance / "runs.json", runs)

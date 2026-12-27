@@ -5,9 +5,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import feedback_collect as collect
+
 TOOL = ROOT / "tools" / "feedback_evidence.py"
 
 SPEC_HTML = """<!doctype html><html><body>
@@ -186,6 +190,44 @@ class EvidenceTests(unittest.TestCase):
             for task in ("G01", "E02", "Z01"):
                 self.assertEqual(states[task], "需返工")
             self.assertEqual(states["Z02"], "未开始")
+
+    def test_install_requires_opt_in_and_preserves_previous_launcher(self):
+        with tempfile.TemporaryDirectory() as temp:
+            rec = Mock(out=Path(temp))
+            exe = rec.out / "launcher.exe"
+            exe.write_bytes(b"old")
+            backup = rec.out / "BT-Haptics.previous.exe"
+            collect.publish(rec, "test.dll", exe)
+            self.assertNotIn("-InstallRoot", rec.run.call_args.args[2])
+            self.assertFalse(backup.exists())
+            collect.publish(rec, "test.dll", exe, True)
+            self.assertIn("-InstallRoot", rec.run.call_args.args[2])
+            self.assertEqual(backup.read_bytes(), b"old")
+            with self.assertRaises(FileExistsError):
+                collect.publish(rec, "test.dll", exe, True)
+            self.assertEqual(rec.run.call_count, 2)
+            self.assertNotIn(str(Path.home()), collect.redact(str(Path.home() / "demo")))
+
+    def test_standalone_candidate_with_different_root_and_dynamic_version(self):
+        with tempfile.TemporaryDirectory() as temp:
+            build = hashlib.sha256(b"candidate").hexdigest().upper()
+            tasks = {"G01": {"state": "离线通过", "commands": [{"command": "check", "exitCode": 0,
+                              "startedAt": "2026-12-27T11:00:00Z", "build": build}],
+                              "assertions": [{"name": "ok", "passed": True}]}}
+            temp, spec, path = self.make_case(temp, tasks)
+            record = json.loads(path.read_text("utf8"))
+            record["build"] = {"candidate_sha256": build}
+            record["environment"].update(version="9.9.9", head="abcd123")
+            path.write_text(json.dumps(record), encoding="utf8")
+            player = temp / "final-test-run/local-9.9.9/player/BT-Haptics.exe"
+            player.parent.mkdir(parents=True)
+            player.write_bytes(b"candidate")
+            proc, _, final = self.run_tool(temp, spec, path)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            result = json.loads((final / "BT-Haptics-spec-progress.json").read_text("utf8"))
+            self.assertEqual(result["headAtReview"], "abcd123")
+            self.assertEqual(result["tasks"][0]["state"], "离线通过")
+            self.assertNotIn(str(temp).replace(chr(92), chr(92)*2), (final / "runs.json").read_text("utf8"))
 
     def test_mismatched_candidate_invalidates_passing_command(self):
         with tempfile.TemporaryDirectory() as temp:
