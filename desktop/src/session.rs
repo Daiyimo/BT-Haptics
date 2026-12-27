@@ -998,7 +998,7 @@ impl Run {
         if let Some(at) = self.stop_at {
             if at.elapsed().as_secs()
                 >= if isolated {
-                    45
+                    85
                 } else if self.mode == Mode::Audio {
                     10
                 } else {
@@ -1012,7 +1012,7 @@ impl Run {
                 if self.pulse.elapsed().as_secs() >= 2 {
                     return Some("桥接工作进程心跳中断，未确认清理。");
                 }
-            } else if start.elapsed().as_secs() >= if isolated { 45 } else { 16 } {
+            } else if start.elapsed().as_secs() >= if isolated { 90 } else { 20 } {
                 return Some("虚拟手柄启动超时。");
             }
             link.map.put(24, unsafe { GetTickCount() } as i32);

@@ -326,7 +326,7 @@ fn monitor_rolls_back_after_loss_and_preserves_unconfirmed_changes() -> Result<(
             },
             || {
                 post = true;
-                assert!(!journal.exists());
+                assert!(journal.exists());
                 Ok(())
             },
         )
@@ -338,6 +338,28 @@ fn monitor_rolls_back_after_loss_and_preserves_unconfirmed_changes() -> Result<(
     assert!(!contains(&mock.commands, &engine));
     assert!(!contains(&mock.commands, &ids[0]));
     assert_eq!(mock.state.apps, before.apps);
+
+    assert!(!journal.exists());
+    let error = delta
+        .with_journal(
+            &paths,
+            &mut mock,
+            |_| Ok(()),
+            || Err("port return failed".into()),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("port return failed"));
+    assert_eq!(fs::read(&journal)?, fs::read(paths.backup())?);
+    fs::write(&journal, "{")?;
+    paths.recover(true, &mut mock)?;
+    assert!(!journal.exists() && !paths.backup().exists());
+    fs::write(&journal, b"{")?;
+    assert!(paths.recover(true, &mut mock).is_err());
+    paths.recover(false, &mut mock)?;
+    assert!(!journal.exists());
+    let archive = fs::read_dir(&paths.root)?.next().unwrap()?.path();
+    assert_eq!(fs::read(&archive)?, b"{");
+    fs::remove_file(archive)?;
 
     // The lease is closed, but the driver ignored a rollback. Do not remove
     // its journal, cycle the USB port or let another transaction overwrite it.

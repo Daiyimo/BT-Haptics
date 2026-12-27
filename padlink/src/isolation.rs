@@ -69,7 +69,8 @@ impl Guard {
             child: Some(child),
             job,
         };
-        if lines.recv_timeout(Duration::from_secs(32)).as_deref() != Ok("ISOLATED") {
+        // Eight CLI calls including pending recovery, plus a 6s port return.
+        if lines.recv_timeout(Duration::from_secs(48)).as_deref() != Ok("ISOLATED") {
             let mut error = "HidHide isolation unavailable.".to_owned();
             if let Err(e) = guard.close() {
                 error.push_str(&format!(" Cleanup failed: {e}"))
@@ -86,7 +87,8 @@ impl Guard {
     }
     pub fn close(&mut self) -> Result<()> {
         if let Some(mut guard) = self.child.take() {
-            wait_guard(&mut guard, self.job.as_ref(), 18000)?
+            // In-flight snapshot, three rollback calls and a port cycle.
+            wait_guard(&mut guard, self.job.as_ref(), 28000)?
         }
         Ok(())
     }
@@ -208,22 +210,52 @@ impl Paths {
             && std::path::absolute(app).is_ok_and(|p| p.as_os_str() == app)
             && hash.is_none_or(|h| eq(h, &self.hash))
     }
+    fn backup(&self) -> PathBuf {
+        self.root.join("isolation.json.bak")
+    }
+    fn clear_journal(&self) -> Result<()> {
+        if self.backup().try_exists()? {
+            fs::remove_file(self.backup())?;
+        }
+        fs::remove_file(self.journal())?;
+        Ok(())
+    }
     fn recover(&self, automatic: bool, driver: &mut impl Driver) -> Result<()> {
         let journal = self.journal();
-        let text = match fs::read_to_string(&journal) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.into()),
+        if !journal.try_exists()? {
+            return Ok(());
+        }
+        let read = |path: &Path| -> Result<Delta> { Delta::parse(&fs::read_to_string(path)?) };
+        let saved = match read(&journal).or_else(|_| read(&self.backup())) {
+            Ok(delta) => delta,
+            Err(_) => {
+                // Never infer which cloak entries belong to a damaged legacy run.
+                // Manual recovery can archive it after the user has cleared HidHide.
+                if !automatic {
+                    let state = driver.snapshot()?;
+                    if !state.on && state.devices.is_empty() {
+                        let archive =
+                            journal.with_extension(format!("{}.corrupt", uuid::Uuid::new_v4()));
+                        if self.backup().try_exists()? {
+                            fs::rename(self.backup(), archive.with_extension("corrupt.bak"))?;
+                        }
+                        fs::rename(journal, archive)?;
+                        eprintln!(
+                            "Damaged journal archived. Check HidHide application registrations manually."
+                        );
+                        return Ok(());
+                    }
+                }
+                return Err("Damaged isolation.json. Review HidHide entries manually, then run Recover-Isolation.cmd.".into());
+            }
         };
-        let saved = Delta::parse(&text)?;
         if !saved.valid(self, automatic) {
             return Err(
                 "Invalid isolation journal. Check isolation.json before manual recovery.".into(),
             );
         }
         saved.restore(driver)?;
-        fs::remove_file(journal)?;
-        Ok(())
+        self.clear_journal()
     }
 }
 
@@ -407,21 +439,38 @@ impl Delta {
         restored: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         fs::create_dir_all(&paths.root)?;
-        let journal = paths.journal();
-        {
+        let bytes = serde_json::to_vec(self)?;
+        // Publish complete files without replacing any pending transaction.
+        // The backup is durable before the first driver change.
+        for dest in [paths.journal(), paths.backup()] {
+            let tmp = dest.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .share_mode(0)
-                .open(&journal)?;
-            serde_json::to_writer(&mut file, self)?;
-            file.sync_all()?;
+                .open(&tmp)?;
+            let publish = (|| -> Result<()> {
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                drop(file);
+                unsafe {
+                    windows::Win32::Storage::FileSystem::MoveFileW(
+                        &HSTRING::from(tmp.as_os_str()),
+                        &HSTRING::from(dest.as_os_str()),
+                    )?;
+                }
+                Ok(())
+            })();
+            if publish.is_err() {
+                let _ = fs::remove_file(tmp);
+            }
+            publish?;
         }
         let result = active(driver);
         let restore = (|| -> Result<()> {
             self.restore(driver)?;
-            fs::remove_file(journal)?;
-            restored()
+            restored()?;
+            paths.clear_journal()
         })();
         ipc::cleanup(result, restore)
     }
