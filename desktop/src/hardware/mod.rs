@@ -45,17 +45,17 @@ fn motor_target(device: &Value, channel: i32) -> Result<(&str, &str)> {
     );
     ensure!(
         (0..6).contains(&channel),
-        "马达通道编号必须在 0 到 5 之间。"
+        crate::config::invalid("马达通道编号必须在 0 到 5 之间。")
     );
     ensure!(
         device["access"] == "ready" && device["sessionAttached"] != true,
         "控制接口尚未就绪，请重新检测手柄后再测试。"
     );
     if channel < 2 && device["shoulders"] != true {
-        bail!(
+        return Err(crate::config::invalid(format!(
             "当前设备的{}肩键通道不可用，请重新检测手柄。",
             if channel == 0 { "左" } else { "右" }
-        );
+        )));
     }
     let (path, pid) = (field(device, "path"), field(device, "pid"));
     ensure!(
@@ -125,7 +125,7 @@ fn verify_motor(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<()> {
     ensure!(
         success && out.lines().any(|line| line.trim() == "MOTOR_TEST_COMPLETE"),
         "静音马达测试未完成。请检查手柄连接并退出北通智控。{}",
-        String::from_utf8_lossy(stderr).trim()
+        crate::session::worker_error(stderr)
     );
     Ok(())
 }

@@ -397,7 +397,7 @@ pub fn recover() -> Result<()> {
         let _child = OwnedHandle::from_raw_handle(info.hProcess);
         let mut code = 0;
         ensure!(
-            WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0
+            WaitForSingleObject(info.hProcess, 30_000) == WAIT_OBJECT_0
                 && GetExitCodeProcess(info.hProcess, &mut code) != 0,
             "无法确认接收器重启状态。"
         );

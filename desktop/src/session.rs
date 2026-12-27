@@ -1096,7 +1096,10 @@ impl Run {
             if self.cleanup.is_empty() || self.cleanup == self.error {
                 primary
             } else {
-                format!("{primary}（清理结果：{}）", self.cleanup)
+                format!(
+                    "{primary}（清理结果：{}）",
+                    telemetry::describe(&self.cleanup)
+                )
             }
         };
         self.status["message"] = json!(message);
@@ -1142,6 +1145,11 @@ fn redact_paths(text: &str) -> String {
         }
     }
     out
+}
+pub(crate) fn worker_error(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text.lines().find(|s| !s.trim().is_empty()).unwrap_or("");
+    telemetry::describe(line.trim().trim_start_matches("Error: ")).to_owned()
 }
 pub(crate) fn sanitize_error(line: &str) -> String {
     let cleaned: String = line
@@ -1594,6 +1602,8 @@ mod tests {
             warning: None,
             visits: AtomicUsize::new(0),
             studio: Mutex::default(),
+            operation: Mutex::default(),
+            closing: Default::default(),
             session: Default::default(),
         };
         let device = json!({"pid":"5173","id":"a".repeat(64),"path":"fixture",
@@ -1621,10 +1631,7 @@ mod tests {
         r.finish(false, Path::new("nonexistent-root"));
         let message = r.status["message"].as_str().unwrap();
         assert!(message.contains("控制接口被占用或拒绝访问"), "{message}");
-        assert!(
-            message.contains("清理结果：NATIVE_HID_CLEAR_UNCONFIRMED write zero failed"),
-            "{message}"
-        );
+        assert!(message.contains("清理结果：手柄输出异常"), "{message}");
 
         let (_, shared) = fake_session("sanitize");
         let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());

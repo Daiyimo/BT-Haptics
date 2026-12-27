@@ -9,10 +9,11 @@ pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Resu
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
     let mut failed = |error: std::io::Error| {
         let _ = child.kill();
         let _ = child.wait();
@@ -26,11 +27,23 @@ pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Resu
             let mut s = String::new();
             stdout.read_to_string(&mut s).map(|_| s)
         })
-        .map_err(failed)?;
+        .map_err(&mut failed)?;
+    let diagnostics = thread::Builder::new()
+        .spawn(move || {
+            let mut data = Vec::new();
+            stderr.read_to_end(&mut data).map(|_| data)
+        })
+        .map_err(&mut failed)?;
     let start = Instant::now();
     let status = loop {
-        if let Some(s) = child.try_wait()? {
-            break s;
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => (),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.into());
+            }
         }
         if start.elapsed().as_secs() >= seconds {
             child.kill()?;
@@ -39,8 +52,13 @@ pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Resu
         }
         thread::sleep(Duration::from_millis(10));
     };
+    let errors = diagnostics.join().ok().context("读取引擎诊断失败")??;
+    ensure!(
+        status.success(),
+        "引擎操作失败（{status}）。{}",
+        session::worker_error(&errors)
+    );
     write.join().ok().context("写入引擎失败")??;
-    ensure!(status.success(), "引擎未完成操作。");
     Ok(read.join().ok().context("读取引擎失败")??)
 }
 pub fn audio(action: &str, request: &Value) -> Result<Value> {
@@ -92,9 +110,7 @@ pub fn audio(action: &str, request: &Value) -> Result<Value> {
 }
 pub fn list(action: &str) -> Result<Value> {
     if action == "default-playback" {
-        return Ok(
-            json!({"name":execute(engine(),&["--default-playback"],vec![],2).ok().map(|s|s.trim().to_owned())}),
-        );
+        return Ok(json!({"name":execute(engine(),&["--default-playback"],vec![],2)?.trim()}));
     }
     let mut data = vec![];
     if action == "processes" {
@@ -133,4 +149,10 @@ pub fn list(action: &str) -> Result<Value> {
         }
     }
     Ok(json!(data))
+}
+
+#[test]
+fn worker_diagnostics_translate_codes_without_echoing_stderr() {
+    assert!(session::worker_error(b"Error: CONTROL open 32 secret").contains("拒绝访问"));
+    assert!(!session::worker_error(b"unknown secret").contains("secret"));
 }

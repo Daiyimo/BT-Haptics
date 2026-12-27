@@ -119,8 +119,8 @@ fn open(app: Arc<App>) {
 }
 fn exit(app: &App) -> Result<()> {
     {
-        let mut state = app.lock();
-        state.closing = true;
+        let _operation = app.begin_operation()?;
+        app.closing.store(true, Ordering::Release);
         app.session().stop(None)?;
     }
     let start = Instant::now();
@@ -210,19 +210,30 @@ pub fn run(app: Arc<App>, activate: Object) -> Result<()> {
                 REOPEN => open(app.clone()),
                 WM_TIMER if activate.fired() => open(app.clone()),
                 RESTART => {
-                    let mut state = app.lock();
-                    if app.session().active() {
-                        alert("请先停止当前会话。")
-                    } else if let Err(e) = hardware::recover() {
-                        alert(&e.to_string())
-                    } else {
-                        let _ = state.scan(&app, true);
+                    let app = app.clone();
+                    if thread::Builder::new()
+                        .name("receiver-recovery".into())
+                        .spawn(move || {
+                            let result = (|| -> Result<()> {
+                                let _operation = app.begin_operation()?;
+                                ensure!(!app.session().active(), "请先停止当前会话。");
+                                hardware::recover()?;
+                                app.lock().scan(&app, true)?;
+                                Ok(())
+                            })();
+                            if let Err(e) = result {
+                                alert(&e.to_string())
+                            }
+                        })
+                        .is_err()
+                    {
+                        alert("无法启动接收器恢复任务。")
                     }
                 }
                 m if m == WM_APP + 4 => match exit(&app) {
                     Ok(()) => break,
                     Err(e) => {
-                        app.lock().closing = false;
+                        app.closing.store(false, Ordering::Release);
                         alert(&e.to_string())
                     }
                 },

@@ -303,7 +303,10 @@ pub fn describe(error: &str) -> &str {
             Some("32" | "33" | "5") => "控制接口被占用或拒绝访问，请退出北通智控。",
             _ => "控制接口无法访问，请重新检测并选择当前手柄。",
         },
-        s => s,
+        s if s.contains("Isolation not confirmed") || s.contains("isolation.json") => {
+            "隔离状态尚未确认，请检查 HidHide 并尝试恢复。"
+        }
+        _ => "输出进程未完成操作，请检查设备连接和当前模式。",
     }
 }
 #[cfg(test)]

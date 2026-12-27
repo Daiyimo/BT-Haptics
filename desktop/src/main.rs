@@ -203,7 +203,6 @@ impl Launch {
 #[derive(Default)]
 struct Studio {
     devices: Vec<Value>,
-    closing: bool,
 }
 struct App {
     root: PathBuf,
@@ -213,9 +212,24 @@ struct App {
     warning: Option<String>,
     visits: AtomicUsize,
     studio: Mutex<Studio>,
+    operation: Mutex<()>,
+    closing: std::sync::atomic::AtomicBool,
     session: std::sync::RwLock<session::Session>,
 }
 impl App {
+    // Writes serialize the ETag check with the change, without blocking readers.
+    fn begin_operation(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        let guard = match self.operation.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => bail!("其他操作正在进行，请稍后重试。"),
+        };
+        ensure!(
+            !self.closing.load(std::sync::atomic::Ordering::Acquire),
+            "程序正在退出。"
+        );
+        Ok(guard)
+    }
     fn session(&self) -> std::sync::RwLockReadGuard<'_, session::Session> {
         self.session.read().unwrap_or_else(|e| e.into_inner())
     }
@@ -290,6 +304,8 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         warning,
         visits: AtomicUsize::new(0),
         studio: Mutex::default(),
+        operation: Mutex::default(),
+        closing: Default::default(),
         session: Default::default(),
     });
     let router = axum::Router::new()
