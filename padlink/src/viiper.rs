@@ -7,9 +7,10 @@ use crate::{
     ipc,
 };
 use std::{
-    io::{self, BufReader, Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
@@ -30,7 +31,9 @@ fn launch(library: &str, engine: Option<&str>, mode: &str) -> Result<Child> {
 fn finish(worker: &mut Child, rejected: bool) -> Result<()> {
     drop(worker.stdin.take());
     let Some(status) = ipc::wait(worker, 5000)? else {
-        ipc::terminate(worker, 2000);
+        if !ipc::terminate(worker, 2000) {
+            return Err("USB/IP engine termination failed. Check virtual device state.".into());
+        }
         return Err("USB/IP engine shutdown timeout. Check virtual device state.".into());
     };
     if status.success() || rejected && status.code() == Some(1) {
@@ -85,9 +88,49 @@ fn explain(code: u8, issue: u8) -> &'static str {
     }
 }
 
+// A stalled worker must not strand the host on a partial reply. Read chunks
+// on one pipe thread and give the entire exchange a single deadline.
+struct Replies {
+    rx: Receiver<Vec<u8>>,
+    chunk: std::vec::IntoIter<u8>,
+}
+impl Replies {
+    fn new(mut pipe: ChildStdout) -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(2);
+        std::thread::Builder::new()
+            .name("usbip-replies".into())
+            .spawn(move || {
+                let mut bytes = [0; 4096];
+                while let Ok(n) = pipe.read(&mut bytes) {
+                    if n == 0 || tx.send(bytes[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            rx,
+            chunk: Default::default(),
+        })
+    }
+    fn byte(&mut self, deadline: Instant) -> Result<u8> {
+        if let Some(b) = self.chunk.next() {
+            return Ok(b);
+        }
+        let chunk = self
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|e| match e {
+                RecvTimeoutError::Timeout => "USB/IP engine reply timed out.",
+                RecvTimeoutError::Disconnected => "USB/IP engine disconnected.",
+            })?;
+        self.chunk = chunk.into_iter();
+        Ok(self.chunk.next().unwrap())
+    }
+}
+
 pub struct Viiper {
     worker: Child,
-    output: BufReader<ChildStdout>,
+    output: Replies,
     pub feedback: Feedback,
     rejected: bool,
     last_input: Report,
@@ -104,7 +147,10 @@ impl Viiper {
             engine,
             if attach { "--attach" } else { "--loopback" },
         )?;
-        let output = BufReader::new(worker.stdout.take().unwrap());
+        let output = match Replies::new(worker.stdout.take().unwrap()) {
+            Ok(output) => output,
+            Err(error) => return ipc::cleanup(Err(error.into()), finish(&mut worker, false)),
+        };
         let mut bridge = Self {
             worker,
             output,
@@ -113,7 +159,8 @@ impl Viiper {
             last_input: Pad::default().report(),
         };
         let startup = (|| -> Result<bool> {
-            let mut code = bridge.code()?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut code = bridge.output.byte(deadline)?;
             if code == 6 && attach {
                 if !requested() {
                     return Ok(false);
@@ -124,12 +171,12 @@ impl Viiper {
                     return Ok(false);
                 }
                 bridge.worker.stdin.as_mut().unwrap().write_all(&[1])?;
-                code = bridge.code()?;
+                code = bridge.output.byte(deadline)?;
             }
             if code == 0 {
                 return Ok(true);
             }
-            let issue = bridge.code()?;
+            let issue = bridge.output.byte(deadline)?;
             bridge.rejected = true;
             Err(explain(code, issue).into())
         })();
@@ -141,13 +188,6 @@ impl Viiper {
             }
             Err(e) => ipc::cleanup(Err(e), bridge.stop()),
         }
-    }
-    fn code(&mut self) -> Result<u8> {
-        let mut byte = [0];
-        self.output
-            .read_exact(&mut byte)
-            .map_err(|_| "USB/IP engine disconnected.")?;
-        Ok(byte[0])
     }
     pub fn send(&mut self, frame: &Report) -> Result<()> {
         self.send_gated(frame, true)
@@ -187,16 +227,19 @@ impl Viiper {
             .as_mut()
             .ok_or("USB/IP engine disconnected.")?
             .write_all(frame)?;
+        let deadline = sent + Duration::from_millis(500);
         let mut packet = [0; 128];
         for count in 0..=32 {
-            let len = usize::from(self.code()?);
+            let len = usize::from(self.output.byte(deadline)?);
             if len == 0 {
                 return Ok(());
             }
             if count == 32 || !(3..=128).contains(&len) {
                 return Err("Invalid ASB response.".into());
             }
-            self.output.read_exact(&mut packet[..len])?;
+            for b in &mut packet[..len] {
+                *b = self.output.byte(deadline)?;
+            }
             self.feedback.accept(&packet[..len], sent);
         }
         unreachable!()
@@ -218,6 +261,34 @@ impl Drop for Viiper {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn truncated_packet_times_out_even_with_an_open_pipe() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(vec![33, 1]).unwrap();
+        let mut replies = Replies {
+            rx,
+            chunk: Default::default(),
+        };
+        let deadline = Instant::now() + Duration::from_millis(10);
+        assert_eq!(replies.byte(deadline).unwrap(), 33);
+        assert_eq!(replies.byte(deadline).unwrap(), 1);
+        assert!(
+            replies
+                .byte(deadline)
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+        drop(tx);
+        assert!(
+            replies
+                .byte(deadline)
+                .unwrap_err()
+                .to_string()
+                .contains("disconnected")
+        );
+    }
 
     #[test]
     fn enable_flush_does_not_submit_new_press_before_confirmation() {
@@ -249,7 +320,7 @@ print("PROBE face_reports="+str(count),file=sys.stderr)
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let output = BufReader::new(child.stdout.take().unwrap());
+            let output = Replies::new(child.stdout.take().unwrap()).unwrap();
             let mut v = Viiper {
                 worker: child,
                 output,

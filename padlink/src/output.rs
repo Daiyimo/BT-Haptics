@@ -162,7 +162,11 @@ impl Output {
         };
         let signal = unsafe { SetEvent(self.stop.0) };
         let Some(status) = ipc::wait(&mut worker, 1500)? else {
-            ipc::terminate(&mut worker, 1000);
+            if !ipc::terminate(&mut worker, 1000) {
+                return Err(
+                    "Native feedback cleanup unconfirmed: worker termination failed.".into(),
+                );
+            }
             return Err(
                 "Native feedback cleanup unconfirmed: worker killed after stop timeout.".into(),
             );

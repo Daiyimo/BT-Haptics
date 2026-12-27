@@ -3,7 +3,7 @@
 use crate::{Result, input::Report};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::PathBuf,
     sync::{
@@ -13,7 +13,14 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use windows::Win32::{Foundation::HANDLE, System::IO::CancelSynchronousIo};
+use windows::Win32::{
+    Foundation::{ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Storage::FileSystem::{FILE_FLAG_OVERLAPPED, ReadFile},
+    System::{
+        IO::{CancelIoEx, CancelSynchronousIo, GetOverlappedResult, OVERLAPPED},
+        Threading::{CreateEventW, ResetEvent, WaitForSingleObject},
+    },
+};
 
 #[derive(Default)]
 struct Sample {
@@ -45,12 +52,66 @@ impl Sample {
         live
     }
 }
+fn read_motion(path: PathBuf, stop: &AtomicBool, sample: &Mutex<Sample>) -> Result<bool> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .custom_flags(FILE_FLAG_OVERLAPPED.0)
+        .open(path)?;
+    let handle = HANDLE(file.as_raw_handle());
+    let event = crate::ipc::Handle(unsafe { CreateEventW(None, true, false, None)? });
+    let mut report = Box::new([0u8; 64]);
+    let mut op = Box::new(OVERLAPPED::default());
+    while !stop.load(Ordering::Acquire) {
+        *op = OVERLAPPED {
+            hEvent: event.0,
+            ..Default::default()
+        };
+        let mut n = 0;
+        unsafe {
+            ResetEvent(event.0)?;
+            if let Err(e) = ReadFile(handle, Some(&mut report[..]), Some(&mut n), Some(&mut *op)) {
+                if e.code() != ERROR_IO_PENDING.to_hresult() {
+                    return Err(e.into());
+                }
+                loop {
+                    match WaitForSingleObject(event.0, 20) {
+                        WAIT_OBJECT_0 => break,
+                        WAIT_TIMEOUT if !stop.load(Ordering::Acquire) => {
+                            continue;
+                        }
+                        _ => {
+                            let _ = CancelIoEx(handle, Some(&*op));
+                            if WaitForSingleObject(event.0, 200) != WAIT_OBJECT_0 {
+                                // A defective driver can keep writing after cancellation.
+                                // Close the file and exit the thread, retaining only its pending storage.
+                                std::mem::forget((event, op, report));
+                                return Ok(false);
+                            }
+                            return Ok(true);
+                        }
+                    }
+                }
+                GetOverlappedResult(handle, &*op, &mut n, false)?;
+            }
+        }
+        if n == 0 {
+            break;
+        }
+        sample
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .accept(&report[..n as usize], Instant::now());
+    }
+    Ok(true)
+}
+
 pub struct Motion {
     path: PathBuf,
     stop: Arc<AtomicBool>,
     sample: Arc<Mutex<Sample>>,
     retry: Instant,
-    reader: Option<JoinHandle<()>>,
+    reader: Option<JoinHandle<bool>>,
 }
 impl Motion {
     pub fn new(path: impl Into<PathBuf>) -> Self {
@@ -65,33 +126,29 @@ impl Motion {
     pub fn apply(&mut self, frame: &mut Report) -> bool {
         let now = Instant::now();
         if now >= self.retry && self.reader.as_ref().is_none_or(JoinHandle::is_finished) {
-            self.sample.lock().unwrap().stamp = None;
+            self.sample.lock().unwrap_or_else(|e| e.into_inner()).stamp = None;
             self.retry = now + Duration::from_millis(250);
             let (path, sample, stop) = (self.path.clone(), self.sample.clone(), self.stop.clone());
-            self.reader = Some(thread::spawn(move || {
-                let read = || -> io::Result<()> {
-                    let mut file = OpenOptions::new().read(true).share_mode(3).open(path)?;
-                    let mut report = [0; 64];
-                    while !stop.load(Ordering::Acquire) {
-                        let n = file.read(&mut report)?;
-                        if n == 0 {
-                            break;
+            self.reader = thread::Builder::new()
+                .name("motion".into())
+                .spawn(move || {
+                    let read = read_motion(path, &stop, &sample);
+                    if read.is_err() && !stop.load(Ordering::Acquire) {
+                        let mut s = sample.lock().unwrap_or_else(|e| e.into_inner());
+                        if !s.logged {
+                            s.logged = true;
+                            drop(s);
+                            let _ = writeln!(io::stdout(), "MOTION_UNAVAILABLE");
                         }
-                        sample.lock().unwrap().accept(&report[..n], Instant::now());
                     }
-                    Ok(())
-                };
-                if read().is_err() && !stop.load(Ordering::Acquire) {
-                    let mut s = sample.lock().unwrap();
-                    if !s.logged {
-                        s.logged = true;
-                        drop(s);
-                        let _ = writeln!(io::stdout(), "MOTION_UNAVAILABLE");
-                    }
-                }
-            }));
+                    read.unwrap_or(true)
+                })
+                .ok();
         }
-        self.sample.lock().unwrap().apply(frame, Instant::now())
+        self.sample
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .apply(frame, Instant::now())
     }
     pub fn close(&mut self) -> Result<()> {
         self.stop.store(true, Ordering::Release);
@@ -101,11 +158,14 @@ impl Motion {
             while !reader.is_finished() {
                 let _ = unsafe { CancelSynchronousIo(HANDLE(reader.as_raw_handle())) };
                 if start.elapsed() >= Duration::from_millis(500) {
+                    self.reader = Some(reader);
                     return Err("Motion reader did not stop.".into());
                 }
                 thread::sleep(Duration::from_millis(2));
             }
-            reader.join().map_err(|_| "Motion reader failed.")?;
+            if !reader.join().map_err(|_| "Motion reader failed.")? {
+                return Err("Motion cancellation unconfirmed.".into());
+            }
         }
         Ok(())
     }
