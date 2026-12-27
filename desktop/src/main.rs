@@ -213,6 +213,7 @@ struct App {
     visits: AtomicUsize,
     studio: Mutex<Studio>,
     operation: Mutex<()>,
+    device_io: Mutex<()>,
     closing: std::sync::atomic::AtomicBool,
     session: std::sync::RwLock<session::Session>,
 }
@@ -229,6 +230,25 @@ impl App {
             "程序正在退出。"
         );
         Ok(guard)
+    }
+    // Button polls yield to a pending device change. A start or motor test
+    // can wait for the current bounded query, without rejecting config writes.
+    fn claim_device(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.device_io.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn poll_device(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let guard = match self.device_io.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        if matches!(
+            self.operation.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ) {
+            return None;
+        }
+        Some(guard)
     }
     fn session(&self) -> std::sync::RwLockReadGuard<'_, session::Session> {
         self.session.read().unwrap_or_else(|e| e.into_inner())
@@ -308,6 +328,7 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         visits: AtomicUsize::new(0),
         studio: Mutex::default(),
         operation: Mutex::default(),
+        device_io: Mutex::default(),
         closing: Default::default(),
         session: Default::default(),
     });

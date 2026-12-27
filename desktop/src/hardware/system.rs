@@ -341,7 +341,7 @@ fn restart_arguments(confirmed: &str, current: Vec<String>) -> Result<String> {
 
 // This operation is tray-only. Detect again after user confirmation and pass
 // the validated USB parent directly to the system utility without a shell.
-pub fn recover() -> Result<()> {
+pub fn recover(app: &crate::App) -> Result<()> {
     let build = Key::open(
         HKEY_LOCAL_MACHINE,
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
@@ -368,6 +368,10 @@ pub fn recover() -> Result<()> {
     {
         return Ok(());
     }
+    // The session can change while the confirmation dialog is open.
+    let operation = app.begin_operation()?;
+    let device_io = app.claim_device();
+    ensure!(!app.session().active(), "请先停止当前会话。");
     let params = wide(&restart_arguments(&target, enumerate(None)?)?);
     let mut system = [0u16; 32768];
     let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
@@ -405,6 +409,8 @@ pub fn recover() -> Result<()> {
             code == 0,
             "Windows 未确认接收器重启（代码 {code}）。请关闭占用手柄的应用后重试。"
         );
+        drop(device_io);
+        drop(operation);
         MessageBoxW(
             null_mut(),
             w!("Windows 已重启 USB 接收器。请按手柄的 Home 键，再到配置页刷新并确认连接。"),

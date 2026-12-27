@@ -428,9 +428,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
         }
         _ => (),
     }
-    let _operation = if (method != "GET" && parts.first() != Some(&"audio"))
-        || matches!(route, ("GET", ["test", "buttons", _]))
-    {
+    let _operation = if method != "GET" && parts.first() != Some(&"audio") {
         Some(app.begin_operation()?)
     } else {
         None
@@ -536,6 +534,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let request = start_request.context("启动请求未校验。")?;
             ensure!(!app.session().active(), "请先停止当前会话。");
             ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
+            let _device_io = app.claim_device();
             let mut studio = app.lock();
             studio.scan(app, false)?;
             let pid = request.pid.as_deref().unwrap_or_default();
@@ -611,6 +610,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let Some(channel @ 0..=5) = body["channel"].as_i64() else {
                 return Ok(invalid());
             };
+            let _device_io = app.claim_device();
             let mut studio = app.lock();
             studio.scan(app, false)?;
             let d = studio.device(field(&body, "pid"), Some(field(&body, "deviceId")))?;
@@ -635,10 +635,14 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 } else {
                     hardware::input(&d)?
                 }
-            } else if app.session().active() || hardware::vendor_running() {
-                json!({"deviceId":id,"available":false,"mask":0,"buttons":null,"axes":null,"triggers":null,"extraButtons":null,"message":"请先停止会话并退出北通智控。"})
+            } else if let Some(_poll) = app.poll_device() {
+                if app.session().active() || hardware::vendor_running() {
+                    json!({"deviceId":id,"available":false,"mask":0,"buttons":null,"axes":null,"triggers":null,"extraButtons":null,"message":"请先停止会话并退出北通智控。"})
+                } else {
+                    hardware::buttons(&d)?
+                }
             } else {
-                hardware::buttons(&d)?
+                json!({"deviceId":id,"available":false,"mask":0,"message":"正在进行其他设备操作。"})
             }
         }
         ("POST", ["audio", action @ ("preview" | "replay")]) => {
@@ -675,6 +679,20 @@ mod tests {
         assert_eq!(status.unwrap(), 200);
     }
     #[test]
+    fn button_poll_does_not_reject_writes_or_overlap_device_changes() {
+        let app = test_app(&env::temp_dir());
+        let poll = app.poll_device().unwrap();
+        let write = app.begin_operation().unwrap();
+        assert!(app.device_io.try_lock().is_err());
+        drop(poll);
+        assert!(app.poll_device().is_none());
+        let motor = app.claim_device();
+        drop(write);
+        assert!(app.poll_device().is_none());
+        drop(motor);
+        assert!(app.poll_device().is_some());
+    }
+    #[test]
     fn closing_rejects_audio_and_busy_writes_leave_reads_available() {
         let app = test_app(&env::temp_dir());
         let busy = app.begin_operation().unwrap();
@@ -708,6 +726,7 @@ mod tests {
             visits: AtomicUsize::new(0),
             studio: Mutex::default(),
             operation: Mutex::default(),
+            device_io: Mutex::default(),
             closing: Default::default(),
             session: Default::default(),
         };
@@ -772,6 +791,7 @@ mod tests {
             visits: AtomicUsize::new(0),
             studio: Mutex::default(),
             operation: Mutex::default(),
+            device_io: Mutex::default(),
             closing: Default::default(),
             session: Default::default(),
         })
@@ -899,6 +919,7 @@ mod tests {
         );
 
         for body in [
+            r#"{"pid":"5173","deviceId":" ","channel":1}"#,
             r#"{"pid":"5173","deviceId":"a","channel":"1"}"#,
             r#"{"pid":"5173","deviceId":"a","channel":6}"#,
             r#"{"pid":5173,"deviceId":"a","channel":1}"#,
@@ -910,6 +931,26 @@ mod tests {
                 "{body}"
             );
         }
+        assert_eq!(
+            call(
+                &app,
+                "PUT",
+                "/api/session/playback-gain",
+                r#"{"playbackRevision":"550e8400-e29b-41d4-a716-446655440000","gain":25}"#,
+                None
+            ),
+            400
+        );
+        assert_eq!(
+            call(
+                &app,
+                "PUT",
+                "/api/devices/5173/profile?sessionId=invalid",
+                "{}",
+                Some("\"tag\"")
+            ),
+            400
+        );
         // Grip-only compatibility switch: request validation, stale version,
         // and an idempotent repeat without touching the hardware capability.
         assert_eq!(

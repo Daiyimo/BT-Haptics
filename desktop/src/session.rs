@@ -1602,6 +1602,7 @@ mod tests {
             visits: AtomicUsize::new(0),
             studio: Mutex::default(),
             operation: Mutex::default(),
+            device_io: Mutex::default(),
             closing: Default::default(),
             session: Default::default(),
         };

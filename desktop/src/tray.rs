@@ -215,9 +215,8 @@ pub fn run(app: Arc<App>, activate: Object) -> Result<()> {
                         .name("receiver-recovery".into())
                         .spawn(move || {
                             let result = (|| -> Result<()> {
-                                let _operation = app.begin_operation()?;
                                 ensure!(!app.session().active(), "请先停止当前会话。");
-                                hardware::recover()?;
+                                hardware::recover(&app)?;
                                 app.lock().scan(&app, true)?;
                                 Ok(())
                             })();
