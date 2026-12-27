@@ -7,7 +7,7 @@ use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
-use std::sync::{LazyLock, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::HidD_SetNumInputBuffers,
@@ -21,7 +21,12 @@ use windows_sys::Win32::{
 // A request owns its event and borrows the file for its entire lifetime.
 // The kernel can still be using both pointers after cancellation. Never free
 // them until completion, even on a timeout or a failed second request.
+pub(super) trait Lease: Send + Sync {
+    fn draining(&self) {}
+}
+
 pub(super) struct Request<'a> {
+    lease: Arc<dyn Lease>,
     file: &'a OwnedHandle,
     signal: Option<OwnedHandle>,
     op: Box<UnsafeCell<OVERLAPPED>>,
@@ -29,10 +34,11 @@ pub(super) struct Request<'a> {
     pending: bool,
 }
 impl<'a> Request<'a> {
-    pub fn new(file: &'a OwnedHandle, size: u16) -> Result<Self> {
+    pub fn new(file: &'a OwnedHandle, size: u16, lease: Arc<dyn Lease>) -> Result<Self> {
         let event = unsafe { CreateEventW(null(), 1, 0, null()) };
         ensure!(!event.is_null(), "无法创建输入事件。");
         Ok(Self {
+            lease,
             file,
             signal: Some(unsafe { OwnedHandle::from_raw_handle(event) }),
             op: Box::default(),
@@ -85,16 +91,20 @@ impl<'a> Request<'a> {
 // A cancelled driver request may still refer to the event and both allocations.
 // Only transfer ownership to the waiter, never inspect the in-flight buffers.
 struct Cancelled {
+    _lease: Arc<dyn Lease>,
     event: OwnedHandle,
     _op: Box<UnsafeCell<OVERLAPPED>>,
     _data: Vec<u8>,
 }
 // SAFETY: no thread accesses the OVERLAPPED or buffer until the kernel signals.
 unsafe impl Send for Cancelled {}
-impl Cancelled {
-    fn drain(self) {
-        if unsafe { WaitForSingleObject(self.event.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
-            std::mem::forget(self);
+impl Drop for Cancelled {
+    fn drop(&mut self) {
+        // If spawning the waiter fails its closure is dropped on the existing
+        // HID worker. That worker (never the HTTP caller) must drain instead.
+        while unsafe { WaitForSingleObject(self.event.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0
+        {
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
@@ -106,15 +116,16 @@ impl Drop for Request<'_> {
                 CancelIoEx(file, self.op.get());
                 let event = self.signal.take().unwrap();
                 if WaitForSingleObject(event.as_raw_handle(), 100) != WAIT_OBJECT_0 {
-                    // A failed thread creation must not drop pending I/O either.
-                    let retired = std::mem::ManuallyDrop::new(Cancelled {
+                    self.lease.draining();
+                    let retired = Cancelled {
+                        _lease: self.lease.clone(),
                         event,
                         _op: std::mem::take(&mut self.op),
                         _data: std::mem::take(&mut self.data),
-                    });
+                    };
                     let _ = std::thread::Builder::new()
                         .name("hid-drain".into())
-                        .spawn(move || std::mem::ManuallyDrop::into_inner(retired).drain());
+                        .spawn(move || drop(retired));
                 }
             }
         }
@@ -130,14 +141,18 @@ const DRAINING: &str = "正在等待手柄取消上次按键查询，请稍后�
 fn exchange(
     file: &OwnedHandle,
     len: u16,
+    permit: &Arc<Permit>,
     command: u8,
     ms: u64,
     deadline: Instant,
 ) -> Result<Option<Vec<u8>>> {
     let end = deadline.min(Instant::now() + Duration::from_millis(ms));
     let left = || end.saturating_duration_since(Instant::now()).as_millis() as u32;
-    let mut read = Request::new(file, len)?;
-    let mut write = Request::new(file, 64)?;
+    // A timed-out attempt can still own a read or write. Do not retry
+    // STATUS/KEYS on top of either pending operation.
+    ensure!(Arc::strong_count(permit) == 1, DRAINING);
+    let mut read = Request::new(file, len, permit.clone())?;
+    let mut write = Request::new(file, 64, permit.clone())?;
     write.data[0] = 2;
     write.data[1] = command;
     if command == STATUS {
@@ -165,7 +180,7 @@ fn exchange(
     Ok(None)
 }
 
-fn read(device: &Value, command: u8, deadline: Instant) -> Result<Value> {
+fn read(device: &Value, command: u8, deadline: Instant, permit: &Arc<Permit>) -> Result<Value> {
     let (pid, path) = (field(device, "pid"), field(device, "path"));
     ensure!(
         discovery::supported(path) == Some(pid)
@@ -184,7 +199,7 @@ fn read(device: &Value, command: u8, deadline: Instant) -> Result<Value> {
     unsafe {
         HidD_SetNumInputBuffers(file.as_raw_handle(), 128);
     }
-    let poll = |cmd, ms| exchange(&file, len, cmd, ms, deadline);
+    let poll = |cmd, ms| exchange(&file, len, permit, cmd, ms, deadline);
     if command == BATTERY {
         let report = poll(BATTERY, 180)?;
         return Ok(decode_battery(report.as_deref().unwrap_or_default()));
@@ -224,6 +239,13 @@ impl Permit {
         Ok(Self(key))
     }
 }
+impl Lease for Permit {
+    fn draining(&self) {
+        BUSY.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.0.clone(), Instant::now());
+    }
+}
 impl Drop for Permit {
     fn drop(&mut self) {
         BUSY.lock()
@@ -246,13 +268,13 @@ fn query(device: &Value, command: u8) -> Result<Value> {
     );
     let timeout = if command == KEYS { 650 } else { 250 };
     let deadline = Instant::now() + Duration::from_millis(timeout);
-    let permit = Permit::reserve(field(device, "id"), command, deadline)?;
+    let permit = Arc::new(Permit::reserve(field(device, "id"), command, deadline)?);
     let device = device.clone();
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("hid-control".into())
         .spawn(move || {
-            let value = read(&device, command, deadline);
+            let value = read(&device, command, deadline, &permit);
             drop(permit);
             let _ = tx.send(value);
         })?;
@@ -340,6 +362,44 @@ mod tests {
     }
 
     #[test]
+    fn pending_io_keeps_both_commands_and_reader_reserved_until_last_signal() {
+        use super::super::monitor::Reading;
+        let file =
+            OwnedHandle::from(std::fs::File::open(std::env::current_exe().unwrap()).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let permit = Arc::new(Permit::reserve("slow-cancel", KEYS, deadline).unwrap());
+        let pending = |lease: Arc<dyn Lease>| {
+            let mut request = Request::new(&file, 2, lease).unwrap();
+            let signal = request.signal.as_ref().unwrap().try_clone().unwrap();
+            // Simulate delayed kernel completion without submitting any HID I/O.
+            request.pending = true;
+            drop(request);
+            signal
+        };
+        let read = pending(permit.clone());
+        let write = pending(permit.clone());
+        drop(permit);
+        let reader = pending(Arc::new(Reading::try_start("slow-report").unwrap()));
+        assert!(Reading::try_start("slow-report").is_none());
+        assert!(Permit::reserve("slow-cancel", BATTERY, deadline).is_err());
+        unsafe {
+            SetEvent(read.as_raw_handle());
+        }
+        assert!(Permit::reserve("slow-cancel", KEYS, deadline).is_err());
+        unsafe {
+            SetEvent(write.as_raw_handle());
+            SetEvent(reader.as_raw_handle());
+        }
+        let until = Instant::now() + Duration::from_secs(2);
+        while Reading::try_start("slow-report").is_none()
+            || Permit::reserve("slow-cancel", BATTERY, deadline).is_err()
+        {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn overlapped_read_keeps_storage_until_completion() {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
@@ -350,7 +410,12 @@ mod tests {
             .open(std::env::current_exe().unwrap())
             .unwrap();
         let handle = OwnedHandle::from(file);
-        let mut request = Request::new(&handle, 2).unwrap();
+        let mut request = Request::new(
+            &handle,
+            2,
+            Arc::new(Permit::reserve("file", KEYS, Instant::now()).unwrap()),
+        )
+        .unwrap();
         for _ in 0..2 {
             request.begin(false).unwrap();
             assert_eq!(request.wait(2000).unwrap().unwrap(), b"MZ");

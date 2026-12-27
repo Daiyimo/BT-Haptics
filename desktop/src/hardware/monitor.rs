@@ -95,9 +95,10 @@ struct Reader {
 // A detached reader still owns the kernel buffers until cancellation
 // completes. Do not stack new readers on its path during hotplug churn.
 static READING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
-struct Reading(String);
+pub(super) struct Reading(String);
+impl native::Lease for Reading {}
 impl Reading {
-    fn try_start(path: &str) -> Option<Self> {
+    pub(super) fn try_start(path: &str) -> Option<Self> {
         let key = path.to_uppercase();
         READING
             .lock()
@@ -121,7 +122,7 @@ impl Drop for Reader {
     }
 }
 
-fn collect(path: &str, pid: &str, stats: &Counter) -> Result<()> {
+fn collect(path: &str, pid: &str, stats: &Counter, lease: Reading) -> Result<()> {
     let file = discovery::open(path, GENERIC_READ, true)?;
     let c = discovery::caps(&file, pid)?;
     ensure!(
@@ -131,7 +132,7 @@ fn collect(path: &str, pid: &str, stats: &Counter) -> Result<()> {
     unsafe {
         HidD_SetNumInputBuffers(file.as_raw_handle(), 512);
     }
-    let mut io = Request::new(&file, c.InputReportByteLength)?;
+    let mut io = Request::new(&file, c.InputReportByteLength, Arc::new(lease))?;
     while !stats.stop.load(Relaxed) {
         io.begin(false)?;
         loop {
@@ -164,8 +165,7 @@ impl Reader {
         if thread::Builder::new()
             .name("hid-reports".into())
             .spawn(move || {
-                let _lease = lease;
-                if collect(&path, &pid, &stats).is_err() {
+                if collect(&path, &pid, &stats, lease).is_err() {
                     stats.failed.store(true, Relaxed);
                 }
             })
