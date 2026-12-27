@@ -1,0 +1,234 @@
+# SPDX-License-Identifier: GPL-3.0-only
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "tools" / "feedback_evidence.py"
+
+SPEC_HTML = """<!doctype html><html><body>
+<section id="s1"><table>
+<tr><td>G01</td><td>—</td><td>诊断</td><td>记录</td></tr>
+<tr><td>E02</td><td>—</td><td>回放</td><td>一致</td></tr>
+<tr><td>A07</td><td>—</td><td>真机</td><td>待验证</td></tr>
+<tr><td>Z01</td><td>—</td><td>证据</td><td>可追溯</td></tr>
+</table></section>
+<section id="s7"><table>
+<tr><td>Z02</td><td>—</td><td>验收</td><td>导入</td></tr>
+</table></section>
+</body></html>
+"""
+
+
+def root_hash():
+    exe = ROOT / "BT-Haptics.exe"
+    if exe.is_file():
+        return hashlib.sha256(exe.read_bytes()).hexdigest().upper()
+    return "A" * 64
+
+
+class EvidenceTests(unittest.TestCase):
+    def make_case(self, temp, tasks, run_id="test-run"):
+        temp = Path(temp)
+        spec = temp / "spec.html"
+        spec.write_text(SPEC_HTML, encoding="utf-8")
+        logs = temp / "logs"
+        logs.mkdir(exist_ok=True)
+        results = {
+            "schema": "bt-feedback-results-v1",
+            "runId": run_id,
+            "generatedAt": "2026-12-27T12:00:00Z",
+            "environment": {"task": "test", "real_device_tested": False},
+            "build": {"root_exe_sha256": root_hash()},
+            "tasks": tasks,
+        }
+        results_path = temp / "results.json"
+        results_path.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
+        return temp, spec, results_path
+
+    def run_tool(self, temp, spec, results_path, run_id="test-run"):
+        base = temp / "feedback"
+        final = temp / f"final-{run_id}"
+        proc = subprocess.run(
+            [sys.executable, str(TOOL), "--results", str(results_path), "--final", str(final),
+             "--spec", str(spec), "--base", str(base)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding="utf-8", errors="replace",
+        )
+        return proc, base, final
+
+    def test_valid_results_and_manual_state_are_recorded_with_actual_exit_codes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            (temp / "logs" / "e02.log").parent.mkdir(parents=True, exist_ok=True)
+            (temp / "logs" / "e02.log").write_text("PASS: KP40E live diff 0\n", encoding="utf-8")
+            build = root_hash()
+            tasks = {
+                "G01": {
+                    "state": "离线通过",
+                    "commands": [{"command": "git rev-parse HEAD", "exitCode": 0,
+                                  "startedAt": "2026-12-27T11:00:00Z", "durationMs": 5,
+                                  "build": build}],
+                    "assertions": [{"name": "head recorded", "passed": True, "detail": "eabcb26"}],
+                    "actual": "recorded", "gap": "no real device",
+                },
+                "E02": {
+                    "state": "离线通过",
+                    "commands": [{"command": "python tools/kp40e_replay.py --live", "exitCode": 0,
+                                  "startedAt": "2026-12-27T11:01:00Z", "durationMs": 1200,
+                                  "build": build, "logFile": "logs/e02.log"}],
+                    "assertions": [{"name": "live diff zero", "passed": True, "detail": "max diff 0"}],
+                    "measured": ["PASS: KP40E live diff 0"], "actual": "ok", "gap": "offline only",
+                },
+                "A07": {"state": "待真机", "actual": "not run", "gap": "needs hardware"},
+            }
+            temp, spec, results_path = self.make_case(temp, tasks)
+            proc, base, final = self.run_tool(temp, spec, results_path)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            runs = json.loads((base / "acceptance" / "runs.json").read_text(encoding="utf-8"))
+            self.assertEqual(runs["tasks"]["E02"]["state"], "离线通过")
+            self.assertEqual(runs["tasks"]["E02"]["commands"][0]["exitCode"], 0)
+            self.assertEqual(runs["tasks"]["E02"]["commands"][0]["startedAt"], "2026-12-27T11:01:00Z")
+            self.assertEqual(runs["tasks"]["E02"]["commands"][0]["build"], build)
+            self.assertEqual(runs["tasks"]["A07"]["state"], "待真机")
+            self.assertEqual(runs["tasks"]["A07"]["status"], "manual")
+            progress = json.loads((base / "acceptance" / "BT-Haptics-spec-progress.json").read_text(encoding="utf-8"))
+            states = {t["id"]: t["state"] for t in progress["tasks"]}
+            self.assertEqual(states["E02"], "离线通过")
+            self.assertEqual(states["A07"], "待真机")
+            # Missing task input is unverified, never passed.
+            self.assertEqual(states["Z02"], "未开始")
+            note = next(t["note"] for t in progress["tasks"] if t["id"] == "Z02")
+            self.assertIn("未验证", note)
+            self.assertTrue((base / "E02" / "test-run" / "expected-vs-actual.md").is_file())
+
+    def test_failure_log_nonzero_exit_and_missing_assertions_mark_rework(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            build = root_hash()
+            (temp / "logs").mkdir()
+            (temp / "logs" / "fake.log").write_text(
+                "FAILED E02 RuntimeError: offline vs live replay differs by 97\n", encoding="utf-8"
+            )
+            tasks = {
+                "G01": {
+                    "state": "离线通过",
+                    "commands": [{"command": "git status", "exitCode": 0,
+                                  "startedAt": "2026-12-27T11:00:00Z", "build": build}],
+                    "assertions": [{"name": "clean", "passed": True}],
+                },
+                "E02": {
+                    "state": "离线通过",
+                    "commands": [{"command": "python tools/kp40e_replay.py --live", "exitCode": 0,
+                                  "startedAt": "2026-12-27T11:01:00Z", "build": build,
+                                  "logFile": "logs/fake.log"}],
+                    "assertions": [{"name": "live diff zero", "passed": True}],
+                },
+                "Z01": {
+                    "state": "离线通过",
+                    "commands": [{"command": "cargo test", "exitCode": 2,
+                                  "startedAt": "2026-12-27T11:02:00Z", "build": build}],
+                    "assertions": [{"name": "tests", "passed": True}],
+                },
+                "Z02": {
+                    "state": "离线通过",
+                    "commands": [{"command": "python tools/feedback_evidence.py", "exitCode": 0,
+                                  "startedAt": "2026-12-27T11:03:00Z", "build": build}],
+                },
+            }
+            temp, spec, results_path = self.make_case(temp, tasks)
+            proc, base, final = self.run_tool(temp, spec, results_path)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            progress = json.loads((base / "acceptance" / "BT-Haptics-spec-progress.json").read_text(encoding="utf-8"))
+            states = {t["id"]: t["state"] for t in progress["tasks"]}
+            notes = {t["id"]: t["note"] for t in progress["tasks"]}
+            self.assertEqual(states["G01"], "离线通过")
+            self.assertEqual(states["E02"], "需返工")
+            self.assertIn("失败标记", notes["E02"])
+            self.assertEqual(states["Z01"], "需返工")
+            self.assertIn("退出码 2", notes["Z01"])
+            self.assertEqual(states["Z02"], "需返工")
+            self.assertIn("缺少必需断言", notes["Z02"])
+
+    def test_explicit_failure_and_manual_states_cannot_be_upgraded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            command = {"command": "check", "exitCode": 0, "startedAt": "2026-12-27T11:00:00Z", "build": root_hash()}
+            ok = {"commands": [command], "assertions": [{"name": "ok", "passed": True}]}
+            tasks = {"G01": {**ok, "state": "需返工"}, "E02": {**ok, "state": "待真机"},
+                     "Z01": {"state": "需返工"},
+                     "Z02": {**ok, "state": "离线通过", "commands": [{"exitCode": 2}]}}
+            temp, spec, path = self.make_case(temp, tasks)
+            proc, _, final = self.run_tool(temp, spec, path)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rows = json.loads((final / "BT-Haptics-spec-progress.json").read_text("utf8"))["tasks"]
+            self.assertEqual({t["id"]: t["state"] for t in rows},
+                             {"G01": "需返工", "E02": "待真机", "A07": "未开始", "Z01": "需返工", "Z02": "需返工"})
+
+    def test_failure_evidence_survives_incomplete_records(self):
+        with tempfile.TemporaryDirectory() as temp:
+            command = {"command": "test", "startedAt": "2026-12-27T11:00:00Z", "build": root_hash()}
+            ok = [{"name": "test", "passed": True}]
+            tasks = {
+                "G01": {"commands": [{**command, "output": "FAILED"}], "assertions": ok},
+                "E02": {"commands": [{**command, "exitCode": 0, "output": "start", "logTail": "FAILED"}], "assertions": ok},
+                "Z01": {"assertions": [{"name": "test", "passed": False}]},
+                "Z02": {"commands": [{**command, "exitCode": 0, "logFile": 123}], "assertions": ok},
+            }
+            temp, spec, path = self.make_case(temp, tasks)
+            proc, _, final = self.run_tool(temp, spec, path)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rows = json.loads((final / "BT-Haptics-spec-progress.json").read_text("utf8"))["tasks"]
+            states = {t["id"]: t["state"] for t in rows}
+            for task in ("G01", "E02", "Z01"):
+                self.assertEqual(states[task], "需返工")
+            self.assertEqual(states["Z02"], "未开始")
+
+    def test_mismatched_candidate_invalidates_passing_command(self):
+        with tempfile.TemporaryDirectory() as temp:
+            build = root_hash()
+            tasks = {"G01": {"state": "离线通过", "commands": [{"command": "check", "exitCode": 0,
+                              "startedAt": "2026-12-27T11:00:00Z", "build": build}],
+                              "assertions": [{"name": "ok", "passed": True}]}}
+            temp, spec, path = self.make_case(temp, tasks)
+            record = json.loads(path.read_text("utf8"))
+            record["build"]["candidate_sha256"] = ("0" if build[0] != "0" else "1") + build[1:]
+            path.write_text(json.dumps(record), encoding="utf8")
+            proc, _, final = self.run_tool(temp, spec, path)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rows = json.loads((final / "BT-Haptics-spec-progress.json").read_text("utf8"))["tasks"]
+            task = next(t for t in rows if t["id"] == "G01")
+            self.assertEqual(task["state"], "需返工")
+            self.assertIn("candidate_sha256", task["note"])
+
+    def test_missing_exit_code_is_unverified_and_rerun_does_not_overwrite(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            build = root_hash()
+            tasks = {
+                "G01": {
+                    "state": "离线通过",
+                    "commands": [{"command": "git status", "startedAt": "2026-12-27T11:00:00Z",
+                                  "build": build}],
+                    "assertions": [{"name": "clean", "passed": True}],
+                },
+            }
+            temp, spec, results_path = self.make_case(temp, tasks)
+            proc, base, final = self.run_tool(temp, spec, results_path)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            progress = json.loads((base / "acceptance" / "BT-Haptics-spec-progress.json").read_text(encoding="utf-8"))
+            task = next(t for t in progress["tasks"] if t["id"] == "G01")
+            self.assertEqual(task["state"], "未开始")
+            self.assertIn("未验证", task["note"])
+            self.assertIn("exitCode", task["note"])
+            # Same run id again must refuse instead of overwriting run records.
+            proc2, _, _ = self.run_tool(temp, spec, results_path)
+            self.assertNotEqual(proc2.returncode, 0)
+            self.assertIn("refusing to overwrite", proc2.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

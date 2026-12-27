@@ -47,8 +47,24 @@ fn single_match<T>(
     matching.next().filter(|_| matching.next().is_none())
 }
 
+fn read_state(slot: u32) -> Option<XINPUT_GAMEPAD> {
+    let mut state = XINPUT_STATE::default();
+    (unsafe { XInputGetState(slot, &mut state) } == 0).then_some(state.Gamepad)
+}
+
+// Selection uses the same intersection as the input test page: the slot must
+// report a live XInput state and the expected VID/PID identity. A stale slot
+// that still answers the identity query must not shadow an online controller.
+fn unique_with(
+    pid: &str,
+    mut read: impl FnMut(u32) -> Option<XINPUT_GAMEPAD>,
+    identity: impl FnMut(u32) -> Option<(u16, u16)>,
+) -> bool {
+    single_match(pid, &mut read, identity).is_some()
+}
+
 pub(super) fn unique(pid: &str) -> bool {
-    single_match(pid, Some, identify).is_some()
+    unique_with(pid, read_state, identify)
 }
 
 pub fn can_grip(device: &Value, profile: &Value) -> bool {
@@ -66,11 +82,7 @@ pub fn input(device: &Value) -> Result<Value> {
     if device["sessionAttached"] == true {
         return Ok(Value::Null);
     }
-    let read = |slot| {
-        let mut state = XINPUT_STATE::default();
-        (unsafe { XInputGetState(slot, &mut state) } == 0).then_some(state.Gamepad)
-    };
-    Ok(single_match(field(device, "pid"), read, identify)
+    Ok(single_match(field(device, "pid"), read_state, identify)
         .map_or(Value::Null, |pad| decode(field(device, "id"), pad)))
 }
 
@@ -128,5 +140,53 @@ mod tests {
         assert_eq!(sample["buttons"], 0x9e13);
         assert_eq!(sample["axes"], json!([-1., -1., 0., 1.]));
         assert_eq!(sample["triggers"], json!([128, 255]));
+    }
+    #[test]
+    fn identity_is_required_per_slot_and_stale_slots_do_not_shadow() {
+        let same_pid = |slot: u32| match slot {
+            0 | 1 => Some((0x20bc, 0x5173)),
+            _ => None,
+        };
+        // Slot 0 reports identity but GetState fails (stale), slot 1 is online.
+        let read = |slot: u32| (slot == 1).then_some(slot);
+        assert_eq!(single_match("5173", read, same_pid), Some(1));
+        // Both online with the same PID is ambiguous, never a guess.
+        assert_eq!(single_match("5173", Some, same_pid), None);
+        // Ordinal 108 unavailable (identity None) never guesses slot 0.
+        assert_eq!(single_match("5173", Some, |_: u32| None), None);
+        assert_eq!(single_match("5173", |_: u32| None::<u32>, same_pid), None);
+        // A runtime slot reuse that changes identity is rejected.
+        let moved = |slot: u32| match slot {
+            0 => Some((0x20bc, 0x5173)),
+            1 => Some((0x045e, 0x5173)),
+            _ => None,
+        };
+        assert_eq!(single_match("5173", Some, moved), Some(0));
+    }
+    #[test]
+    fn production_unique_uses_online_state_and_identity_intersection() {
+        let identity = |slot: u32| match slot {
+            0 | 1 => Some((0x20bc, 0x5173)),
+            _ => None,
+        };
+        // Slot 0 still answers identity but GetState fails; slot 1 is online.
+        let online = |slot: u32| (slot == 1).then_some(XINPUT_GAMEPAD::default());
+        assert!(unique_with("5173", online, identity));
+        // Both online -> ambiguous, never guess.
+        let both = |slot: u32| (slot <= 1).then_some(XINPUT_GAMEPAD::default());
+        assert!(!unique_with("5173", both, identity));
+        // Identity query unavailable -> never guess slot 0.
+        let online = |slot: u32| (slot == 0).then_some(XINPUT_GAMEPAD::default());
+        assert!(!unique_with("5173", online, |_| None));
+        // Slot reused by another controller identity -> rejected.
+        let moved = |slot: u32| match slot {
+            0 => Some((0x045e, 0x5173)),
+            1 => Some((0x20bc, 0x5173)),
+            _ => None,
+        };
+        let online = |slot: u32| (slot == 1).then_some(XINPUT_GAMEPAD::default());
+        assert!(unique_with("5173", online, moved));
+        let online = |slot: u32| (slot == 0).then_some(XINPUT_GAMEPAD::default());
+        assert!(!unique_with("5173", online, moved));
     }
 }

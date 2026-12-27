@@ -20,7 +20,9 @@ REQUIRED = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "rust-toolchain
             "tools/cargo.ps1", "tools/win_check.rs", "tools/audit.rs", "engine/Cargo.lock", "engine/Cargo.toml", "engine/rust-toolchain.toml", "src/BT-Haptics.Web/tray.ico",
             "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/collect-licenses.ps1",
             "tools/public_release.py", "tools/test-public-release.ps1", "tools/haptics_replay.py",
-            "tools/haptics_adapter.py", "docs/spec-voice-haptics.md")
+            "tools/haptics_adapter.py", "tools/kp40e_replay.py", "tools/feedback_evidence.py",
+            "tools/feedback_collect.py",
+            "docs/spec-voice-haptics.md")
 SOURCE = "desktop/src/Tracked.rs"
 PREVIEW = "padlink/src/Tracked.rs"
 
@@ -46,6 +48,7 @@ class SourcePackTests(unittest.TestCase):
             ".rs", "Cargo.toml", "Cargo.lock", ".py", ".ps1", ".js", ".mjs", ".html", ".css"
         ))}
         packed = {p.relative_to(ROOT).as_posix() for p in bridge_source.bridge_files(ROOT)}
+        self.assertIn("engine/src/win/pulse.rs", packed)
         self.assertFalse(expected - packed, sorted(expected - packed))
         self.assertFalse(any(name.endswith((".cs", ".csproj", ".sln")) for name in tracked))
 

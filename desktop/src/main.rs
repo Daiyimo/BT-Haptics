@@ -255,8 +255,15 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         unpack(&dir, VIIPER)?;
         unpack(&dir, MAP_DLL)?;
         let bridge = unpack(&dir, PAD)?;
+        let data_dir = root.to_string_lossy().into_owned();
         if root.join("isolation.json").exists()
-            && probe::execute(&bridge, &["--recover-pending"], vec![], 18).is_err()
+            && probe::execute(
+                &bridge,
+                &["--recover-pending", "--data-dir", &data_dir],
+                vec![],
+                18,
+            )
+            .is_err()
         {
             warning = Some(
                 "上次的手柄隔离尚未恢复，请关闭 HidHide 配置窗口并退出其他桥接程序后重启。".into(),
@@ -291,11 +298,38 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
     rt.shutdown_timeout(Duration::from_secs(2));
     result.map(|()| 0)
 }
+fn encode_cli(args: &[String]) -> Option<std::process::ExitCode> {
+    let read = |path: &str| {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    };
+    let (device, profile) = match args {
+        [flag, device] if flag == "--encode-defaults" => {
+            let device = read(device)?;
+            let profile = config::defaults(&device)["profile"].clone();
+            (device, profile)
+        }
+        [flag, device, profile] if flag == "--encode-settings" => (read(device)?, read(profile)?),
+        _ => return None,
+    };
+    let profile = config::normalize(&device, profile);
+    if config::validate(&profile).is_err() {
+        return Some(2.into());
+    }
+    let bytes = config::settings(&device, &profile, 0, 0);
+    let _ = writeln!(std::io::stdout(), "{}", hex::encode_upper(bytes));
+    Some(0.into())
+}
 fn main() -> std::process::ExitCode {
     let Ok(exe) = env::current_exe() else {
         return 1.into();
     };
-    let opt = match Launch::parse(env::args().skip(1), config::port(exe.parent().unwrap())) {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(code) = encode_cli(&args) {
+        return code;
+    }
+    let opt = match Launch::parse(args, config::port(exe.parent().unwrap())) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");

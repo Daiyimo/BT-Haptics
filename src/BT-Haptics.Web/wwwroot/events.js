@@ -6,7 +6,7 @@ import { effectFields, commonChannel, loadChannel, readProfileFromForm, syncGrou
 import { checkRenderFormats, confirmVisiblePad, dsStartIssue, isolationRequested, setIsolationChoice } from "./dualsense.js";
 import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
-import { applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
+import { applyGripCompatible, applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
 import { navigateTo, renderRoute, setView } from "./routing.js";
 import { gameOnly, refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { bindRack } from "./effect-rack.js";
@@ -265,6 +265,24 @@ export function bindEvents() {
     state.suggestGame = false;
     applyProfileToForm(); markDirty();
     toast("已套用六通道音乐节奏方案，保存配置后启动；左右参数与频段曲线已一起更新。");
+  });
+  $("gripCompatible").addEventListener("click", applyGripCompatible);
+  $("restoreAudioGrip").addEventListener("click", () => {
+    if (!state.profile || state.loading || state.saving || state.resetting) return;
+    $("gripEnabled").checked = true;
+    $("gripSource").value = "audio";
+    $("gripEnabled").dispatchEvent(new Event("change"));
+    updateAudioResponseControls();
+    markDirty();
+    toast("已开启音频握把。保存配置后生效。");
+  });
+  $("exportDiagnostics").addEventListener("click", async () => {
+    try {
+      await download("/api/session/diagnostics/export", "BT-Haptics-diagnostics.json");
+      toast("已导出分层诊断 JSON。");
+    } catch (error) {
+      toast(error.message, true);
+    }
   });
   for (const [input] of Object.values(triggerSharedFields)) {
     $(input).addEventListener("input", () => {

@@ -9,6 +9,7 @@ mod hid_output;
 mod ipc;
 mod native;
 mod perf;
+mod pulse;
 mod rhythm_worker;
 mod xinput;
 

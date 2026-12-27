@@ -90,6 +90,7 @@ pub struct Viiper {
     output: BufReader<ChildStdout>,
     pub feedback: Feedback,
     rejected: bool,
+    last_input: Report,
 }
 impl Viiper {
     pub fn start(
@@ -109,6 +110,7 @@ impl Viiper {
             output,
             feedback: Feedback::new(),
             rejected: false,
+            last_input: Pad::default().report(),
         };
         let startup = (|| -> Result<bool> {
             let mut code = bridge.code()?;
@@ -148,6 +150,37 @@ impl Viiper {
         Ok(byte[0])
     }
     pub fn send(&mut self, frame: &Report) -> Result<()> {
+        self.send_gated(frame, true)
+    }
+    // The trigger switch is sampled at the input-request boundary. A batch that
+    // straddles an off->on edge first runs a flush exchange while disarmed so
+    // old latch content is consumed, then arms and runs the actual exchange.
+    pub fn send_gated(&mut self, frame: &Report, triggers: bool) -> Result<()> {
+        self.feedback.gate(triggers);
+        if self.feedback.needs_flush() {
+            // Flush with the previously submitted input so the new input
+            // (including a new button press edge) is only submitted once,
+            // after the stale trigger latch has been consumed and confirmed.
+            let flush = self.last_input;
+            match self.exchange(&flush) {
+                Ok(()) => self.feedback.finish_batch(),
+                Err(error) => {
+                    self.feedback.abort_batch();
+                    return Err(error);
+                }
+            }
+        }
+        let result = self.exchange(frame);
+        match &result {
+            Ok(()) => {
+                self.last_input = *frame;
+                self.feedback.finish_batch();
+            }
+            Err(_) => self.feedback.abort_batch(),
+        }
+        result
+    }
+    fn exchange(&mut self, frame: &Report) -> Result<()> {
         let sent = Instant::now();
         self.worker
             .stdin
@@ -178,5 +211,76 @@ impl Viiper {
 impl Drop for Viiper {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn enable_flush_does_not_submit_new_press_before_confirmation() {
+        let src = r#"import sys
+import msvcrt,os
+msvcrt.setmode(sys.stdin.fileno(),os.O_BINARY)
+msvcrt.setmode(sys.stdout.fileno(),os.O_BINARY)
+count=0
+first=True
+while True:
+ s=sys.stdin.buffer.read(33)
+ if len(s)<33:break
+ if s[7]&32:count+=1
+ if count==int(sys.argv[1]) and (first or s[7]&32):
+  f=bytearray(33)
+  f[:4]=bytes([1,30,0,8])
+  f[19:23]=bytes([33,3,0,56])
+  sys.stdout.buffer.write(bytes([33])+f)
+ sys.stdout.buffer.write(bytes([0]))
+ sys.stdout.buffer.flush()
+ first=False
+print("PROBE face_reports="+str(count),file=sys.stderr)
+"#;
+        for reply_on in [0usize, 1, 2] {
+            let mut child = Command::new("python")
+                .args(["-c", src, &reply_on.to_string()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let output = BufReader::new(child.stdout.take().unwrap());
+            let mut v = Viiper {
+                worker: child,
+                output,
+                feedback: Feedback::new(),
+                rejected: false,
+                last_input: Pad::default().report(),
+            };
+            let mut frame = Pad::default().report();
+            v.send_gated(&frame, reply_on == 0).unwrap();
+            frame[7] = 32; // face button press edge
+            v.send_gated(&frame, true).unwrap();
+            frame[7] = 0;
+            v.send_gated(&frame, true).unwrap();
+            let active = v.feedback.levels([0; 4], true, [0; 2], Instant::now())[4];
+            assert_eq!(
+                active,
+                if reply_on <= 1 { 255 } else { 0 },
+                "reply_on={reply_on}"
+            );
+            v.stop().unwrap();
+            let mut err = String::new();
+            v.worker
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut err)
+                .unwrap();
+            assert!(
+                err.contains("PROBE face_reports=1"),
+                "reply_on={reply_on}: {err}"
+            );
+        }
     }
 }

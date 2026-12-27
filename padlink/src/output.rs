@@ -264,7 +264,15 @@ pub fn self_test(engine: &str) -> Result<()> {
     hid[19] = 0x21;
     hid[20] = 1;
     feedback.accept(&hid, Instant::now());
+    // The right effect is limited to zone zero. At full release only
+    // the pre-positioned static left wall should reach the worker.
     out.send(&mut feedback, [100; 4], true, [0; 2], true)?;
+    out.sample("SAMPLE [50, 100, 100, 200, 255, 0]")?;
+    out.close()?;
+    // A fresh dry-run worker cannot have a previous poll in its stdout queue.
+    let mut out = start()?;
+    feedback.accept(&hid, Instant::now());
+    out.send(&mut feedback, [100; 4], true, [0, 12], true)?;
     out.sample("SAMPLE [50, 100, 100, 200, 255, 255]")?;
     if out.telemetry(true) != "BRIDGE_LEVELS 50 100 100 200 8 10 1 1" {
         return Err("Six-channel feedback mismatch.".into());

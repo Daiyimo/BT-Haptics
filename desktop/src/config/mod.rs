@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Public HTTP and session values are camelCase JSON. Deserialize once at
 //! each boundary so invalid typed fields never silently overwrite a profile.
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -33,6 +33,8 @@ mod wire;
 
 use profile::{Device, Profile};
 pub(crate) use store::decode_text;
+#[cfg(test)]
+pub(crate) use store::set_test_write_delay;
 use store::{Kind, Paths};
 pub use store::{data_dir, port, warning};
 
@@ -42,26 +44,37 @@ pub use store::{data_dir, port, warning};
 enum ConfigError {
     MissingBackup,
     Invalid(String),
+    Conflict(String),
 }
 
 impl std::fmt::Display for ConfigError {
-    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::MissingBackup=>"当前连接暂无可恢复的备份。完成两次保存后可恢复上一版。",
-            Self::Invalid(message)=>message,
+            Self::MissingBackup => "当前连接暂无可恢复的备份。完成两次保存后可恢复上一版。",
+            Self::Invalid(message) => message,
+            Self::Conflict(message) => message,
         })
     }
 }
 impl std::error::Error for ConfigError {}
 
-fn invalid_data(message:impl Into<String>)->ConfigError {
+fn invalid_data(message: impl Into<String>) -> ConfigError {
     ConfigError::Invalid(message.into())
 }
 
-pub(crate) fn error_status(e:&anyhow::Error)->Option<u16> {
+pub(crate) fn invalid(message: impl Into<String>) -> anyhow::Error {
+    invalid_data(message).into()
+}
+
+pub(crate) fn conflict(message: impl Into<String>) -> anyhow::Error {
+    ConfigError::Conflict(message.into()).into()
+}
+
+pub(crate) fn error_status(e: &anyhow::Error) -> Option<u16> {
     Some(match e.downcast_ref::<ConfigError>()? {
-        ConfigError::MissingBackup=>404,
-        ConfigError::Invalid(_)=>400,
+        ConfigError::MissingBackup => 404,
+        ConfigError::Invalid(_) => 400,
+        ConfigError::Conflict(_) => 412,
     })
 }
 
@@ -336,6 +349,90 @@ pub fn normalize(device: &Value, profile: Value) -> Value {
 pub fn validate(profile: &Value) -> Result<()> {
     serde_json::from_value::<Profile>(profile.clone())?.validate()
 }
+// Explicit "grip-only compatibility" mode: keep the existing continuous path
+// (audio-driven grips only) and remember the previous switches so the native,
+// press-gated or game-preset selections can be restored later.
+pub fn grip_compatible(device: &Value, profile: &Value) -> Result<Value> {
+    let mut p = normalized_profile(device, profile.clone())?;
+    if p.audio_response != "continuous"
+        || p.shoulder
+        || p.trigger
+        || p.trigger_press
+        || !p.grip
+        || !p.audio_grip
+    {
+        p.previous_channels = Some(profile::Switches {
+            shoulder: p.shoulder,
+            grip: p.grip,
+            audio_grip: p.audio_grip,
+            trigger: p.trigger,
+            trigger_press: p.trigger_press,
+        });
+    }
+    p.audio_response = "continuous".into();
+    p.shoulder = false;
+    p.shoulder_press = false;
+    p.trigger = false;
+    p.trigger_press = false;
+    p.adaptive_triggers = false;
+    p.adaptive_resistance = false;
+    p.grip = true;
+    p.audio_grip = true;
+    p.blend_enabled = false;
+    p.game_preset = None;
+    p.dialogue = false;
+    p.dialogue_strength = Some(0);
+    p.bgm = Some(false);
+    p.grip_bgm = false;
+    p.shoulder_bgm = false;
+    p.low_latency_dialogue = false;
+    p.normalize(device.into());
+    p.validate()?;
+    Ok(json!(p))
+}
+// Persist a grip-only switch with a full recovery point: when the device file
+// does not exist yet (defaults or inherited sibling profile), save the whole
+// current profile as its backup first so "restore backup" can undo the switch.
+pub fn write_grip_compatible(
+    root: &Path,
+    device: &Value,
+    current: &Value,
+    next: Value,
+) -> Result<Value> {
+    let _guard = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let paths = Paths::new(root, device, "profile")?;
+    let d = device.into();
+    let mut profile: Profile = serde_json::from_value(next)?;
+    profile.normalize(d);
+    profile.validate()?;
+    let mut previous: Profile = serde_json::from_value(current.clone())?;
+    previous.normalize(d);
+    if serde_json::to_value(&profile)? == serde_json::to_value(&previous)? {
+        // Idempotent repeat: never rotate the recovery point again.
+        return Ok(serde_json::to_value(&previous)?);
+    }
+    if !paths.own.is_file() {
+        let data = serde_json::to_vec_pretty(&serde_json::to_value(&profile)?)?;
+        let recovery = serde_json::to_vec_pretty(&serde_json::to_value(&previous)?)?;
+        store::install_new_with_recovery(
+            &paths.own,
+            &data,
+            Some((&paths.own_backup(), &recovery)),
+        )?;
+        return Ok(serde_json::to_value(&profile)?);
+    }
+    store::write(&paths.own, &profile)
+}
+// Deserialize the whole options record before any side effect such as the
+// Windows startup entry is touched. Normalization mirrors a saved file.
+pub fn options(mut body: Value) -> Result<Value> {
+    canonicalize(&mut body, Scope::Options)?;
+    let options: Options = serde_json::from_value(body)?;
+    Ok(json!(options.normalized(true)))
+}
+pub fn validate_options(body: &Value) -> Result<()> {
+    options(body.clone()).map(|_| ())
+}
 /// Session status depends on the effective trigger output, including independent
 /// left/right overrides. Compute these once whenever the active profile changes.
 pub fn audio_flags(device: &Value, profile: &Value) -> (bool, bool, bool) {
@@ -389,10 +486,13 @@ fn normalize_presets(d: Device, presets: &mut Presets, current: &Presets) -> Res
         ensure!(!name.trim().is_empty(), invalid());
         ensure!(
             name.trim().encode_utf16().count() <= 40 || old_names.contains(name.as_str()),
-            invalid_data(format!("第 {} 个预设名称不能超过 40 个字符。",i+1))
+            invalid_data(format!("第 {} 个预设名称不能超过 40 个字符。", i + 1))
         );
         *name = name.trim().into();
-        ensure!(names.insert(ordinal_key(name)), invalid_data("预设名称不能重复。"));
+        ensure!(
+            names.insert(ordinal_key(name)),
+            invalid_data("预设名称不能重复。")
+        );
         settings.restore(d);
     }
     Ok(())

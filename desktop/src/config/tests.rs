@@ -699,3 +699,158 @@ fn audio_binding_uses_real_controls_and_effective_dialogue() {
     p["audioGrip"] = json!(false);
     assert!(!audio_flags(&linear, &p).0);
 }
+
+#[test]
+fn grip_compatible_keeps_restore_switches_and_clears_conflicts() -> Result<()> {
+    let d = device();
+    let original = json!({"audioResponse":"rhythm","shoulder":true,"shoulderPress":true,
+        "trigger":true,"triggerPress":true,"adaptiveTriggers":true,"grip":true,"audioGrip":false,
+        "blendEnabled":true,"gamePreset":"wukong","dialogue":true,"dialogueStrength":30,
+        "bgm":true,"gripBgm":true});
+    let next = grip_compatible(&d, &original)?;
+    assert_eq!(next["audioResponse"], "continuous");
+    assert_eq!(next["shoulder"], false);
+    assert_eq!(next["shoulderPress"], false);
+    assert_eq!(next["trigger"], false);
+    assert_eq!(next["triggerPress"], false);
+    assert_eq!(next["adaptiveTriggers"], false);
+    assert_eq!(next["adaptiveResistance"], false);
+    assert_eq!(next["grip"], true);
+    assert_eq!(next["audioGrip"], true);
+    assert_eq!(next["blendEnabled"], false);
+    assert!(next["gamePreset"].is_null());
+    assert_eq!(next["dialogue"], false);
+    assert_eq!(next["dialogueStrength"], 0);
+    assert_eq!(next["bgm"], false);
+    assert_eq!(next["gripBgm"], false);
+    assert_eq!(
+        next["previousChannels"],
+        json!({"shoulder":true,"grip":true,"audioGrip":false,"trigger":true,"triggerPress":true})
+    );
+    validate(&next)?;
+    // Restoring the saved switches reproduces the previous native/press selection.
+    let mut restored = next.clone();
+    restored["audioResponse"] = json!("rhythm");
+    for key in ["shoulder", "grip", "audioGrip", "trigger", "triggerPress"] {
+        restored[key] = next["previousChannels"][key].clone();
+    }
+    let restored = normalize(&d, restored);
+    assert_eq!(restored["shoulder"], true);
+    assert_eq!(restored["trigger"], true);
+    assert_eq!(restored["audioGrip"], false);
+    validate(&restored)?;
+    // Applying it again on an already grip-only profile is idempotent.
+    let again = grip_compatible(&d, &next)?;
+    assert_eq!(again["audioResponse"], "continuous");
+    assert_eq!(again["grip"], true);
+    Ok(())
+}
+
+#[test]
+fn grip_compatible_switch_creates_full_recovery_point() -> Result<()> {
+    // Empty directory: defaults stay recoverable after the first switch.
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let d = device();
+    let defaults = defaults(&d)["profile"].clone();
+    let next = grip_compatible(&d, &defaults)?;
+    let saved = write_grip_compatible(root, &d, &defaults, next)?;
+    assert_eq!(saved["audioResponse"], "continuous");
+    assert_eq!(backup(root, &d, "audio")?, defaults);
+    // Repeating the switch is idempotent and keeps the same recovery point.
+    let again = grip_compatible(&d, &saved)?;
+    assert_eq!(again, saved);
+    let saved2 = write_grip_compatible(root, &d, &saved, again)?;
+    assert_eq!(saved2, saved);
+    assert_eq!(backup(root, &d, "audio")?, defaults);
+
+    // A saved preset profile keeps every field recoverable, not only switches.
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let original = json!({"audioResponse":"adaptive","adaptiveTriggers":true,"adaptiveResistance":true,
+        "shoulder":true,"shoulderPress":true,"trigger":true,"triggerPress":true,"grip":true,"audioGrip":false,
+        "blendEnabled":true,"adaptiveShare":35,"gamePreset":"wukong",
+        "channels":[null,null,{"gain":40,"sensitivity":120,"threshold":9},null,null,null],
+        "triggers":{"left":{"strength":15,"base":8,"followShared":true}}});
+    let stored = write(root, &d, "profile", original)?;
+    let next = grip_compatible(&d, &stored)?;
+    let saved = write_grip_compatible(root, &d, &stored, next)?;
+    assert_eq!(saved["audioResponse"], "continuous");
+    let recovered = backup(root, &d, "audio")?;
+    assert_eq!(recovered["gamePreset"], "wukong");
+    assert_eq!(recovered["blendEnabled"], true);
+    assert_eq!(recovered["adaptiveShare"], 35);
+    assert_eq!(recovered["shoulderPress"], true);
+    assert_eq!(recovered["channels"][2]["sensitivity"], 120);
+    assert_eq!(recovered["triggers"]["left"]["strength"], 15);
+
+    // Inherited sibling configuration (this device has no own file yet).
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let mut d = device();
+    d["id"] = json!("D".repeat(64));
+    d["path"] = json!(r"\\?\hid#vid_20bc&pid_5173&mi_01#current");
+    fs::write(
+        root.join("5174.json"),
+        br#"{"AudioResponse":"rhythm","GripGain":44,"GripBgm":true}"#,
+    )?;
+    let inherited = read(root, &d, "profile")?;
+    assert_eq!(inherited["gripGain"], 44);
+    let next = grip_compatible(&d, &inherited)?;
+    let _ = write_grip_compatible(root, &d, &inherited, next)?;
+    assert_eq!(backup(root, &d, "audio")?["gripGain"], 44);
+
+    // Disk failure leaves both the main file and the old recovery point intact.
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let mut d = device();
+    d["pid"] = json!("5194");
+    let first = write(
+        root,
+        &d,
+        "profile",
+        json!({"audioResponse":"rhythm","gripGain":21}),
+    )?;
+    let _second = write(
+        root,
+        &d,
+        "profile",
+        json!({"audioResponse":"rhythm","gripGain":22}),
+    )?;
+    assert_eq!(first["gripGain"], 21);
+    let current = read(root, &d, "profile")?;
+    assert_eq!(current["gripGain"], 22);
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("5194.json"))?;
+    let next = grip_compatible(&d, &current)?;
+    assert!(write_grip_compatible(root, &d, &current, next).is_err());
+    drop(locked);
+    assert_eq!(read(root, &d, "profile")?["gripGain"], 22);
+    assert_eq!(backup(root, &d, "audio")?["gripGain"], 21);
+    Ok(())
+}
+
+#[test]
+fn grip_switch_failure_preserves_existing_recovery_point() -> Result<()> {
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let d = device();
+    let current = read(root, &d, "profile")?;
+    let next = grip_compatible(&d, &current)?;
+    let paths = store::Paths::new(root, &d, "profile")?;
+    let mut old = current.clone();
+    old["gripGain"] = json!(13);
+    fs::write(paths.own_backup(), serde_json::to_vec(&old)?)?;
+    // Occupy the main file path with a directory so the final write fails.
+    fs::create_dir(&paths.own)?;
+    assert!(write_grip_compatible(root, &d, &current, next.clone()).is_err());
+    let after: Value = serde_json::from_slice(&fs::read(paths.own_backup())?)?;
+    assert_eq!(after["gripGain"], 13);
+    fs::remove_dir(&paths.own)?;
+    let saved = write_grip_compatible(root, &d, &current, next)?;
+    assert_eq!(saved["audioResponse"], "continuous");
+    assert_eq!(backup(root, &d, "audio")?["gripGain"], current["gripGain"]);
+    Ok(())
+}

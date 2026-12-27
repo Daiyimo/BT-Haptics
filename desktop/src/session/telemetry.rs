@@ -9,6 +9,7 @@ pub(super) struct Telemetry {
     output: Option<(Instant, f64)>,
     virtual_rate: Option<(Instant, f64)>,
     forza: bool,
+    lightbar: Option<(Instant, u64, Value)>,
 }
 fn recent<T>(data: &Option<(Instant, T)>, ms: u64) -> Option<&T> {
     data.as_ref()
@@ -28,14 +29,27 @@ impl Telemetry {
         s["sound"] = json!(recent(&self.sound, 500));
         s["outputRefreshRateHz"] = json!(recent(&self.output, 3000));
         s["virtualReportRateHz"] = json!(recent(&self.virtual_rate, 3000));
+        s["lightbar"] = match &self.lightbar {
+            Some((at, base, value)) => {
+                let mut value = value.clone();
+                value["ageMs"] = json!(base.saturating_add(at.elapsed().as_millis() as u64));
+                if value["state"] == "released" {
+                    value["reason"] = json!("control-released");
+                }
+                value
+            }
+            None => Value::Null,
+        };
         s["history"] = json!(self.history.iter().map(|v| v.1).collect::<Vec<_>>());
         if let (Some(first), Some(last)) = (self.history.front(), self.history.back()) {
             s["historyDurationSeconds"] = json!(last.0.duration_since(first.0).as_secs_f64())
         }
         let Some((time, last)) = self.frames.back() else {
+            s["diagnostics"] = Value::Null;
             return;
         };
         if time.elapsed().as_millis() > 250 {
+            s["diagnostics"] = Value::Null;
             return;
         }
         let mut peaks = [0; 6];
@@ -57,7 +71,63 @@ impl Telemetry {
         }
         s["diagnostics"] = json!({"peaks":peaks,"reasons":reasons,"counts":&last[6..12],"history":history,"race":recent(&self.race,200)});
     }
-    pub fn accept(&mut self, line: &str, s: &mut Value, p: &Value, d: &Value) {
+    // Clear transient telemetry while keeping the current mode flag.
+    pub(super) fn reset_levels(&mut self, s: &mut Value) {
+        self.frames.clear();
+        self.history.clear();
+        self.race = None;
+        self.sound = None;
+        self.output = None;
+        self.virtual_rate = None;
+        self.lightbar = None;
+        for k in CHANNELS {
+            s[k] = json!(0)
+        }
+        s["inputLevel"] = json!(0);
+        s["triggerState"] = json!("左 待机  ·  右 待机");
+        s["diagnostics"] = Value::Null;
+        s["sound"] = Value::Null;
+        s["outputRefreshRateHz"] = Value::Null;
+        s["virtualReportRateHz"] = Value::Null;
+        s["history"] = json!([]);
+        s["historyDurationSeconds"] = json!(0);
+        s["lightbar"] = Value::Null;
+    }
+    // Recompute running state and message from the effective profile flags.
+    // Called on telemetry input and immediately after a live profile update.
+    pub(super) fn refresh(&self, s: &mut Value, p: &Value, flags: (bool, bool, bool)) {
+        if s["running"] != true {
+            return;
+        }
+        let (requires_binding, blending, dialogue) = flags;
+        let waiting = requires_binding && s["padBound"] != true;
+        let forza = p["audioResponse"] == "forza";
+        s["state"] = json!(if waiting || (forza && !self.forza) {
+            "waiting"
+        } else {
+            "running"
+        });
+        s["message"] = if waiting {
+            json!("正在等待所选的 XInput 手柄，请确认同型号手柄只连接了一台。")
+        } else if forza {
+            json!(if self.forza {
+                "正在接收地平线 5 遥测，扳机反馈根据滑移估算。"
+            } else {
+                "等待地平线 5 比赛数据 · 127.0.0.1:5300，当前无输出。"
+            })
+        } else if dialogue && s["dialogueUnavailable"] == true {
+            json!("人声对白抑制不可用，音频震动继续运行。")
+        } else if blending && recent(&self.sound, 500).is_none_or(|v| v["source"] != 3) {
+            let n = p["adaptiveShare"].as_i64().unwrap_or(50);
+            json!(format!(
+                "音频混合 · 节奏脉冲 {}% · 自适应触觉 {n}%",
+                100 - n
+            ))
+        } else {
+            json!("")
+        };
+    }
+    pub fn accept(&mut self, line: &str, s: &mut Value, p: &Value, flags: (bool, bool, bool)) {
         let (key, args) = line.split_once(' ').unwrap_or((line, ""));
         let now = Instant::now();
         let nums = || {
@@ -156,6 +226,32 @@ impl Telemetry {
                 }
                 return;
             }
+            "LIGHTBAR" => {
+                let field = |name: &str| args.split_whitespace().find_map(|f| f.strip_prefix(name));
+                let Some(state) =
+                    field("state=").filter(|s| matches!(*s, "none" | "rgb" | "black" | "released"))
+                else {
+                    return;
+                };
+                let num = |name: &str| field(name).and_then(|v| v.parse::<i64>().ok());
+                let channel = |name: &str| num(name).unwrap_or(0).clamp(0, 255) as u8;
+                let base = num("age_ms=").unwrap_or(0).max(0) as u64;
+                let source = field("source=")
+                    .filter(|s| !s.is_empty() && s.len() <= 16)
+                    .unwrap_or("host");
+                self.lightbar = Some((
+                    now,
+                    base,
+                    json!({
+                        "state": state,
+                        "r": channel("r="),
+                        "g": channel("g="),
+                        "b": channel("b="),
+                        "source": source,
+                    }),
+                ));
+                return;
+            }
             "STUDIO" => {
                 let Ok(v) = nums() else { return };
                 if v.len() != 10 {
@@ -181,61 +277,14 @@ impl Telemetry {
             "FORZA" => {
                 self.forza = args == "1";
                 if !self.forza {
-                    *self = Self::default();
-                    for k in CHANNELS {
-                        s[k] = json!(0)
-                    }
-                    s["inputLevel"] = json!(0);
+                    self.reset_levels(s);
                 }
             }
             "DIALOGUE_UNAVAILABLE" => s["dialogueUnavailable"] = json!(true),
             "READY" | "XBOX_MIX_READY" => s["running"] = json!(true),
             _ => return,
         }
-        if s["running"] != true {
-            return;
-        }
-        let native = p["audioResponse"] != "continuous";
-        let trigger = if p["audioResponse"] == "adaptive" {
-            p["adaptiveTriggers"] == true
-        } else {
-            p["trigger"] == true
-        };
-        let binding =
-            (d["shoulders"] == true && p["shoulder"] == true && p["shoulderPress"] == true)
-                || (!native && p["grip"] == true && p["audioGrip"] == true)
-                || (d["direct"] == true
-                    && trigger
-                    && (p["triggerPress"] == true || (!native && d["linear"] != true)));
-        let waiting = binding && s["padBound"] != true;
-        s["state"] = json!(
-            if waiting || (p["audioResponse"] == "forza" && !self.forza) {
-                "waiting"
-            } else {
-                "running"
-            }
-        );
-        s["message"] = if waiting {
-            json!("正在等待所选的 XInput 手柄，请确认同型号手柄只连接了一台。")
-        } else if p["audioResponse"] == "forza" {
-            json!(if self.forza {
-                "正在接收地平线 5 遥测，扳机反馈根据滑移估算。"
-            } else {
-                "等待地平线 5 比赛数据 · 127.0.0.1:5300，当前无输出。"
-            })
-        } else if s["dialogueUnavailable"] == true {
-            json!("人声对白抑制不可用，音频震动继续运行。")
-        } else if p["blendEnabled"] == true
-            && recent(&self.sound, 500).is_none_or(|v| v["source"] != 3)
-        {
-            let n = p["adaptiveShare"].as_i64().unwrap_or(50);
-            json!(format!(
-                "音频混合 · 节奏脉冲 {}% · 自适应触觉 {n}%",
-                100 - n
-            ))
-        } else {
-            json!("")
-        };
+        self.refresh(s, p, flags);
     }
 }
 pub fn describe(error: &str) -> &str {
@@ -269,12 +318,198 @@ mod tests {
             "D6 0 0 9 0 0 0 1 2 3 4 5 6 2 3 4 5 6 1",
             "INPUT_RATE elapsed_ms=500 ds_writes=125",
         ] {
-            t.accept(line, &mut s, &Value::Null, &Value::Null);
+            t.accept(line, &mut s, &Value::Null, (false, false, false));
         }
         for _ in 0..2 {
             t.snapshot(&mut s);
             assert_eq!(s["diagnostics"]["peaks"], json!([5, 0, 9, 0, 0, 0]));
             assert_eq!(s["virtualReportRateHz"], 250.)
         }
+    }
+    #[test]
+    fn accept_drives_state_from_effective_flags() {
+        let device = json!({"shoulders":true,"direct":true,"nativeRhythm":true});
+        let profile = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,
+            "kick":0,"base":0,"grip":true,"audioGrip":true,"shoulder":false,"dialogue":false});
+        let flags = config::audio_flags(&device, &profile);
+        assert_eq!(flags, (false, false, false));
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        t.accept("READY", &mut s, &profile, flags);
+        assert_eq!(s["state"], "running");
+        assert_eq!(s["message"], "");
+        assert_eq!(s["running"], json!(true));
+    }
+    #[test]
+    fn forza_stop_clears_levels_and_trigger_state() {
+        let profile = json!({"audioResponse":"forza"});
+        let flags = (false, false, false);
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        t.accept("READY", &mut s, &profile, flags);
+        t.accept("FORZA 1", &mut s, &profile, flags);
+        t.accept("STUDIO 1 32 0 0 0 0 21 36 2 2", &mut s, &profile, flags);
+        assert_eq!(s["triggerLeft"], 21);
+        assert_eq!(s["triggerRight"], 36);
+        assert_eq!(s["triggerState"], "左 反冲震动  ·  右 反冲震动");
+        assert_eq!(s["state"], "running");
+        assert_eq!(
+            s["message"],
+            "正在接收地平线 5 遥测，扳机反馈根据滑移估算。"
+        );
+        t.accept("FORZA 0", &mut s, &profile, flags);
+        assert_eq!(s["triggerLeft"], 0);
+        assert_eq!(s["triggerRight"], 0);
+        assert_eq!(s["triggerState"], "左 待机  ·  右 待机");
+        assert_eq!(s["state"], "waiting");
+        assert_eq!(
+            s["message"],
+            "等待地平线 5 比赛数据 · 127.0.0.1:5300，当前无输出。"
+        );
+        assert!(s["diagnostics"].is_null());
+    }
+    #[test]
+    fn dialogue_and_blend_messages_use_effective_flags() {
+        let device = json!({"shoulders":true,"direct":true,"nativeRhythm":true});
+        let mut profile = json!({"audioResponse":"rhythm","dialogue":true,"blendEnabled":true,"adaptiveShare":30});
+        let flags = config::audio_flags(&device, &profile);
+        assert_eq!(flags, (false, true, true));
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        t.accept("READY", &mut s, &profile, flags);
+        assert_eq!(s["state"], "running");
+        assert_eq!(s["message"], "音频混合 · 节奏脉冲 70% · 自适应触觉 30%");
+        t.accept("DIALOGUE_UNAVAILABLE", &mut s, &profile, flags);
+        assert_eq!(s["message"], "人声对白抑制不可用，音频震动继续运行。");
+        profile["dialogueStrength"] = json!(0);
+        let flags = config::audio_flags(&device, &profile);
+        assert_eq!(flags, (false, true, false));
+        t.accept("STUDIO 1 0 0 0 0 0 0 0 0 0", &mut s, &profile, flags);
+        assert_eq!(s["message"], "音频混合 · 节奏脉冲 70% · 自适应触觉 30%");
+        profile["blendEnabled"] = json!(false);
+        let flags = config::audio_flags(&device, &profile);
+        assert_eq!(flags, (false, false, false));
+        t.accept("STUDIO 1 0 0 0 0 0 0 0 0 0", &mut s, &profile, flags);
+        assert_eq!(s["message"], "");
+    }
+    #[test]
+    fn refresh_after_hot_update_recomputes_display() {
+        let device = json!({"shoulders":true,"direct":true,"nativeRhythm":true});
+        let before = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,
+            "kick":0,"base":0,"grip":true,"audioGrip":true});
+        let after = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,
+            "kick":40,"base":0,"grip":true,"audioGrip":true});
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        t.accept(
+            "READY",
+            &mut s,
+            &before,
+            config::audio_flags(&device, &before),
+        );
+        assert_eq!(s["state"], "running");
+        let flags = config::audio_flags(&device, &after);
+        assert!(flags.0);
+        t.refresh(&mut s, &after, flags);
+        assert_eq!(s["state"], "waiting");
+        assert!(
+            s["message"]
+                .as_str()
+                .unwrap()
+                .contains("正在等待所选的 XInput 手柄")
+        );
+    }
+    #[test]
+    fn stale_telemetry_clears_diagnostics_but_keeps_history() {
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        let profile = json!({"audioResponse":"rhythm"});
+        let flags = (false, false, false);
+        t.accept(
+            "D6 5 0 8 0 0 0 0 0 0 0 0 0 1 2 3 4 5 6",
+            &mut s,
+            &profile,
+            flags,
+        );
+        t.accept("STUDIO 1 0 0 0 0 0 0 0 0 0", &mut s, &profile, flags);
+        t.snapshot(&mut s);
+        assert!(!s["diagnostics"].is_null());
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        t.snapshot(&mut s);
+        assert!(s["diagnostics"].is_null());
+        assert_eq!(s["history"], json!([0]));
+    }
+    #[test]
+    fn reset_levels_clears_transient_status() {
+        let profile = json!({"audioResponse":"rhythm"});
+        let flags = (false, false, false);
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        t.accept("READY", &mut s, &profile, flags);
+        t.accept("STUDIO 1 32 0 0 0 0 21 36 2 2", &mut s, &profile, flags);
+        t.accept("SOUND 1 2 3 4 0 1", &mut s, &profile, flags);
+        t.snapshot(&mut s);
+        t.reset_levels(&mut s);
+        for key in CHANNELS.iter().chain(["inputLevel"].iter()) {
+            assert_eq!(s[*key], 0, "{key}");
+        }
+        assert_eq!(s["triggerState"], "左 待机  ·  右 待机");
+        assert!(s["diagnostics"].is_null());
+        assert!(s["sound"].is_null());
+        assert_eq!(s["history"], json!([]));
+        assert_eq!(s["historyDurationSeconds"], 0);
+    }
+    #[test]
+    fn lightbar_line_keeps_static_color_and_marks_release() {
+        let profile = json!({"audioResponse":"rhythm"});
+        let flags = (false, false, false);
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        t.accept("READY", &mut s, &profile, flags);
+        t.accept(
+            "LIGHTBAR v1 state=rgb r=12 g=34 b=56 source=host age_ms=40",
+            &mut s,
+            &profile,
+            flags,
+        );
+        t.snapshot(&mut s);
+        assert_eq!(s["lightbar"]["state"], "rgb");
+        assert_eq!(s["lightbar"]["r"], 12);
+        assert_eq!(s["lightbar"]["g"], 34);
+        assert_eq!(s["lightbar"]["b"], 56);
+        assert_eq!(s["lightbar"]["source"], "host");
+        assert!(s["lightbar"]["ageMs"].as_u64().unwrap() >= 40);
+        // A static requested color is not cleared by timeout.
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        t.snapshot(&mut s);
+        assert_eq!(s["lightbar"]["state"], "rgb");
+        assert!(s["lightbar"]["ageMs"].as_u64().unwrap() >= 100);
+        t.accept(
+            "LIGHTBAR v1 state=black r=0 g=0 b=0 source=host age_ms=10",
+            &mut s,
+            &profile,
+            flags,
+        );
+        t.snapshot(&mut s);
+        assert_eq!(s["lightbar"]["state"], "black");
+        t.accept(
+            "LIGHTBAR v1 state=released r=0 g=0 b=0 source=host age_ms=0",
+            &mut s,
+            &profile,
+            flags,
+        );
+        t.snapshot(&mut s);
+        assert_eq!(s["lightbar"]["state"], "released");
+        assert_eq!(s["lightbar"]["reason"], "control-released");
+        t.reset_levels(&mut s);
+        assert!(s["lightbar"].is_null());
+        t.accept(
+            "LIGHTBAR v1 state=bogus r=1 g=2 b=3 source=host age_ms=0",
+            &mut s,
+            &profile,
+            flags,
+        );
+        t.snapshot(&mut s);
+        assert!(s["lightbar"].is_null());
     }
 }

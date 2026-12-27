@@ -2,7 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setApiToken } from "../../src/BT-Haptics.Web/wwwroot/api.js";
-import { refreshAudioProcesses } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
+import { diagnosticsV1Summary, lightbarLabel, refreshAudioProcesses } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
+import { outputIssue } from "../../src/BT-Haptics.Web/wwwroot/audio-controls.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 
 test("stale audio process responses do not overwrite the latest request", async () => {
@@ -58,4 +59,38 @@ test("stale audio process responses do not overwrite the latest request", async 
     setApiToken("");
     Object.assign(state, saved);
   }
+});
+
+test("lightbar labels distinguish request colors, black, release and missing data", () => {
+  assert.equal(lightbarLabel(null), null);
+  assert.deepEqual(lightbarLabel({ state: "rgb", r: 12, g: 34, b: 56 }),
+    { css: "rgb(12, 34, 56)", text: "主机请求色 · RGB 12,34,56" });
+  assert.equal(lightbarLabel({ state: "black", r: 0, g: 0, b: 0 }).text, "主机请求色 · 黑色（关闭灯条）");
+  assert.ok(lightbarLabel({ state: "released" }).text.includes("已释放控制权"));
+  assert.ok(lightbarLabel({ state: "none" }).text.includes("待确认"));
+  assert.equal(lightbarLabel({ state: "bogus" }), null);
+});
+
+test("layered diagnostics keep missing layers pending and use the input chain for DS", () => {
+  const audio = diagnosticsV1Summary({ layers: { audioIn: { state: "observed", count: 3 } } }, false);
+  assert.equal(audio.find(row => row.layer === "audioIn").label, "已观测 3 次");
+  for (const row of audio.filter(row => row.layer !== "audioIn")) {
+    assert.equal(row.state, "pending");
+    assert.equal(row.label, "待确认");
+  }
+  const input = diagnosticsV1Summary({ layers: {} }, true);
+  assert.deepEqual(input.map(row => row.layer), ["physical", "mapped", "submitted", "virtualObserved", "gameAction"]);
+  assert.ok(input.every(row => row.state === "pending" && row.label === "待确认"));
+  assert.equal(diagnosticsV1Summary(null, false)[0].state, "pending");
+  const failed = diagnosticsV1Summary({ layers: { writeOk: { state: "failed", count: 1, failed: 2 } } }, false);
+  const write = failed.find(row => row.layer === "writeOk");
+  assert.equal(write.state, "failed");
+  assert.equal(write.label, "检测到异常 2 次");
+});
+
+test("silent audio profiles report a reason and do not auto-enable channels", () => {
+  const device = { shoulders: true, direct: true };
+  assert.match(outputIssue({ audioResponse: "rhythm", shoulder: false, grip: false, trigger: false }, device), /没有启用的音频触觉输出通道/);
+  assert.equal(outputIssue({ audioResponse: "continuous", grip: true, audioGrip: true }, device), "");
+  assert.equal(outputIssue({ audioResponse: "rhythm", grip: true, audioGrip: false, shoulder: false, trigger: false }, device) === "", false);
 });

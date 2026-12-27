@@ -77,6 +77,16 @@ export function updateGripControls() {
     : "纯原生模式只保留游戏震动。需要补充扳机反馈时，请开启下方扳机输出，切换到分区输出并启动。";
 }
 
+export function outputIssue(profile, device) {
+  if (!profile) return "";
+  const response = profile.audioResponse || "continuous";
+  const shoulder = device?.shoulders === true && !!profile.shoulder;
+  const grip = !!profile.grip && !!profile.audioGrip;
+  const trigger = device?.direct === true && (response === "adaptive" ? !!profile.adaptiveTriggers : !!profile.trigger);
+  if (shoulder || grip || trigger) return "";
+  return "当前没有启用的音频触觉输出通道。如需程序震动，请开启握把或使用「恢复音频握把」；程序不会在后台打开你关闭的通道。";
+}
+
 export function updateResistanceControls() {
   const adaptive = $("audioResponse").value === "adaptive" || isBlending();
   const enabled = adaptive && $("triggerEnabled").checked && editableDevice()?.forceTriggers;
@@ -140,6 +150,15 @@ export function updateAudioResponseControls() {
     : response === "rhythm"
     ? "开启音效优先可减弱居中的歌声，保留鼓点。轻击过弱时可关闭。冲刺后仍有余震时，可开启扳机「按住才输出」。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回原生模式时恢复原来的开关。";
+  const issue = state.profile ? outputIssue(state.profile, device) : "";
+  $("audioOutputIssue").textContent = issue;
+  $("audioOutputIssue").hidden = !issue;
+  $("restoreAudioGrip").hidden = !issue;
+  const gripButton = $("gripCompatible");
+  gripButton.disabled = state.loading || !state.profile || !device?.input;
+  gripButton.title = !device ? "请先选择手柄"
+    : !device.input ? "需要唯一在线且身份匹配的 XInput 手柄；请检查连接或断开同型号的其他手柄"
+    : "连续音量只保留音频握把，关闭肩键、扳机和混合";
 }
 
 export function renderMixSummary() {

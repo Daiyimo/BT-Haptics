@@ -47,11 +47,20 @@ fn guard_job(child: &Child) -> Option<Handle> {
     Some(job)
 }
 impl Guard {
-    pub fn start(pid: &str, path: &str, engine: &str, cycle: bool) -> Result<Self> {
+    pub fn start(
+        pid: &str,
+        path: &str,
+        engine: &str,
+        cycle: bool,
+        data_dir: Option<&str>,
+    ) -> Result<Self> {
         let mut cmd = ipc::command(env::current_exe()?);
         cmd.args(["--isolation-guard", pid, path, engine]);
         if cycle {
             cmd.arg("--cycle-port");
+        }
+        if let Some(dir) = data_dir {
+            cmd.args(["--data-dir", dir]);
         }
         let mut child = cmd.spawn()?;
         let job = guard_job(&child);
@@ -138,8 +147,14 @@ struct Paths {
     hash: String,
 }
 impl Paths {
-    fn new() -> Result<Self> {
-        let root = if let Some(path) = env::var_os("BT_HAPTICS_DATA_DIR")
+    fn new(data_dir: Option<&str>) -> Result<Self> {
+        let root = if let Some(dir) = data_dir {
+            let path = PathBuf::from(dir);
+            if !path.is_absolute() {
+                return Err("Isolation data directory must be absolute.".into());
+            }
+            std::path::absolute(path)?
+        } else if let Some(path) = env::var_os("BT_HAPTICS_DATA_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
         {
@@ -567,7 +582,11 @@ pub fn run(args: &[&str]) -> Result<()> {
         r"Global\BT-Haptics.Isolation",
         "Another isolation guard is active.",
     )?;
-    let paths = Paths::new()?;
+    let (args, data_dir) = match args {
+        [rest @ .., "--data-dir", dir] => (rest, Some(*dir)),
+        _ => (args, None),
+    };
+    let paths = Paths::new(data_dir)?;
     match args {
         [mode @ ("--recover-isolation" | "--recover-pending")] => {
             paths.recover(*mode == "--recover-pending", &mut HidHide)?;

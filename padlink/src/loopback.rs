@@ -76,12 +76,23 @@ impl Native<'_> {
 }
 
 pub fn run(args: &[&str]) -> Result<()> {
-    let (args, sticks) = match args {
-        [base @ .., "--sticks", json] if base.first() == Some(&"--web-native-v1") => {
-            (base, Some(*json))
+    fn option<'a>(args: &[&'a str], name: &str) -> (Vec<&'a str>, Option<&'a str>) {
+        let mut rest = Vec::new();
+        let mut value = None;
+        let mut it = args.iter().copied();
+        while let Some(arg) = it.next() {
+            if arg == name {
+                value = it.next();
+            } else {
+                rest.push(arg);
+            }
         }
-        _ => (args, None),
-    };
+        (rest, value)
+    }
+    let (args, data_dir) = option(args, "--data-dir");
+    let (args, sticks) = option(&args, "--sticks");
+    let sticks = sticks.filter(|_| args.first() == Some(&"--web-native-v1"));
+    let args = args.as_slice();
     let &[mode, name, pid, birth, library, ref rest @ ..] = args else {
         return Err(INVALID.into());
     };
@@ -136,7 +147,7 @@ pub fn run(args: &[&str]) -> Result<()> {
                 mapper,
             };
             if let Some(cycle) = isolate {
-                guard = Some(Guard::start(text, path, engine, cycle)?);
+                guard = Some(Guard::start(text, path, engine, cycle, data_dir)?);
                 device.wait_for_pad(&host)?;
             }
             Some(device)
@@ -171,7 +182,8 @@ fn stream(
     engine: &str,
 ) -> Result<()> {
     let neutral = Pad::default().report();
-    bridge.send(&neutral)?;
+    // An already-enabled game can send a one-shot effect on the first reply.
+    bridge.send_gated(&neutral, native.is_some() && host.settings.read(20) == 1)?;
     let mut motion = None;
     let mut output = None;
     let result = (|| -> Result<()> {
@@ -193,6 +205,12 @@ fn stream(
         let mut previous = None;
         let mut period = Timing::default();
         let mut motion_live = false;
+        let diag = std::env::var("BT_HAPTICS_DIAGNOSTICS").as_deref() == Ok("1");
+        let (mut raw_n, mut map_n, mut ok_n, mut err_n, mut max_send_us) =
+            (0u64, 0u64, 0u64, 0u64, 0u64);
+        let (mut raw_total, mut map_total, mut ok_total, mut err_total) = (0u64, 0u64, 0u64, 0u64);
+        let mut last_raw: Option<(u16, u8, u8)> = None;
+        let mut last_keys: Option<(u16, bool)> = None;
         while host.requested()? {
             if let (Some(device), Some(output), Some(motion)) =
                 (&mut native, &mut output, &mut motion)
@@ -204,16 +222,67 @@ fn stream(
                     dt.as_secs_f64()
                 });
                 let raw = device.pad.read(device.slot)?;
+                raw_n += 1;
+                raw_total += 1;
+                if diag {
+                    let (buttons, lt, rt) = raw.signature();
+                    let edge = (buttons, u8::from(lt > 0), u8::from(rt > 0));
+                    if last_raw != Some(edge) {
+                        last_raw = Some(edge);
+                        writeln!(
+                            io::stdout(),
+                            "INPUT_EDGE v1 kind=raw seq={raw_total} keys={buttons:04X} lt={lt} rt={rt}"
+                        )?;
+                    }
+                }
                 let flags = host.settings.read(28);
+                let triggers = host.settings.read(20) == 1;
                 let mut report = device.mapper.map(raw, dt, flags & 1 != 0);
+                map_n += 1;
+                map_total += 1;
                 motion_live = flags & 2 != 0 && motion.apply(&mut report);
-                bridge.send(&report)?;
+                let keys = (u16::from_le_bytes([report[7], report[8]]), report[13] != 0);
+                let mapped_edge = diag && last_keys != Some(keys);
+                if mapped_edge {
+                    last_keys = Some(keys);
+                    writeln!(
+                        io::stdout(),
+                        "INPUT_EDGE v1 kind=mapped seq={map_total} raw_seq={raw_total} keys={:04X} touch={}",
+                        keys.0,
+                        u8::from(keys.1)
+                    )?;
+                }
+                let send_started = Instant::now();
+                if let Err(error) = bridge.send_gated(&report, triggers) {
+                    err_n += 1;
+                    err_total += 1;
+                    if diag {
+                        writeln!(
+                            io::stdout(),
+                            "INPUT_EDGE v1 kind=submitted seq={err_total} mapped_seq={map_total} ok=0"
+                        )?;
+                        writeln!(
+                            io::stdout(),
+                            "INPUT_DIAG v1 raw={raw_n} map={map_n} ok={ok_n} err={err_n} max_us={max_send_us} raw_seq={raw_total} map_seq={map_total} ok_seq={ok_total} err_seq={err_total}"
+                        )?;
+                    }
+                    return Err(error);
+                }
+                max_send_us = max_send_us.max(send_started.elapsed().as_micros() as u64);
+                ok_n += 1;
+                ok_total += 1;
                 sent += 1;
+                if mapped_edge {
+                    writeln!(
+                        io::stdout(),
+                        "INPUT_EDGE v1 kind=submitted seq={ok_total} mapped_seq={map_total} ok=1"
+                    )?;
+                }
                 let gains = std::array::from_fn(|i| host.settings.read(4 + i * 4));
                 output.send(
                     &mut bridge.feedback,
                     gains,
-                    host.settings.read(20) == 1,
+                    triggers,
                     [raw.lt, raw.rt],
                     flags & 2 != 0,
                 )?;
@@ -222,7 +291,7 @@ fn stream(
             let now = ticks();
             if now >= next_pulse {
                 if native.is_none() {
-                    bridge.send(&neutral)?
+                    bridge.send_gated(&neutral, false)?
                 }
                 if let Some(guard) = &mut guard {
                     guard.check()?
@@ -230,6 +299,13 @@ fn stream(
                 writeln!(io::stdout(), "BTH_LOOPBACK_PULSE v1")?;
                 if let Some(out) = &output {
                     writeln!(io::stdout(), "{}", out.telemetry(motion_live))?;
+                }
+                let now_instant = Instant::now();
+                if let Some(line) = bridge.feedback.lightbar_line(now_instant) {
+                    writeln!(io::stdout(), "{line}")?;
+                }
+                if let Some(line) = bridge.feedback.diag_line(now_instant) {
+                    writeln!(io::stdout(), "{line}")?;
                 }
                 next_pulse = now + 300;
                 if native.is_some() && now - started >= 1000 {
@@ -241,10 +317,22 @@ fn stream(
                     )?;
                     started = now;
                     sent = 0;
+                    if diag {
+                        writeln!(
+                            io::stdout(),
+                            "INPUT_DIAG v1 raw={raw_n} map={map_n} ok={ok_n} err={err_n} max_us={max_send_us} raw_seq={raw_total} map_seq={map_total} ok_seq={ok_total} err_seq={err_total}"
+                        )?;
+                        raw_n = 0;
+                        map_n = 0;
+                        ok_n = 0;
+                        err_n = 0;
+                        max_send_us = 0;
+                    }
                 }
             }
             if let Some(cadence) = &mut cadence {
-                cadence.next()
+                let deadline = bridge.feedback.pulse_deadline();
+                cadence.next(deadline)
             } else {
                 thread::sleep(Duration::from_millis(20))
             }
@@ -253,7 +341,7 @@ fn stream(
     })();
     let result = cleanup(result, motion.map_or(Ok(()), |mut m| m.close()));
     let result = cleanup(result, output.map_or(Ok(()), |mut o| o.close()));
-    cleanup(result, bridge.send(&neutral))
+    cleanup(result, bridge.send_gated(&neutral, false))
 }
 
 #[test]

@@ -37,6 +37,10 @@ export const gameMixes = [
     levels:[2,2,2,2,2,2], note:"压低持续配乐，保留斩击和落地短震", shoulder:48, grip:34, kick:[12,14], frequency:24, curve:"soft"},
   {id:"effects", name:"音游与魂类 · 音效优先", source:"BT-Haptics", exe:[],
     levels:[2,2,2,2,2,2], note:"减弱重复鼓点和环境低频，手动选择游戏进程", shoulder:44, grip:36, kick:[12,12], frequency:25, curve:"soft"},
+  {id:"zelda-totk", name:"塞尔达 · 旷野之息 / 王国之泪 · 音效优先", source:"BT-Haptics", response:"rhythm", voice:"balanced",
+    exe:["Cemu.exe","Ryujinx.exe","Ryujinx.Ava.exe","yuzu.exe"],
+    levels:[2,2,2,2,2,2], note:"节奏脉冲采集系统播放声音，模拟器或游戏正常输出音频即可，无需选择游戏进程。开启音效聚焦与谐波抑制，保留脚步、挥砍、命中和爆炸，减少格鲁德小镇等持续配乐误振；四通道握把与扳机",
+    shoulder:0, grip:38, kick:[12,14], frequency:24, curve:"soft"},
   {id:"flight-fps", name:"第一人称 · 飞行射击", source:"PG01A/适用第一人称飞行射击", exe:[],
     note:"突出开火短击和肩键回弹，削弱背景余震；手动选游戏进程", shoulder:56, grip:34,
     kick:[15,20], frequency:27, curve:"soft", echo:true}

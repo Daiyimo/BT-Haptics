@@ -12,6 +12,21 @@ use session::field;
 use std::{collections::HashMap, sync::atomic::Ordering};
 use subtle::ConstantTimeEq;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartRequest {
+    #[serde(default)]
+    pid: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
+    #[serde(default)]
+    audio_process_id: Option<String>,
+    #[serde(default)]
+    isolate_physical: bool,
+}
+
 fn error(code: u16, msg: &str) -> Response {
     (
         StatusCode::from_u16(code).unwrap(),
@@ -116,15 +131,13 @@ pub async fn serve(State(app): State<Arc<App>>, req: Request) -> Response {
                     .await
                     .unwrap_or_else(|_| Ok(error(500, "请求处理失败。")))
                     .unwrap_or_else(|e| {
-                        let code = if e.is::<NotConnected>() {
-                            404
-                        } else if e.is::<std::io::Error>() {
-                            503
-                        } else if e.is::<serde_json::Error>() {
-                            400
-                        } else {
-                            409
-                        };
+                        if e.is::<serde_json::Error>() {
+                            return error(400, "无法读取 JSON 配置。");
+                        }
+                        let code = config::error_status(&e)
+                            .or_else(|| e.is::<NotConnected>().then_some(404))
+                            .or_else(|| e.is::<std::io::Error>().then_some(503))
+                            .unwrap_or(409);
                         error(code, &e.to_string())
                     })
                 } else {
@@ -286,8 +299,10 @@ fn options(root: &Path) -> Result<Value> {
     opts["startAtLogin"] = json!(hardware::login());
     Ok(opts)
 }
-fn save_options(root: &Path, mut value: Value, current: Value) -> Result<Value> {
-    ensure!(value.is_object(), "选项格式不正确。");
+fn save_options(root: &Path, value: Value, current: Value) -> Result<Value> {
+    // Full type validation and normalization happen before the startup entry
+    // or any file can be modified.
+    let mut value = config::options(value)?;
     let enabled = value["startAtLogin"].as_bool().unwrap_or(false);
     let before = current["startAtLogin"] == true;
     value["playbackGains"] = current["playbackGains"].clone();
@@ -313,6 +328,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
     let need = || error(428, "请先读取最新配置再修改。");
     let stale = || error(412, "配置已更新，请重新读取后再修改。");
     let invalid = || error(400, "无效的请求参数，请刷新页面后重试。");
+    let mut start_request = None;
     match route {
         ("GET", ["drivers"]) => return Ok(Json(hardware::fresh_drivers()).into_response()),
         (
@@ -323,19 +339,61 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             ],
         ) => return Ok(Json(probe::list(action)?).into_response()),
         ("POST", ["session", "start"]) => {
-            let ds = body["mode"] == "dualsense";
-            if (ds && !app.opt.native)
-                || (!ds && (body["mode"] != "audio" || body["isolatePhysical"] == true))
-                || field(&body, "pid").trim().is_empty()
-                || field(&body, "deviceId").trim().is_empty()
+            let Ok(request) = serde_json::from_value::<StartRequest>(body.clone()) else {
+                return Ok(invalid());
+            };
+            let mode = request.mode.as_deref().unwrap_or_default();
+            if !matches!(mode, "audio" | "dualsense")
+                || (request.isolate_physical && mode != "dualsense")
+                || (mode == "dualsense" && !app.opt.native)
+                || request.pid.as_deref().unwrap_or_default().trim().is_empty()
+                || request
+                    .device_id
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
             {
                 return Ok(invalid());
             }
             if tag.is_empty() {
                 return Ok(need());
             }
+            start_request = Some(request);
         }
-        ("PUT", ["options"] | ["devices", _, "profile" | "dualsense" | "presets"])
+        ("PUT", ["options"]) => {
+            if config::validate_options(&body).is_err() {
+                return Ok(invalid());
+            }
+            if tag.is_empty() {
+                return Ok(need());
+            }
+        }
+        ("POST", ["test", "motor"]) => {
+            let valid = body["pid"].is_string()
+                && body["deviceId"].is_string()
+                && body["channel"]
+                    .as_i64()
+                    .is_some_and(|c| (0..=5).contains(&c));
+            if !valid {
+                return Ok(invalid());
+            }
+        }
+        ("POST", ["devices", _, "grip-compatible"]) => {
+            let valid = body.is_object()
+                && match body.get("sessionId") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::String(s)) => Uuid::parse_str(s).is_ok_and(|u| !u.is_nil()),
+                    _ => false,
+                };
+            if !valid {
+                return Ok(invalid());
+            }
+            if tag.is_empty() {
+                return Ok(need());
+            }
+        }
+        ("PUT", ["devices", _, "profile" | "dualsense" | "presets"])
         | ("POST", ["devices", _, "presets", "import"])
             if tag.is_empty() =>
         {
@@ -393,6 +451,29 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             }
             return Ok(versioned(config::import(root, &d, body)?));
         }
+        ("POST", ["devices", key, "grip-compatible"]) => {
+            let d = studio.device(key, id)?;
+            let current = config::read(root, &d, "profile")?;
+            if tag != etag(&current) {
+                return Ok(stale());
+            }
+            let next = config::grip_compatible(&d, &current)?;
+            if etag(&next) == etag(&current) {
+                return Ok(versioned(current));
+            }
+            ensure!(
+                hardware::can_grip(&d, &next),
+                "仅双握把兼容模式需要唯一在线的匹配 XInput 手柄，请检查连接或断开同型号的其他手柄。"
+            );
+            let expected = match body.get("sessionId") {
+                Some(Value::String(s)) => Uuid::parse_str(s).ok(),
+                _ => None,
+            };
+            studio.session.prepare_grip_switch(&d, expected)?;
+            return Ok(versioned(config::write_grip_compatible(
+                root, &d, &current, next,
+            )?));
+        }
         ("GET" | "PUT", ["devices", key, kind @ ("profile" | "presets" | "dualsense")]) => {
             let d = studio.device(key, id)?;
             let current = config::read(root, &d, kind)?;
@@ -412,16 +493,31 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             return Ok(versioned(saved));
         }
         ("GET", ["session"]) => studio.session.status(),
+        ("GET", ["session", "diagnostics"]) => studio.session.diagnostics(),
+        ("GET", ["session", "diagnostics", "export"]) => {
+            let data = studio.session.diagnostics();
+            return Ok((
+                [(
+                    "content-disposition",
+                    "attachment; filename=\"BT-Haptics-diagnostics.json\"",
+                )],
+                Json(data),
+            )
+                .into_response());
+        }
         ("POST", ["session", "bridge-loopback"]) if app.opt.loopback() => {
             studio.session.start(app, &body, Value::Null, Value::Null)?;
             studio.session.status()
         }
         ("POST", ["session", "start"]) => {
+            let request = start_request.context("启动请求未校验。")?;
             ensure!(!studio.session.active(), "请先停止当前会话。");
             ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
             studio.scan(false)?;
-            let d = studio.device(field(&body, "pid"), Some(field(&body, "deviceId")))?;
-            let ds = body["mode"] == "dualsense";
+            let pid = request.pid.as_deref().unwrap_or_default();
+            let device_id = request.device_id.as_deref().unwrap_or_default();
+            let d = studio.device(pid, Some(device_id))?;
+            let ds = request.mode.as_deref() == Some("dualsense");
             if ds {
                 ensure!(
                     d["input"] == true
@@ -439,7 +535,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                     "请连接唯一一台可用的鲲鹏 70 6D 并切换为 XInput 模式。"
                 );
                 let drivers =
-                    hardware::preview_drivers(app.opt.isolated || body["isolatePhysical"] == true);
+                    hardware::preview_drivers(app.opt.isolated || request.isolate_physical);
                 ensure!(
                     drivers["previewReady"] == true,
                     "{}",
@@ -450,6 +546,13 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             if tag != etag(&profile) {
                 return Ok(stale());
             }
+            let body = json!({
+                "pid": request.pid,
+                "mode": request.mode,
+                "deviceId": request.device_id,
+                "audioProcessId": request.audio_process_id,
+                "isolatePhysical": request.isolate_physical,
+            });
             studio.session.start(app, &body, d, profile)?;
             studio.session.status()
         }
@@ -576,5 +679,221 @@ mod tests {
             public(studio.device("5173", Some("a")).unwrap()),
             json!({"pid":"5173","id":"a"})
         );
+    }
+    fn test_app(root: &Path) -> Arc<App> {
+        Arc::new(App {
+            root: root.to_path_buf(),
+            opt: Launch::default(),
+            build: String::new(),
+            secret: "secret".into(),
+            warning: None,
+            visits: AtomicUsize::new(0),
+            studio: Mutex::default(),
+        })
+    }
+    fn call_response(
+        app: &Arc<App>,
+        method: &str,
+        path: &str,
+        body: &str,
+        tag: Option<&str>,
+    ) -> Response {
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "localhost")
+            .header("x-bt-haptics-token", "secret");
+        if matches!(method, "POST" | "PUT") {
+            builder = builder
+                .header("x-bt-haptics-request", "1")
+                .header("content-type", "application/json");
+        }
+        if let Some(tag) = tag {
+            builder = builder.header("if-match", tag);
+        }
+        let request = builder
+            .body(axum::body::Body::from(body.to_owned()))
+            .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(serve(State(app.clone()), request))
+    }
+    fn call(app: &Arc<App>, method: &str, path: &str, body: &str, tag: Option<&str>) -> u16 {
+        call_response(app, method, path, body, tag)
+            .status()
+            .as_u16()
+    }
+    #[test]
+    fn backup_errors_and_request_types_map_to_expected_status() -> Result<()> {
+        let root = env::temp_dir().join(format!("bt-http-test-{}", Uuid::new_v4().simple()));
+        fs::create_dir(&root).unwrap();
+        let app = test_app(&root);
+        let id = "a".repeat(64);
+        let device = json!({"pid":"5173","id":id,"path":"fixture","shoulders":true,"direct":true,
+            "nativeRhythm":true,"forceTriggers":true,"nativeButtons":true,"access":"ready"});
+        app.lock().devices.push(device);
+        assert_eq!(
+            call(&app, "GET", "/api/devices/5173/backup/audio", "", None),
+            404
+        );
+        assert_eq!(
+            call(&app, "GET", "/api/devices/5173/backup/unknown", "", None),
+            400
+        );
+        let base = r#"{"pid":"5173","mode":"audio","deviceId":"a"}"#;
+        assert_eq!(call(&app, "POST", "/api/session/start", base, None), 428);
+        for extra in [
+            r#""isolatePhysical":false"#,
+            r#""isolatePhysical":true"#,
+            r#""isolatePhysical":"true""#,
+            r#""isolatePhysical":1"#,
+            r#""isolatePhysical":null"#,
+        ] {
+            let body = format!(r#"{{"pid":"5173","mode":"audio","deviceId":"a",{extra}}}"#);
+            let expected = if extra.ends_with("false") { 428 } else { 400 };
+            assert_eq!(
+                call(&app, "POST", "/api/session/start", &body, None),
+                expected,
+                "{extra}"
+            );
+        }
+        let wrong = r#"{"pid":5173,"mode":"audio","deviceId":"a"}"#;
+        assert_eq!(call(&app, "POST", "/api/session/start", wrong, None), 400);
+
+        assert_eq!(
+            call(&app, "PUT", "/api/options", r#"{"theme":"dark"}"#, None),
+            428
+        );
+        for body in [
+            r#"{"startAtLogin":"yes"}"#,
+            r#"{"startAtLogin":1}"#,
+            r#"{"startAtLogin":null}"#,
+            r#"{"theme":5}"#,
+            r#"{"shortcut":{"padChord":-1}}"#,
+        ] {
+            assert_eq!(call(&app, "PUT", "/api/options", body, None), 400, "{body}");
+        }
+        let current = call_response(&app, "GET", "/api/options", "", None);
+        let tag = current
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let saved = call_response(
+            &app,
+            "PUT",
+            "/api/options",
+            r#"{"theme":"dark","closeAction":"tray","startAtLogin":false}"#,
+            Some(&tag),
+        );
+        assert_eq!(saved.status(), 200);
+        assert_eq!(
+            call(
+                &app,
+                "PUT",
+                "/api/options",
+                r#"{"theme":"light"}"#,
+                Some(&tag)
+            ),
+            412
+        );
+        let tag = saved
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            call(&app, "PUT", "/api/options", r#"{"theme":5}"#, Some(&tag)),
+            400
+        );
+
+        for body in [
+            r#"{"pid":"5173","deviceId":"a","channel":"1"}"#,
+            r#"{"pid":"5173","deviceId":"a","channel":6}"#,
+            r#"{"pid":5173,"deviceId":"a","channel":1}"#,
+            r#"{"pid":"5173","deviceId":"a","channel":null}"#,
+        ] {
+            assert_eq!(
+                call(&app, "POST", "/api/test/motor", body, Some("\"tag\"")),
+                400,
+                "{body}"
+            );
+        }
+        // Grip-only compatibility switch: request validation, stale version,
+        // and an idempotent repeat without touching the hardware capability.
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                "/api/devices/5173/grip-compatible",
+                "{}",
+                None
+            ),
+            428
+        );
+        for body in [
+            r#"{"sessionId":"not-a-uuid"}"#,
+            r#"{"sessionId":5}"#,
+            r#"{"sessionId":""}"#,
+            "[]",
+        ] {
+            assert_eq!(
+                call(
+                    &app,
+                    "POST",
+                    "/api/devices/5173/grip-compatible",
+                    body,
+                    Some("\"tag\"")
+                ),
+                400,
+                "{body}"
+            );
+        }
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                "/api/devices/5173/grip-compatible",
+                r#"{"sessionId":null}"#,
+                Some("\"stale\"")
+            ),
+            412
+        );
+        let device = app.lock().devices[0].clone();
+        let current = config::read(&root, &device, "profile")?;
+        let grip_only = config::grip_compatible(&device, &current)?;
+        config::write(&root, &device, "profile", grip_only)?;
+        let response = call_response(
+            &app,
+            "GET",
+            &format!("/api/devices/5173/profile?deviceId={id}"),
+            "",
+            None,
+        );
+        let tag = response
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                "/api/devices/5173/grip-compatible",
+                r#"{"sessionId":null}"#,
+                Some(&tag)
+            ),
+            200
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

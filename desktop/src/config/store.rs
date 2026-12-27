@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::{ConfigError,Device, DualSense, Options, Presets, Profile, Scope, canonicalize,invalid_data};
+use super::{
+    ConfigError, Device, DualSense, Options, Presets, Profile, Scope, canonicalize, invalid_data,
+};
 use crate::hardware::{compatible_pids, supported};
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Serialize, de::DeserializeOwned};
@@ -21,17 +23,19 @@ use windows_sys::Win32::{
 };
 
 pub fn data_dir() -> PathBuf {
-    if let Some(path) = env::var_os("BT_HAPTICS_DATA_DIR")
+    let path = if let Some(path) = env::var_os("BT_HAPTICS_DATA_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
     {
-        return std::path::absolute(&path).unwrap_or(path);
-    }
-    env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData/Local")))
-        .unwrap_or_else(env::temp_dir)
-        .join("BT-Haptics-Public")
+        path
+    } else {
+        env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData/Local")))
+            .unwrap_or_else(env::temp_dir)
+            .join("BT-Haptics-Public")
+    };
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 // File.ReadAllText and StreamReader detected all Unicode BOMs, including
@@ -228,6 +232,9 @@ impl Paths {
         )
         .unwrap_or(primary)
     }
+    pub fn own_backup(&self) -> PathBuf {
+        append(&self.own, ".bak")
+    }
 }
 
 static WARNING: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
@@ -387,6 +394,34 @@ pub(super) fn write<T: Document>(path: &Path, v: &T) -> Result<Value> {
 }
 
 fn replace(path: &Path, bytes: &[u8], backup: Option<&Path>) -> io::Result<()> {
+    replace_impl(path, bytes, backup, backup.is_some())
+}
+
+// Create a missing main file and commit its recovery point only after the
+// main file was created. If the recovery commit fails, roll the main file
+// back so the previous backup stays valid and untouched on any failure.
+pub(super) fn install_new_with_recovery(
+    path: &Path,
+    bytes: &[u8],
+    recovery: Option<(&Path, &[u8])>,
+) -> Result<()> {
+    replace_impl(path, bytes, None, false)?;
+    if let Some((backup, data)) = recovery {
+        let exists = backup.is_file();
+        if let Err(error) = replace_impl(backup, data, None, exists) {
+            let _ = fs::remove_file(path);
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+fn replace_impl(
+    path: &Path,
+    bytes: &[u8],
+    backup: Option<&Path>,
+    replace_existing: bool,
+) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     // std::fs handles long Windows paths automatically. Direct calls to
@@ -396,6 +431,8 @@ fn replace(path: &Path, bytes: &[u8], backup: Option<&Path>) -> io::Result<()> {
     let mut file = fs::File::create_new(&temp)?;
     let result = (|| {
         file.write_all(bytes)?;
+        #[cfg(test)]
+        test_write_delay(path);
         file.sync_all()?;
         drop(file);
         let wide = |p: &Path| {
@@ -410,17 +447,24 @@ fn replace(path: &Path, bytes: &[u8], backup: Option<&Path>) -> io::Result<()> {
         // Keep backup and replacement in a single filesystem operation.
         // On first save, refuse an unexpected file created by another process.
         let ok = unsafe {
-            if let Some(bak) = backup {
-                ReplaceFileW(
+            match (backup, replace_existing) {
+                (Some(bak), _) => ReplaceFileW(
                     dest.as_ptr(),
                     source.as_ptr(),
                     wide(bak).as_ptr(),
                     0,
                     std::ptr::null(),
                     std::ptr::null(),
-                )
-            } else {
-                MoveFileW(source.as_ptr(), dest.as_ptr())
+                ),
+                (None, true) => ReplaceFileW(
+                    dest.as_ptr(),
+                    source.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                ),
+                (None, false) => MoveFileW(source.as_ptr(), dest.as_ptr()),
             }
         };
         if ok == 0 {
@@ -433,4 +477,29 @@ fn replace(path: &Path, bytes: &[u8], backup: Option<&Path>) -> io::Result<()> {
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+#[cfg(test)]
+static TEST_DELAY: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn set_test_write_delay(root: &Path, ms: u64) {
+    let mut delays = TEST_DELAY.lock().unwrap_or_else(|e| e.into_inner());
+    delays.retain(|(path, _)| path != root);
+    if ms > 0 {
+        delays.push((root.to_path_buf(), ms));
+    }
+}
+
+#[cfg(test)]
+fn test_write_delay(path: &Path) {
+    let delay = TEST_DELAY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(root, _)| path.starts_with(root))
+        .map(|(_, ms)| *ms);
+    if let Some(ms) = delay {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 }

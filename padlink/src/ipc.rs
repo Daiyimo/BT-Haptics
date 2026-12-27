@@ -216,12 +216,13 @@ impl Cadence {
             deadline: Instant::now(),
         }
     }
-    pub fn next(&mut self) {
+    pub fn next(&mut self, wake_by: Option<Instant>) {
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(self.deadline);
         // Skip every missed slot without emitting a catch-up burst.
         self.deadline += Duration::from_millis((elapsed.as_millis() as u64 / 4 + 1) * 4);
-        thread::sleep(self.deadline.saturating_duration_since(Instant::now()));
+        let target = wake_by.map_or(self.deadline, |deadline| deadline.min(self.deadline));
+        thread::sleep(target.saturating_duration_since(Instant::now()));
     }
 }
 impl Drop for Cadence {

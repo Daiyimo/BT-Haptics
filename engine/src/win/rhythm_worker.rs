@@ -436,6 +436,12 @@ pub fn replay(mode: &str) -> Result<()> {
         )?;
     }
     stream.flush()?;
+    if live
+        && let Some(front) = &dsp.front
+        && let Some(stats) = front.debug_stats()
+    {
+        eprintln!("{stats}");
+    }
     Ok(())
 }
 
@@ -1172,5 +1178,466 @@ mod tests {
         assert_eq!(levels[5], 255);
         gate_buttons(&s, &mut levels, None);
         assert_eq!(levels, [0; 6]);
+    }
+
+    #[test]
+    fn rhythm_stage_sequence_and_reason_codes() {
+        let settings = Settings {
+            enabled: [true; 6],
+            trigger: [[4, 20, 24]; 2],
+            ..Default::default()
+        };
+        let mut pipeline = Pipeline::new(48_000, false, false);
+        pipeline.configure(&settings);
+        let mut diagnostics = Diagnostics::default();
+        let mut left = [0u8; 6];
+        let mut right = [0u8; 6];
+        let mut t = 0usize;
+        for (samples, l, r) in [
+            (2400usize, 0.0f32, 0.0f32),
+            (2880, 1.0, 0.0),
+            (2400, 0.0, 0.0),
+            (2880, 0.0, 1.0),
+            (2400, 0.0, 0.0),
+            (2880, 1.0, 1.0),
+            (4800, 0.0, 0.0),
+        ] {
+            for _ in 0..samples {
+                let x = (std::f32::consts::TAU * 100.0 * t as f32 / 48_000.0).sin();
+                t += 1;
+                pipeline.push([l * x, r * x], 1.0);
+                let mut out = pipeline.output(&settings);
+                let effects = TriggerEffects::route(&settings, &mut out, pipeline.resistance());
+                let blocked = gate_buttons(&settings, &mut out, Some((0x300, [255; 2])));
+                diagnostics.observe(&settings, out, &effects, blocked, true);
+                for i in 0..6 {
+                    if i % 2 == 0 {
+                        left[i] = left[i].max(out[i]);
+                    } else {
+                        right[i] = right[i].max(out[i]);
+                    }
+                }
+            }
+        }
+        assert!(left[0] > 0 && left[2] > 0 && left[4] > 0);
+        assert_eq!((left[1], left[3], left[5]), (0, 0, 0));
+        assert!(right[1] > 0 && right[3] > 0 && right[5] > 0);
+        assert_eq!((right[0], right[2], right[4]), (0, 0, 0));
+        assert_eq!(pipeline.output(&settings), [0; 6]);
+
+        // Reason codes: 4 active shoulder, 2 bound-but-unpressed, 3 unbound, 1 closed/zero gain.
+        let fx = TriggerEffects::route(&settings, &mut [0; 6], [0.; 2]);
+        let mut d = Diagnostics::default();
+        d.observe(&settings, [200, 0, 0, 0, 0, 0], &fx, 0b10, true);
+        assert_eq!((d.reasons[0], d.reasons[1]), (4, 2));
+        d.observe(&settings, [0, 0, 200, 0, 0, 0], &fx, 1 << 2, false);
+        assert_eq!(d.reasons[2], 3);
+        let mut closed = settings;
+        closed.enabled[3] = false;
+        let fx = TriggerEffects::route(&closed, &mut [0; 6], [0.; 2]);
+        let mut d = Diagnostics::default();
+        d.observe(&closed, [0, 0, 0, 200, 0, 0], &fx, 0, true);
+        assert_eq!(d.reasons[3], 1);
+        // Continuous mode has no D6 telemetry: its levels come from STUDIO only.
+        assert!(!include_str!("../win.rs").contains("D6 "));
+    }
+
+    fn kp40e_settings(focus: bool, harmonic: bool) -> Settings {
+        let mut s = Settings {
+            enabled: [false, false, true, true, true, true],
+            trigger: [[4, 12, 24], [4, 14, 24]],
+            resistance: [0; 2],
+            focus_effects: focus,
+            adaptive_mode: Some(false),
+            ..Default::default()
+        };
+        s.sound = crate::protocol::SoundOptions {
+            voice: 1,
+            harmonic,
+            ..Default::default()
+        };
+        for (i, channel) in s.channels.iter_mut().enumerate().skip(2) {
+            *channel = crate::protocol::GripChannel {
+                gain: if i < 4 {
+                    0.38
+                } else if i == 4 {
+                    0.12
+                } else {
+                    0.14
+                },
+                sensitivity: 1.0,
+                threshold: if i < 4 { 0.08 } else { 0.16 },
+                bands: match i / 2 {
+                    1 => [0.90, 1.0, 0.46, 0.08, 0.0, 0.0, 0.0],
+                    _ => [0.22, 0.55, 0.90, 0.46, 0.12, 0.0, 0.0],
+                },
+            };
+        }
+        s
+    }
+
+    fn synthetic_scene(seconds: f32) -> Vec<[f32; 2]> {
+        let rate = 48_000.0f32;
+        let frames = (seconds * rate) as usize;
+        let impacts = [1.0f32, 2.0, 3.0, 4.0, 5.0];
+        (0..frames)
+            .map(|i| {
+                let t = i as f32 / rate;
+                // Music-like centered arpeggio: midrange notes every 250 ms,
+                // no bass and no stereo width.
+                let step = (t / 0.25) as usize;
+                let note_t = t % 0.25;
+                let freq = [330.0, 440.0, 550.0, 660.0][step % 4];
+                let attack = (note_t / 0.02).min(1.0) * (-note_t * 3.0).exp();
+                let music = 0.35 * attack * (std::f32::consts::TAU * freq * t).sin();
+                let mut sample = [music, music];
+                for impact in impacts {
+                    let dt = t - impact;
+                    if (0.0..0.05).contains(&dt) {
+                        let env = (dt / 0.005).min(1.0) * (-dt * 35.0).exp();
+                        sample[0] += 0.9 * env * (std::f32::consts::TAU * 100.0 * t).sin();
+                        sample[1] += 0.9 * env * (std::f32::consts::TAU * 120.0 * t).sin();
+                    }
+                }
+                sample
+            })
+            .collect()
+    }
+
+    const FRAME_MS: f32 = 2.5;
+    const ONSET_HIGH: f32 = 0.10;
+    const RELEASE_LOW: f32 = 0.05;
+    const QUIET_BLOCKS: usize = 12; // 30 ms of continuous silence
+    const MERGE_GAP_MS: f32 = 80.0;
+
+    fn push_event(events: &mut Vec<(f32, f32)>, start: f32, end: f32) {
+        if let Some(last) = events.last_mut()
+            && start - last.1 < MERGE_GAP_MS
+        {
+            last.1 = last.1.max(end);
+        } else {
+            events.push((start, end));
+        }
+    }
+
+    // Event definition: >= 0.10 for two consecutive blocks starts an event;
+    // ending requires < 0.05 continuously for 30 ms (returning to the
+    // 0.05-0.10 hysteresis band resets the quiet counter); gaps shorter than
+    // 80 ms merge. Times are milliseconds from the start of the scene.
+    fn detect_events(levels: &[f32]) -> Vec<(f32, f32)> {
+        let mut events = Vec::new();
+        let mut active: Option<f32> = None;
+        let mut quiet = 0usize;
+        let mut prev_high = false;
+        for (i, &level) in levels.iter().enumerate() {
+            let t = i as f32 * FRAME_MS;
+            let high = level >= ONSET_HIGH;
+            let low = level < RELEASE_LOW;
+            if active.is_none() {
+                if high && prev_high {
+                    active = Some(t - FRAME_MS);
+                }
+                prev_high = high;
+                continue;
+            }
+            if low {
+                quiet += 1;
+                if quiet >= QUIET_BLOCKS {
+                    let start = active.take().unwrap();
+                    let end = t - (quiet as f32 - 1.0) * FRAME_MS;
+                    push_event(&mut events, start, end);
+                    quiet = 0;
+                    prev_high = false;
+                    continue;
+                }
+            } else {
+                quiet = 0;
+            }
+            prev_high = high;
+        }
+        if let Some(start) = active {
+            let end = (levels.len() - quiet) as f32 * FRAME_MS;
+            push_event(&mut events, start, end);
+        }
+        events
+    }
+
+    // One-to-one matching: each event onset matches at most one unused
+    // annotation in [annotation - 30 ms, annotation + 120 ms], choosing the
+    // nearest one. A single always-on event can therefore match only one
+    // annotation.
+    fn match_events(events: &[(f32, f32)], annotations: &[f32]) -> usize {
+        let mut used = vec![false; annotations.len()];
+        let mut matched = 0;
+        for &(start, _) in events {
+            let mut best: Option<(f32, usize)> = None;
+            for (i, &at) in annotations.iter().enumerate() {
+                if used[i] || start < at - 30.0 || start > at + 120.0 {
+                    continue;
+                }
+                let distance = (start - at).abs();
+                if best.is_none_or(|(nearest, _)| distance < nearest) {
+                    best = Some((distance, i));
+                }
+            }
+            if let Some((_, index)) = best {
+                used[index] = true;
+                matched += 1;
+            }
+        }
+        matched
+    }
+
+    fn background_events(events: &[(f32, f32)], annotations: &[f32]) -> usize {
+        events
+            .iter()
+            .filter(|&&(start, end)| {
+                !annotations
+                    .iter()
+                    .any(|&at| start <= at + 120.0 && end >= at - 30.0)
+            })
+            .count()
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct SceneMetrics {
+        background: [usize; 6],
+        background_max: usize,
+        recall: [usize; 6],
+        recall_max: usize,
+        peaks: [f32; 6],
+        outside_ms: [f32; 6],
+        outside_max_ms: f32,
+    }
+
+    // Non-zero output duration outside every annotation window. Reported next
+    // to event counts so an always-on output is not hidden by zero background
+    // event counts.
+    fn outside_nonzero_ms(blocks: &[[u8; 6]], annotations: &[f32]) -> ([f32; 6], f32) {
+        let mut per_channel = [0f32; 6];
+        let mut max_channel = 0f32;
+        for (i, block) in blocks.iter().enumerate() {
+            let t = i as f32 * FRAME_MS;
+            if annotations
+                .iter()
+                .any(|&at| (at - 30.0..=at + 120.0).contains(&t))
+            {
+                continue;
+            }
+            for (channel, &level) in block.iter().enumerate() {
+                if level > 0 {
+                    per_channel[channel] += FRAME_MS;
+                }
+            }
+            if block.iter().any(|&level| level > 0) {
+                max_channel += FRAME_MS;
+            }
+        }
+        (per_channel, max_channel)
+    }
+
+    fn scene_metrics(settings: &Settings, samples: &[[f32; 2]], live: bool) -> SceneMetrics {
+        let mut pipeline = Pipeline::new(48_000, false, live);
+        pipeline.configure(settings);
+        let mut blocks = Vec::new();
+        for chunk in samples.chunks(120) {
+            for &frame in chunk {
+                pipeline.push(frame, 1.0);
+            }
+            for _ in chunk.len()..120 {
+                pipeline.push([0.0; 2], 1.0);
+            }
+            let mut out = pipeline.output(settings);
+            TriggerEffects::route(settings, &mut out, pipeline.resistance());
+            gate_buttons(settings, &mut out, Some((0x300, [255; 2])));
+            blocks.push(out);
+        }
+        let annotations = [1000.0f32, 2000.0, 3000.0, 4000.0, 5000.0];
+        let mut metrics = SceneMetrics {
+            background: [0; 6],
+            background_max: 0,
+            recall: [0; 6],
+            recall_max: 0,
+            peaks: [0.0; 6],
+            outside_ms: [0.0; 6],
+            outside_max_ms: 0.0,
+        };
+        for channel in 2..6 {
+            let levels: Vec<f32> = blocks
+                .iter()
+                .map(|block| block[channel] as f32 / 255.0)
+                .collect();
+            let events = detect_events(&levels);
+            metrics.background[channel] = background_events(&events, &annotations);
+            metrics.recall[channel] = match_events(&events, &annotations);
+        }
+        let max_levels: Vec<f32> = blocks
+            .iter()
+            .map(|block| {
+                (2..6)
+                    .map(|channel| block[channel] as f32 / 255.0)
+                    .fold(0.0, f32::max)
+            })
+            .collect();
+        let max_events = detect_events(&max_levels);
+        metrics.background_max = background_events(&max_events, &annotations);
+        metrics.recall_max = match_events(&max_events, &annotations);
+        for (i, block) in blocks.iter().enumerate() {
+            let t = i as f32 * FRAME_MS;
+            if annotations.iter().any(|&at| (at..=at + 120.0).contains(&t)) {
+                for c in 0..6 {
+                    metrics.peaks[c] = metrics.peaks[c].max(block[c] as f32 / 255.0);
+                }
+            }
+        }
+        let (outside_ms, outside_max_ms) = outside_nonzero_ms(&blocks, &annotations);
+        metrics.outside_ms = outside_ms;
+        metrics.outside_max_ms = outside_max_ms;
+        metrics
+    }
+
+    #[test]
+    fn event_detector_boundaries_and_one_to_one_matching() {
+        // 12 low blocks (30 ms) end an event at the first low block.
+        let mut levels = vec![0.0f32; 120];
+        for v in &mut levels[4..40] {
+            *v = 0.2;
+        }
+        for v in &mut levels[80..100] {
+            *v = 0.2;
+        }
+        let events = detect_events(&levels);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0], (10.0, 100.0));
+        assert_eq!(events[1].0, 200.0);
+
+        // Returning to the 0.05-0.10 hysteresis band resets the quiet counter.
+        let mut levels = vec![0.2f32; 40];
+        for v in &mut levels[10..21] {
+            *v = 0.0;
+        }
+        levels[21] = 0.07;
+        for v in &mut levels[22..30] {
+            *v = 0.0;
+        }
+        assert_eq!(detect_events(&levels).len(), 1);
+        // 11 low blocks are shorter than the 30 ms release.
+        let mut levels = vec![0.2f32; 40];
+        for v in &mut levels[10..21] {
+            *v = 0.0;
+        }
+        assert_eq!(detect_events(&levels).len(), 1);
+
+        // Merge boundary: 79 ms merges, 80 ms stays separate.
+        let mut events = Vec::new();
+        push_event(&mut events, 100.0, 110.0);
+        push_event(&mut events, 189.0, 200.0);
+        assert_eq!(events, vec![(100.0, 200.0)]);
+        let mut events = Vec::new();
+        push_event(&mut events, 100.0, 110.0);
+        push_event(&mut events, 190.0, 200.0);
+        assert_eq!(events, vec![(100.0, 110.0), (190.0, 200.0)]);
+
+        // Always-on output is a single event and cannot match five annotations.
+        let events = detect_events(&vec![1.0f32; 4000]);
+        assert_eq!(events.len(), 1);
+        let annotations = [1000.0, 2000.0, 3000.0, 4000.0, 5000.0];
+        assert_eq!(match_events(&events, &annotations), 0);
+        assert_eq!(background_events(&events, &annotations), 0);
+        // The outside-window duration still exposes an always-on output.
+        let always_on = vec![[0u8, 0, 255, 255, 255, 255]; 400];
+        let (_, outside_max) = outside_nonzero_ms(&always_on, &annotations);
+        assert!(outside_max > 900.0, "{outside_max}");
+        // An event that starts at the first annotation and never ends matches
+        // that single annotation only, never the later ones.
+        let mut levels = vec![0.0f32; 4000];
+        for v in &mut levels[400..] {
+            *v = 1.0;
+        }
+        let events = detect_events(&levels);
+        assert_eq!(events.len(), 1);
+        assert_eq!(match_events(&events, &annotations), 1);
+
+        // Matching window [-30, +120] ms and one-to-one consumption.
+        let near = [(970.0, 980.0), (1000.0, 1010.0)];
+        assert_eq!(match_events(&near, &[1000.0]), 1);
+        assert_eq!(match_events(&[(969.9, 980.0)], &[1000.0]), 0);
+        assert_eq!(match_events(&[(1120.0, 1130.0)], &[1000.0]), 1);
+        assert_eq!(match_events(&[(1120.1, 1130.0)], &[1000.0]), 0);
+        assert_eq!(match_events(&[(1000.0, 1010.0)], &[1000.0, 1001.0]), 1);
+    }
+
+    #[test]
+    fn music_rejection_keeps_impacts() {
+        let samples = synthetic_scene(6.0);
+        let p0 = kp40e_settings(false, false);
+        let p3 = kp40e_settings(true, true);
+        let off0 = scene_metrics(&p0, &samples, false);
+        let off3 = scene_metrics(&p3, &samples, false);
+        let live3 = scene_metrics(&p3, &samples, true);
+        eprintln!(
+            "E03 background P0={:?}/max={} P3={:?}/max={} recall P0={:?}/max={} P3={:?}/max={} peaks P0={:?} P3={:?} outside_ms P0={:?}/max={} P3={:?}/max={}",
+            off0.background,
+            off0.background_max,
+            off3.background,
+            off3.background_max,
+            off0.recall,
+            off0.recall_max,
+            off3.recall,
+            off3.recall_max,
+            off0.peaks,
+            off3.peaks,
+            off0.outside_ms,
+            off0.outside_max_ms,
+            off3.outside_ms,
+            off3.outside_max_ms
+        );
+        // Offline and real-time worker paths must produce identical metrics.
+        assert_eq!(off3, live3);
+        // Existing options alone (focusEffects + harmonicSuppression + impact
+        // protection, autoGain off) on this synthetic scene.
+        assert!(off3.background_max * 10 <= off0.background_max * 3);
+        assert!(off3.recall_max >= 5);
+        // Background rejection must also cut the non-zero output duration
+        // outside annotated impact windows, not just whole-event overlap.
+        assert!(
+            off3.outside_max_ms <= off0.outside_max_ms * 0.3,
+            "outside P3 {} ms vs P0 {} ms",
+            off3.outside_max_ms,
+            off0.outside_max_ms
+        );
+        for c in 2..6 {
+            if off0.peaks[c] > 0.0 {
+                assert!(off3.peaks[c] >= 0.8 * off0.peaks[c], "channel {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn blend_frontend_once() {
+        let mut s = Settings {
+            enabled: [true; 6],
+            trigger: [[4, 20, 24]; 2],
+            focus_effects: true,
+            adaptive_share: Some(50),
+            ..Default::default()
+        };
+        s.sound = crate::protocol::SoundOptions {
+            voice: 1,
+            harmonic: true,
+            ..Default::default()
+        };
+        let mut pipeline = Pipeline::new(48_000, true, false);
+        pipeline.configure(&s);
+        assert!(pipeline.front.is_some() && pipeline.rhythm_layer.is_some());
+        let front = pipeline.front.as_deref().unwrap() as *const crate::sound::Sound;
+        pipeline.configure(&s);
+        assert_eq!(front, pipeline.front.as_deref().unwrap() as *const _);
+        for share in [0, 100, 50] {
+            s.adaptive_share = Some(share);
+            pipeline.configure(&s);
+            assert_eq!(front, pipeline.front.as_deref().unwrap() as *const _);
+            assert!(pipeline.rhythm_layer.is_some());
+        }
     }
 }

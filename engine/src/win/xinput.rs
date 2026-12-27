@@ -5,7 +5,7 @@ use std::mem::transmute;
 use windows::Win32::{
     Foundation::{FreeLibrary, HMODULE},
     System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
-    UI::Input::XboxController::{XINPUT_VIBRATION, XInputSetState},
+    UI::Input::XboxController::{XINPUT_STATE, XINPUT_VIBRATION, XInputGetState, XInputSetState},
 };
 use windows::core::{PCSTR, w};
 
@@ -30,11 +30,19 @@ struct Controller {
 
 impl Controller {
     fn matches(&self, slot: u32) -> bool {
+        self.sample(slot).is_some()
+    }
+
+    fn sample(&self, slot: u32) -> Option<XINPUT_STATE> {
         let mut identity = Identity([0; 32]);
         let success = unsafe { (self.identity)(1, slot, 0, &mut identity) } == 0;
         let vendor = u16::from_le_bytes([identity.0[20], identity.0[21]]);
         let product = u16::from_le_bytes([identity.0[22], identity.0[23]]);
-        success && vendor == BEITONG_VENDOR_ID && product == self.product
+        if !success || vendor != BEITONG_VENDOR_ID || product != self.product {
+            return None;
+        }
+        let mut state = XINPUT_STATE::default();
+        (unsafe { XInputGetState(slot, &mut state) } == 0).then_some(state)
     }
 }
 
@@ -82,11 +90,9 @@ impl Motors {
     }
 
     pub fn read_buttons(&self) -> Option<(u16, [u8; 2])> {
-        use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
-        let mut slots = (0..4).filter(|&slot| self.controller.matches(slot));
-        let slot = slots.next().filter(|_| slots.next().is_none())?;
-        let mut state = XINPUT_STATE::default();
-        (unsafe { XInputGetState(slot, &mut state) } == 0).then_some((
+        let mut slots = (0..4).filter_map(|slot| self.controller.sample(slot));
+        let state = slots.next().filter(|_| slots.next().is_none())?;
+        Some((
             state.Gamepad.wButtons.0,
             [state.Gamepad.bLeftTrigger, state.Gamepad.bRightTrigger],
         ))
@@ -107,7 +113,9 @@ impl Output {
         }
         if let (Some(slot), Some(levels)) = (slot, levels) {
             if self.active_slot != Some(slot) || self.last != levels {
-                if !write(slot, levels) {
+                // Re-verify the online identity right before writing so a slot
+                // reused by another controller can never receive this output.
+                if !matches(slot) || !write(slot, levels) {
                     // A failed reduction can leave the last, stronger vibration latched.
                     self.silence(&matches, &mut write)?;
                     return Ok(false);
@@ -184,6 +192,7 @@ fn clear_unconfirmed(active_slot: &mut Option<u32>, last: &mut [u16; 2], still_p
 #[cfg(test)]
 mod tests {
     use super::{Output, clear_unconfirmed, try_clear};
+    use std::cell::Cell;
 
     #[test]
     fn failed_nonzero_update_clears_previous_output_or_reports_failure() {
@@ -255,5 +264,58 @@ mod tests {
         clear_unconfirmed(&mut slot, &mut last, false);
         assert_eq!(slot, None);
         assert_eq!(last, [0, 0]);
+    }
+    #[test]
+    fn stale_slot_is_ignored_and_identity_is_rechecked_before_write() {
+        // Slot 0 still reports identity but is offline; only slot 1 is usable.
+        let mut output = Output::default();
+        let mut writes = Vec::new();
+        let online = |slot| slot == 1;
+        let identity = |slot| slot <= 1;
+        let matches = |slot| online(slot) && identity(slot);
+        assert!(
+            output
+                .drive(Some([100, 200]), matches, |slot, levels| {
+                    writes.push((slot, levels));
+                    true
+                })
+                .unwrap()
+        );
+        assert_eq!(writes, vec![(1, [100, 200])]);
+        // Both slots online -> ambiguous, never write.
+        let mut output = Output::default();
+        let mut wrote = false;
+        assert!(
+            !output
+                .drive(
+                    Some([1, 2]),
+                    |slot| slot <= 1,
+                    |_, _| {
+                        wrote = true;
+                        true
+                    }
+                )
+                .unwrap()
+        );
+        assert!(!wrote);
+        // Identity changes between selection and write -> reject without write.
+        let mut output = Output::default();
+        let calls = Cell::new(0);
+        let changing = |slot: u32| {
+            calls.set(calls.get() + 1);
+            slot == 2 && calls.get() <= 4
+        };
+        let mut writes = 0;
+        let result = output.drive(Some([10, 20]), changing, |_, _| {
+            writes += 1;
+            true
+        });
+        assert!(
+            !result.unwrap_or(false),
+            "calls={} writes={}",
+            calls.get(),
+            writes
+        );
+        assert_eq!(writes, 0);
     }
 }

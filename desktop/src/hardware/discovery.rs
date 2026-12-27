@@ -253,77 +253,144 @@ struct Device {
     product: Option<&'static str>,
 }
 
-fn probe() -> Result<Value> {
-    let mut guid = GUID::from_u128(0);
-    unsafe { HidD_GetHidGuid(&mut guid) };
-    let (mut controls, mut sleeping, mut seen_paths) =
-        (HashSet::new(), HashSet::new(), HashSet::new());
-    let (mut seen, mut blocked, mut wrong_length, mut metadata) = (false, false, false, false);
-    let (mut pads, mut items) = (vec![], vec![]);
-    for path in enumerate(Some(guid))? {
-        if !seen_paths.insert(path.to_uppercase()) {
-            continue;
-        }
-        if let Some(pid) = pid_for(&path, r"\\?\hid#vid_20dd&pid_") {
-            sleeping.insert(pid);
-            continue;
-        }
-        let Some(pid) = supported(&path) else {
-            continue;
-        };
-        seen = true;
-        let rw = open(&path, GENERIC_READ | GENERIC_WRITE, false);
-        let writable = rw.is_ok();
-        let Ok(handle) = rw.or_else(|_| open(&path, 0, false)) else {
-            metadata = true;
-            continue;
-        };
-        let Ok(c) = caps(&handle, pid) else {
-            metadata = true;
-            continue;
-        };
-        if c.UsagePage == 1 && matches!(c.Usage, 4 | 5) && c.InputReportByteLength > 0 {
-            pads.push(Gamepad {
-                container: container(&path),
+#[derive(Default)]
+struct Scan {
+    items: Vec<Device>,
+    pads: Vec<Gamepad>,
+    controls: HashSet<&'static str>,
+    seen: bool,
+    blocked: bool,
+    wrong_length: bool,
+    metadata: bool,
+    sleeping: HashSet<&'static str>,
+}
+impl Scan {
+    fn add(
+        &mut self,
+        path: String,
+        pid: &'static str,
+        caps: &HIDP_CAPS,
+        writable: bool,
+        product: Option<&'static str>,
+        container: Option<Container>,
+    ) {
+        if caps.UsagePage == 1 && matches!(caps.Usage, 4 | 5) && caps.InputReportByteLength > 0 {
+            self.pads.push(Gamepad {
+                container,
                 path,
                 pid: pid.to_owned(),
             });
-            continue;
+            return;
         }
-        if c.UsagePage != 0xff || c.Usage != 3 {
-            continue;
+        if caps.UsagePage != 0xff || caps.Usage != 3 {
+            return;
         }
-        controls.insert(pid);
-        if c.OutputReportByteLength != 64 {
-            wrong_length = true;
-            continue;
+        // Keep the control marker even when this collection is unusable: a
+        // broken vendor control interface must not silently fall back to XInput.
+        self.controls.insert(pid);
+        if caps.OutputReportByteLength != 64 {
+            self.wrong_length = true;
+            return;
         }
         if !writable {
-            blocked = true;
-            continue;
+            self.blocked = true;
+            return;
         }
-        let product = if matches!(pid, "5125" | "5127" | "5145" | "5146") {
-            hid_string(&handle, false).and_then(|s| catalog::product_code(pid, &s))
-        } else {
-            None
-        };
-        items.push(Device {
+        self.items.push(Device {
             path,
             pid,
             direct: true,
             product,
         });
     }
-    for pad in &pads {
+    fn issue(&self) -> Option<&'static str> {
+        match () {
+            _ if !self.items.is_empty() || (!self.seen && self.sleeping.is_empty()) => None,
+            _ if !self.seen
+                && self.sleeping.len() == 1
+                && self.sleeping.iter().all(|pid| catalog::receiver(pid)) =>
+            {
+                Some(
+                    "已检测到 USB 接收器。请按 Home 键唤醒手柄，再刷新设备列表。若仍无法连接，可在托盘菜单中尝试重启 USB 接收器（需管理员授权）。",
+                )
+            }
+            _ if !self.seen => Some("请按 Home 键唤醒手柄，再刷新设备列表。"),
+            _ if self.blocked => {
+                Some("已发现北通鲲鹏，但控制接口被占用或拒绝访问。请退出北通智控后刷新。")
+            }
+            _ if self.wrong_length => {
+                Some("已发现北通鲲鹏，但输出报告长度不匹配。请切换 XInput 模式后重新连接。")
+            }
+            _ if self.metadata => Some("已发现北通鲲鹏，无法读取接口信息。请检查占用并重新连接。"),
+            _ => Some("已发现北通鲲鹏，但未找到匹配的控制接口。请检查连接和手柄模式。"),
+        }
+    }
+    fn devices(&self) -> Vec<Value> {
+        self.items
+            .iter()
+            .map(|d| {
+                let unique = self.items.iter().filter(|other| other.pid == d.pid).count() == 1;
+                let report = match_input(&self.pads, d.pid, container(&d.path), unique);
+                catalog::info(
+                    d.pid,
+                    &d.path,
+                    d.product,
+                    d.direct,
+                    unique && xinput::unique(d.pid),
+                    report,
+                )
+            })
+            .collect()
+    }
+}
+
+fn probe() -> Result<Value> {
+    let mut guid = GUID::from_u128(0);
+    unsafe { HidD_GetHidGuid(&mut guid) };
+    let mut seen_paths = HashSet::new();
+    let mut scan = Scan::default();
+    for path in enumerate(Some(guid))? {
+        if !seen_paths.insert(path.to_uppercase()) {
+            continue;
+        }
+        if let Some(pid) = pid_for(&path, r"\\?\hid#vid_20dd&pid_") {
+            scan.sleeping.insert(pid);
+            continue;
+        }
+        let Some(pid) = supported(&path) else {
+            continue;
+        };
+        scan.seen = true;
+        let rw = open(&path, GENERIC_READ | GENERIC_WRITE, false);
+        let writable = rw.is_ok();
+        let Ok(handle) = rw.or_else(|_| open(&path, 0, false)) else {
+            scan.metadata = true;
+            continue;
+        };
+        let Ok(c) = caps(&handle, pid) else {
+            scan.metadata = true;
+            continue;
+        };
+        let product = (c.UsagePage == 0xff
+            && c.Usage == 3
+            && writable
+            && c.OutputReportByteLength == 64
+            && matches!(pid, "5125" | "5127" | "5145" | "5146"))
+        .then(|| hid_string(&handle, false).and_then(|s| catalog::product_code(pid, &s)))
+        .flatten();
+        let container = container(&path);
+        scan.add(path, pid, &c, writable, product, container);
+    }
+    for pad in &scan.pads {
         let Some(pid) = supported(&pad.path) else {
             continue;
         };
-        if !controls.contains(pid)
+        if !scan.controls.contains(pid)
             && !catalog::model(pid).unwrap().six()
-            && pads.iter().filter(|p| p.pid == pid).count() == 1
+            && scan.pads.iter().filter(|p| p.pid == pid).count() == 1
             && xinput::unique(pid)
         {
-            items.push(Device {
+            scan.items.push(Device {
                 path: pad.path.clone(),
                 pid,
                 direct: false,
@@ -331,36 +398,8 @@ fn probe() -> Result<Value> {
             });
         }
     }
-    let issue = match () {
-        _ if !items.is_empty() || (!seen && sleeping.is_empty()) => None,
-        _ if !seen && sleeping.len() == 1 && sleeping.iter().all(|pid| catalog::receiver(pid)) => {
-            Some(
-                "已检测到 USB 接收器。请按 Home 键唤醒手柄，再刷新设备列表。若仍无法连接，可在托盘菜单中尝试重启 USB 接收器（需管理员授权）。",
-            )
-        }
-        _ if !seen => Some("请按 Home 键唤醒手柄，再刷新设备列表。"),
-        _ if blocked => Some("已发现北通鲲鹏，但控制接口被占用或拒绝访问。请退出北通智控后刷新。"),
-        _ if wrong_length => {
-            Some("已发现北通鲲鹏，但输出报告长度不匹配。请切换 XInput 模式后重新连接。")
-        }
-        _ if metadata => Some("已发现北通鲲鹏，无法读取接口信息。请检查占用并重新连接。"),
-        _ => Some("已发现北通鲲鹏，但未找到匹配的控制接口。请检查连接和手柄模式。"),
-    };
-    let devices: Vec<_> = items
-        .iter()
-        .map(|d| {
-            let unique = items.iter().filter(|other| other.pid == d.pid).count() == 1;
-            let report = match_input(&pads, d.pid, container(&d.path), unique);
-            catalog::info(
-                d.pid,
-                &d.path,
-                d.product,
-                d.direct,
-                unique && xinput::unique(d.pid),
-                report,
-            )
-        })
-        .collect();
+    let devices = scan.devices();
+    let issue = scan.issue();
     Ok(json!({"devices":devices,"issue":issue}))
 }
 
@@ -508,5 +547,140 @@ mod tests {
             match_input(&[pad(None), pad(owner)], "5173", owner, false),
             Some("pad")
         );
+    }
+    fn caps(usage_page: u16, usage: u16, input: u16, output: u16) -> HIDP_CAPS {
+        HIDP_CAPS {
+            UsagePage: usage_page,
+            Usage: usage,
+            InputReportByteLength: input,
+            OutputReportByteLength: output,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn kp20_route_matrix() {
+        let seen = || Scan {
+            seen: true,
+            ..Scan::default()
+        };
+        // Standard input collection only: recorded as a pad, no control marker.
+        let mut scan = seen();
+        scan.add("input".into(), "5126", &caps(1, 4, 64, 0), true, None, None);
+        assert_eq!(scan.pads.len(), 1);
+        assert!(scan.items.is_empty());
+        assert!(scan.issue().unwrap().contains("未找到匹配的控制接口"));
+
+        // Vendor control collection with the wrong report length and a blocked
+        // collection both produce explicit guidance and never become XInput.
+        let mut wrong = seen();
+        wrong.add(
+            "ctrl".into(),
+            "5126",
+            &caps(0xff, 3, 0, 32),
+            true,
+            None,
+            None,
+        );
+        assert!(wrong.items.is_empty() && wrong.wrong_length);
+        assert!(wrong.controls.contains("5126"));
+        assert!(wrong.issue().unwrap().contains("输出报告长度不匹配"));
+        let mut blocked = seen();
+        blocked.add(
+            "ctrl".into(),
+            "5190",
+            &caps(0xff, 3, 0, 64),
+            false,
+            None,
+            None,
+        );
+        assert!(blocked.items.is_empty() && blocked.blocked);
+        assert!(blocked.controls.contains("5190"));
+        assert!(blocked.issue().unwrap().contains("控制接口被占用"));
+
+        // Two controllers with the same PID stay distinct by container.
+        let mut two = seen();
+        two.add(
+            "a".into(),
+            "5191",
+            &caps(0xff, 3, 0, 64),
+            true,
+            None,
+            Some([1; 16]),
+        );
+        two.add(
+            "b".into(),
+            "5191",
+            &caps(0xff, 3, 0, 64),
+            true,
+            None,
+            Some([2; 16]),
+        );
+        assert_eq!(two.items.len(), 2);
+        let pads = [
+            Gamepad {
+                path: "p1".into(),
+                pid: "5191".into(),
+                container: Some([1; 16]),
+            },
+            Gamepad {
+                path: "p2".into(),
+                pid: "5191".into(),
+                container: Some([2; 16]),
+            },
+        ];
+        assert_eq!(match_input(&pads, "5191", Some([2; 16]), false), Some("p2"));
+        assert_eq!(match_input(&pads, "5191", Some([3; 16]), false), None);
+        assert_eq!(match_input(&pads, "5191", None, true), None);
+        assert_eq!(
+            match_input(&pads[..1], "5191", Some([1; 16]), true),
+            Some("p1")
+        );
+
+        // Shared product string: PID 5127 is only KP20A when the string says so.
+        let mut shared = seen();
+        shared.add(
+            "ctrl".into(),
+            "5127",
+            &caps(0xff, 3, 0, 64),
+            true,
+            Some("KP20A"),
+            Some([7; 16]),
+        );
+        shared.add(
+            "in".into(),
+            "5127",
+            &caps(1, 4, 64, 0),
+            true,
+            None,
+            Some([7; 16]),
+        );
+        let devices = shared.devices();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0]["modelCode"], "KP20A");
+        assert_eq!(devices[0]["reportPath"], "in");
+        let mut plain = seen();
+        plain.add(
+            "ctrl".into(),
+            "5127",
+            &caps(0xff, 3, 0, 64),
+            true,
+            None,
+            None,
+        );
+        assert_eq!(plain.devices()[0]["modelCode"], "KP40A");
+
+        // Residual slots: a sleeping receiver or an unknown device has its own hint.
+        let mut sleeping = Scan::default();
+        sleeping.sleeping.insert("5174");
+        assert!(sleeping.issue().unwrap().contains("USB 接收器"));
+        assert!(Scan::default().issue().is_none());
+        let mut other = Scan::default();
+        other.sleeping.insert("0001");
+        assert!(other.issue().unwrap().contains("请按 Home 键"));
+        let unknown = Scan {
+            metadata: true,
+            ..seen()
+        };
+        assert!(unknown.issue().unwrap().contains("无法读取接口信息"));
     }
 }

@@ -193,6 +193,18 @@ pub(super) fn hanging_guard() -> Result<()> {
     result
 }
 #[test]
+fn explicit_data_directory_is_used_verbatim_and_must_be_absolute() -> Result<()> {
+    let root = env::temp_dir().join(format!("bth-dir-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir(&root)?;
+    let text = root.to_str().ok_or("temporary path is not UTF-8")?;
+    let paths = Paths::new(Some(text))?;
+    assert_eq!(paths.root, std::path::absolute(&root)?);
+    assert_eq!(paths.journal(), paths.root.join("isolation.json"));
+    assert!(Paths::new(Some("relative-data")).is_err());
+    fs::remove_dir(&root)?;
+    Ok(())
+}
+#[test]
 fn recovery_selection() {
     selection_and_recovery().unwrap()
 }

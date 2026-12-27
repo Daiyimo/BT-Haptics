@@ -256,6 +256,16 @@ export function renderSession(session) {
 
   renderRace(session, virtual, racing && sessionActive);
   renderDiagnostics(session, virtual, racing);
+  renderDiagnosticsV1(session, virtual);
+  const lightbar = !otherTarget && !state.serviceDisconnected ? lightbarLabel(session.lightbar) : null;
+  const lightbarBox = $("dsLightbar");
+  if (lightbarBox) {
+    lightbarBox.hidden = !virtual || !lightbar;
+    if (lightbar) {
+      $("dsLightbarSwatch").style.background = lightbar.css;
+      $("dsLightbarText").textContent = lightbar.text;
+    }
+  }
   const values = {
     shoulderLeft: session.shoulderLeft,
     shoulderRight: session.shoulderRight,
@@ -389,6 +399,60 @@ function renderRace(session, virtual, live) {
 }
 
 const channelNames = ["左肩", "右肩", "左握把", "右握把", "左扳机", "右扳机"];
+
+export function lightbarLabel(lightbar) {
+  if (!lightbar) return null;
+  const clamp = n => Math.max(0, Math.min(255, Math.round(Number(n) || 0)));
+  const { state, r, g, b } = lightbar;
+  if (state === "rgb") {
+    const [red, green, blue] = [clamp(r), clamp(g), clamp(b)];
+    return { css: `rgb(${red}, ${green}, ${blue})`, text: `主机请求色 · RGB ${red},${green},${blue}` };
+  }
+  if (state === "black") return { css: "#000", text: "主机请求色 · 黑色（关闭灯条）" };
+  if (state === "released") return { css: "transparent", text: "主机请求色 · 已释放控制权，历史已清除" };
+  if (state === "none") return { css: "transparent", text: "主机请求色 · 待确认（尚未收到指令）" };
+  return null;
+}
+
+const audioLayers = ["audioIn", "dspOut", "gatedOut", "scheduled", "writeOk", "felt"];
+const inputLayers = ["physical", "mapped", "submitted", "virtualObserved", "gameAction"];
+const layerNames = {
+  audioIn: "音频输入", dspOut: "DSP 输出", gatedOut: "门控后电平", scheduled: "调度指令", writeOk: "成功写入",
+  felt: "实体触感", physical: "实体按键", mapped: "映射后输入", submitted: "已提交",
+  virtualObserved: "虚拟端可见", gameAction: "游戏动作"
+};
+
+export function diagnosticsV1Summary(data, virtual) {
+  const layers = virtual ? inputLayers : audioLayers;
+  return layers.map(layer => {
+    const item = data?.layers?.[layer];
+    const observed = item?.state === "observed" && item.count > 0;
+    const failed = item?.state === "failed" || item?.failed > 0;
+    return {
+      layer, name: layerNames[layer], count: observed ? item.count : 0,
+      failed: failed ? (item?.failed ?? 0) : 0,
+      state: failed ? "failed" : observed ? "observed" : "pending",
+      label: failed ? `检测到异常 ${item?.failed ?? 0} 次` : observed ? `已观测 ${item.count} 次` : "待确认"
+    };
+  });
+}
+
+function renderDiagnosticsV1(session, virtual) {
+  const panel = $("diagnosticsV1Panel");
+  const data = session.diagnosticsV1;
+  panel.hidden = !data || state.serviceDisconnected;
+  if (panel.hidden) return;
+  const run = String(data.runId || "").slice(0, 8);
+  $("diagnosticsV1Summary").textContent = `会话 ${run} · 丢弃 ${data.dropped || 0} · 最近 ${((data.tMonoMs || 0) / 1000).toFixed(1)} 秒`;
+  const host = $("diagnosticsV1Rows");
+  host.replaceChildren(...diagnosticsV1Summary(data, virtual).map(row => {
+    const item = document.createElement("div");
+    item.dataset.layer = row.layer;
+    item.className = `diag-layer ${row.state}`;
+    item.textContent = `${row.name} · ${row.label}`;
+    return item;
+  }));
+}
 
 function renderDiagnostics(session, virtual, racing) {
   const data = session.diagnostics;

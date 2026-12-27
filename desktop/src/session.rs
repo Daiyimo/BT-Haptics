@@ -14,7 +14,9 @@ use std::{
     time::Instant,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
+mod diagnostics;
 mod telemetry;
+use diagnostics::Diagnostics;
 use telemetry::Telemetry;
 pub(super) fn field<'a>(v: &'a Value, name: &str) -> &'a str {
     v[name].as_str().unwrap_or_default()
@@ -25,10 +27,13 @@ fn idle() -> Value {
  "playbackRevision":null,"inputLevel":0,"shoulderLeft":0,"shoulderRight":0,"gripLeft":0,"gripRight":0,
  "triggerLeft":0,"triggerRight":0,"triggerState":"左 待机  ·  右 待机","history":[],"sessionId":null,
  "outputRefreshRateHz":null,"virtualReportRateHz":null,"historyDurationSeconds":0,"dualSenseStage":null,
- "dualSenseAudioWarning":false,"workerActive":false,"diagnostics":null,"sound":null,"dualSenseIsolation":false})
+ "dualSenseAudioWarning":false,"workerActive":false,"diagnostics":null,"diagnosticsV1":null,"sound":null,"lightbar":null,"dualSenseIsolation":false})
 }
 #[derive(Default)]
-pub struct Session(Option<Arc<Mutex<Run>>>);
+pub struct Session {
+    run: Option<Arc<Mutex<Run>>>,
+    save: Mutex<()>,
+}
 #[derive(PartialEq, Clone, Copy)]
 enum Mode {
     Audio,
@@ -37,7 +42,7 @@ enum Mode {
 }
 struct Link {
     map: Map,
-    lock: Object,
+    lock: Arc<Object>,
     stop: Option<Object>,
 }
 struct Run {
@@ -45,6 +50,8 @@ struct Run {
     link: Option<Link>,
     device: Value,
     profile: Value,
+    profile_version: u64,
+    flags: (bool, bool, bool),
     gains: Value,
     status: Value,
     endpoint: String,
@@ -54,6 +61,10 @@ struct Run {
     closed: bool,
     failure: String,
     error: String,
+    cleanup: String,
+    diag: Diagnostics,
+    diag_rises: [u32; 6],
+    diag_feedback: [(u8, &'static str, bool); 2],
 }
 fn label(device: &Value, p: &Value) -> &'static str {
     match field(p, "audioResponse") {
@@ -111,7 +122,7 @@ fn publish(run: &Run) {
 }
 impl Session {
     fn current(&self) -> Option<std::sync::MutexGuard<'_, Run>> {
-        self.0
+        self.run
             .as_ref()
             .map(|v| v.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -129,9 +140,16 @@ impl Session {
         };
         let mut s = run.status.clone();
         if s["running"] == true {
-            run.metrics.snapshot(&mut s)
+            run.metrics.snapshot(&mut s);
+            s["diagnosticsV1"] = run.diag.snapshot();
         }
         s
+    }
+    pub fn diagnostics(&self) -> Value {
+        self.status()
+            .get("diagnosticsV1")
+            .cloned()
+            .unwrap_or(Value::Null)
     }
     pub fn stop(&self, expected: Option<Uuid>) -> Result<()> {
         let audio = {
@@ -158,7 +176,10 @@ impl Session {
             if r.mode != Mode::Audio {
                 r.status["dualSenseStage"] = json!(format!("{}-stopping", r.prefix()))
             }
-            r.mode == Mode::Audio
+            let run = &mut *r;
+            run.metrics.reset_levels(&mut run.status);
+            run.diag.reset();
+            run.mode == Mode::Audio
         };
         if audio {
             let start = Instant::now();
@@ -170,6 +191,43 @@ impl Session {
                 thread::sleep(Duration::from_millis(15));
             }
         }
+        Ok(())
+    }
+    // Stop only the session the caller observed on this device. An observed
+    // idle state or a mismatched session id must not stop another tab's
+    // session; a different controller model does not block this switch.
+    pub fn prepare_grip_switch(&self, device: &Value, expected: Option<Uuid>) -> Result<()> {
+        let current = self.current();
+        let Some(r) = current.as_deref().filter(|r| r.link.is_some()) else {
+            ensure!(expected.is_none(), "会话已改变，请刷新后重试。");
+            return Ok(());
+        };
+        if r.device["pid"] != device["pid"] {
+            return Ok(());
+        }
+        ensure!(
+            r.device["id"] == device["id"],
+            "同型号的另一台手柄正在运行，请先停止会话再切换此设备的配置。"
+        );
+        let current_id = Uuid::parse_str(r.status["sessionId"].as_str().unwrap_or_default()).ok();
+        ensure!(
+            expected.is_some() && expected == current_id,
+            "会话已改变，请刷新后重试。"
+        );
+        drop(current);
+        self.stop(expected)?;
+        let started = Instant::now();
+        while self.active() {
+            ensure!(
+                started.elapsed() < Duration::from_secs(15),
+                "未能确认当前会话已停止，原配置未改动。"
+            );
+            thread::sleep(Duration::from_millis(15));
+        }
+        ensure!(
+            self.status()["state"] == "stopped",
+            "未能确认手柄退振和释放扳机，原配置未改动，请重新连接手柄。"
+        );
         Ok(())
     }
     pub fn start(
@@ -216,21 +274,18 @@ impl Session {
             cmd.args(["--studio-calibration", &name, &host, pid, path]);
             if response == "adaptive" {
                 let process = field(request, "audioProcessId");
-                ensure!(
-                    process.len() <= 32
-                        && process.split_once(':').is_some_and(|(a, b)| a
-                            .parse::<u32>()
-                            .unwrap_or(0)
-                            > 0
-                            && b.parse::<u64>().unwrap_or(0) > 0),
-                    "请先选择正在播放声音的游戏进程。"
-                );
+                if !(process.len() <= 32
+                    && process.split_once(':').is_some_and(|(a, b)| {
+                        a.parse::<u32>().unwrap_or(0) > 0 && b.parse::<u64>().unwrap_or(0) > 0
+                    }))
+                {
+                    return Err(config::invalid("请先选择正在播放声音的游戏进程。"));
+                }
                 cmd.args(["--adaptive-process", process]);
             } else {
-                ensure!(
-                    request["audioProcessId"].is_null(),
-                    "音频响应方式已切换，请重新选择音源。"
-                );
+                if !request["audioProcessId"].is_null() {
+                    return Err(config::conflict("音频响应方式已切换，请重新选择音源。"));
+                }
                 if native {
                     cmd.arg(if response == "forza" {
                         "--forza-horizon-5"
@@ -242,7 +297,7 @@ impl Session {
             status["engine"] = json!(label(&device, &profile));
             let link = Link {
                 map: Map::new(&name, abi::SETTINGS_SIZE)?,
-                lock: Object::mutex(&format!("{name}_lock"))?.0,
+                lock: Arc::new(Object::mutex(&format!("{name}_lock"))?.0),
                 stop: Some(Object::event(&format!("{name}_stop"), true)?),
             };
             (
@@ -300,6 +355,8 @@ impl Session {
             if profile["sticks"]["enabled"] == true {
                 cmd.arg("--sticks").arg(profile["sticks"].to_string());
             }
+            cmd.arg("--data-dir")
+                .arg(app.root.to_string_lossy().into_owned());
             status["engine"] = json!(if software {
                 "DualSense 桥接实验 · 软件回环"
             } else {
@@ -310,17 +367,20 @@ impl Session {
                 cmd,
                 Link {
                     map,
-                    lock: control,
+                    lock: Arc::new(control),
                     stop: None,
                 },
                 Value::Null,
             )
         };
+        let flags = config::audio_flags(&device, &profile);
         let run = Run {
             mode,
             link: Some(link),
             device,
             profile,
+            profile_version: 0,
+            flags,
             gains,
             status,
             endpoint: String::new(),
@@ -330,8 +390,15 @@ impl Session {
             closed: false,
             failure: String::new(),
             error: String::new(),
+            cleanup: String::new(),
+            diag: Diagnostics::new(&id.to_string(), diagnostics::enabled()),
+            diag_rises: [0; 6],
+            diag_feedback: [(0, "none", false); 2],
         };
         publish(&run);
+        if diagnostics::enabled() {
+            command.env("BT_HAPTICS_DIAGNOSTICS", "1");
+        }
         let child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -339,7 +406,7 @@ impl Session {
             .spawn()?;
         let root = app.root.clone();
         let shared = Arc::new(Mutex::new(run));
-        self.0 = Some(shared.clone());
+        self.run = Some(shared.clone());
         thread::spawn(move || monitor(child, shared, root, id));
         Ok(())
     }
@@ -356,64 +423,119 @@ impl Session {
             body = config::normalize(d, body);
             config::validate(&body)?;
         }
-        let mut current = self.current();
-        let active = current.as_deref_mut().filter(|r| r.link.is_some());
-        if let Some(id) = session {
-            ensure!(
-                active.as_ref().is_some_and(|r| r.mode == Mode::Audio
-                    && r.status["running"] == true
-                    && r.status["sessionId"] == id.as_str()
-                    && r.device["id"] == d["id"]
-                    && requested.is_some()),
-                "运行中的手柄或会话已改变。"
-            );
+        // Serialize configuration writes without holding the run lock across
+        // disk I/O, so the bridge lease and session monitor keep running.
+        let _op = self.save.lock().unwrap_or_else(|e| e.into_inner());
+        struct Target {
+            shared: Arc<Mutex<Run>>,
+            session_id: Value,
+            device_id: Value,
+            profile_version: u64,
+            mode: Mode,
+            lock: Option<Arc<Object>>,
         }
-        let Some(r) = active.filter(|r| r.device["pid"] == d["pid"] && !d.is_null()) else {
-            return config::write(root, d, kind, body);
+        let target = {
+            let Some(shared) = self.run.clone() else {
+                ensure!(session.is_none(), "运行中的手柄或会话已改变。");
+                return config::write(root, d, kind, body);
+            };
+            let current = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let active = Some(&*current).filter(|r| r.link.is_some());
+            if let Some(id) = session {
+                ensure!(
+                    active.is_some_and(|r| r.mode == Mode::Audio
+                        && r.status["running"] == true
+                        && r.status["sessionId"] == id.as_str()
+                        && r.device["id"] == d["id"]
+                        && requested.is_some()),
+                    "运行中的手柄或会话已改变。"
+                );
+            }
+            let Some(r) = active.filter(|r| r.device["pid"] == d["pid"] && !d.is_null()) else {
+                drop(current);
+                return config::write(root, d, kind, body);
+            };
+            ensure!(
+                requested.is_some() && r.device["id"] == d["id"],
+                "请先确认正在运行的同型号手柄。"
+            );
+            if (r.mode == Mode::Audio) != (kind == "profile") {
+                drop(current);
+                return config::write(root, d, kind, body);
+            }
+            ensure!(r.stop_at.is_none(), "会话正在停止。");
+            if r.mode == Mode::Audio {
+                let a = field(&r.profile, "audioResponse");
+                let b = field(&body, "audioResponse");
+                let mixed =
+                    session.is_some() && [a, b].iter().all(|m| matches!(*m, "rhythm" | "adaptive"));
+                ensure!(
+                    mixed
+                        || (a == b
+                            && (a != "adaptive" || r.profile["gamePreset"] == body["gamePreset"])),
+                    "请先停止触觉输出再切换响应方式或游戏。"
+                );
+            }
+            Target {
+                shared: shared.clone(),
+                session_id: r.status["sessionId"].clone(),
+                device_id: r.device["id"].clone(),
+                profile_version: r.profile_version,
+                mode: r.mode,
+                lock: (r.mode == Mode::Audio).then(|| r.link.as_ref().unwrap().lock.clone()),
+            }
         };
-        ensure!(
-            requested.is_some() && r.device["id"] == d["id"],
-            "请先确认正在运行的同型号手柄。"
-        );
-        if (r.mode == Mode::Audio) != (kind == "profile") {
-            return config::write(root, d, kind, body);
-        }
-        ensure!(r.stop_at.is_none(), "会话正在停止。");
-        let link = r.link.as_ref().unwrap();
-        let _guard = if r.mode == Mode::Audio {
-            let a = field(&r.profile, "audioResponse");
-            let b = field(&body, "audioResponse");
-            let mixed =
-                session.is_some() && [a, b].iter().all(|m| matches!(*m, "rhythm" | "adaptive"));
-            ensure!(
-                mixed
-                    || (a == b
-                        && (a != "adaptive" || r.profile["gamePreset"] == body["gamePreset"])),
-                "请先停止触觉输出再切换响应方式或游戏。"
-            );
-            Some(link.lock.lock()?)
-        } else {
-            None
+        // Reserve the engine settings slot before persisting, but release the
+        // run lock first so slow storage never blocks the monitor lease.
+        let _slot = match &target.lock {
+            Some(lock) => Some(lock.lock()?),
+            None => None,
         };
         let saved = config::write(root, d, kind, body)?;
-        r.profile = saved.clone();
-        if r.mode == Mode::Audio {
-            r.status["engine"] = json!(label(d, &saved));
-            refresh_gain(&mut r.status, &r.endpoint, &saved, &r.gains, false);
+        let mut current = target.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let same_session = self
+            .run
+            .as_ref()
+            .is_some_and(|v| Arc::ptr_eq(v, &target.shared))
+            && current.link.is_some()
+            && current.stop_at.is_none()
+            && current.status["sessionId"] == target.session_id
+            && current.device["id"] == target.device_id
+            && current.profile_version == target.profile_version
+            && current.mode == target.mode;
+        if !same_session {
+            bail!("运行中的会话已改变，配置已保存但未应用到当前会话。");
         }
-        publish(r);
+        let run = &mut *current;
+        run.profile = saved.clone();
+        run.profile_version = run.profile_version.wrapping_add(1);
+        run.flags = config::audio_flags(&run.device, &run.profile);
+        if run.mode == Mode::Audio {
+            run.status["engine"] = json!(label(&run.device, &saved));
+            refresh_gain(&mut run.status, &run.endpoint, &saved, &run.gains, false);
+        }
+        publish(run);
+        run.metrics
+            .refresh(&mut run.status, &run.profile, run.flags);
         Ok(saved)
     }
     pub fn gain(&self, root: &Path, revision: Uuid, value: i32) -> Result<()> {
-        let mut r = self.current().context("未启动音频会话。")?;
-        let r = &mut *r;
-        let link = r.link.as_ref().context("会话已结束。")?;
-        ensure!(
-            r.stop_at.is_none() && r.status["playbackRevision"] == revision.to_string(),
-            "播放设备已切换，请重新调节。"
-        );
-        let key = field(&r.status, "playbackEndpoint").to_owned();
-        ensure!(!key.is_empty(), "没有可用的播放设备。");
+        let _op = self.save.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = self.run.clone().context("未启动音频会话。")?;
+        let (lock, key) = {
+            let r = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let link = r.link.as_ref().context("会话已结束。")?;
+            ensure!(
+                r.mode == Mode::Audio
+                    && r.stop_at.is_none()
+                    && r.status["playbackRevision"] == revision.to_string(),
+                "播放设备已切换，请重新调节。"
+            );
+            let key = field(&r.status, "playbackEndpoint").to_owned();
+            ensure!(!key.is_empty(), "没有可用的播放设备。");
+            (link.lock.clone(), key)
+        };
+        let _slot = lock.lock()?;
         let mut options = config::read(root, &Value::Null, "options")?;
         let gain = value.clamp(-24, 24);
         let gains = &mut options["playbackGains"];
@@ -421,14 +543,23 @@ impl Session {
             m.retain(|k, _| !k.eq_ignore_ascii_case(&key))
         }
         if gain != 0 || key.starts_with("game-process:") {
-            gains[key] = json!(gain)
+            gains[key.clone()] = json!(gain)
         }
-        let _guard = link.lock.lock()?;
         let saved = config::write(root, &Value::Null, "options", options)?;
-
-        r.gains = saved["playbackGains"].clone();
-        r.status["playbackGain"] = json!(gain);
-        publish(r);
+        let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(
+            self.run.as_ref().is_some_and(|v| Arc::ptr_eq(v, &shared))
+                && r.link.is_some()
+                && r.stop_at.is_none()
+                && r.mode == Mode::Audio
+                && r.status["playbackRevision"] == revision.to_string()
+                && r.status["playbackEndpoint"] == key,
+            "播放设备已切换，请重新调节。"
+        );
+        let run = &mut *r;
+        run.gains = saved["playbackGains"].clone();
+        run.status["playbackGain"] = json!(gain);
+        publish(run);
         Ok(())
     }
 }
@@ -452,6 +583,7 @@ impl Run {
         }
     }
     fn line(&mut self, line: &str) {
+        self.observe(line);
         if line == "BTH_LOOPBACK_CLOSED v1" {
             self.closed = true;
             return;
@@ -483,6 +615,9 @@ impl Run {
             }
             "AUDIO_RECONNECT" => {
                 self.metrics = Telemetry::default();
+                self.diag.reset();
+                self.diag_rises = [0; 6];
+                self.diag_feedback = [(0, "none", false); 2];
                 self.endpoint.clear();
                 let before = std::mem::replace(&mut self.status, idle());
                 for k in ["sessionId", "engine", "workerActive"] {
@@ -500,6 +635,9 @@ impl Run {
                 ) && g > 0
                 {
                     self.endpoint = id.into();
+                    // A new playback endpoint invalidates every earlier level,
+                    // sound summary and diagnostic sample.
+                    self.metrics.reset_levels(&mut self.status);
                     self.status["playbackGeneration"] = json!(g);
                     self.status["playbackEndpointName"] = json!(if name.trim().is_empty() {
                         "Windows 默认播放设备"
@@ -512,7 +650,244 @@ impl Run {
             }
             _ => self
                 .metrics
-                .accept(line, &mut self.status, &self.profile, &self.device),
+                .accept(line, &mut self.status, &self.profile, self.flags),
+        }
+    }
+    fn observe(&mut self, line: &str) {
+        if !self.diag.enabled() {
+            return;
+        }
+        let (key, args) = line.split_once(' ').unwrap_or((line, ""));
+        let field = |name: &str| {
+            args.split_whitespace()
+                .find_map(|token| token.strip_prefix(name))
+        };
+        let num = |name: &str| field(name).and_then(|value| value.parse::<i64>().ok());
+        let count = |key: &str| num(key).unwrap_or_default().clamp(0, i64::from(u32::MAX)) as u32;
+        match key {
+            "AUDIO_ENDPOINT" => self
+                .diag
+                .record("engine", "audioIn", None, None, "endpoint", None),
+            "READY" | "XBOX_MIX_READY" => self
+                .diag
+                .record("engine", "audioIn", None, None, "ready", None),
+            "AUDIO_RECONNECT" => {
+                self.diag
+                    .record("engine", "audioIn", None, None, "reconnect", None)
+            }
+            "AUDIO_CAPTURE_ERROR" => self.diag.record(
+                "engine",
+                "audioIn",
+                None,
+                None,
+                "error",
+                Some("capture_error"),
+            ),
+            "DIALOGUE_UNAVAILABLE" => {
+                self.diag
+                    .record("engine", "dspOut", None, None, "dialogue-unavailable", None)
+            }
+            "SOUND" => self
+                .diag
+                .record("engine", "dspOut", None, None, "sample", None),
+            "STUDIO" | "BRIDGE_LEVELS" => {
+                // Only the six actuator levels indicate haptic output. Skip the
+                // STUDIO capture fields and ignore motion and presence flags.
+                let (source, skip, len) = if key == "STUDIO" {
+                    ("engine", 2, 10)
+                } else {
+                    ("bridge", 0, 8)
+                };
+                let levels = args.split_whitespace().map(str::parse::<u8>);
+                if levels.clone().count() == len
+                    && levels.clone().all(|v| v.is_ok())
+                    && levels.skip(skip).take(6).any(|v| v.is_ok_and(|n| n > 0))
+                {
+                    self.diag
+                        .record(source, "scheduled", None, None, "sample", None);
+                }
+            }
+            "D6" => {
+                // The engine reports cumulative rises and only clears peaks.
+                // Take a per-session difference so repeated reports do not
+                // create duplicate rise edges; resets/saturation produce none.
+                if let Ok(v) = args
+                    .split_whitespace()
+                    .map(str::parse::<u32>)
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    && v.len() == 18
+                {
+                    if v[..6].iter().any(|n| *n > 0) {
+                        self.diag
+                            .record("engine", "gatedOut", None, None, "sample", None);
+                    }
+                    const SIDES: [&str; 6] = [
+                        "L shoulder",
+                        "R shoulder",
+                        "L grip",
+                        "R grip",
+                        "L trigger",
+                        "R trigger",
+                    ];
+                    for (i, side) in SIDES.iter().enumerate() {
+                        let current = v[6 + i];
+                        let previous = self.diag_rises[i];
+                        if current > previous {
+                            let reason = format!("rises={}", current - previous);
+                            self.diag.record(
+                                "engine",
+                                "gatedOut",
+                                Some(side),
+                                None,
+                                "rise",
+                                Some(&reason),
+                            );
+                        }
+                        self.diag_rises[i] = current;
+                    }
+                }
+            }
+            "OUTPUT_RATE" => {
+                let rate = args.trim().parse::<f64>();
+                if rate.is_ok_and(|value| value.is_finite() && value > 0.0) {
+                    self.diag
+                        .record("engine", "writeOk", None, None, "sample", None);
+                } else {
+                    // A zero rate is not proof of a successful write.
+                    self.diag.record(
+                        "engine",
+                        "writeOk",
+                        None,
+                        None,
+                        "rate-zero",
+                        Some("output_rate_zero"),
+                    );
+                }
+            }
+            "LIGHTBAR" => {}
+            "INPUT_RATE" => self.diag.input_rate(count("ds_writes=")),
+            "INPUT_DIAG" => self
+                .diag
+                .input_summary(["raw=", "map=", "ok=", "err="].map(count)),
+            "INPUT_EDGE" => {
+                let kind = field("kind=").unwrap_or("mapped");
+                match kind {
+                    "raw" => {
+                        let reason = format!(
+                            "seq={} keys={} lt={} rt={}",
+                            field("seq=").unwrap_or("?"),
+                            field("keys=").unwrap_or("?"),
+                            field("lt=").unwrap_or("?"),
+                            field("rt=").unwrap_or("?")
+                        );
+                        self.diag.input_edge(0, &reason);
+                    }
+                    "submitted" => {
+                        let ok = field("ok=") == Some("1");
+                        let reason = format!(
+                            "seq={} mapped_seq={} ok={}",
+                            field("seq=").unwrap_or("?"),
+                            field("mapped_seq=").unwrap_or("?"),
+                            field("ok=").unwrap_or("?")
+                        );
+                        self.diag.input_edge(if ok { 2 } else { 3 }, &reason);
+                    }
+                    _ => {
+                        let reason = format!(
+                            "seq={} raw_seq={} keys={} touch={}",
+                            field("seq=").unwrap_or("?"),
+                            field("raw_seq=").unwrap_or("?"),
+                            field("keys=").unwrap_or("?"),
+                            field("touch=").unwrap_or("?")
+                        );
+                        self.diag.input_edge(1, &reason);
+                    }
+                }
+            }
+            "FEEDBACK_DIAG" => {
+                for (i, side) in ["L", "R"].iter().enumerate() {
+                    let mode = num(&format!("{side}_mode=")).unwrap_or(0).clamp(0, 255) as u8;
+                    let reason = match field(&format!("{side}_reason=")).unwrap_or("none") {
+                        "none" => "none",
+                        "released" => "released",
+                        "expired" => "expired",
+                        "disabled" => "disabled",
+                        "pulse-budget" => "pulse-budget",
+                        "outside-zone" => "outside-zone",
+                        _ => "other",
+                    };
+                    let fail = num(&format!("{side}_fail=")).unwrap_or(0);
+                    if fail > 0 && !self.diag_feedback[i].2 {
+                        let reason = format!("feedback_fail={fail}");
+                        self.diag.record(
+                            "bridge",
+                            "scheduled",
+                            Some(side),
+                            Some(i64::from(mode)),
+                            "error",
+                            Some(&reason),
+                        );
+                    } else if fail == 0
+                        && matches!(
+                            reason,
+                            "pulse-budget" | "released" | "expired" | "outside-zone"
+                        )
+                    {
+                        let changed = self.diag_feedback[i] != (mode, reason, false);
+                        if changed {
+                            let result = if reason == "pulse-budget" {
+                                "pulse-budget"
+                            } else {
+                                "release"
+                            };
+                            self.diag.record(
+                                "bridge",
+                                "scheduled",
+                                Some(side),
+                                Some(i64::from(mode)),
+                                result,
+                                Some(reason),
+                            );
+                        }
+                    }
+                    self.diag_feedback[i] = (mode, reason, fail > 0);
+                }
+            }
+            "BTH_LOOPBACK_READY" => self.diag.record(
+                "bridge",
+                "virtualObserved",
+                None,
+                None,
+                "bridge-ready",
+                Some("loopback_ready"),
+            ),
+            "BTH_LOOPBACK_CLOSED" => {
+                self.diag
+                    .record("bridge", "virtualObserved", None, None, "closed", None)
+            }
+            "BTH_DS_ATTACH_RETRY" => {
+                self.diag
+                    .record("bridge", "virtualObserved", None, None, "retry", None)
+            }
+            "FORZA" => self.diag.record(
+                "engine",
+                "audioIn",
+                None,
+                None,
+                if args == "1" { "forza-on" } else { "forza-off" },
+                None,
+            ),
+            _ => {}
+        }
+        if line.contains("CLEAR_UNCONFIRMED") {
+            self.diag.record(
+                "engine",
+                "writeOk",
+                None,
+                None,
+                "unconfirmed",
+                Some("clear_unconfirmed"),
+            );
         }
     }
     fn tick(&mut self, start: Instant) -> Option<&'static str> {
@@ -548,6 +923,10 @@ impl Run {
         None
     }
     fn finish(&mut self, success: bool, root: &Path) {
+        self.metrics.reset_levels(&mut self.status);
+        self.diag.reset();
+        self.diag_rises = [0; 6];
+        self.diag_feedback = [(0, "none", false); 2];
         let pending =
             self.status["dualSenseIsolation"] == true && root.join("isolation.json").exists();
         let ds = self.mode != Mode::Audio;
@@ -565,21 +944,91 @@ impl Run {
                 if ok { "stopped" } else { "failed" }
             ))
         }
-        self.status["message"] = json!(if pending {
-            "隔离恢复尚未确认，请关闭 HidHide 配置窗口并重启完整版。"
+        let message = if pending {
+            "隔离恢复尚未确认，请关闭 HidHide 配置窗口并重启完整版。".to_owned()
         } else if ok {
             match self.mode {
-                Mode::Software => "已确认软件回环退出。未操作任何手柄。",
-                Mode::Audio => "已停止音频触觉。",
-                Mode::Native => "桥接已关闭，输出进程已确认清零。",
+                Mode::Software => "已确认软件回环退出。未操作任何手柄。".to_owned(),
+                Mode::Audio => "已停止音频触觉。".to_owned(),
+                Mode::Native => "桥接已关闭，输出进程已确认清零。".to_owned(),
             }
-        } else if !self.failure.is_empty() {
-            &self.failure
         } else {
-            telemetry::describe(&self.error)
-        });
+            let primary = if !self.failure.is_empty() {
+                self.failure.clone()
+            } else {
+                telemetry::describe(&self.error).to_owned()
+            };
+            if self.cleanup.is_empty() || self.cleanup == self.error {
+                primary
+            } else {
+                format!("{primary}（清理结果：{}）", self.cleanup)
+            }
+        };
+        self.status["message"] = json!(message);
         self.link = None;
     }
+    fn record_error(&mut self, line: &str) {
+        let text = sanitize_error(line);
+        if text.is_empty() {
+            return;
+        }
+        if is_cleanup_line(&text) {
+            if self.cleanup.is_empty() {
+                self.cleanup = text;
+            }
+        } else if self.error.is_empty() {
+            self.error = text;
+        }
+    }
+}
+
+fn redact_paths(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let drive = chars[i].is_ascii_alphabetic()
+            && i + 2 < chars.len()
+            && chars[i + 1] == ':'
+            && matches!(chars[i + 2], '\\' | '/');
+        let unc = matches!(chars[i], '\\' | '/')
+            && i + 1 < chars.len()
+            && (chars[i + 1] == '\\' || chars[i + 1] == '/' || chars[i + 1] == '?');
+        let boundary = i == 0 || chars[i - 1].is_whitespace() || "([{\"'=:".contains(chars[i - 1]);
+        if (drive || unc) && boundary {
+            out.push_str("<路径>");
+            while i < chars.len() && !chars[i].is_whitespace() && !")]}>,;\"'".contains(chars[i]) {
+                i += 1;
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+fn sanitize_error(line: &str) -> String {
+    let cleaned: String = line
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let redacted = redact_paths(&collapsed);
+    const LIMIT: usize = 200;
+    if redacted.chars().count() <= LIMIT {
+        redacted
+    } else {
+        let mut out: String = redacted.chars().take(LIMIT).collect();
+        out.push('…');
+        out
+    }
+}
+fn is_cleanup_line(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("cleanup")
+        || lower.contains("unconfirmed")
+        || text.contains("清理")
+        || text.contains("未确认")
 }
 fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
     let start = Instant::now();
@@ -621,7 +1070,7 @@ fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
             if pipe == 0 {
                 r.line(&line)
             } else {
-                r.error = line
+                r.record_error(&line)
             }
         }
         if exit.is_none()
@@ -647,5 +1096,666 @@ fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
         if drained {
             thread::sleep(Duration::from_millis(20))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::set_test_write_delay;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fn sandbox() -> PathBuf {
+        let path = env::temp_dir().join(format!("bt-session-test-{}", Uuid::new_v4().simple()));
+        fs::create_dir(&path).unwrap();
+        path
+    }
+    struct Delay(PathBuf);
+    impl Delay {
+        fn new(root: &Path, ms: u64) -> Self {
+            set_test_write_delay(root, ms);
+            Self(root.to_path_buf())
+        }
+    }
+    impl Drop for Delay {
+        fn drop(&mut self) {
+            set_test_write_delay(&self.0, 0);
+        }
+    }
+    fn device() -> Value {
+        json!({"pid":"5173","id":"a".repeat(64),"path":"fixture","shoulders":true,"direct":true})
+    }
+    fn fake_session(id: &str) -> (Session, Arc<Mutex<Run>>) {
+        let name = format!(
+            r"Local\BTHaptics.Test.{}.{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        );
+        let map = Map::new(&name, 32).unwrap();
+        let lock = Arc::new(Object::mutex(&format!("{name}_lock")).unwrap().0);
+        let device = device();
+        let profile = json!({"gains":[65,65,65,65],"enabled":[true,true,true,true]});
+        let flags = config::audio_flags(&device, &profile);
+        let mut status = idle();
+        status["sessionId"] = json!(id);
+        status["state"] = json!("running");
+        status["running"] = json!(true);
+        status["padBound"] = json!(true);
+        let run = Run {
+            mode: Mode::Native,
+            link: Some(Link {
+                map,
+                lock,
+                stop: None,
+            }),
+            device,
+            profile,
+            profile_version: 0,
+            flags,
+            gains: Value::Null,
+            status,
+            endpoint: String::new(),
+            metrics: Telemetry::default(),
+            stop_at: None,
+            pulse: Instant::now(),
+            closed: false,
+            failure: String::new(),
+            error: String::new(),
+            cleanup: String::new(),
+            diag: Diagnostics::new(id, false),
+            diag_rises: [0; 6],
+            diag_feedback: [(0, "none", false); 2],
+        };
+        let shared = Arc::new(Mutex::new(run));
+        let session = Session {
+            run: Some(shared.clone()),
+            save: Mutex::new(()),
+        };
+        (session, shared)
+    }
+
+    #[test]
+    fn slow_save_does_not_block_bridge_lease() {
+        let root = sandbox();
+        let (session, shared) = fake_session("slow-save");
+        let device = device();
+        let requested = "a".repeat(64);
+        let _delay = Delay::new(&root, 1700);
+        let monitor_shared = shared.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let monitor_stop = stop.clone();
+        let monitor = thread::spawn(move || {
+            let start = Instant::now();
+            let mut last = Instant::now();
+            let mut max_gap = Duration::ZERO;
+            while !monitor_stop.load(std::sync::atomic::Ordering::Acquire) {
+                {
+                    let mut r = monitor_shared.lock().unwrap_or_else(|e| e.into_inner());
+                    r.pulse = Instant::now();
+                    assert!(r.tick(start).is_none());
+                }
+                let now = Instant::now();
+                max_gap = max_gap.max(now.duration_since(last));
+                last = now;
+                thread::sleep(Duration::from_millis(20));
+            }
+            max_gap
+        });
+        thread::sleep(Duration::from_millis(60));
+        let began = Instant::now();
+        let saved = session
+            .save(
+                &root,
+                &device,
+                "dualsense",
+                json!({"gains":[10,20,30,40]}),
+                Some(&requested),
+                None,
+            )
+            .unwrap();
+        let elapsed = began.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let max_gap = monitor.join().unwrap();
+        assert!(
+            elapsed >= Duration::from_millis(1600),
+            "write was not slow: {elapsed:?}"
+        );
+        assert!(
+            max_gap < Duration::from_millis(1500),
+            "monitor lease update stalled for {max_gap:?}"
+        );
+        assert_eq!(saved["gains"][0], 10);
+        let r = shared.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(r.profile["gains"][0], 10);
+        assert_eq!(r.profile_version, 1);
+        drop(r);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_save_leaves_running_profile_unchanged() {
+        let root = sandbox();
+        let (session, shared) = fake_session("failed-save");
+        let device = device();
+        let requested = "a".repeat(64);
+        let first = session
+            .save(
+                &root,
+                &device,
+                "dualsense",
+                json!({"gains":[11,12,13,14]}),
+                Some(&requested),
+                None,
+            )
+            .unwrap();
+        assert_eq!(first["gains"][0], 11);
+        let path = root.join("5173.dualsense.json");
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(
+            session
+                .save(
+                    &root,
+                    &device,
+                    "dualsense",
+                    json!({"gains":[91,92,93,94]}),
+                    Some(&requested),
+                    None,
+                )
+                .is_err()
+        );
+        {
+            let r = shared.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(r.profile["gains"][0], 11);
+            assert_eq!(r.profile_version, 1);
+        }
+        drop(locked);
+        session
+            .save(
+                &root,
+                &device,
+                "dualsense",
+                json!({"gains":[21,22,23,24]}),
+                Some(&requested),
+                None,
+            )
+            .unwrap();
+        let r = shared.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(r.profile["gains"][0], 21);
+        assert_eq!(r.profile_version, 2);
+        drop(r);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn save_skips_publish_when_session_stops_or_changes_identity() {
+        for stop in [true, false] {
+            let root = sandbox();
+            let (session, shared) = fake_session("changing-session");
+            let device = device();
+            let requested = "a".repeat(64);
+            let _delay = Delay::new(&root, 300);
+            let outcome = thread::scope(|scope| {
+                let saver = scope.spawn(|| {
+                    session.save(
+                        &root,
+                        &device,
+                        "dualsense",
+                        json!({"gains":[10,20,30,40]}),
+                        Some(&requested),
+                        None,
+                    )
+                });
+                thread::sleep(Duration::from_millis(60));
+                if stop {
+                    session.stop(None).unwrap();
+                } else {
+                    let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    r.status["sessionId"] = json!("replacement-session");
+                }
+                saver.join().unwrap()
+            });
+            let error = outcome.unwrap_err();
+            assert!(error.to_string().contains("会话已改变"), "{error}");
+            let r = shared.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(r.profile["gains"][0], 65);
+            assert_eq!(r.profile_version, 0);
+            drop(r);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn non_adaptive_start_with_process_is_a_config_conflict() {
+        let _ = ENGINE_PATH.set(PathBuf::from("engine-fixture"));
+        let root = sandbox();
+        let app = App {
+            root: root.clone(),
+            opt: Launch::default(),
+            build: String::new(),
+            secret: String::new(),
+            warning: None,
+            visits: AtomicUsize::new(0),
+            studio: Mutex::default(),
+        };
+        let device = json!({"pid":"5173","id":"a".repeat(64),"path":"fixture",
+            "shoulders":true,"direct":true,"nativeRhythm":true});
+        let profile = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,
+            "grip":true,"audioGrip":true});
+        let request = json!({"mode":"audio","pid":"5173","deviceId":"a".repeat(64),
+            "audioProcessId":"123:456"});
+        let mut session = Session::default();
+        let error = session.start(&app, &request, device, profile).unwrap_err();
+        assert_eq!(config::error_status(&error), Some(412), "{error}");
+        assert!(!session.active());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stderr_keeps_first_reason_and_cleanup_without_paths_or_long_text() {
+        let (_, shared) = fake_session("stderr");
+        let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+        r.record_error("CONTROL open 32 拒绝访问");
+        r.record_error("NATIVE_HID_CLEAR_UNCONFIRMED write zero failed");
+        r.record_error("third line ignored");
+        assert_eq!(r.error, "CONTROL open 32 拒绝访问");
+        assert_eq!(r.cleanup, "NATIVE_HID_CLEAR_UNCONFIRMED write zero failed");
+        r.finish(false, Path::new("nonexistent-root"));
+        let message = r.status["message"].as_str().unwrap();
+        assert!(message.contains("控制接口被占用或拒绝访问"), "{message}");
+        assert!(
+            message.contains("清理结果：NATIVE_HID_CLEAR_UNCONFIRMED write zero failed"),
+            "{message}"
+        );
+
+        let (_, shared) = fake_session("sanitize");
+        let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+        r.record_error("cleanup pending after timeout");
+        r.record_error("AUDIO_PROCESS_EXITED");
+        assert_eq!(r.error, "AUDIO_PROCESS_EXITED");
+        assert_eq!(r.cleanup, "cleanup pending after timeout");
+        r.error.clear();
+        r.cleanup.clear();
+        r.record_error("open failed at C:\\Users\\alice\\secret\\file.bin\tnext");
+        assert_eq!(r.error, "open failed at <路径> next");
+        r.error.clear();
+        r.record_error(&"x".repeat(500));
+        assert_eq!(r.error.chars().count(), 201);
+        assert!(r.error.ends_with('…'));
+    }
+
+    #[test]
+    fn diagnostics_v1_is_opt_in_and_scoped_to_the_session() {
+        let (off, _) = fake_session("diag-off");
+        assert!(off.status()["diagnosticsV1"].is_null());
+        let (_, shared) = fake_session("diag-on");
+        {
+            let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+            r.diag = Diagnostics::new("run-on", true);
+            r.line("READY");
+            // Cumulative rises are reported repeatedly; only differences count.
+            for _ in 0..3 {
+                r.line("D6 5 0 8 0 0 0 1 2 0 0 0 0 0 0 0 0 0 0");
+            }
+            r.line("STUDIO 1 32 0 0 0 0 21 36 2 2");
+            r.line("INPUT_DIAG v1 raw=10 map=10 ok=10 err=0 max_us=120");
+            r.line("INPUT_EDGE v1 kind=mapped seq=10 keys=20F0 touch=0");
+            r.line(
+                "FEEDBACK_DIAG v1 L_up=2 L_dup=0 L_age_ms=4 L_mode=2 L_force=40 L_reason=pulse-budget L_fail=0 R_up=0 R_dup=0 R_age_ms=-1 R_mode=0 R_force=0 R_reason=none R_fail=0 batches=1 rejected=0 frames=2 conflicts=0",
+            );
+        }
+        let session = Session {
+            run: Some(shared.clone()),
+            save: Mutex::new(()),
+        };
+        let status = session.status();
+        let diag = &status["diagnosticsV1"];
+        assert_eq!(diag["version"], 1);
+        assert_eq!(diag["runId"], "run-on");
+        assert_eq!(diag["layers"]["audioIn"]["state"], "observed");
+        assert_eq!(diag["layers"]["gatedOut"]["state"], "observed");
+        assert_eq!(diag["layers"]["scheduled"]["state"], "observed");
+        assert_eq!(diag["layers"]["physical"]["state"], "observed");
+        assert_eq!(diag["layers"]["mapped"]["state"], "observed");
+        assert_eq!(diag["layers"]["submitted"]["state"], "observed");
+        assert_eq!(diag["layers"]["virtualObserved"]["state"], "pending");
+        assert_eq!(diag["layers"]["gameAction"]["state"], "pending");
+        assert_eq!(diag["layers"]["felt"]["state"], "pending");
+        let edges = diag["edges"].as_array().unwrap();
+        assert!(edges.iter().all(|e| e["runId"] == "run-on"));
+        let rises: Vec<_> = edges.iter().filter(|e| e["result"] == "rise").collect();
+        assert_eq!(rises.len(), 2, "{rises:?}");
+        assert!(
+            rises
+                .iter()
+                .any(|e| e["side"] == "L shoulder" && e["reason"] == "rises=1")
+        );
+        assert!(
+            rises
+                .iter()
+                .any(|e| e["side"] == "R shoulder" && e["reason"] == "rises=2")
+        );
+        assert!(
+            edges
+                .iter()
+                .any(|e| e["result"] == "change" && e["layer"] == "mapped")
+        );
+        assert!(
+            edges
+                .iter()
+                .any(|e| e["result"] == "pulse-budget" && e["side"] == "L" && e["mode"] == 2)
+        );
+        assert_eq!(session.diagnostics()["layers"], diag["layers"]);
+
+        let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+        r.line("AUDIO_RECONNECT");
+        assert!(r.diag.snapshot()["edges"].as_array().unwrap().is_empty());
+        assert_eq!(r.diag.snapshot()["layers"]["audioIn"]["state"], "pending");
+        // After reconnect the cumulative rise baseline is cleared.
+        r.line("D6 5 0 8 0 0 0 1 2 0 0 0 0 0 0 0 0 0 0");
+        assert!(
+            r.diag.snapshot()["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["result"] == "rise")
+        );
+        // A different session cannot receive the old run's events or id.
+        let mut other = Diagnostics::new("run-new", true);
+        other.record("engine", "audioIn", None, None, "ready", None);
+        assert_eq!(other.snapshot()["runId"], "run-new");
+        assert_eq!(other.snapshot()["seq"], 1);
+        assert_eq!(other.snapshot()["edges"][0]["runId"], "run-new");
+    }
+
+    #[test]
+    fn diagnostics_separate_zero_writes_failures_and_software_loopback() {
+        let (_, shared) = fake_session("diag-errors");
+        {
+            let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+            r.diag = Diagnostics::new("run-errors", true);
+            // Software loopback has no physical controller.
+            r.line("BTH_LOOPBACK_READY v1");
+            // A lightbar report is display data, not scheduled output.
+            r.line("LIGHTBAR v1 state=rgb r=1 g=2 b=3 source=host age_ms=0");
+            // Zero output rate is not proof of a successful write.
+            r.line("OUTPUT_RATE 0.0");
+            let snap = r.diag.snapshot();
+            assert_eq!(snap["layers"]["physical"]["state"], "pending");
+            // Loopback readiness alone is not independent proof that the
+            // virtual controller is visible to a target process.
+            assert_eq!(snap["layers"]["virtualObserved"]["state"], "pending");
+            assert_eq!(snap["layers"]["scheduled"]["state"], "pending");
+            assert_eq!(snap["layers"]["writeOk"]["state"], "pending");
+            assert_eq!(snap["layers"]["writeOk"]["count"], 0);
+            let edges = snap["edges"].as_array().unwrap();
+            assert!(edges.iter().any(|e| e["result"] == "rate-zero"
+                && e["layer"] == "writeOk"
+                && e["reason"] == "output_rate_zero"));
+            assert!(
+                edges
+                    .iter()
+                    .any(|e| e["result"] == "bridge-ready" && e["layer"] == "virtualObserved")
+            );
+            // A positive rate plus a real failure: failure stays visible.
+            r.line("OUTPUT_RATE 42.0");
+            r.line("NATIVE_HID_CLEAR_UNCONFIRMED write failed");
+            let snap = r.diag.snapshot();
+            assert_eq!(snap["layers"]["writeOk"]["state"], "failed");
+            assert_eq!(snap["layers"]["writeOk"]["count"], 1);
+            assert_eq!(snap["layers"]["writeOk"]["failed"], 1);
+            // A lost layer is never marked observed.
+            r.line("INPUT_DIAG v1 raw=10 map=10 ok=0 err=1 max_us=50");
+            let snap = r.diag.snapshot();
+            assert_eq!(snap["layers"]["submitted"]["state"], "failed");
+            assert_eq!(snap["layers"]["submitted"]["count"], 0);
+            let edges = snap["edges"].as_array().unwrap();
+            assert!(edges.iter().any(|e| e["result"] == "lost"
+                && e["layer"] == "submitted"
+                && e["reason"] == "send_ok=0"));
+            // Feedback failure and side detail reach the layered export.
+            r.line(
+                "FEEDBACK_DIAG v1 L_up=1 L_dup=0 L_age_ms=4 L_mode=2 L_force=40 L_reason=none L_fail=3 R_up=0 R_dup=0 R_age_ms=-1 R_mode=0 R_force=0 R_reason=none R_fail=0 batches=1 rejected=0 frames=1 conflicts=0",
+            );
+            let snap = r.diag.snapshot();
+            let edges = snap["edges"].as_array().unwrap();
+            assert!(edges.iter().any(|e| e["side"] == "L"
+                && e["mode"] == 2
+                && e["result"] == "error"
+                && e["reason"] == "feedback_fail=3"));
+        }
+    }
+
+    #[test]
+    fn diagnostics_count_frames_once_across_edges_and_summaries() {
+        let (_, shared) = fake_session("batch");
+        let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+        r.diag = Diagnostics::new("run", true);
+        r.line("INPUT_EDGE v1 kind=raw seq=1 keys=1000 lt=0 rt=0");
+        r.line("INPUT_EDGE v1 kind=mapped seq=1 raw_seq=1 keys=0020 touch=0");
+        r.line("INPUT_EDGE v1 kind=submitted seq=1 mapped_seq=1 ok=1");
+        r.line("INPUT_RATE elapsed_ms=1000 ds_writes=1");
+        r.line("INPUT_DIAG v1 raw=1 map=1 ok=1 err=0 max_us=55");
+        let v = r.diag.snapshot();
+        for name in ["physical", "mapped", "submitted"] {
+            assert_eq!(v["layers"][name]["count"], 1);
+        }
+        assert!(
+            v["edges"][1]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("raw_seq=1")
+        );
+        assert_eq!(v["edges"][2]["result"], "success");
+        r.line("INPUT_RATE elapsed_ms=1000 ds_writes=250");
+        r.line("INPUT_DIAG v1 raw=250 map=250 ok=250 err=0");
+        assert_eq!(r.diag.snapshot()["layers"]["submitted"]["count"], 251);
+        r.diag.reset();
+        r.line("STUDIO 1 50 0 0 0 0 0 0 2 2");
+        r.line("D6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0");
+        assert_eq!(r.diag.snapshot()["layers"]["gatedOut"]["state"], "pending");
+        r.line("BRIDGE_LEVELS 0 0 0 0 0 0 1 1");
+        r.line("FEEDBACK_DIAG v1 L_up=5 R_up=0 frames=8");
+        assert_eq!(r.diag.snapshot()["layers"]["scheduled"]["state"], "pending");
+        r.line("FEEDBACK_DIAG v1 L_up=6 L_reason=outside-zone L_mode=0 L_fail=0");
+        let idle = r.diag.snapshot();
+        assert_eq!(idle["layers"]["scheduled"]["state"], "pending");
+        assert!(
+            idle["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["reason"] == "outside-zone" && e["side"] == "L")
+        );
+        r.line("BRIDGE_LEVELS 0 10 0 0 0 0 1 1");
+        assert_eq!(r.diag.snapshot()["layers"]["scheduled"]["count"], 1);
+        r.line("INPUT_EDGE v1 kind=submitted seq=1 mapped_seq=2 ok=0");
+        r.line("INPUT_DIAG v1 raw=1 map=1 ok=0 err=1");
+        assert_eq!(r.diag.snapshot()["layers"]["submitted"]["failed"], 1);
+        r.line("AUDIO_RECONNECT");
+        r.line("INPUT_RATE elapsed_ms=1000 ds_writes=5");
+        assert_eq!(r.diag.snapshot()["layers"]["submitted"]["count"], 5);
+    }
+    #[test]
+    fn diagnostics_deduplicate_input_summary_and_split_input_edges() {
+        let (_, shared) = fake_session("diag-edges");
+        {
+            let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+            r.diag = Diagnostics::new("run-edges", true);
+            // Old protocol: only the per-second write count is available.
+            r.line("INPUT_RATE elapsed_ms=1000 ds_writes=1 loop_period=1");
+            assert_eq!(r.diag.snapshot()["layers"]["submitted"]["count"], 1);
+            // Detailed diagnostics replace the fallback sample for that batch.
+            r.line("INPUT_DIAG v1 raw=1 map=1 ok=1 err=0 max_us=100");
+            let snap = r.diag.snapshot();
+            assert_eq!(snap["layers"]["submitted"]["count"], 1);
+            assert_eq!(snap["layers"]["submitted"]["state"], "observed");
+            // Later summaries never double count once detailed stats exist.
+            r.line("INPUT_RATE elapsed_ms=1000 ds_writes=1 loop_period=1");
+            assert_eq!(r.diag.snapshot()["layers"]["submitted"]["count"], 1);
+            // Raw, mapped and submitted edges are distinct.
+            r.line("INPUT_EDGE v1 kind=raw seq=11 keys=1000 lt=0 rt=0");
+            r.line("INPUT_EDGE v1 kind=mapped seq=11 raw_seq=11 keys=20F0 touch=0");
+            r.line("INPUT_EDGE v1 kind=submitted seq=11 mapped_seq=11 ok=1");
+            let snap = r.diag.snapshot();
+            assert_eq!(snap["layers"]["physical"]["state"], "observed");
+            assert_eq!(snap["layers"]["mapped"]["state"], "observed");
+            let edges = snap["edges"].as_array().unwrap();
+            assert!(edges.iter().any(|e| e["layer"] == "physical"
+                && e["result"] == "change"
+                && e["reason"].as_str().unwrap_or("").contains("seq=11")));
+            assert!(edges.iter().any(|e| e["layer"] == "mapped"
+                && e["result"] == "change"
+                && e["reason"].as_str().unwrap_or("").contains("touch=0")));
+            // A zero-activity feedback snapshot is not scheduling evidence.
+            r.diag.reset();
+            r.line(
+                "FEEDBACK_DIAG v1 L_up=0 L_dup=0 L_age_ms=-1 L_mode=0 L_force=0 L_reason=none L_fail=0 R_up=0 R_dup=0 R_age_ms=-1 R_mode=0 R_force=0 R_reason=none R_fail=0 batches=1 rejected=0 frames=0 conflicts=0",
+            );
+            let snap = r.diag.snapshot();
+            assert_eq!(snap["layers"]["scheduled"]["state"], "pending");
+            assert_eq!(snap["layers"]["scheduled"]["count"], 0);
+            // A failed submission edge stays a failure.
+            r.line("INPUT_EDGE v1 kind=submitted seq=1 mapped_seq=12 ok=0");
+            let snap = r.diag.snapshot();
+            assert_eq!(snap["layers"]["submitted"]["state"], "failed");
+            assert_eq!(snap["layers"]["submitted"]["failed"], 1);
+        }
+    }
+
+    #[test]
+    fn save_with_session_requires_matching_running_audio_session() {
+        let root = sandbox();
+        let id = "a".repeat(64);
+        let device = json!({"pid":"5173","id":id,"path":"fixture","shoulders":true,"direct":true});
+        let session_id = Uuid::new_v4().to_string();
+        let body = json!({"audioResponse":"rhythm","grip":true,"audioGrip":true,"gripGain":33});
+        let offline = Session::default();
+        let error = offline
+            .save(
+                &root,
+                &device,
+                "profile",
+                body.clone(),
+                Some(&id),
+                Some(&session_id),
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("运行中的手柄或会话已改变"),
+            "{error}"
+        );
+        assert_eq!(
+            config::read(&root, &device, "profile").unwrap()["gripGain"],
+            config::defaults(&device)["profile"]["gripGain"]
+        );
+        assert!(config::backup(&root, &device, "audio").is_err());
+        assert!(!root.join(format!("5173-{id}.json")).exists());
+        // Offline saves without a sessionId remain available.
+        let saved = offline
+            .save(&root, &device, "profile", body, Some(&id), None)
+            .unwrap();
+        assert_eq!(saved["gripGain"], 33);
+        // A non-audio session cannot accept a session-scoped hot update.
+        let (native, _) = fake_session("ds-session");
+        let error = native
+            .save(
+                &root,
+                &device,
+                "dualsense",
+                json!({"gains":[1,2,3,4]}),
+                Some(&id),
+                Some(&session_id),
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("运行中的手柄或会话已改变"),
+            "{error}"
+        );
+        assert_eq!(
+            config::read(&root, &device, "dualsense").unwrap()["gains"][0],
+            65
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn grip_switch_stops_only_the_observed_session() {
+        let root = sandbox();
+        let device = device();
+        let sid = Uuid::new_v4();
+        let (session, shared) = fake_session(&sid.to_string());
+        // Observed idle while another tab started a session: reject, do not stop.
+        let error = session.prepare_grip_switch(&device, None).unwrap_err();
+        assert!(error.to_string().contains("会话已改变"), "{error}");
+        assert!(shared.lock().unwrap().link.is_some());
+        // A different session id must not stop the new session either.
+        let error = session
+            .prepare_grip_switch(&device, Some(Uuid::new_v4()))
+            .unwrap_err();
+        assert!(error.to_string().contains("会话已改变"), "{error}");
+        assert!(shared.lock().unwrap().link.is_some());
+        // Same model, different controller identity: reject without stopping.
+        let mut other = device.clone();
+        other["id"] = json!("b".repeat(64));
+        let error = session.prepare_grip_switch(&other, Some(sid)).unwrap_err();
+        assert!(error.to_string().contains("同型号的另一台手柄"), "{error}");
+        assert!(shared.lock().unwrap().link.is_some());
+        // A different controller model does not block this switch.
+        let mut different = device.clone();
+        different["pid"] = json!("5194");
+        session.prepare_grip_switch(&different, None).unwrap();
+        assert!(shared.lock().unwrap().link.is_some());
+        // The matching observed session id stops that exact session.
+        let watcher = shared.clone();
+        let finish_root = root.clone();
+        let monitor = thread::spawn(move || {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2) {
+                let mut r = watcher.lock().unwrap_or_else(|e| e.into_inner());
+                if r.stop_at.is_some() {
+                    r.closed = true;
+                    r.finish(true, &finish_root);
+                    return;
+                }
+                drop(r);
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        session.prepare_grip_switch(&device, Some(sid)).unwrap();
+        monitor.join().unwrap();
+        assert!(shared.lock().unwrap().link.is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn grip_switch_rejects_unconfirmed_clear() {
+        let root = sandbox();
+        let sid = Uuid::new_v4();
+        let (session, shared) = fake_session(&sid.to_string());
+        let device = device();
+        let watcher = shared.clone();
+        let finish_root = root.clone();
+        let monitor = thread::spawn(move || {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2) {
+                let mut r = watcher.lock().unwrap_or_else(|e| e.into_inner());
+                if r.stop_at.is_some() {
+                    r.line("NATIVE_HID_CLEAR_UNCONFIRMED");
+                    r.finish(false, &finish_root);
+                    return;
+                }
+                drop(r);
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let error = session.prepare_grip_switch(&device, Some(sid)).unwrap_err();
+        assert!(error.to_string().contains("未能确认手柄退振"), "{error}");
+        assert_eq!(session.status()["state"], "error");
+        monitor.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 }

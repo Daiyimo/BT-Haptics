@@ -332,6 +332,12 @@ impl Schedule {
                 p[3..].fill(0);
             }
         }
+        // End a pulse immediately even when the game changes directly to
+        // resistance or a detent. Otherwise the old motor command can remain
+        // active for another 20 ms after both pulse timers stopped charging.
+        if i >= 3 && matches!(p[3], 1 | 3) && self.last[i].is_some_and(|last| last[3] == 2) {
+            return Some(p);
+        }
         let peak = self.pending[i].take();
         let interval = Duration::from_millis(if i >= 3 { 20 } else { 10 });
         let limited = self.active_at[i].is_some_and(|last| now.duration_since(last) < interval);
@@ -665,6 +671,91 @@ mod tests {
             let p = packets([0, 0, 0, 0, 255, 0], [[3, force, 20]; 2], [false; 2]);
             assert_eq!(p[3][5], force);
             assert_eq!(p[4][5], 0);
+        }
+    }
+
+    #[test]
+    fn rumble_owners_and_clear() {
+        let layout = Layout::for_product(0x5194).unwrap();
+        assert_eq!(layout, Layout::Rumble);
+        assert_eq!(layout.indices(), 2..3);
+        for levels in [
+            [0, 0, 255, 0, 0, 0],
+            [0, 0, 0, 255, 0, 0],
+            [0, 0, 255, 255, 0, 0],
+            [0, 0, 0, 0, 255, 0],
+            [0, 0, 0, 0, 0, 255],
+            [0, 0, 255, 255, 255, 255],
+        ] {
+            let report = layout.reports(levels, [[0; 3]; 2], [0; 2]);
+            assert_eq!(
+                report[2][..6],
+                [2, 0x16, levels[2], levels[3], levels[4], levels[5]]
+            );
+            assert!(report[2][6..].iter().all(|&b| b == 0));
+        }
+        // Only the Rumble grip report is owned and driven; other indices are never sent.
+        assert_eq!(layout.indices().collect::<Vec<_>>(), vec![2]);
+        let clear = layout.reports([0; 6], [[0; 3]; 2], [0; 2]);
+        assert!(silent(2, &clear[2]));
+        // Dedup, rate limit, immediate release, fast swap and pending peak.
+        let mut s = Schedule::default();
+        let t = Instant::now();
+        let on = layout.reports([0, 0, 200, 0, 0, 0], [[0; 3]; 2], [0; 2])[2];
+        let right = layout.reports([0, 0, 0, 180, 0, 0], [[0; 3]; 2], [0; 2])[2];
+        let off = layout.reports([0; 6], [[0; 3]; 2], [0; 2])[2];
+        assert_eq!(s.next(2, on, t), Some(on));
+        s.record(2, on, t);
+        assert_eq!(s.next(2, on, t), None);
+        assert_eq!(s.next(2, off, t + Duration::from_millis(5)), Some(off));
+        s.record(2, off, t + Duration::from_millis(5));
+        assert_eq!(s.next(2, off, t + Duration::from_millis(6)), None);
+        assert_eq!(s.next(2, right, t + Duration::from_millis(8)), None);
+        assert_eq!(s.next(2, on, t + Duration::from_millis(12)), Some(on));
+        s.record(2, on, t + Duration::from_millis(12));
+        assert_eq!(s.next(2, right, t + Duration::from_millis(22)), Some(right));
+        assert_eq!(s.release(2, t + Duration::from_secs(1), true), None);
+    }
+
+    #[test]
+    fn pulse_cutoff_boundary_and_gap_evidence() {
+        let mut s = Schedule::default();
+        let t = Instant::now();
+        let hit = packets([255; 6], [[4, 16, 20]; 2], [false; 2])[3];
+        let stop = packets([0; 6], [[0; 3]; 2], [false; 2])[3];
+        assert_eq!(s.next(3, hit, t), Some(hit));
+        s.record(3, hit, t);
+        assert_eq!(s.next(3, hit, t + Duration::from_millis(649)), None);
+        assert_eq!(s.next(3, hit, t + Duration::from_millis(650)), Some(stop));
+        s.record(3, stop, t + Duration::from_millis(650));
+        // A rendered non-pulse gap (mode 0) clears the continuous-run timer, so
+        // 600 ms on / 20 ms off can bypass this single physical layer; padlink's
+        // pulse budget guard covers that pattern independently.
+        assert_eq!(s.next(3, stop, t + Duration::from_millis(660)), None);
+        assert_eq!(s.next(3, hit, t + Duration::from_millis(680)), Some(hit));
+    }
+
+    #[test]
+    fn pulse_handoff_to_resistance_is_immediate() {
+        for (mode, param) in [(1, 0), (3, 32)] {
+            for i in [3, 4] {
+                let now = Instant::now();
+                let mut s = Schedule::default();
+                let pulse = packets_with_modes([255; 6], [[0, 40, 30]; 2], [2; 2])[i];
+                let wall = packets_with_modes([255; 6], [[40, 50, param]; 2], [mode; 2])[i];
+                let p = s.next(i, pulse, now).unwrap();
+                s.record(i, p, now);
+                let at = now + Duration::from_millis(4);
+                let out = s.next(i, wall, at);
+                println!(
+                    "PROBE side={} pulse_to_static_after4ms={:?}",
+                    i - 3,
+                    out.map(|v| v[3])
+                );
+                assert_eq!(out, Some(wall));
+                s.record(i, wall, at);
+                assert_eq!(s.next(i, wall, at + Duration::from_millis(4)), None);
+            }
         }
     }
 }

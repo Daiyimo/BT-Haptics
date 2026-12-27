@@ -6,6 +6,8 @@ mod isolation;
 mod loopback;
 mod motion;
 mod output;
+#[path = "../../engine/src/win/pulse.rs"]
+mod pulse;
 #[path = "../../desktop/src/config/sticks.rs"]
 mod sticks;
 mod viiper;
@@ -62,7 +64,7 @@ fn preview(product: u16, library: &str, engine: Option<&str>) -> Result<()> {
                 pad.write(slot, levels)?;
                 last = levels;
             }
-            cadence.next();
+            cadence.next(None);
         }
         writeln!(
             io::stdout(),

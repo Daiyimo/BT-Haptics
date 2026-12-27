@@ -261,6 +261,7 @@
           <div id="liveDualSense" class="ds-session-overview" hidden>
             <div><span>虚拟手柄</span><strong id="dsLiveState">未启动</strong><small>Sony DualSense · USB/IP</small></div>
             <div><span>虚拟手柄刷新率</span><strong id="dsLiveRate">— Hz</strong><small>桥接上报的输入报告频率</small></div>
+            <div id="dsLightbar" hidden><span>主机请求色</span><strong><i id="dsLightbarSwatch" class="lightbar-swatch" aria-hidden="true"></i></strong><small id="dsLightbarText">待确认</small></div>
             <a class="secondary-button" id="dsLiveTest" href="#gamepad-test" data-route="gamepad-test">进入 DS 兼容测试<svg aria-hidden="true"><use href="#i-arrow"></use></svg></a>
           </div>
           <div id="liveRaceSlot"></div>
@@ -283,6 +284,12 @@
             <p class="panel-hint">显示门控后的指令。峰值取近 250 ms，趋势保留约 1.5 秒，次数按从零开始的输出计算。读数不代表马达实测力度。</p>
             <div id="diagnosticRows"></div>
           </details>
+          <details class="advanced-settings" id="diagnosticsV1Panel" hidden>
+            <summary>分层诊断 <span id="diagnosticsV1Summary"></span></summary>
+            <p class="panel-hint">仅在设置环境变量 BT_HAPTICS_DIAGNOSTICS=1 时记录，只保留最近 30 秒。未观测的层显示“待确认”，不代表通过；实体触感和游戏动作只能由观察者确认。</p>
+            <div id="diagnosticsV1Rows"></div>
+            <button class="secondary-button compact-button" id="exportDiagnostics" type="button">导出诊断 JSON</button>
+          </details>
           <div class="live-footer" id="liveAudioFooter">
             <label class="inline-field" for="playbackGain">播放增益 <input id="playbackGain" type="range" min="-24" max="24" step="1" value="0" disabled><output id="playbackGainValue">0 dB</output></label>
           </div>
@@ -297,7 +304,7 @@
         <div id="audioPanels">
           <section class="panel" id="audioResponsePanel">
             <header class="panel-head"><h3>响应方式</h3>
-              <div class="panel-actions"><button id="applyMusicRhythm" class="secondary-button compact-button music-preset-button" type="button"><svg aria-hidden="true"><use href="#i-tune"></use></svg>音乐节奏预设</button>
+              <div class="panel-actions"><button id="gripCompatible" class="secondary-button compact-button" type="button" title="连续音量只保留音频握把，关闭肩键、扳机和混合">仅双握把兼容模式</button><button id="applyMusicRhythm" class="secondary-button compact-button music-preset-button" type="button"><svg aria-hidden="true"><use href="#i-tune"></use></svg>音乐节奏预设</button>
                 <button type="button" class="secondary-button compact-button" id="engineTrial" aria-haspopup="dialog" aria-controls="offlinePreview"><svg aria-hidden="true"><use href="#i-play"></use></svg>引擎试算</button>
               </div>
             </header>
@@ -343,6 +350,8 @@
               </section>
             </div>
             <p class="panel-hint" id="audioResponseHint">肩键、握把和扳机是三个输出部位，频段由各通道曲线决定，并非自动固定为高、中、低三分频。</p>
+            <p class="panel-hint" id="audioOutputIssue" role="status" hidden></p>
+            <button class="secondary-button compact-button" id="restoreAudioGrip" type="button" hidden>恢复音频握把</button>
             <section id="audioBlend" hidden aria-label="音频混合">
               <label class="check-row"><input id="blendEnabled" type="checkbox"><strong>音频混合</strong></label>
               <label class="range-field" id="blendControl" hidden>

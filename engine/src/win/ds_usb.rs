@@ -8,7 +8,7 @@ use std::{
     path::Path,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc::{Receiver, SyncSender, sync_channel},
     },
     time::{Duration, Instant},
@@ -221,25 +221,52 @@ struct Packet {
 const QUEUE: usize = 31; // reserve the 32nd response for the two trigger blocks
 const SIDES: [(u8, usize); 2] = [(4, 8), (8, 19)];
 #[derive(Default)]
-struct Triggers([Option<(usize, Instant, [u8; 11])>; 2]);
-static TRIGGERS: Mutex<Triggers> = Mutex::new(Triggers([None; 2]));
+struct Triggers {
+    slots: [Option<(usize, Instant, [u8; 11])>; 2],
+    // The latest lightbar command is latched by generation so a callback
+    // flood cannot drop a single color change from the lossy PCM queue.
+    light: Option<(usize, u8, [u8; 3])>,
+    overwritten: u64,
+}
+static TRIGGERS: Mutex<Triggers> = Mutex::new(Triggers {
+    slots: [None; 2],
+    light: None,
+    overwritten: 0,
+});
 
 impl Triggers {
     fn capture(&mut self, packet: &mut Packet) {
-        for (slot, (bit, offset)) in self.0.iter_mut().zip(SIDES) {
+        for (slot, (bit, offset)) in self.slots.iter_mut().zip(SIDES) {
             if packet.data[3] & bit != 0 {
                 let mut block = [0; 11];
                 block.copy_from_slice(&packet.data[offset..offset + 11]);
+                if slot.is_some() {
+                    self.overwritten += 1;
+                }
                 *slot = Some((packet.generation, packet.time, block));
                 packet.data[3] &= !bit;
             }
+        }
+        let flags = packet.data[4] & 0x0c;
+        if flags != 0 {
+            if self.light.is_some_and(|(owner, old, rgb)| {
+                owner != packet.generation || old != flags || rgb != packet.data[30..33]
+            }) {
+                self.overwritten += 1;
+            }
+            self.light = Some((
+                packet.generation,
+                flags,
+                [packet.data[30], packet.data[31], packet.data[32]],
+            ));
+            packet.data[4] &= !0x0c;
         }
     }
 
     fn take(&mut self, generation: usize, now: Instant) -> Option<[u8; 33]> {
         let mut frame = [0; 33];
         frame[..3].copy_from_slice(&[1, 30, 0]);
-        for (slot, (bit, offset)) in self.0.iter_mut().zip(SIDES) {
+        for (slot, (bit, offset)) in self.slots.iter_mut().zip(SIDES) {
             if let Some((owner, time, block)) = slot.take()
                 && generation == owner
             {
@@ -250,12 +277,24 @@ impl Triggers {
                 }
             }
         }
-        (frame[3] != 0).then_some(frame)
+        if let Some((owner, flags, rgb)) = self.light.take()
+            && generation == owner
+        {
+            frame[4] |= flags;
+            frame[30..33].copy_from_slice(&rgb);
+        }
+        (frame[3] != 0 || frame[4] & 0x0c != 0).then_some(frame)
     }
 }
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static DROPPED: AtomicU64 = AtomicU64::new(0);
 static OUTPUT: OnceLock<SyncSender<Packet>> = OnceLock::new();
+fn enqueue(tx: &SyncSender<Packet>, packet: Packet) {
+    if tx.try_send(packet).is_err() {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+}
 extern "C" fn on_feedback(generation: usize, data: *const u8, len: u32) {
     if data.is_null()
         || !(3..=128).contains(&len)
@@ -272,7 +311,10 @@ extern "C" fn on_feedback(generation: usize, data: *const u8, len: u32) {
             data: [0; 128],
         };
         unsafe { std::ptr::copy_nonoverlapping(data, packet.data.as_mut_ptr(), len as usize) };
-        if len == 33 && packet.data[..3] == [1, 30, 0] && packet.data[3] & 12 != 0 {
+        if len == 33
+            && packet.data[..3] == [1, 30, 0]
+            && (packet.data[3] & 12 != 0 || packet.data[4] & 12 != 0)
+        {
             let Ok(mut latest) = TRIGGERS.lock() else {
                 return;
             };
@@ -281,7 +323,7 @@ extern "C" fn on_feedback(generation: usize, data: *const u8, len: u32) {
             }
             latest.capture(&mut packet);
         }
-        let _ = tx.try_send(packet);
+        enqueue(tx, packet);
     }
 }
 
@@ -428,6 +470,64 @@ mod tests {
         p.data[3] = 8;
         pending.capture(&mut p);
         assert!(pending.take(2, now).is_none());
+    }
+    #[test]
+    fn lightbar_is_latched_merged_and_not_replayed_across_generations() {
+        let now = Instant::now();
+        let mut pending = Triggers::default();
+        let mut p = Packet {
+            generation: 1,
+            time: now,
+            len: 33,
+            data: [0; 128],
+        };
+        p.data[..4].copy_from_slice(&[1, 30, 0, 0]);
+        p.data[4] = 0x04;
+        p.data[30..33].copy_from_slice(&[12, 34, 56]);
+        pending.capture(&mut p);
+        assert_eq!(p.data[4] & 0x0c, 0);
+        p.data[3] = 0x08;
+        p.data[19] = 0x21;
+        pending.capture(&mut p);
+        let frame = pending.take(1, now).unwrap();
+        assert_eq!(
+            (frame[3], frame[4], frame[30], frame[31], frame[32]),
+            (8, 0x04, 12, 34, 56)
+        );
+        assert!(pending.take(1, now).is_none());
+
+        // A color change while the previous one is still pending counts as an
+        // overwrite, and a different generation never receives the old latch.
+        p.data[3] = 0;
+        p.data[4] = 0x04;
+        p.data[30..33].copy_from_slice(&[1, 2, 3]);
+        pending.capture(&mut p);
+        p.data[30..33].copy_from_slice(&[0, 0, 0]);
+        p.data[4] = 0x04;
+        pending.capture(&mut p);
+        assert_eq!(pending.overwritten, 1);
+        assert!(pending.take(2, now).is_none());
+        assert!(pending.take(1, now).is_none());
+        p.data[4] = 0x08;
+        pending.capture(&mut p);
+        let released = pending.take(1, now).unwrap();
+        assert_eq!(released[4], 0x08);
+        assert_eq!(&released[30..33], &[0, 0, 0]);
+
+        let before = DROPPED.load(Ordering::Relaxed);
+        let (tx, _rx) = sync_channel(1);
+        for _ in 0..2 {
+            enqueue(
+                &tx,
+                Packet {
+                    generation: 1,
+                    time: now,
+                    len: 3,
+                    data: [0; 128],
+                },
+            );
+        }
+        assert!(DROPPED.load(Ordering::Relaxed) > before);
     }
 
     #[test]

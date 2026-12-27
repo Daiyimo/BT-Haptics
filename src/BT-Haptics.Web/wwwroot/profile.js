@@ -205,6 +205,55 @@ export async function applyLiveMix(settings, name) {
   }
 }
 
+// Explicit opt-in compatibility path for controllers that only vibrate through
+// the XInput grips. The host snapshots the old profile, stops the active worker
+// and writes a continuous grip-only profile under the current ETag.
+export async function applyGripCompatible() {
+  const device = selectedDevice(), mode = state.mode, tag = state.profileTags.audio;
+  if (mode !== "audio" || !device || !tag || !device.input || state.loading || state.saving || state.resetting || state.busy) return;
+  if (!confirmDiscardUnsaved("仅双握把兼容模式会替换尚未保存的音频参数。继续吗？", "audio")) return;
+  const observed = activeSession() && state.activeDevice?.id === device.id ? state.session?.sessionId ?? null : null;
+  const sessionNote = observed
+    ? "当前设备上正在运行的会话会先停止。"
+    : "当前页面未观察到运行中的会话；如果另一页面刚启动会话，本次切换会被拒绝，请刷新后重试。";
+  if (!confirm(`仅双握把兼容模式会切换到连续音量，只保留音频握把，关闭肩键、扳机、混合和对白/背景抑制。${sessionNote}音源改为系统默认播放设备。继续吗？`)) return;
+  const selection = state.loadRevision, edit = state.editRevision;
+  state.saving = true;
+  renderSaveState();
+  renderSession(state.session);
+  try {
+    const saved = await request(`/api/devices/${device.settingsKey ?? device.pid}/grip-compatible?deviceId=${encodeURIComponent(device.id)}`, {
+      method: "POST", headers: tag ? { "If-Match": tag } : {}, body: JSON.stringify({ sessionId: observed })
+    }, true);
+    if (selection !== state.loadRevision) return;
+    state.profileTags.audio = saved.tag;
+    if (saved.tag === tag) {
+      if (edit === state.editRevision) {
+        state.profile = saved.data;
+        applyProfileToForm();
+        state.dirty.delete("audio");
+      }
+      toast("当前已是仅双握把兼容模式。");
+      return;
+    }
+    if (edit === state.editRevision) {
+      state.profile = saved.data;
+      state.audioProcessId = "";
+      state.suggestGame = false;
+      applyProfileToForm();
+      state.dirty.delete("audio");
+    } else markDirty("audio");
+    refreshSetupAudio();
+    toast("已切换到仅双握把兼容模式。完整原配置已保存为上一版，可用「恢复备份」还原。");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    state.saving = false;
+    renderSaveState();
+    renderSession(state.session);
+  }
+}
+
 export function applySavedProfile(mode, saved) {
   if (mode === "audio") {
     if (saved.data.gamePreset !== state.profile?.gamePreset || saved.data.audioResponse !== state.profile?.audioResponse) {

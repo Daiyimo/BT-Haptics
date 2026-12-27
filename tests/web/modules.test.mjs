@@ -60,6 +60,20 @@ test("rhythm starters keep system audio and separate dash and singing settings",
   assert.equal(buildMusicRhythmProfile(build("star-rail"), {shoulders:true}).focusEffects, false);
 });
 
+test("Zelda effects-first preset keeps focus, harmonic suppression and impact protection", () => {
+  const game = gameMixes.find(item => item.id === "zelda-totk");
+  assert.ok(game, "Zelda preset must be selectable");
+  const profile = buildGameProfile(game, gameLevels(game));
+  assert.equal(profile.audioResponse, "rhythm");
+  assert.equal(profile.focusEffects, true);
+  assert.equal(profile.harmonicSuppression, true);
+  assert.equal(profile.impactProtection, true);
+  assert.ok(!profile.autoGain);
+  assert.equal(profile.shoulder, false);
+  assert.equal(profile.dialogueStrength, 0);
+  assert.equal(profile.gamePreset, "zelda-totk");
+});
+
 test("wwwroot API calls go through the authenticated client", () => {
   const root = new URL("../../src/BT-Haptics.Web/wwwroot/", import.meta.url);
   for (const name of readdirSync(root).filter(name => name.endsWith(".js") && name !== "api.js")) {

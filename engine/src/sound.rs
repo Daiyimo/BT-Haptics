@@ -299,6 +299,9 @@ pub struct Sound {
 }
 
 impl Sound {
+    pub fn debug_stats(&self) -> Option<String> {
+        self.voice.as_ref().map(|v| v.debug_stats())
+    }
     pub fn new(rate: u32, options: SoundOptions, live: bool) -> Self {
         let block = ((rate + 200) / 400).max(1) as usize;
         Self {
