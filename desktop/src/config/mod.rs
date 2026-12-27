@@ -84,6 +84,7 @@ record!(DualSense {
     motion_enabled: bool = false,
     touch_enabled: bool = false,
     trigger_effects: bool = false,
+    audio_vibration: bool = false,
     sticks: Option<sticks::Stick> = None
 });
 record!(Shortcut {

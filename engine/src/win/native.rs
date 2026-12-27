@@ -85,6 +85,14 @@ impl Layout {
     }
 }
 
+pub(super) fn audio_parameters(mut trigger: [[u8; 3]; 2], damping: [bool; 2]) -> [[u8; 3]; 2] {
+    for side in 0..2 {
+        trigger[side][0] = trigger[side][0].min(40);
+        trigger[side][1] = trigger[side][1].min(if damping[side] { 36 } else { 60 });
+    }
+    trigger
+}
+
 pub(super) fn supports_bridge(product: u16) -> bool {
     matches!(Layout::for_product(product), Ok(Layout::Six))
 }
@@ -180,11 +188,7 @@ impl NativeMotors {
         trigger: [[u8; 3]; 2],
         damping: [bool; 2],
     ) -> Result<()> {
-        let mut trigger = trigger;
-        for side in 0..2 {
-            trigger[side][0] = trigger[side][0].min(40);
-            trigger[side][1] = trigger[side][1].min(if damping[side] { 36 } else { 60 });
-        }
+        let trigger = audio_parameters(trigger, damping);
         let modes = [
             if damping[0] { 1 } else { 2 },
             if damping[1] { 1 } else { 2 },

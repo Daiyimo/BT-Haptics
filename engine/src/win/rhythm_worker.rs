@@ -157,7 +157,7 @@ impl Pipeline {
     fn analysis(&self) -> crate::sound::Analysis {
         self.front.as_ref().map(|f| f.status).unwrap_or_default()
     }
-    fn output(&self, s: &Settings) -> [u8; 6] {
+    pub(super) fn output(&self, s: &Settings) -> [u8; 6] {
         self.render(s, |_| {})
     }
     fn render(&self, s: &Settings, guard: impl FnOnce(&mut [u8; 6])) -> [u8; 6] {
@@ -672,6 +672,7 @@ pub fn run(
     path: &str,
     dry_run: bool,
     source: Option<&str>,
+    mix: Option<super::bridge::AudioMix>,
 ) -> Result<()> {
     let mut session = Session::open(name, parent)?;
     // Seed the snapshot before AUDIO_ENDPOINT can cause a concurrent write.
@@ -682,7 +683,7 @@ pub fn run(
     let _com = Com::initialize()?;
     let target = source.map(ProcessTarget::open).transpose()?;
     let input = Motors::open(product).ok();
-    let mut motors = if dry_run {
+    let mut motors = if dry_run || mix.is_some() {
         None
     } else {
         let mut motors = NativeMotors::open(path, product)?;
@@ -864,6 +865,8 @@ pub fn run(
             map_timing.add(map_begin.elapsed());
             if let Some(motors) = &mut motors {
                 motors.drive(output, effects.parameters, effects.damping)?;
+            } else if let Some(mix) = &mix {
+                mix.publish(output, effects.parameters, effects.damping, now);
             }
             if now.duration_since(rate) >= Duration::from_secs(1) {
                 if let Some(motors) = &mut motors {
@@ -903,6 +906,9 @@ pub fn run(
                     break;
                 }
             }
+        }
+        if let Some(mix) = &mix {
+            mix.clear();
         }
         capture_dsp_timing.emit("wasapi_drain_dsp");
         map_timing.emit("map_and_gates");

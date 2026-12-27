@@ -186,7 +186,7 @@ export function renderDsChecks(session, drivers) {
   $("dsInputCheck").textContent = bridgeReady(session) && Number.isFinite(hz) && hz > 0
     ? `桥接写入 ${hz.toFixed(1)} Hz，未验证游戏是否收到` : "尚无可确认的报告";
   $("dsFeedbackCheck").textContent = bridgeReady(session)
-    ? ["肩部","握把","扳机"].map((label,i) => {
+    ? (session.dualSenseAudio ? "游戏反馈 · " : "") + ["肩部","握把","扳机"].map((label,i) => {
         const k = ["shoulder","grip","trigger"][i];
         return label + " " + session[k+"Left"] + "/" + session[k+"Right"] + "%";
       }).join(" · ") + " · " + session.triggerState : "等待桥接";

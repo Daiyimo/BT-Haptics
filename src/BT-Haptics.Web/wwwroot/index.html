@@ -180,7 +180,18 @@
                 <button class="primary-button" id="sessionButton" type="button" disabled><svg aria-hidden="true"><use href="#i-play"></use></svg><span>启动音频震动</span></button>
               </div>
             </div>
-            <div id="dsIsolationRow" hidden>
+            <div class="ds-option" id="dsAudioRow" hidden>
+              <svg aria-hidden="true"><use href="#i-tune"></use></svg>
+              <div>
+                <label for="dsAudioVibration">同时开启音频震动</label>
+                <small id="dsAudioNote">使用已保存的音频设置，跟随 Windows 默认播放设备的全部声音。肩键和握把取较强信号。启用 DS 自适应扳机后，扳机只响应游戏。</small>
+              </div>
+              <label class="switch">
+                <input type="checkbox" role="switch" id="dsAudioVibration" aria-label="同时开启音频震动" aria-describedby="dsAudioNote" disabled>
+                <span class="track"></span>
+              </label>
+            </div>
+            <div class="ds-option" id="dsIsolationRow" hidden>
               <svg aria-hidden="true"><use href="#i-hide"></use></svg>
               <div>
                 <label for="dsIsolation">实体手柄隔离</label>
@@ -259,7 +270,7 @@
             <div class="engine-label" id="engineLabel">音频引擎 · 自动选择</div>
           </div>
           <div id="liveDualSense" class="ds-session-overview" hidden>
-            <div><span>虚拟手柄</span><strong id="dsLiveState">未启动</strong><small>Sony DualSense · USB/IP</small></div>
+            <div><span>虚拟手柄</span><strong id="dsLiveState">未启动</strong><small id="dsAudioStatus">Sony DualSense · USB/IP</small></div>
             <div><span>虚拟手柄刷新率</span><strong id="dsLiveRate">— Hz</strong><small>桥接上报的输入报告频率</small></div>
             <div id="dsLightbar" hidden><span>主机请求色</span><strong><i id="dsLightbarSwatch" class="lightbar-swatch" aria-hidden="true"></i></strong><small id="dsLightbarText">待确认</small></div>
             <a class="secondary-button" id="dsLiveTest" href="#gamepad-test" data-route="gamepad-test">进入 DS 兼容测试<svg aria-hidden="true"><use href="#i-arrow"></use></svg></a>

@@ -45,7 +45,24 @@ struct Link {
     lock: Arc<Object>,
     stop: Option<Object>,
 }
+impl Link {
+    fn audio(name: &str) -> Result<Self> {
+        Ok(Self {
+            map: Map::new(name, abi::SETTINGS_SIZE)?,
+            lock: Arc::new(Object::mutex(&format!("{name}_lock"))?.0),
+            stop: Some(Object::event(&format!("{name}_stop"), true)?),
+        })
+    }
+    fn write_audio(&self, bytes: &[u8]) {
+        for (i, b) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            if i * 4 != abi::XBOX_SHORTCUT {
+                self.map.put(i * 4, i32::from_le_bytes(*b))
+            }
+        }
+    }
+}
 struct Run {
+    mix: Option<Link>,
     mode: Mode,
     link: Option<Link>,
     device: Value,
@@ -75,6 +92,24 @@ fn label(device: &Value, p: &Value) -> &'static str {
         _ => "Rust · XInput",
     }
 }
+// Combined mode listens to default playback. It never replaces the saved
+// process, adapter or telemetry configuration used by standalone audio.
+fn mix_settings(device: &Value, audio: &Value, ds_triggers: bool) -> Result<Vec<u8>> {
+    let mut p = audio.clone();
+    if !matches!(field(&p, "audioResponse"), "adaptive" | "rhythm") {
+        p["audioResponse"] = json!("rhythm");
+    }
+    p["adapterInput"] = json!(false);
+    let bytes = config::settings(device, &p, 0, 0);
+    ensure!(
+        bytes[abi::SHOULDER] != 0
+            || bytes[abi::GRIP] != 0
+            || (!ds_triggers && bytes[abi::TRIGGER] != 0),
+        "请先在音频震动页启用可用的音频通道并保存。开启 DS 自适应扳机时，请启用肩键或音频握把。"
+    );
+    Ok(bytes)
+}
+
 fn publish(run: &Run) {
     let Some(link) = &run.link else { return };
     let m = &link.map;
@@ -112,11 +147,7 @@ fn publish(run: &Run) {
                     .unwrap_or_default() as i32,
                 run.status["playbackGain"].as_i64().unwrap_or_default() as i32,
             );
-            for (i, b) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                if i * 4 != abi::XBOX_SHORTCUT {
-                    m.put(i * 4, i32::from_le_bytes(*b))
-                }
-            }
+            link.write_audio(&bytes);
         }
     }
 }
@@ -164,6 +195,9 @@ impl Session {
                 )
             }
             let Some(link) = &r.link else { return Ok(()) };
+            if let Some(event) = r.mix.as_ref().and_then(|mix| mix.stop.as_ref()) {
+                event.signal();
+            }
             if let Some(event) = &link.stop {
                 event.signal()
             } else {
@@ -257,6 +291,7 @@ impl Session {
         let pid = field(&device, "pid");
         let path = field(&device, "path");
         let host = std::process::id().to_string();
+        let mut mix = None;
         let (mut command, link, gains) = if mode == Mode::Audio {
             config::validate(&profile)?;
             let response = field(&profile, "audioResponse");
@@ -295,11 +330,7 @@ impl Session {
                 }
             }
             status["engine"] = json!(label(&device, &profile));
-            let link = Link {
-                map: Map::new(&name, abi::SETTINGS_SIZE)?,
-                lock: Arc::new(Object::mutex(&format!("{name}_lock"))?.0),
-                stop: Some(Object::event(&format!("{name}_stop"), true)?),
-            };
+            let link = Link::audio(&name)?;
             (
                 cmd,
                 link,
@@ -318,6 +349,22 @@ impl Session {
             let map = Map::new(&name, 32)?;
             map.put(24, unsafe { GetTickCount() } as i32);
             let mut cmd = hidden(tool);
+            cmd.env_remove("BT_DS_AUDIO_MAP");
+            let mut gains = Value::Null;
+            if !software && profile["audioVibration"] == true {
+                let audio = config::read(&app.root, &device, "profile")?;
+                let name = format!("KP70Studio_{}", id.simple());
+                let link = Link::audio(&name)?;
+                link.write_audio(&mix_settings(
+                    &device,
+                    &audio,
+                    profile["triggerEffects"] == true,
+                )?);
+                cmd.env("BT_DS_AUDIO_MAP", name);
+                mix = Some(link);
+                status["dualSenseAudio"] = json!("starting");
+                gains = config::read(&app.root, &Value::Null, "options")?["playbackGains"].clone();
+            }
             cmd.args([
                 if software {
                     "--web-loopback-v1"
@@ -370,11 +417,12 @@ impl Session {
                     lock: Arc::new(control),
                     stop: None,
                 },
-                Value::Null,
+                gains,
             )
         };
         let flags = config::audio_flags(&device, &profile);
         let run = Run {
+            mix,
             mode,
             link: Some(link),
             device,
@@ -464,6 +512,12 @@ impl Session {
                 return config::write(root, d, kind, body);
             }
             ensure!(r.stop_at.is_none(), "会话正在停止。");
+            if r.mode == Mode::Native {
+                ensure!(
+                    (body["audioVibration"] == true) == r.mix.is_some(),
+                    "请先停止 DualSense 兼容再切换音频震动。"
+                );
+            }
             if r.mode == Mode::Audio {
                 let a = field(&r.profile, "audioResponse");
                 let b = field(&body, "audioResponse");
@@ -612,6 +666,35 @@ impl Run {
             }
             "BTH_DS_ATTACH_RETRY" => {
                 self.status["message"] = json!("正在重新连接 USB/IP 虚拟控制器…")
+            }
+            "DS_AUDIO_RECONNECT" | "DS_AUDIO_ERROR" if self.mix.is_some() => {
+                self.status["dualSenseAudio"] = json!(if line == "DS_AUDIO_ERROR" {
+                    "error"
+                } else {
+                    "reconnecting"
+                });
+                self.status["dualSenseAudioLevel"] = json!(0);
+            }
+            _ if line.starts_with("DS_AUDIO_LEVEL ") && self.mix.is_some() => {
+                if let Ok(level) = line[15..].parse::<u8>() {
+                    self.status["dualSenseAudioLevel"] = json!(level.min(100));
+                }
+            }
+            _ if line.starts_with("DS_AUDIO_ENDPOINT ") && self.mix.is_some() => {
+                let mut parts = line[18..].splitn(3, '\t');
+                if let (Some(generation), Some(id), Some(_)) = (
+                    parts.next().and_then(|g| g.parse::<i32>().ok()),
+                    parts.next(),
+                    parts.next(),
+                ) && let Some(link) = &self.mix
+                    && let Ok(_guard) = link.lock.lock()
+                {
+                    let key = config::gain_key(id, "");
+                    link.map
+                        .put(abi::PLAYBACK_GAIN, config::playback_gain(&self.gains, &key));
+                    link.map.put(abi::PLAYBACK_GENERATION, generation);
+                    self.status["dualSenseAudio"] = json!("ready");
+                }
             }
             "AUDIO_RECONNECT" => {
                 self.metrics = Telemetry::default();
@@ -965,6 +1048,7 @@ impl Run {
             }
         };
         self.status["message"] = json!(message);
+        self.mix = None;
         self.link = None;
     }
     fn record_error(&mut self, line: &str) {
@@ -1061,7 +1145,13 @@ fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
                 && !matches!(
                     line.split(' ').next(),
                     Some(
-                        "STUDIO" | "SOUND" | "D6" | "FH5" | "BRIDGE_LEVELS" | "BTH_LOOPBACK_PULSE"
+                        "STUDIO"
+                            | "DS_AUDIO_LEVEL"
+                            | "SOUND"
+                            | "D6"
+                            | "FH5"
+                            | "BRIDGE_LEVELS"
+                            | "BTH_LOOPBACK_PULSE"
                     )
                 )
             {
@@ -1142,6 +1232,7 @@ mod tests {
         status["running"] = json!(true);
         status["padBound"] = json!(true);
         let run = Run {
+            mix: None,
             mode: Mode::Native,
             link: Some(Link {
                 map,
@@ -1172,6 +1263,44 @@ mod tests {
             save: Mutex::new(()),
         };
         (session, shared)
+    }
+
+    #[test]
+    fn ds_audio_uses_the_saved_profile_and_stops_with_the_bridge() {
+        let mut d = device();
+        d["nativeRhythm"] = json!(true);
+        let profile = config::defaults(&d)["profile"].clone();
+        let bytes = mix_settings(&d, &profile, true).unwrap();
+        assert_eq!(bytes.len(), abi::SETTINGS_SIZE);
+        assert_eq!(bytes[abi::GRIP], 1);
+        assert_eq!(bytes[abi::SHOULDER], 1);
+        let mut only_trigger = profile.clone();
+        only_trigger["grip"] = json!(false);
+        only_trigger["shoulder"] = json!(false);
+        assert!(mix_settings(&d, &only_trigger, true).is_err());
+        assert!(mix_settings(&d, &only_trigger, false).is_ok());
+        let (session, shared) = fake_session(&Uuid::new_v4().to_string());
+        {
+            let mut run = shared.lock().unwrap();
+            let link = Link::audio(&format!("KP70Studio_{}", Uuid::new_v4().simple())).unwrap();
+            link.write_audio(&bytes);
+            run.mix = Some(link);
+            run.line("DS_AUDIO_ENDPOINT 1\tdefault\tTest");
+            assert_eq!(run.status["dualSenseAudio"], "ready");
+            run.line("DS_AUDIO_LEVEL 72");
+            assert_eq!(run.status["dualSenseAudioLevel"], 72);
+            run.line("DS_AUDIO_RECONNECT");
+            assert_eq!(run.status["dualSenseAudioLevel"], 0);
+            assert_eq!(run.status["dualSenseAudio"], "reconnecting");
+            run.line("DS_AUDIO_ENDPOINT 2\tother\tTest 2");
+            assert_eq!(run.status["dualSenseAudio"], "ready");
+            run.line("DS_AUDIO_ERROR");
+            assert_eq!(run.status["dualSenseAudio"], "error");
+            assert_eq!(run.status["running"], true);
+        }
+        session.stop(None).unwrap();
+        let run = shared.lock().unwrap();
+        assert!(run.mix.as_ref().unwrap().stop.as_ref().unwrap().fired());
     }
 
     #[test]

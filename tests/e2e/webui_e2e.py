@@ -398,10 +398,12 @@ def check_706d_ui(page, base, check, out, native):
               and page.locator('#stickFilter').input_value() == 'off')
         page.locator('#dsGain0').fill('38')
         page.locator('#dsMotion').check()
+        page.locator('#dsAudioRow .track').click()
         page.locator('#saveProfile').click()
         wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
         check('DS settings save separately with device ID and revision',
               ds_writes == ['"fixture"'] and not writes and data['devices/5173/dualsense']['motionEnabled']
+              and data['devices/5173/dualsense']['audioVibration']
               and data['devices/5173/dualsense']['gains'] == [38, 65, 65, 65]
               and data['devices/5173/dualsense']['sticks']['inner'] == 12
               and data['devices/5173/dualsense']['sticks']['limit'] == 100)

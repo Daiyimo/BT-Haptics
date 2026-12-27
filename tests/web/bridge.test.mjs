@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
+import { dsAudioStatus } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
 import { activeSession, state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 import { applyDualSenseToForm, readDualSenseFromForm } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
 import { bridgeReady, dsStartIssue } from "../../src/BT-Haptics.Web/wwwroot/dualsense.js";
@@ -42,12 +43,20 @@ test("DS settings round trip and older profiles leave experimental controls off"
     state.dualSense = { gains:[10,20,30,40], enabled:[true,false,true,true] };
     applyDualSenseToForm();
     assert.deepEqual(readDualSenseFromForm(), { ...state.dualSense,
-      motionEnabled:false, touchEnabled:false, triggerEffects:false });
+      audioVibration:false, motionEnabled:false, touchEnabled:false, triggerEffects:false });
     assert.equal(nodes.get("dsGain1").disabled, true);
-    nodes.get("dsMotion").checked = nodes.get("dsEffects").checked = nodes.get("dsTouch").checked = true;
+    nodes.get("dsAudioVibration").checked = nodes.get("dsMotion").checked = nodes.get("dsEffects").checked = nodes.get("dsTouch").checked = true;
     assert.deepEqual(readDualSenseFromForm(), { ...state.dualSense,
-      motionEnabled:true, touchEnabled:true, triggerEffects:true });
+      audioVibration:true, motionEnabled:true, touchEnabled:true, triggerEffects:true });
   } finally { delete globalThis.document; state.dualSense = null; }
+});
+
+test("combined audio status distinguishes silence, loss and DS-only sessions", () => {
+  assert.match(dsAudioStatus({}), /USB/);
+  assert.match(dsAudioStatus({dualSenseAudio:"ready", dualSenseAudioLevel:0}), / 0%/);
+  assert.match(dsAudioStatus({dualSenseAudio:"ready", dualSenseAudioLevel:65}), / 65%/);
+  assert.match(dsAudioStatus({dualSenseAudio:"reconnecting"}), /重连/);
+  assert.match(dsAudioStatus({dualSenseAudio:"error"}), /DS 继续/);
 });
 
 test("software loopback, cleanup and disconnected Web never count as native ready", () => {

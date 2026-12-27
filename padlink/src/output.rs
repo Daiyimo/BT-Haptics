@@ -115,7 +115,7 @@ impl Output {
         motion: bool,
     ) -> Result<u64> {
         self.received = feedback.received_trigger();
-        self.frame[24] = motion as u8;
+        self.frame[24] = u8::from(motion) | (u8::from(enabled) << 1);
         self.frame[8..22].copy_from_slice(&feedback.levels(gains, enabled, pos, Instant::now()));
         self.request = self.request.wrapping_add(1);
         self.publish()?;
@@ -123,6 +123,19 @@ impl Output {
     }
     pub fn check_alive(&mut self) -> Result<()> {
         self.check_worker()?;
+        if let Some((_, rx)) = &self.process {
+            for line in rx.try_iter() {
+                if line.starts_with("AUDIO_ENDPOINT ") || line == "AUDIO_RECONNECT" {
+                    writeln!(io::stdout(), "DS_{line}")?;
+                } else if line == "DS_AUDIO_ERROR" {
+                    writeln!(io::stdout(), "{line}")?;
+                } else if line.starts_with("STUDIO ")
+                    && let Some(level) = line.split_whitespace().nth(2)
+                {
+                    writeln!(io::stdout(), "DS_AUDIO_LEVEL {level}")?;
+                }
+            }
+        }
         let ack = self.map.ack(32);
         if !live_ack(ack, ticks()) {
             return Err("Native feedback worker stopped responding.".into());

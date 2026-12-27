@@ -25,6 +25,23 @@ fn word(bytes: &[u8], offset: usize) -> i32 {
 }
 
 #[test]
+fn ds_audio_is_opt_in_and_round_trips() -> Result<()> {
+    let dir = Sandbox::new();
+    let d = device();
+    assert_eq!(read(&dir.0, &d, "dualsense")?["audioVibration"], false);
+    write(
+        &dir.0,
+        &d,
+        "dualsense",
+        json!({"audioVibration":true,"triggerEffects":true}),
+    )?;
+    let ds = read(&dir.0, &d, "dualsense")?;
+    assert_eq!(ds["audioVibration"], true);
+    assert_eq!(ds["triggerEffects"], true);
+    Ok(())
+}
+
+#[test]
 fn ini_accepts_last_valid_port() -> Result<()> {
     let dir = Sandbox::new();
     assert_eq!(port(&dir.0), 18821);

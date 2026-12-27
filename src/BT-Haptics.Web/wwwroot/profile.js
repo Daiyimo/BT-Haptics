@@ -78,6 +78,7 @@ export function applyDualSenseToForm() {
   const profile = state.dualSense;
   if (!profile) return;
   loadSticks(profile.sticks);
+  $("dsAudioVibration").checked = !!profile.audioVibration;
   $("dsMotion").checked = !!profile.motionEnabled;
   $("dsTouch").checked = !!profile.touchEnabled;
   $("dsEffects").checked = !!profile.triggerEffects;
@@ -94,6 +95,7 @@ export function readDualSenseFromForm() {
     gains: [0, 1, 2, 3].map((index) => Number($(`dsGain${index}`).value)),
     enabled: [0, 1, 2, 3].map((index) => $(`dsEnabled${index}`).checked),
     ...(sticks.enabled || state.dualSense?.sticks ? { sticks } : {}),
+    audioVibration: $("dsAudioVibration").checked,
     motionEnabled: $("dsMotion").checked, touchEnabled: $("dsTouch").checked, triggerEffects: $("dsEffects").checked
   };
 }

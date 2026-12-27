@@ -180,6 +180,16 @@ function renderBasic(target, running, ds) {
   }
 }
 
+export function dsAudioStatus(session) {
+  switch (session.dualSenseAudio) {
+    case "starting": return "正在连接系统音频…";
+    case "ready": return `系统音频输入 ${session.dualSenseAudioLevel ?? 0}%`;
+    case "reconnecting": return "正在重连系统音频…";
+    case "error": return "音频不可用，DS 继续运行";
+    default: return "Sony DualSense · USB/IP";
+  }
+}
+
 export function renderSession(session) {
   if (!session) return;
   const otherTarget = activeSession() && state.activeDevice && state.activeDevice.id !== state.selectedId;
@@ -237,6 +247,8 @@ export function renderSession(session) {
   $("waveform").setAttribute("aria-label", racing ? "最近遥测反馈强度" : "最近音频输入电平");
   $("liveDualSense").hidden = !virtual;
   $("dsLiveState").textContent = dsReady ? "桥接已就绪" : label.textContent;
+  $("dsAudioStatus").textContent = virtual && sessionActive && !state.serviceDisconnected
+    ? dsAudioStatus(session) : "Sony DualSense · USB/IP";
   renderDsChecks(session, state.drivers);
   $("dsLiveRate").textContent = virtual && reporting ? `${hz.toFixed(1)} Hz` : "— Hz";
   $("liveMessage").textContent = state.serviceDisconnected ? "服务连接中断，无法确认当前会话状态。" : session.message || (virtual
@@ -287,6 +299,8 @@ export function renderSession(session) {
   const button = $("sessionButton");
   const running = activeSession();
   const stopUnavailable = state.busy || state.motorTesting || ["stopping", "restoring"].includes(session.state);
+  $("dsAudioRow").hidden = state.mode !== "dualsense";
+  $("dsAudioVibration").disabled = !!running || state.busy || state.loading || state.saving || !state.dualSense;
   $("previewOpen").disabled = !!running || state.busy || state.loading || state.motorTesting;
   $("nodeSolo").disabled = $("previewOpen").disabled;
   $("engineTrial").disabled = $("previewOpen").disabled;

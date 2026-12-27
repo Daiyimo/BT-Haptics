@@ -300,7 +300,7 @@ export function bindEvents() {
     });
   }
 
-  for (const id of ["dsMotion","dsTouch","dsEffects"]) $(id).addEventListener("change", () => markDirty("dualsense"));
+  for (const id of ["dsMotion","dsTouch","dsEffects","dsAudioVibration"]) $(id).addEventListener("change", () => markDirty("dualsense"));
   $("dsCheckFormats").addEventListener("click", checkRenderFormats);
 
   for (const id of ["gripEnabled", "gripSource", "triggerEnabled", "triggerPress", "shoulderEnabled", "shoulderPress", "bgmSuppression", "dialogueLowLatency","adaptiveGripCurve","adaptiveShoulderEcho","adaptiveResistance",

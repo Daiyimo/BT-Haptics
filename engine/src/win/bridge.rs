@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::{Result, ipc::Session, native::NativeMotors, pulse};
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
 // Reuse the audio worker's map capacity and synchronization objects, but a
@@ -36,6 +39,81 @@ struct Output {
     motion: bool,
 }
 
+// WASAPI capture can block or reconnect. The bridge always drives the device
+// on its own clock and only reads the latest fully rendered audio sample.
+#[derive(Clone, Default)]
+pub(super) struct AudioMix(Arc<Mutex<Option<(Instant, Output)>>>);
+
+impl AudioMix {
+    fn start(name: String, parent: u32, product: u16) -> Self {
+        let audio = Self::default();
+        let producer = audio.clone();
+        std::thread::spawn(move || {
+            let result = super::rhythm_worker::run(
+                &name,
+                parent,
+                product,
+                "-",
+                false,
+                None,
+                Some(producer.clone()),
+            );
+            producer.clear();
+            if let Err(error) = result {
+                eprintln!("DualSense audio stopped: {error}");
+                println!("DS_AUDIO_ERROR");
+            }
+        });
+        audio
+    }
+
+    pub(super) fn publish(
+        &self,
+        levels: [u8; 6],
+        trigger: [[u8; 3]; 2],
+        damping: [bool; 2],
+        now: Instant,
+    ) {
+        let sample = Output {
+            levels,
+            trigger: super::native::audio_parameters(trigger, damping),
+            trigger_mode: std::array::from_fn(|i| {
+                if levels[i + 4] == 0 {
+                    0
+                } else if damping[i] {
+                    1
+                } else {
+                    2
+                }
+            }),
+            motion: false,
+        };
+        *self.0.lock().unwrap() = Some((now, sample));
+    }
+    pub(super) fn clear(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+    fn merge(&self, out: &mut Output, ds_triggers: bool, now: Instant) {
+        let latest = self.0.lock().unwrap();
+        let Some((at, sample)) = latest.as_ref() else {
+            return;
+        };
+        if now.duration_since(*at) >= Duration::from_millis(120) {
+            return;
+        }
+        for i in 0..4 {
+            out.levels[i] = out.levels[i].max(sample.levels[i]);
+        }
+        // Ownership follows the DS switch, including explicit release,
+        // inactive zones and pulse cooldown, never just the current force.
+        if !ds_triggers {
+            out.levels[4..].copy_from_slice(&sample.levels[4..]);
+            out.trigger = sample.trigger;
+            out.trigger_mode = sample.trigger_mode;
+        }
+    }
+}
+
 // Poll independently of the input/USB exchange. The producer may be late,
 // leaving the last B2 packet in shared memory for several output ticks.
 #[derive(Default)]
@@ -61,7 +139,7 @@ fn decode(frame: [u8; 25], now: u64) -> Result<Output> {
         return Err("Missing or stale bridge feedback".into());
     }
     let mut out = Output {
-        motion: frame[24] == 1,
+        motion: frame[24] & 1 != 0,
         levels: frame[8..14].try_into().unwrap(),
         ..Output::default()
     };
@@ -114,6 +192,13 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
     session.write_u64(ACK_OFFSET, unsafe { GetTickCount64() })?;
     session.write_u64(ACK_SEQUENCE_OFFSET, 0)?;
     println!("FEEDBACK_READY v1");
+    let audio = if dry_run {
+        None
+    } else {
+        std::env::var("BT_DS_AUDIO_MAP")
+            .ok()
+            .map(|name| AudioMix::start(name, parent, product))
+    };
     let mut next_motion = 0;
     let mut limits =
         pulse::enabled(std::env::var("BT_PULSE_GUARD").ok().as_deref()).then(PulseLimits::default);
@@ -134,6 +219,9 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
             }
             if let Some(limits) = &mut limits {
                 limits.apply(&mut out, Instant::now());
+            }
+            if let Some(mix) = &audio {
+                mix.merge(&mut out, frame[24] & 2 != 0, Instant::now());
             }
             if let Some(m) = &mut motors {
                 m.drive_modes(out.levels, out.trigger, out.trigger_mode)?;
@@ -186,6 +274,78 @@ mod tests {
             assert_eq!(&out.levels[..4], &[11, 12, 13, 14]);
         }
         assert!((600..=650).contains(&ms_on));
+    }
+    #[test]
+    fn ds_audio_does_not_overwrite_game_triggers_or_motion_and_expires() {
+        let t = Instant::now();
+        let mix = AudioMix::default();
+        mix.publish(
+            [11, 2, 240, 0, 90, 200],
+            [[60, 75, 20]; 2],
+            [false, true],
+            t,
+        );
+        let mut frame = [0u8; 25];
+        frame[8..14].copy_from_slice(&[4, 24, 90, 80, 255, 0]);
+        frame[14..18].copy_from_slice(&[3, 38, 70, 22]);
+        frame[22..24].copy_from_slice(b"B2");
+        frame[24] = 3;
+        let mut out = decode(frame, 0).unwrap();
+        mix.merge(&mut out, true, t);
+        assert!(out.motion);
+        assert_eq!(out.levels, [11, 24, 240, 80, 255, 0]);
+        assert_eq!(out.trigger_mode, [3, 0]);
+        assert_eq!(out.trigger[0], [38, 70, 22]);
+        let mut off = Output::default();
+        mix.merge(&mut off, true, t);
+        assert_eq!(off.trigger_mode, [0; 2]);
+        assert_eq!(off.levels[4..], [0; 2]);
+        mix.merge(&mut off, false, t);
+        assert_eq!(off.levels[4..], [90, 200]);
+        assert_eq!(off.trigger_mode, [2, 1]);
+        assert_eq!(off.trigger, [[40, 60, 20], [40, 36, 20]]);
+        let mut stale = Output::default();
+        mix.merge(&mut stale, false, t + Duration::from_millis(120));
+        assert_eq!(stale, Output::default());
+        mix.clear();
+        mix.merge(&mut stale, false, t);
+        assert_eq!(stale, Output::default());
+    }
+    #[test]
+    fn ds_audio_synthetic_pcm_reaches_grips_while_game_detent_stays_active() {
+        use crate::protocol::Settings;
+        let s = Settings {
+            enabled: [true; 6],
+            trigger: [[2, 30, 30]; 2],
+            ..Default::default()
+        };
+        let mut dsp = super::super::rhythm_worker::Pipeline::new(48000, false, false);
+        dsp.configure(&s);
+        let mix = AudioMix::default();
+        let mut peak = 0;
+        for block in 0..100 {
+            for i in 0..120 {
+                let x = if block % 40 < 15 {
+                    (i as f32 * 0.054).sin()
+                } else {
+                    0.0
+                };
+                dsp.push([x, x], 1.0);
+            }
+            let now = Instant::now();
+            mix.publish(dsp.output(&s), s.trigger, [false; 2], now);
+            let mut game = Output {
+                trigger_mode: [3, 0],
+                trigger: [[15, 40, 18], [0; 3]],
+                levels: [0, 0, 0, 0, 255, 0],
+                motion: true,
+            };
+            mix.merge(&mut game, true, now);
+            assert_eq!(game.trigger_mode, [3, 0]);
+            assert_eq!(game.trigger[0], [15, 40, 18]);
+            peak = peak.max(game.levels[2]);
+        }
+        assert!(peak > 0);
     }
     #[test]
     fn feedback_order_signature_and_expiry() {
