@@ -157,6 +157,22 @@ impl PulseLimits {
     }
 }
 
+fn mix_and_limit(
+    out: &mut Output,
+    audio: Option<&AudioMix>,
+    limits: Option<&mut PulseLimits>,
+    ds: bool,
+    raw: [u8; 4],
+    now: Instant,
+) -> bool {
+    let switched = audio.is_some_and(|mix| mix.merge(out, ds, raw, now));
+    // Charge the source actually driving each motor, across handoffs.
+    if let Some(limits) = limits {
+        limits.apply(out, now);
+    }
+    switched
+}
+
 fn decode(frame: [u8; 25], now: u64) -> Result<Output> {
     let sent = u64::from_le_bytes(frame[..8].try_into().unwrap());
     if frame[22..24] != *b"B2" || now.wrapping_sub(sent) >= 120 {
@@ -237,21 +253,18 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
                     .try_into()
                     .unwrap(),
             );
-            let mut out = decode(frame, unsafe { GetTickCount64() })?;
             if session.wait_for_stop(0)? {
                 break;
             }
-            if let Some(limits) = &mut limits {
-                limits.apply(&mut out, Instant::now());
-            }
-            let switched = audio.as_ref().is_some_and(|mix| {
-                mix.merge(
-                    &mut out,
-                    frame[24] & 2 != 0,
-                    packet[25..29].try_into().unwrap(),
-                    Instant::now(),
-                )
-            });
+            let mut out = decode(frame, unsafe { GetTickCount64() })?;
+            let switched = mix_and_limit(
+                &mut out,
+                audio.as_ref(),
+                limits.as_mut(),
+                frame[24] & 2 != 0,
+                packet[25..29].try_into().unwrap(),
+                Instant::now(),
+            );
             if let Some(m) = &mut motors {
                 if switched {
                     m.trigger_handoff();
@@ -273,14 +286,51 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
     if let Some(m) = &mut motors {
         m.finish()?;
     }
-    result?;
     println!("FEEDBACK_CLOSED v1");
-    Ok(())
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn game_and_audio_recoil_share_final_output_budget() {
+        let t = Instant::now();
+        for switch_ms in [0, 320] {
+            let mix = AudioMix::default();
+            let mut limits = PulseLimits::default();
+            let mut on = 0;
+            for ms in (0..1000).step_by(4) {
+                let now = t + Duration::from_millis(ms);
+                let ds = ms < switch_ms;
+                mix.publish([9, 0, 0, 0, 80, 80], [[5, 30, 25]; 2], [false, true], now);
+                let mut out = if ds {
+                    Output {
+                        levels: [0, 0, 0, 0, 80, 80],
+                        trigger_mode: [2, 1],
+                        trigger: [[5, 30, 25], [5, 30, 0]],
+                        motion: false,
+                    }
+                } else {
+                    Output::default()
+                };
+                mix_and_limit(&mut out, Some(&mix), Some(&mut limits), ds, [0; 4], now);
+                assert_eq!((out.levels[0], out.trigger_mode[1]), (9, 1));
+                if out.trigger_mode[0] == 2 {
+                    on += 4;
+                } else {
+                    assert_eq!((out.levels[4], out.trigger[0]), (0, [0; 3]));
+                }
+                let mut unlimited = Output::default();
+                if !ds {
+                    mix_and_limit(&mut unlimited, Some(&mix), None, false, [0; 4], now);
+                    assert_eq!(unlimited.trigger_mode, [2, 1]);
+                }
+            }
+            assert!((600..=650).contains(&on), "{on}");
+        }
+    }
+
     #[test]
     fn repeated_bridge_samples_stop_independently_of_the_producer() {
         let t = Instant::now();
