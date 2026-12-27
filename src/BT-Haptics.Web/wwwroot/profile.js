@@ -225,7 +225,7 @@ export async function applyGripCompatible() {
   renderSession(state.session);
   try {
     const saved = await request(`/api/devices/${device.settingsKey ?? device.pid}/grip-compatible?deviceId=${encodeURIComponent(device.id)}`, {
-      method: "POST", headers: tag ? { "If-Match": tag } : {}, body: JSON.stringify({ sessionId: observed })
+      method: "POST", timeoutMs: 25000, headers: tag ? { "If-Match": tag } : {}, body: JSON.stringify({ sessionId: observed })
     }, true);
     if (selection !== state.loadRevision) return;
     state.profileTags.audio = saved.tag;

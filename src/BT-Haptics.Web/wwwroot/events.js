@@ -309,6 +309,7 @@ export function bindEvents() {
       markDirty();
       if (["gripEnabled","gripSource","shoulderEnabled","triggerEnabled"].includes(id)) {
         syncGripRoute(id);
+        updateAudioResponseControls();
         renderSession(state.session);
         if (usesGameAudio() && !state.audioProcessId) refreshAudioProcesses();
       } else if (id === "adaptiveResistance") {

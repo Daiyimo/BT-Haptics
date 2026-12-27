@@ -150,7 +150,11 @@ export function updateAudioResponseControls() {
     : response === "rhythm"
     ? "开启音效优先可减弱居中的歌声，保留鼓点。轻击过弱时可关闭。冲刺后仍有余震时，可开启扳机「按住才输出」。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回原生模式时恢复原来的开关。";
-  const issue = state.profile ? outputIssue(state.profile, device) : "";
+  const issue = state.profile ? outputIssue({
+    audioResponse: response, shoulder: $("shoulderEnabled").checked,
+    grip: $("gripEnabled").checked, audioGrip: $("gripSource").value === "audio",
+    trigger: $("triggerEnabled").checked, adaptiveTriggers: $("triggerEnabled").checked
+  }, device) : "";
   $("audioOutputIssue").textContent = issue;
   $("audioOutputIssue").hidden = !issue;
   $("restoreAudioGrip").hidden = !issue;
