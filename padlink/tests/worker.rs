@@ -30,6 +30,29 @@ fn standalone_checks_including_unresponsive_guard() {
 }
 
 #[test]
+fn rejected_guard_parameters_do_not_report_cleanup_failure() {
+    // A relative data directory is rejected before enumeration or driver access.
+    let output = worker()
+        .args([
+            "--isolation-guard",
+            "5173",
+            "fixture",
+            "fixture",
+            "--data-dir",
+            "relative",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "ISOLATION_REJECTED"
+    );
+    let reason = String::from_utf8_lossy(&output.stderr);
+    assert!(!reason.contains("Cleanup failed") && !reason.contains("Isolation not confirmed"));
+}
+
+#[test]
 fn host_contract_before_device_start() {
     let mut created = FILETIME::default();
     unsafe {
