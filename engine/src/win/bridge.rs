@@ -50,6 +50,7 @@ struct MixState {
     // None while DS owns triggers. Ignore audio blocks that began before
     // ownership returned, including blocks still being processed at handoff.
     audio_triggers_since: Option<Instant>,
+    buttons: (u16, [u8; 2]),
 }
 
 impl AudioMix {
@@ -102,17 +103,19 @@ impl AudioMix {
         self.0.lock().unwrap().latest = None;
     }
 
-    pub(super) fn mask_triggers(&self, settings: &mut crate::protocol::Settings) {
+    pub(super) fn input(&self, settings: &mut crate::protocol::Settings) -> (u16, [u8; 2]) {
         let state = self.0.lock().unwrap();
         // Mask before DSP priority mixing so an inaudible trigger cannot
         // duck the grips or shoulders while the game controls both triggers.
         if state.audio_triggers_since.is_none() {
             settings.enabled[4..].fill(false);
         }
+        state.buttons
     }
 
-    fn merge(&self, out: &mut Output, ds_triggers: bool, now: Instant) -> bool {
+    fn merge(&self, out: &mut Output, ds_triggers: bool, raw: [u8; 4], now: Instant) -> bool {
         let mut state = self.0.lock().unwrap();
+        state.buttons = (u16::from_le_bytes([raw[0], raw[1]]), [raw[2], raw[3]]);
         let changed = state.audio_triggers_since.is_none() != ds_triggers;
         if changed {
             state.audio_triggers_since = (!ds_triggers).then_some(now);
@@ -241,9 +244,14 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
             if let Some(limits) = &mut limits {
                 limits.apply(&mut out, Instant::now());
             }
-            let switched = audio
-                .as_ref()
-                .is_some_and(|mix| mix.merge(&mut out, frame[24] & 2 != 0, Instant::now()));
+            let switched = audio.as_ref().is_some_and(|mix| {
+                mix.merge(
+                    &mut out,
+                    frame[24] & 2 != 0,
+                    packet[25..29].try_into().unwrap(),
+                    Instant::now(),
+                )
+            });
             if let Some(m) = &mut motors {
                 if switched {
                     m.trigger_handoff();
@@ -315,31 +323,31 @@ mod tests {
         frame[22..24].copy_from_slice(b"B2");
         frame[24] = 3;
         let mut out = decode(frame, 0).unwrap();
-        mix.merge(&mut out, true, t);
+        mix.merge(&mut out, true, [0; 4], t);
         assert!(out.motion);
         assert_eq!(out.levels, [11, 24, 240, 80, 255, 0]);
         assert_eq!(out.trigger_mode, [3, 0]);
         assert_eq!(out.trigger[0], [38, 70, 22]);
         let mut off = Output::default();
-        mix.merge(&mut off, true, t);
+        mix.merge(&mut off, true, [0; 4], t);
         assert_eq!(off.trigger_mode, [0; 2]);
         assert_eq!(off.levels[4..], [0; 2]);
-        mix.merge(&mut off, false, t);
+        mix.merge(&mut off, false, [0; 4], t);
         mix.publish(
             [11, 2, 240, 0, 90, 200],
             [[60, 75, 20]; 2],
             [false, true],
             t,
         );
-        mix.merge(&mut off, false, t);
+        mix.merge(&mut off, false, [0; 4], t);
         assert_eq!(off.levels[4..], [90, 200]);
         assert_eq!(off.trigger_mode, [2, 1]);
         assert_eq!(off.trigger, [[40, 60, 20], [40, 36, 20]]);
         let mut stale = Output::default();
-        mix.merge(&mut stale, false, t + Duration::from_millis(120));
+        mix.merge(&mut stale, false, [0; 4], t + Duration::from_millis(120));
         assert_eq!(stale, Output::default());
         mix.clear();
-        mix.merge(&mut stale, false, t);
+        mix.merge(&mut stale, false, [0; 4], t);
         assert_eq!(stale, Output::default());
     }
     #[test]
@@ -353,9 +361,9 @@ mod tests {
             t,
         );
         let mut ds = Output::default();
-        assert!(!mix.merge(&mut ds, true, t));
+        assert!(!mix.merge(&mut ds, true, [0; 4], t));
         let mut audio = Output::default();
-        assert!(mix.merge(&mut audio, false, t + Duration::from_millis(8)));
+        assert!(mix.merge(&mut audio, false, [0; 4], t + Duration::from_millis(8)));
         assert_eq!(audio.trigger_mode, [0, 0]);
         // A slow capture can finish an older block after the switch.
         mix.publish(
@@ -364,7 +372,7 @@ mod tests {
             [false, true],
             t + Duration::from_millis(6),
         );
-        assert!(!mix.merge(&mut audio, false, t + Duration::from_millis(9)));
+        assert!(!mix.merge(&mut audio, false, [0; 4], t + Duration::from_millis(9)));
         assert_eq!(audio.levels, [11, 22, 33, 44, 0, 0]);
         assert_eq!(audio.trigger_mode, [0, 0]);
         mix.publish(
@@ -373,8 +381,30 @@ mod tests {
             [false, true],
             t + Duration::from_millis(10),
         );
-        mix.merge(&mut audio, false, t + Duration::from_millis(12));
+        mix.merge(&mut audio, false, [0; 4], t + Duration::from_millis(12));
         assert_eq!(audio.levels, [11, 22, 33, 44, 190, 0]);
+    }
+
+    #[test]
+    fn ds_audio_uses_physical_press_state_and_masks_inactive_trigger_priorities() {
+        use crate::protocol::Settings;
+        let mix = AudioMix::default();
+        let t = Instant::now();
+        let settings = Settings {
+            enabled: [true; 6],
+            trigger: [[2, 30, 30]; 2],
+            resistance: [20; 2],
+            ..Default::default()
+        };
+        let mut audio = settings;
+        let mut frame = Output::default();
+        assert!(mix.merge(&mut frame, false, [0, 1, 124, 5], t));
+        assert_eq!(mix.input(&mut audio), (0x100, [124, 5]));
+        assert_eq!(audio.enabled, [true; 6]);
+        assert!(mix.merge(&mut frame, true, [0, 2, 0, 160], t));
+        assert_eq!(mix.input(&mut audio), (0x200, [0, 160]));
+        assert_eq!(audio.enabled, [true, true, true, true, false, false]);
+        assert_eq!(settings.enabled, [true; 6]);
     }
 
     #[test]
@@ -414,8 +444,8 @@ mod tests {
         let mut off = settings;
         off.enabled[4..].fill(false);
         let mut ds = settings;
-        mix.merge(&mut Output::default(), true, Instant::now());
-        mix.mask_triggers(&mut ds);
+        mix.merge(&mut Output::default(), true, [0; 4], Instant::now());
+        mix.input(&mut ds);
         let reference = run(off);
         let both = run(settings);
         let with_ds = run(ds);
@@ -458,7 +488,7 @@ mod tests {
                 levels: [0, 0, 0, 0, 255, 0],
                 motion: true,
             };
-            mix.merge(&mut game, true, now);
+            mix.merge(&mut game, true, [0; 4], now);
             assert_eq!(game.trigger_mode, [3, 0]);
             assert_eq!(game.trigger[0], [15, 40, 18]);
             peak = peak.max(game.levels[2]);

@@ -283,7 +283,7 @@ fn stream(
                     &mut bridge.feedback,
                     gains,
                     triggers,
-                    [raw.lt, raw.rt],
+                    raw.signature(),
                     flags & 2 != 0,
                 )?;
                 output.check_alive()?;

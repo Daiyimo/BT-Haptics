@@ -34,7 +34,7 @@ pub struct Output {
     map: Mapping<1552>,
     stop: Handle,
     gate: Handle,
-    frame: [u8; 25],
+    frame: [u8; 29],
     request: u64,
     received: bool,
     process: Option<(Child, Receiver<String>)>,
@@ -55,7 +55,7 @@ impl Output {
             map,
             stop,
             gate,
-            frame: [0; 25],
+            frame: [0; 29],
             request: 0,
             received: false,
             process: None,
@@ -111,12 +111,19 @@ impl Output {
         feedback: &mut Feedback,
         gains: [i32; 4],
         enabled: bool,
-        pos: [u8; 2],
+        (buttons, lt, rt): (u16, u8, u8),
         motion: bool,
     ) -> Result<u64> {
         self.received = feedback.received_trigger();
         self.frame[24] = u8::from(motion) | (u8::from(enabled) << 1);
-        self.frame[8..22].copy_from_slice(&feedback.levels(gains, enabled, pos, Instant::now()));
+        self.frame[25..27].copy_from_slice(&buttons.to_le_bytes());
+        self.frame[27..29].copy_from_slice(&[lt, rt]);
+        self.frame[8..22].copy_from_slice(&feedback.levels(
+            gains,
+            enabled,
+            [lt, rt],
+            Instant::now(),
+        ));
         self.request = self.request.wrapping_add(1);
         self.publish()?;
         Ok(self.request)
@@ -258,7 +265,7 @@ pub fn self_test(engine: &str) -> Result<()> {
     audio[1] = 16;
     audio[7..9].fill(255);
     feedback.accept(&audio, Instant::now());
-    let id = out.send(&mut feedback, [100; 4], false, [0; 2], false)?;
+    let id = out.send(&mut feedback, [100; 4], false, (0, 0, 0), false)?;
     out.sample("SAMPLE [0, 0, 255, 0, 0, 0]")?;
     out.wait_ack(id, false)?;
     thread::sleep(Duration::from_millis(60));
@@ -279,13 +286,13 @@ pub fn self_test(engine: &str) -> Result<()> {
     feedback.accept(&hid, Instant::now());
     // The right effect is limited to zone zero. At full release only
     // the pre-positioned static left wall should reach the worker.
-    out.send(&mut feedback, [100; 4], true, [0; 2], true)?;
+    out.send(&mut feedback, [100; 4], true, (0, 0, 0), true)?;
     out.sample("SAMPLE [50, 100, 100, 200, 255, 0]")?;
     out.close()?;
     // A fresh dry-run worker cannot have a previous poll in its stdout queue.
     let mut out = start()?;
     feedback.accept(&hid, Instant::now());
-    out.send(&mut feedback, [100; 4], true, [0, 12], true)?;
+    out.send(&mut feedback, [100; 4], true, (0, 0, 12), true)?;
     out.sample("SAMPLE [50, 100, 100, 200, 255, 255]")?;
     if out.telemetry(true) != "BRIDGE_LEVELS 50 100 100 200 8 10 1 1" {
         return Err("Six-channel feedback mismatch.".into());
@@ -299,7 +306,7 @@ pub fn self_test(engine: &str) -> Result<()> {
     let _ = stalled.close();
 
     let mut hung = start()?;
-    hung.send(&mut Feedback::default(), [0; 4], false, [0; 2], false)?;
+    hung.send(&mut Feedback::default(), [0; 4], false, (0, 0, 0), false)?;
     let worker = &mut hung.process.as_mut().unwrap().0;
     let _suspended = Suspended::child(worker)?;
     let process = Handle(unsafe {
@@ -346,7 +353,7 @@ pub fn benchmark(engine: &str) -> Result<()> {
             std::hint::spin_loop()
         }
         let sent = Instant::now();
-        let request = out.send(&mut feedback, [100; 4], false, [0; 2], false)?;
+        let request = out.send(&mut feedback, [100; 4], false, (0, 0, 0), false)?;
         out.wait_ack(request, true)?;
         let done = Instant::now();
         ack.add(done - sent);

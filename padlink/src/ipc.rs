@@ -131,9 +131,13 @@ impl Mapping<1552> {
         }
         Self::map(handle, FILE_MAP_WRITE)
     }
-    pub fn publish(&mut self, frame: &[u8; 25], request: u64, _lock: &Lock<'_>) {
+    pub fn publish(&mut self, frame: &[u8; 29], request: u64, _lock: &Lock<'_>) {
         unsafe {
-            std::ptr::copy_nonoverlapping(frame.as_ptr(), self.view.Value.cast::<u8>(), 25);
+            std::ptr::copy_nonoverlapping(
+                frame.as_ptr(),
+                self.view.Value.cast::<u8>(),
+                frame.len(),
+            );
             self.view
                 .Value
                 .byte_add(48)

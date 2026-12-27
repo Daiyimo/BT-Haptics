@@ -682,7 +682,13 @@ pub fn run(
     };
     let _com = Com::initialize()?;
     let target = source.map(ProcessTarget::open).transpose()?;
-    let input = Motors::open(product).ok();
+    // The bridge already samples the selected physical controller once
+    // per report. Reuse that sample for press gating in combined mode.
+    let input = if mix.is_some() {
+        None
+    } else {
+        Motors::open(product).ok()
+    };
     let mut motors = if dry_run || mix.is_some() {
         None
     } else {
@@ -746,9 +752,7 @@ pub fn run(
                 return Err("AUDIO_PROCESS_EXITED".into());
             }
             let mut settings = session.settings(0)?;
-            if let Some(audio) = &mix {
-                audio.mask_triggers(&mut settings);
-            }
+            let bridge_buttons = mix.as_ref().map(|audio| audio.input(&mut settings));
             let adaptive = settings.adaptive_mode.unwrap_or(target.is_some());
             if previous_settings != Some(settings) {
                 if let Some(motors) = &mut motors {
@@ -821,7 +825,7 @@ pub fn run(
                 && adapter.native.is_none()
                 && settings.enabled[4..].contains(&true);
             let buttons = if needs_buttons || rhythm {
-                input.as_ref().and_then(Motors::read_buttons)
+                bridge_buttons.or_else(|| input.as_ref().and_then(Motors::read_buttons))
             } else {
                 None
             };
