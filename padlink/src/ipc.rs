@@ -196,6 +196,25 @@ pub fn terminate(worker: &mut Child, ms: u32) -> bool {
     matches!(wait(worker, ms), Ok(Some(_)))
 }
 
+pub fn wait_or_terminate(
+    worker: &mut Child,
+    timeout: u32,
+    kill_timeout: u32,
+    name: &str,
+) -> Result<ExitStatus> {
+    let reason = match wait(worker, timeout) {
+        Ok(Some(status)) => return Ok(status),
+        Ok(None) => "shutdown timeout".to_owned(),
+        Err(e) => format!("wait failed: {e}"),
+    };
+    let outcome = if terminate(worker, kill_timeout) {
+        "terminated"
+    } else {
+        "termination failed"
+    };
+    Err(format!("{name} cleanup unconfirmed: {reason}, {outcome}.").into())
+}
+
 // Preserve the first failure but always run every cleanup step.
 pub fn cleanup<T>(primary: Result<T>, step: Result<()>) -> Result<T> {
     match (primary, step) {

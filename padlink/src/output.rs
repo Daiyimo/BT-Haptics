@@ -161,16 +161,7 @@ impl Output {
             return Ok(());
         };
         let signal = unsafe { SetEvent(self.stop.0) };
-        let Some(status) = ipc::wait(&mut worker, 1500)? else {
-            if !ipc::terminate(&mut worker, 1000) {
-                return Err(
-                    "Native feedback cleanup unconfirmed: worker termination failed.".into(),
-                );
-            }
-            return Err(
-                "Native feedback cleanup unconfirmed: worker killed after stop timeout.".into(),
-            );
-        };
+        let status = ipc::wait_or_terminate(&mut worker, 1500, 1000, "Native feedback")?;
         signal?;
         let mut closed = false;
         while let Ok(line) = rx.recv_timeout(Duration::from_secs(1)) {

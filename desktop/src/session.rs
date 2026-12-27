@@ -1062,8 +1062,7 @@ impl Run {
         self.diag.reset();
         self.diag_rises = [0; 6];
         self.diag_feedback = [(0, "none", false); 2];
-        let pending =
-            self.status["dualSenseIsolation"] == true && root.join("isolation.json").exists();
+        let pending = self.status["dualSenseIsolation"] == true && crate::isolation_pending(root);
         let ds = self.mode != Mode::Audio;
         let ok = success
             && !pending

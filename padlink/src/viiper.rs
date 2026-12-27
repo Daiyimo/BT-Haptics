@@ -30,12 +30,7 @@ fn launch(library: &str, engine: Option<&str>, mode: &str) -> Result<Child> {
 }
 fn finish(worker: &mut Child, rejected: bool) -> Result<()> {
     drop(worker.stdin.take());
-    let Some(status) = ipc::wait(worker, 5000)? else {
-        if !ipc::terminate(worker, 2000) {
-            return Err("USB/IP engine termination failed. Check virtual device state.".into());
-        }
-        return Err("USB/IP engine shutdown timeout. Check virtual device state.".into());
-    };
+    let status = ipc::wait_or_terminate(worker, 5000, 2000, "USB/IP engine")?;
     if status.success() || rejected && status.code() == Some(1) {
         Ok(())
     } else {

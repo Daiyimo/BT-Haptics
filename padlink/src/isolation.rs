@@ -70,7 +70,14 @@ impl Guard {
             job,
         };
         // Eight CLI calls including pending recovery, plus a 6s port return.
-        if lines.recv_timeout(Duration::from_secs(48)).as_deref() != Ok("ISOLATED") {
+        let ready = lines.recv_timeout(Duration::from_secs(60));
+        if ready.as_deref() == Ok("ISOLATION_REJECTED") {
+            let mut child = guard.child.take().unwrap();
+            drop(child.stdin.take());
+            ipc::wait_or_terminate(&mut child, 35000, 3000, "Isolation guard")?;
+            return Err("HidHide isolation preflight rejected.".into());
+        }
+        if ready.as_deref() != Ok("ISOLATED") {
             let mut error = "HidHide isolation unavailable.".to_owned();
             if let Err(e) = guard.close() {
                 error.push_str(&format!(" Cleanup failed: {e}"))
@@ -88,7 +95,7 @@ impl Guard {
     pub fn close(&mut self) -> Result<()> {
         if let Some(mut guard) = self.child.take() {
             // In-flight snapshot, three rollback calls and a port cycle.
-            wait_guard(&mut guard, self.job.as_ref(), 28000)?
+            wait_guard(&mut guard, self.job.as_ref(), 35000)?
         }
         Ok(())
     }
@@ -100,12 +107,12 @@ impl Drop for Guard {
 }
 fn wait_guard(child: &mut Child, job: Option<&Handle>, timeout: u32) -> Result<()> {
     drop(child.stdin.take());
-    match ipc::wait(child, timeout)? {
-        Some(status) if status.success() => Ok(()),
-        Some(_) => {
+    match ipc::wait(child, timeout) {
+        Ok(Some(status)) if status.success() => Ok(()),
+        Ok(Some(_)) => {
             Err("Isolation not confirmed. Check isolation.json and Recover-Isolation.cmd.".into())
         }
-        None => {
+        Ok(None) | Err(_) => {
             if let Some(job) = job {
                 let _ = unsafe { TerminateJobObject(job.0, 1) };
             }
@@ -217,15 +224,23 @@ impl Paths {
         if self.backup().try_exists()? {
             fs::remove_file(self.backup())?;
         }
-        fs::remove_file(self.journal())?;
+        if self.journal().try_exists()? {
+            fs::remove_file(self.journal())?;
+        }
         Ok(())
     }
     fn recover(&self, automatic: bool, driver: &mut impl Driver) -> Result<()> {
         let journal = self.journal();
-        if !journal.try_exists()? {
+        if !journal.try_exists()? && !self.backup().try_exists()? {
             return Ok(());
         }
-        let read = |path: &Path| -> Result<Delta> { Delta::parse(&fs::read_to_string(path)?) };
+        let read = |path: &Path| -> Result<Delta> {
+            let delta = Delta::parse(&fs::read_to_string(path)?)?;
+            if !delta.valid(self, automatic) {
+                return Err("Invalid isolation journal.".into());
+            }
+            Ok(delta)
+        };
         let saved = match read(&journal).or_else(|_| read(&self.backup())) {
             Ok(delta) => delta,
             Err(_) => {
@@ -239,7 +254,9 @@ impl Paths {
                         if self.backup().try_exists()? {
                             fs::rename(self.backup(), archive.with_extension("corrupt.bak"))?;
                         }
-                        fs::rename(journal, archive)?;
+                        if journal.try_exists()? {
+                            fs::rename(journal, archive)?;
+                        }
                         eprintln!(
                             "Damaged journal archived. Check HidHide application registrations manually."
                         );
@@ -249,11 +266,6 @@ impl Paths {
                 return Err("Damaged isolation.json. Review HidHide entries manually, then run Recover-Isolation.cmd.".into());
             }
         };
-        if !saved.valid(self, automatic) {
-            return Err(
-                "Invalid isolation journal. Check isolation.json before manual recovery.".into(),
-            );
-        }
         saved.restore(driver)?;
         self.clear_journal()
     }
@@ -442,14 +454,15 @@ impl Delta {
         let bytes = serde_json::to_vec(self)?;
         // Publish complete files without replacing any pending transaction.
         // The backup is durable before the first driver change.
-        for dest in [paths.journal(), paths.backup()] {
+        let publish_file = |dest: PathBuf| -> Result<()> {
             let tmp = dest.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-            let mut file = fs::OpenOptions::new()
+            let file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .share_mode(0)
                 .open(&tmp)?;
             let publish = (|| -> Result<()> {
+                let mut file = file;
                 file.write_all(&bytes)?;
                 file.sync_all()?;
                 drop(file);
@@ -464,7 +477,13 @@ impl Delta {
             if publish.is_err() {
                 let _ = fs::remove_file(tmp);
             }
-            publish?;
+            publish
+        };
+        publish_file(paths.journal())?;
+        if let Err(error) = publish_file(paths.backup()) {
+            // No driver writes yet. Only remove the primary created by this call.
+            fs::remove_file(paths.journal())?;
+            return Err(error);
         }
         let result = active(driver);
         let restore = (|| -> Result<()> {
@@ -550,7 +569,14 @@ fn watch(
     Ok(())
 }
 
-fn isolate(paths: &Paths, pid: &str, path: &str, engine: &str, cycle: bool) -> Result<()> {
+fn isolate(
+    paths: &Paths,
+    pid: &str,
+    path: &str,
+    engine: &str,
+    cycle: bool,
+    armed: &Cell<bool>,
+) -> Result<()> {
     if io::stdin().is_terminal()
         || io::stdout().is_terminal()
         || !file_is(&paths.preview, PREVIEW)
@@ -582,6 +608,7 @@ fn isolate(paths: &Paths, pid: &str, path: &str, engine: &str, cycle: bool) -> R
         paths,
         &mut driver,
         |driver| {
+            armed.set(true);
             driver.apply(&delta.flags(&before, false))?;
             let mut verify = || {
                 driver
@@ -627,6 +654,14 @@ pub fn run(args: &[&str]) -> Result<()> {
             thread::park()
         }
     }
+    let armed = Cell::new(false);
+    let result = run_locked(args, &armed);
+    if result.is_err() && !armed.get() && args.first() == Some(&"--isolation-guard") {
+        let _ = writeln!(io::stdout(), "ISOLATION_REJECTED");
+    }
+    result
+}
+fn run_locked(args: &[&str], armed: &Cell<bool>) -> Result<()> {
     let _singleton = Handle::singleton(
         r"Global\BT-Haptics.Isolation",
         "Another isolation guard is active.",
@@ -642,9 +677,11 @@ pub fn run(args: &[&str]) -> Result<()> {
             writeln!(io::stdout(), "HidHide recovery complete.")?;
             Ok(())
         }
-        ["--isolation-guard", pid, path, engine] => isolate(&paths, pid, path, engine, false),
+        ["--isolation-guard", pid, path, engine] => {
+            isolate(&paths, pid, path, engine, false, armed)
+        }
         ["--isolation-guard", pid, path, engine, "--cycle-port"] => {
-            isolate(&paths, pid, path, engine, true)
+            isolate(&paths, pid, path, engine, true, armed)
         }
         _ => Err("Invalid guard parameters.".into()),
     }

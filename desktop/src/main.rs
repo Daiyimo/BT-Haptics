@@ -238,6 +238,9 @@ impl App {
         self.studio.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
+fn isolation_pending(root: &Path) -> bool {
+    root.join("isolation.json").exists() || root.join("isolation.json.bak").exists()
+}
 fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
     let (_instance, first) = Object::mutex(r"Local\BTHaptics.Web.Instance")?;
     let activate = Object::event(r"Local\BTHaptics.Web.Show", false)?;
@@ -273,12 +276,12 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         unpack(&dir, VIIPER)?;
         let bridge = unpack(&dir, PAD)?;
         let data_dir = root.to_string_lossy().into_owned();
-        if root.join("isolation.json").exists()
+        if isolation_pending(&root)
             && probe::execute(
                 &bridge,
                 &["--recover-pending", "--data-dir", &data_dir],
                 vec![],
-                18,
+                25,
             )
             .is_err()
         {

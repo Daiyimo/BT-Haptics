@@ -361,6 +361,32 @@ fn monitor_rolls_back_after_loss_and_preserves_unconfirmed_changes() -> Result<(
     assert_eq!(fs::read(&archive)?, b"{");
     fs::remove_file(archive)?;
 
+    let mut invalid = delta.clone();
+    invalid.devices.clear();
+    fs::write(&journal, serde_json::to_vec(&invalid)?)?;
+    fs::write(paths.backup(), serde_json::to_vec(&delta)?)?;
+    paths.recover(true, &mut mock)?;
+    assert!(!journal.exists() && !paths.backup().exists());
+    fs::write(paths.backup(), serde_json::to_vec(&delta)?)?;
+    paths.recover(true, &mut mock)?;
+    assert!(!paths.backup().exists());
+    fs::write(&journal, serde_json::to_vec(&invalid)?)?;
+    assert!(paths.recover(true, &mut mock).is_err());
+    paths.recover(false, &mut mock)?;
+    let archive = fs::read_dir(&paths.root)?.next().unwrap()?.path();
+    assert_eq!(archive.extension().unwrap(), "corrupt");
+    fs::remove_file(archive)?;
+    fs::write(paths.backup(), b"old")?;
+    assert!(
+        delta
+            .with_journal(&paths, &mut mock, |_| panic!("must not apply"), || Ok(()))
+            .is_err()
+    );
+    assert!(!journal.exists());
+    assert_eq!(fs::read(paths.backup())?, b"old");
+    fs::remove_file(paths.backup())?;
+    assert!(fs::read_dir(&paths.root)?.next().is_none());
+
     // The lease is closed, but the driver ignored a rollback. Do not remove
     // its journal, cycle the USB port or let another transaction overwrite it.
     delta
