@@ -194,13 +194,20 @@ class EvidenceTests(unittest.TestCase):
     def test_install_requires_opt_in_and_preserves_previous_launcher(self):
         with tempfile.TemporaryDirectory() as temp:
             rec = Mock(out=Path(temp))
+            rec.run.return_value = (0, "")
             exe = rec.out / "launcher.exe"
             exe.write_bytes(b"old")
             backup = rec.out / "BT-Haptics.previous.exe"
-            collect.publish(rec, "test.dll", exe)
+            _, record = collect.publish(rec, "test.dll", exe)
+            self.assertFalse(record["install_root"])
+            self.assertIsNone(record["root_backup"])
+            self.assertEqual(record["previous_root_exe_sha256"], collect.sha256_file(exe))
             self.assertNotIn("-InstallRoot", rec.run.call_args.args[2])
             self.assertFalse(backup.exists())
-            collect.publish(rec, "test.dll", exe, True)
+            _, record = collect.publish(rec, "test.dll", exe, True)
+            self.assertTrue(record["install_root"])
+            self.assertEqual(record["root_backup"], backup.name)
+            self.assertEqual(record["previous_root_exe_sha256"], collect.sha256_file(backup))
             self.assertIn("-InstallRoot", rec.run.call_args.args[2])
             self.assertEqual(backup.read_bytes(), b"old")
             with self.assertRaises(FileExistsError):

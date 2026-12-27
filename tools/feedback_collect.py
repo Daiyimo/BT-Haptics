@@ -78,18 +78,29 @@ def redact(text):
     return re.sub(r"(?i)[a-z]:[\\/]+users[\\/]+[^\\/\r\n]+", "<home>", text)
 
 
+def installation_record(root_exe, install):
+    previous = sha256_file(root_exe) if root_exe.is_file() else None
+    return {
+        "install_root": install,
+        "previous_root_exe_sha256": previous,
+        "root_backup": "BT-Haptics.previous.exe" if install and previous else None,
+    }
+
+
 def publish(rec, dll, root_exe, install=False):
+    record = installation_record(root_exe, install)
     args = ["pwsh", "-NoProfile", "-File", "tools/publish-local.ps1",
             "-ViiperDll", str(dll), "-OutputRoot", str(rec.out)]
     if install:
-        if root_exe.is_file():
-            backup = rec.out / "BT-Haptics.previous.exe"
+        if record["root_backup"]:
+            backup = rec.out / record["root_backup"]
             with root_exe.open("rb") as src, backup.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
-            if sha256_file(backup) != sha256_file(root_exe):
+            if sha256_file(backup) != record["previous_root_exe_sha256"]:
                 raise SystemExit("root backup mismatch")
         args.append("-InstallRoot")
-    return rec.run("publish-local", subprocess.list2cmdline(args), args, timeout=1800)
+    code, _ = rec.run("publish-local", subprocess.list2cmdline(args), args, timeout=1800)
+    return code, record
 
 
 class Recorder:
@@ -181,14 +192,13 @@ def main(argv=None):
         raise SystemExit(f"missing vendor directory: {vendor}")
     rec = Recorder(out)
     root_exe = ROOT / "BT-Haptics.exe"
-    previous_root = sha256_file(root_exe) if root_exe.is_file() else None
     engine_exe = ROOT / "engine/target/release/bt-haptics-engine.exe"
     bridge_exe = out / f"local-{TOOL_VERSION}/bridge/KunpengBridge.Preview.exe"
     player_exe = out / f"local-{TOOL_VERSION}/player/BT-Haptics.exe"
     zelda_path = out / "zelda-profile.json"
     zelda_path.write_text(json.dumps(ZELDA_PROFILE, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    code, _ = publish(rec, dll, root_exe, args.install_root)
+    code, installation = publish(rec, dll, root_exe, args.install_root)
     if code != 0:
         rec.finish_raw()
         raise SystemExit("publish-local failed; see logs/publish-local.log")
@@ -362,10 +372,8 @@ def main(argv=None):
         "task": "G01", "date": datetime.date.today().isoformat(), "workspace": ROOT.name, "branch": log("git-branch").strip(),
         "head": line_matching(log("git-head"), "") or "",
         "review_baseline": {"reviewed_head": log("git-head").strip(), "baseline": "c78dded"},
-        "version": TOOL_VERSION, "install_root": args.install_root,
-        "root_backup": "BT-Haptics.previous.exe" if args.install_root and previous_root else None,
+        "version": TOOL_VERSION, **installation,
         "worktree": log("git-status").strip(),
-        "previous_root_sha256": previous_root,
         "os": platform.platform(),
         "toolchain": {**{key: log(key).strip() for key in ("rustc","cargo","node")}, "python": platform.python_version()},
         "device": {"pid": None, "model": None, "firmware": None, "connection": None, "count": None, "mapping_software": None},
