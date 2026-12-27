@@ -63,6 +63,7 @@ impl Link {
 }
 struct Run {
     mix: Option<Link>,
+    mix_gain: Option<(i32, i32)>,
     mode: Mode,
     link: Option<Link>,
     device: Value,
@@ -422,6 +423,7 @@ impl Session {
         };
         let flags = config::audio_flags(&device, &profile);
         let run = Run {
+            mix_gain: None,
             mix,
             mode,
             link: Some(link),
@@ -668,6 +670,7 @@ impl Run {
                 self.status["message"] = json!("正在重新连接 USB/IP 虚拟控制器…")
             }
             "DS_AUDIO_RECONNECT" | "DS_AUDIO_ERROR" if self.mix.is_some() => {
+                self.mix_gain = None;
                 self.status["dualSenseAudio"] = json!(if line == "DS_AUDIO_ERROR" {
                     "error"
                 } else {
@@ -686,14 +689,8 @@ impl Run {
                     parts.next().and_then(|g| g.parse::<i32>().ok()),
                     parts.next(),
                     parts.next(),
-                ) && let Some(link) = &self.mix
-                    && let Ok(_guard) = link.lock.lock()
-                {
-                    let key = config::gain_key(id, "");
-                    link.map
-                        .put(abi::PLAYBACK_GAIN, config::playback_gain(&self.gains, &key));
-                    link.map.put(abi::PLAYBACK_GENERATION, generation);
-                    self.status["dualSenseAudio"] = json!("ready");
+                ) {
+                    self.mix_gain = Some((generation, config::playback_gain(&self.gains, id)));
                 }
             }
             "AUDIO_RECONNECT" => {
@@ -997,6 +994,17 @@ impl Run {
                 return Some("虚拟手柄启动超时。");
             }
             link.map.put(24, unsafe { GetTickCount() } as i32);
+            // The endpoint is announced only once. Keep its gain pending
+            // across a busy settings map, without interrupting DS input.
+            if let Some((generation, gain)) = self.mix_gain
+                && let Some(audio) = &self.mix
+                && let Ok(_guard) = audio.lock.lock()
+            {
+                audio.map.put(abi::PLAYBACK_GAIN, gain);
+                audio.map.put(abi::PLAYBACK_GENERATION, generation);
+                self.mix_gain = None;
+                self.status["dualSenseAudio"] = json!("ready");
+            }
         } else if self.status["playbackGainPending"] == true
             && let Ok(_guard) = link.lock.lock()
         {
@@ -1232,6 +1240,7 @@ mod tests {
         status["running"] = json!(true);
         status["padBound"] = json!(true);
         let run = Run {
+            mix_gain: None,
             mix: None,
             mode: Mode::Native,
             link: Some(Link {
@@ -1266,6 +1275,31 @@ mod tests {
     }
 
     #[test]
+    fn ds_audio_retries_endpoint_gain_when_the_settings_lock_was_busy() {
+        let (_session, shared) = fake_session(&Uuid::new_v4().to_string());
+        let mut run = shared.lock().unwrap();
+        let link = Link::audio(&format!("KP70Studio_{}", Uuid::new_v4().simple())).unwrap();
+        let lock = link.lock.clone();
+        run.mix = Some(link);
+        run.status["dualSenseAudio"] = json!("starting");
+        let (ready, wait) = mpsc::channel();
+        let (release, done) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _guard = lock.lock().unwrap();
+            ready.send(()).unwrap();
+            done.recv().unwrap();
+        });
+        wait.recv().unwrap();
+        run.line("DS_AUDIO_ENDPOINT 1	device	Mock");
+        run.tick(Instant::now());
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        run.tick(Instant::now());
+        assert_eq!(run.status["dualSenseAudio"], "ready");
+        assert_eq!(run.status["running"], true);
+    }
+
+    #[test]
     fn ds_audio_uses_the_saved_profile_and_stops_with_the_bridge() {
         let mut d = device();
         d["nativeRhythm"] = json!(true);
@@ -1286,6 +1320,7 @@ mod tests {
             link.write_audio(&bytes);
             run.mix = Some(link);
             run.line("DS_AUDIO_ENDPOINT 1\tdefault\tTest");
+            run.tick(Instant::now());
             assert_eq!(run.status["dualSenseAudio"], "ready");
             run.line("DS_AUDIO_LEVEL 72");
             assert_eq!(run.status["dualSenseAudioLevel"], 72);
@@ -1293,6 +1328,7 @@ mod tests {
             assert_eq!(run.status["dualSenseAudioLevel"], 0);
             assert_eq!(run.status["dualSenseAudio"], "reconnecting");
             run.line("DS_AUDIO_ENDPOINT 2\tother\tTest 2");
+            run.tick(Instant::now());
             assert_eq!(run.status["dualSenseAudio"], "ready");
             run.line("DS_AUDIO_ERROR");
             assert_eq!(run.status["dualSenseAudio"], "error");
