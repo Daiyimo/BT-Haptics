@@ -2,7 +2,9 @@
 
 ## 离线反馈验证
 
-运行 `python tools/feedback_collect.py` 会在 artifacts/feedback 下构建候选并从解包源码重建，根目录启动器保持原样。需要安装时显式传入 `--install-root`，已有启动器会先备份到本次运行目录的 BT-Haptics.previous.exe。结果文件以候选哈希标识命令，另记录安装参数和旧文件哈希。
+运行 `python tools/feedback_collect.py` 会在 artifacts/feedback 下构建候选并从解包源码重建，根目录启动器保持原样。需要安装时显式传入 `--install-root`，已有启动器会先备份到本次运行目录的 BT-Haptics.previous.exe。结果文件以候选哈希标识命令，另记录安装参数和旧文件哈希。验证失败时会回滚本次安装。如果其他程序已替换根目录启动器，会保留备份并报告冲突。
+
+用 `--reviewed-head <提交>` 单独指定本轮修复前受审的提交，未提供时留空。构建提交另记于 `environment.head`。可用 `--vendor <目录>` 指向已有的锁定依赖，默认先查找源码包中的 `engine/vendor`，缺失时通过 `cargo vendor --locked` 同步三个项目。
 
 ## 自动化测试
 
@@ -83,7 +85,7 @@ python tests/e2e/webui_e2e.py --candidate artifacts/bridge-web-lab-local --out a
 
 ## CI
 
-`.github/workflows/ci.yml` 在 Windows runner 上依次执行 Rust 格式/lint/测试、前端测试、发布包校验和解压后的普通版 Chromium 测试。完整桥接浏览器用例另在具有已核验 libVIIPER 的本地运行。
+`.github/workflows/ci.yml` 在 Windows 上检查三个 Rust 项目的格式、Clippy 和测试，另跑桌面端 `full`、`lab`、Windows 文件区域检查、离线证据、软件桥接、前端与源码打包测试。CI 从随附源码重建 ASB14，构建并审计完整版，再用 Chromium 对该候选执行 `--bundled` 用例，覆盖模拟 706D 和软件桥接生命周期。
 
 ## 手工验收清单
 

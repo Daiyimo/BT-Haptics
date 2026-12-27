@@ -1302,7 +1302,7 @@ def main():
     variants = ap.add_mutually_exclusive_group()
     variants.add_argument('--public-only', action='store_true', help='Run against the public player without a bridge DLL')
     variants.add_argument('--bundled', action='store_true', help='Run against the single-file local DualSense build')
-    ap.add_argument("--local-art", action="store_true", help="Expect private art provided by -p:LocalArtDir")
+    ap.add_argument("--local-art", action="store_true", help="Expect private art provided by tools/publish-local.ps1 -LocalArtDir")
     args = ap.parse_args()
     run(args.candidate.resolve(), args.out.resolve(), args.public_only, args.bundled, args.local_art)
 

@@ -1,6 +1,6 @@
 # 参与贡献
 
-感谢为 BT-Haptics 做贡献。本项目使用 GPL-3.0 许可证；`src/BT-Haptics.Core/Native` 中的第三方二进制组件另有许可，见 `THIRD_PARTY_NOTICES.md`。
+感谢为 BT-Haptics 做贡献。本项目使用 GPL-3.0 许可证；`third_party/libviiper` 中的第三方源码和重建的 DLL另有许可，见 `THIRD_PARTY_NOTICES.md`。
 
 ## 开发环境
 

@@ -14,7 +14,7 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 
 ### Web 层
 
-`desktop/src/main.rs`、`tray.rs` 和 `http.rs` 负责单实例启动、托盘、端口解析和本地 API。Axum 从内嵌字节读取静态资源，不依赖外部 Web 服务器。除 `/api/health` 外，API 对 Host、Origin、修改方法、Content-Type、自定义请求标记和每次启动随机生成的访问令牌（`X-BT-Haptics-Token`）做校验；启动器把令牌写入配置目录的 `api-token.txt`，并通过页面 URL 片段交给前端。手柄配置、预设替换与导入、DualSense 配置和应用选项写入使用 `If-Match` / ETag 防止多窗口静默覆盖。
+`desktop/src/main.rs`、`tray.rs` 和 `http.rs` 负责单实例启动、托盘、端口解析和本地 API。Axum 从内嵌字节读取静态资源，不依赖外部 Web 服务器。所有请求都校验 Host，携带 Origin 时也校验其来源。修改请求还需 `Content-Type: application/json` 和 `X-BT-Haptics-Request: 1`。只有 `/api/health` 免除 API 令牌校验，健康检查使用 GET 或 HEAD。其他 API 需提供本次启动生成的 `X-BT-Haptics-Token`；启动器把令牌写入配置目录的 `api-token.txt`，并通过页面 URL 片段交给前端。手柄配置、预设替换与导入、DualSense 配置和应用选项写入使用 `If-Match` / ETag 防止多窗口静默覆盖。
 
 前端 `wwwroot/app.js` 是入口，模块划分为：
 

@@ -30,7 +30,7 @@ cargo test --locked --manifest-path padlink/Cargo.toml
 - [ ] CI 全部通过。
 - [ ] `docs/testing.md` 的手工验收项有记录，未执行项已说明。
 - [ ] 产品版本以 desktop/Cargo.toml 为准，普通版和桥接预览默认读取该值。同步更新 engine 和 padlink 的 Cargo.toml 及三份 Cargo.lock，完整版打包检查 Rust 包版本。
-- [ ] 推送 v<产品版本> 标签后，CI 从锁定工具链及源码重建 DLL、测试完整版并上传附件，使用同一批文件创建 GitHub Release 草稿。核对两个 ZIP 中的 BUILD-INFO.json 与独立清单一致，variant 为 full，commit 等于候选提交，dirty 为 false。检查 EXE 及四项内嵌资源摘要，确认托盘及真机验收后再发布草稿。
+- [ ] 推送 v<产品版本> 标签后，CI 从锁定工具链及源码重建 DLL、测试完整版并上传附件，使用同一批文件创建 GitHub Release 草稿。核对两个 ZIP 中的 BUILD-INFO.json 与独立清单一致，variant 为 full，commit 等于候选提交，dirty 为 false。检查 EXE 及三项内嵌组件（引擎、桥接程序和 libVIIPER.dll）的摘要，确认托盘及真机验收后再发布草稿。
 - [ ] 更新 `CHANGELOG.md` 与 README 的支持范围。
 - [ ] 检查 `THIRD_PARTY_NOTICES.md` 与实际随包组件一致，确认 GPL 组件源码获取方式与专有组件授权。
 - [ ] 在干净 Windows 11 x64 环境解压玩家包，通过启动器打开页面（URL 片段携带本次令牌），验证双击启动、本地页面、托盘退出与配置保存；确认直接访问不带令牌的 `/api/*` 返回 401。
