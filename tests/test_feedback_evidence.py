@@ -5,12 +5,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import feedback_collect as collect
+import feedback_evidence as evidence
 
 TOOL = ROOT / "tools" / "feedback_evidence.py"
 
@@ -218,6 +219,68 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(collect.redact(r"SHA256   X   G:\checkout\trunc…" + ending).strip(),
                                  "SHA256   X   <path>")
 
+    def test_install_rolls_back_on_failure_with_and_without_previous_exe(self):
+        for old in (None, b"old"):
+            with tempfile.TemporaryDirectory() as temp, patch.object(collect, "ROOT", Path(temp)):
+                root = Path(temp) / "BT-Haptics.exe"
+                if old:
+                    root.write_bytes(old)
+                out = Path(temp) / "run"
+                candidate = out / f"local-{collect.TOOL_VERSION}/player/BT-Haptics.exe"
+                def fail_after_install(*args, **kwargs):
+                    candidate.parent.mkdir(parents=True)
+                    candidate.write_bytes(b"new")
+                    root.write_bytes(b"new")
+                    raise SystemExit("broken")
+                with patch.object(collect.Recorder, "run", side_effect=fail_after_install):
+                    with self.assertRaisesRegex(SystemExit, "broken"):
+                        collect.main(["--install-root", "--out", str(out), "--vendor", temp, "--libviiper", __file__])
+                self.assertEqual(root.read_bytes() if root.exists() else None, old)
+
+    def test_installed_evidence_checks_root_candidate_and_backup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            root = out / "root.exe"
+            root.write_bytes(b"old")
+            rec = Mock(out=out)
+            rec.run.return_value = (0, "")
+            _, record = collect.publish(rec, "test.dll", root, True)
+            record["version"] = collect.TOOL_VERSION
+            candidate = out / f"local-{collect.TOOL_VERSION}/player/BT-Haptics.exe"
+            candidate.parent.mkdir(parents=True)
+            candidate.write_bytes(b"new")
+            root.write_bytes(b"new")
+            sha = collect.sha256_file(root)
+            build = {"root_exe_sha256": sha, "candidate_sha256": sha}
+            self.assertFalse(evidence.installation_errors(record, build, out, root))
+            self.assertTrue(evidence.installation_errors(record, {"candidate_sha256":sha}, out, root))
+            for path in (root, candidate, out / record["root_backup"]):
+                saved = path.read_bytes()
+                path.write_bytes(b"changed")
+                self.assertTrue(evidence.installation_errors(record, build, out, root))
+                if path != candidate:
+                    with self.assertRaises(RuntimeError):
+                        collect.rollback_install(out, root, record)
+                path.write_bytes(saved)
+
+    def test_collection_derives_states_and_keeps_manual_tasks(self):
+        build = "A" * 64
+        tasks = {"G01":{"commands":[{"command":"test","exitCode":1,"startedAt":"today","build":build}],
+                        "assertions":[{"name":"check","passed":True}]}, "A07":{"state":"待真机"}}
+        self.assertEqual(collect.derive_states(tasks, Path("."), build, []), ["G01"])
+        self.assertEqual(tasks["G01"]["state"], "需返工")
+        self.assertEqual(tasks["A07"]["state"], "待真机")
+
+    def test_reference_never_exports_base_username(self):
+        with tempfile.TemporaryDirectory() as temp:
+            user = Path(temp) / "Users" / "private-name"
+            user.mkdir(parents=True)
+            _, spec, results = self.make_case(user, {})
+            final = user / "final"
+            subprocess.run([sys.executable, str(TOOL), "--base", str(user), "--final", str(final),
+                            "--results", str(results), "--spec", str(spec)], check=True, capture_output=True)
+            self.assertNotIn("private-name", (final / "runs.json").read_text(encoding="utf8"))
+
     def test_standalone_candidate_with_different_root_and_dynamic_version(self):
         with tempfile.TemporaryDirectory() as temp:
             build = hashlib.sha256(b"candidate").hexdigest().upper()
@@ -227,7 +290,7 @@ class EvidenceTests(unittest.TestCase):
             temp, spec, path = self.make_case(temp, tasks)
             record = json.loads(path.read_text("utf8"))
             record["build"] = {"candidate_sha256": build}
-            record["environment"].update(version="9.9.9", head="abcd123")
+            record["environment"].update(version="9.9.9", head="1234567", review_baseline={"reviewed_head": "abcd123"})
             path.write_text(json.dumps(record), encoding="utf8")
             player = temp / "final-test-run/local-9.9.9/player/BT-Haptics.exe"
             player.parent.mkdir(parents=True)

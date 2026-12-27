@@ -119,6 +119,34 @@ def build_hashes_from_files(final, version):
     return out
 
 
+def installation_errors(env, build, out, root_exe):
+    if not env.get("install_root"):
+        return []
+    errors = []
+    installed = build.get("root_exe_sha256")
+    if (not isinstance(installed, str) or not root_exe.is_file()
+            or sha256_file(root_exe).upper() != installed.upper()):
+        errors.append("根目录 EXE 缺失或哈希不匹配")
+    candidate = out / f"local-{env.get('version')}/player/BT-Haptics.exe"
+    if (not candidate.is_file() or not isinstance(installed, str)
+            or sha256_file(candidate).upper() != installed.upper()
+            or str(build.get("candidate_sha256")).upper() != installed.upper()):
+        errors.append("安装版本与候选 EXE 不匹配")
+    previous = env.get("previous_root_exe_sha256")
+    backup = out / "BT-Haptics.previous.exe"
+    if "previous_root_exe_sha256" not in env or "root_backup" not in env:
+        errors.append("缺少安装前记录")
+    elif previous is None:
+        if env["root_backup"] is not None or backup.exists():
+            errors.append("无旧版本但存在备份")
+    elif (env["root_backup"] != backup.name or not backup.is_file()
+          or sha256_file(backup).upper() != str(previous).upper()):
+        errors.append("旧版 EXE 备份缺失或哈希不匹配")
+    if env.get("rollback_requested"):
+        errors.append("该次安装已请求回滚")
+    return errors
+
+
 def validate_commands(entry, results_dir, expected_build, build_errors):
     """Return (status, reasons, commands) where status is ok/unverified/failed."""
     commands = entry.get("commands")
@@ -307,8 +335,7 @@ def main(argv=None):
     build_errors = []
     if primary == "candidate_sha256" and primary not in file_hashes:
         build_errors.append("候选 EXE 缺失")
-    if environment.get("install_root") and "root_exe_sha256" not in file_hashes:
-        build_errors.append("根目录 EXE 缺失")
+    build_errors.extend(installation_errors(environment, build, final, ROOT / "BT-Haptics.exe"))
     for key in ("root_exe_sha256", "candidate_sha256", "desktop_release_sha256", "engine_release_sha256"):
         if key not in build:
             continue
@@ -338,7 +365,7 @@ def main(argv=None):
     if not isinstance(results_tasks, dict):
         raise SystemExit("results.tasks must be an object")
     def reference(path):
-        for parent in (ROOT, base.parent, final.parent):
+        for parent in (ROOT, base, final):
             if path.is_relative_to(parent) and parent.parent != parent:
                 return path.relative_to(parent).as_posix()
         return path.name
@@ -425,7 +452,7 @@ def main(argv=None):
             "measured": result["measured"],
         }
     output = {
-        "spec": "bt-five-spec-20261227-v1", "baseline": "c78dded", "headAtReview": environment.get("head"),
+        "spec": "bt-five-spec-20261227-v1", "baseline": "c78dded", "headAtReview": environment.get("review_baseline", {}).get("reviewed_head"),
         "exported": results.get("generatedAt") or results.get("exported") or "",
         "tasks": tasks_output,
     }

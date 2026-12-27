@@ -5,10 +5,12 @@ Usage:
   python tools/feedback_collect.py --run-id 20261227-153000 \
       [--out artifacts/feedback/final-20261227-153000] \
       [--libviiper .tools/libviiper-out/libVIIPER.dll] \
-      [--vendor artifacts/codex-rust/src/engine/vendor]
+      [--vendor PATH] [--reviewed-head COMMIT]
 
 By default only build the candidate. --install-root explicitly confirms
 replacement of BT-Haptics.exe after backing it up in the run directory.
+Failed verification restores the previous launcher. Without --vendor the
+collector uses bundled sources or runs cargo vendor --locked.
 
 The generated results.json follows bt-feedback-results-v1 and records each
 command, actual exit code, start time, duration, build hash and captured log.
@@ -28,6 +30,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from feedback_evidence import evaluate_task, installation_errors
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TOOL_VERSION = re.search(r'^version = "([^"]+)"', (ROOT / "desktop/Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
@@ -98,9 +102,46 @@ def publish(rec, dll, root_exe, install=False):
                 shutil.copyfileobj(src, dst)
             if sha256_file(backup) != record["previous_root_exe_sha256"]:
                 raise SystemExit("root backup mismatch")
+        rec.installation = record
         args.append("-InstallRoot")
     code, _ = rec.run("publish-local", subprocess.list2cmdline(args), args, timeout=1800)
     return code, record
+
+
+def rollback_install(out, root_exe, record):
+    previous = record["previous_root_exe_sha256"]
+    current = sha256_file(root_exe) if root_exe.is_file() else None
+    if current == previous:
+        return
+    candidate = out / f"local-{TOOL_VERSION}/player/BT-Haptics.exe"
+    if current and (not candidate.is_file() or current != sha256_file(candidate)):
+        raise RuntimeError("root launcher changed independently; backup retained")
+    if previous is None:
+        root_exe.unlink()
+        return
+    backup = out / record["root_backup"]
+    with tempfile.NamedTemporaryFile(dir=root_exe.parent, delete=False) as temp:
+        stage = pathlib.Path(temp.name)
+    try:
+        shutil.copyfile(backup, stage)
+        if sha256_file(stage) != previous:
+            raise RuntimeError("refusing to restore damaged backup")
+        os.replace(stage, root_exe)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def derive_states(tasks, out, build, errors):
+    failed = []
+    for key, task in tasks.items():
+        if "commands" not in task and "assertions" not in task:
+            continue
+        result = evaluate_task(key, task, out, build, errors)
+        task["state"] = result["state"]
+        if result["status"] in ("failed", "unverified"):
+            failed.append(key)
+            task["actual"] = result["reason"]
+    return failed
 
 
 class Recorder:
@@ -114,6 +155,7 @@ class Recorder:
         self.raw = []
         self.env = find_env()
         self.build = None
+        self.installation = None
 
     def run(self, key, display, argv, cwd=ROOT, timeout=900):
         started = utc_now()
@@ -174,7 +216,8 @@ def main(argv=None):
     parser.add_argument("--run-id", default=datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     parser.add_argument("--out", type=pathlib.Path)
     parser.add_argument("--libviiper", type=pathlib.Path, default=ROOT / ".tools/libviiper-out/libVIIPER.dll")
-    parser.add_argument("--vendor", type=pathlib.Path, default=ROOT / "artifacts/codex-rust/src/engine/vendor")
+    parser.add_argument("--vendor", type=pathlib.Path)
+    parser.add_argument("--reviewed-head", help="commit reviewed before the fixes, separate from build HEAD")
     parser.add_argument("--install-root", action="store_true", help="confirm root launcher replacement with backup")
     args = parser.parse_args(argv)
     run_id = args.run_id
@@ -185,13 +228,36 @@ def main(argv=None):
         raise SystemExit(f"refusing to overwrite existing run directory: {out}")
     out.mkdir(parents=True, exist_ok=True)
     dll = args.libviiper.resolve()
-    vendor = args.vendor.resolve()
+    vendor = args.vendor.resolve() if args.vendor else ROOT / "engine/vendor"
+    reviewed = None
+    if args.reviewed_head:
+        reviewed = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "--end-of-options", args.reviewed_head + "^{commit}"],
+            cwd=ROOT, text=True).strip()
     if not dll.is_file():
         raise SystemExit(f"missing libVIIPER.dll: {dll}")
-    if not vendor.is_dir():
+    if args.vendor and not vendor.is_dir():
         raise SystemExit(f"missing vendor directory: {vendor}")
     rec = Recorder(out)
     root_exe = ROOT / "BT-Haptics.exe"
+    if not vendor.is_dir():
+        vendor = out / "vendor"
+        cmd = [CARGO, "vendor", "--locked", "--manifest-path", "engine/Cargo.toml",
+               "--sync", "desktop/Cargo.toml", "--sync", "padlink/Cargo.toml", str(vendor)]
+        if rec.run("vendor", subprocess.list2cmdline(cmd), cmd)[0]:
+            rec.finish_raw()
+            raise SystemExit("cargo vendor failed; supply --vendor for offline builds")
+    try:
+        collect(args, rec, dll, root_exe, vendor, reviewed)
+    except BaseException:
+        if rec.installation:
+            rollback_install(out, root_exe, rec.installation)
+            print("Root launcher restored to its previous state.", file=sys.stderr)
+        raise
+
+
+def collect(args, rec, dll, root_exe, vendor, reviewed):
+    out, run_id = rec.out, args.run_id
     engine_exe = ROOT / "engine/target/release/bt-haptics-engine.exe"
     bridge_exe = out / f"local-{TOOL_VERSION}/bridge/KunpengBridge.Preview.exe"
     player_exe = out / f"local-{TOOL_VERSION}/player/BT-Haptics.exe"
@@ -222,6 +288,8 @@ def main(argv=None):
     rec.run("git-diff", "git diff --stat c78dded -- engine/src third_party/libviiper src/BT-Haptics.Web/wwwroot",
             ["git", "diff", "--stat", "c78dded", "--", "engine/src", "third_party/libviiper", "src/BT-Haptics.Web/wwwroot"])
 
+    rec.run("libviiper-diff", "git diff --exit-code --stat c78dded -- third_party/libviiper",
+            ["git", "diff", "--exit-code", "--stat", "c78dded", "--", "third_party/libviiper"])
     rec.run("git-branch", "git branch --show-current", ["git", "branch", "--show-current"])
     for tool, binary in (("rustc", "rustc"), ("cargo", CARGO), ("node", "node")):
         rec.run(tool, f"{tool} --version", [binary, "--version"])
@@ -371,7 +439,7 @@ def main(argv=None):
     env = {
         "task": "G01", "date": datetime.date.today().isoformat(), "workspace": ROOT.name, "branch": log("git-branch").strip(),
         "head": line_matching(log("git-head"), "") or "",
-        "review_baseline": {"reviewed_head": log("git-head").strip(), "baseline": "c78dded"},
+        "review_baseline": {"reviewed_head": reviewed, "baseline": "c78dded"},
         "version": TOOL_VERSION, **installation,
         "worktree": log("git-status").strip(),
         "os": platform.platform(),
@@ -385,20 +453,20 @@ def main(argv=None):
 
     tests = {
         "G01": {
-            "state": "离线通过", "commands": command("git-head", "git-status", "publish-local"),
+            "commands": command("git-head", "git-status", "publish-local"),
             "assertions": [exit_ok("git-head"), exit_ok("git-status"), exit_ok("publish-local"),
                            assertion("候选与桌面构建一致", rec.build == build["desktop_release_sha256"])],
             "actual": f"已记录 HEAD、工作树、构建哈希、时间与工具链版本。{action}。",
             "gap": "未执行真实手柄或游戏测试，相关字段按规格写 null。",
         },
         "G02": {
-            "state": "离线通过", "commands": command("git-diff"),
-            "assertions": [exit_ok("git-diff")],
-            "actual": "对照 c78dded：engine/src 布局迁移、third_party/libviiper 无差异、wwwroot 改动、宿主/桥接职责划分已核对。",
-            "gap": "真实硬件等价性未定。",
+            "commands": command("git-diff", "libviiper-diff"),
+            "assertions": [exit_ok("git-diff"), exit_ok("libviiper-diff", "libviiper 与基准无差异")],
+            "actual": "已记录 engine/src、wwwroot 和 third_party/libviiper 相对 c78dded 的差异统计，单独检查 libviiper 是否有变化。",
+            "gap": "差异统计无法证明宿主与桥接职责划分或硬件等价性。",
         },
         "G03": {
-            "state": "离线通过", "commands": command("test-desktop", "test-desktop-full", "test-desktop-lab", "test-web", "test-feedback-evidence"),
+            "commands": command("test-desktop", "test-desktop-full", "test-desktop-lab", "test-web", "test-feedback-evidence"),
             "assertions": fmt_clippy_tests("desktop") + [
                 exit_ok("test-desktop-full"), exit_ok("test-desktop-lab"),
                 contains("test-desktop", "session::tests::diagnostics_deduplicate_input_summary_and_split_input_edges ... ok"),
@@ -410,7 +478,7 @@ def main(argv=None):
             "gap": "真实会话长时间诊断体积与磁盘行为未验证（默认关闭）。",
         },
         "G04": {
-            "state": "离线通过", "commands": command("test-desktop"),
+            "commands": command("test-desktop"),
             "assertions": [
                 contains("test-desktop", "http::tests::backup_errors_and_request_types_map_to_expected_status ... ok"),
                 contains("test-desktop", "session::tests::save_with_session_requires_matching_running_audio_session ... ok"),
@@ -420,13 +488,13 @@ def main(argv=None):
             "gap": "未在真实 DS 断线/重连硬件上演练。",
         },
         "A01": {
-            "state": "离线通过", "commands": command("test-desktop"),
+            "commands": command("test-desktop"),
             "assertions": [contains("test-desktop", "hardware::discovery::tests::kp20_route_matrix ... ok")],
             "actual": "discovery.rs Scan 分类与 kp20_route_matrix 覆盖标准输入、厂商控制集合、同 PID 两台、控制占用、错误长度、共享产品串、残留接收器槽位。",
             "gap": "未在真实 KP20/20 精英上验证。",
         },
         "A02": {
-            "state": "离线通过", "commands": command("test-desktop", "test-web"),
+            "commands": command("test-desktop", "test-web"),
             "assertions": [
                 contains("test-desktop", "config::tests::grip_compatible_switch_creates_full_recovery_point ... ok"),
                 regex("test-web", r"ℹ fail 0", "Web 测试无失败"),
@@ -435,7 +503,7 @@ def main(argv=None):
             "gap": "四路组合报文固件支持仍待实机。",
         },
         "A03": {
-            "state": "离线通过", "commands": command("test-engine"),
+            "commands": command("test-engine"),
             "assertions": fmt_clippy_tests("engine") + [
                 contains("test-engine", "rhythm_stage_sequence_and_reason_codes ... ok"),
             ],
@@ -443,7 +511,7 @@ def main(argv=None):
             "gap": "未跑真实 48 kHz 采集与实体马达。",
         },
         "A04": {
-            "state": "离线通过", "commands": command("test-engine"),
+            "commands": command("test-engine"),
             "assertions": [
                 contains("test-engine", "win::native::tests::rumble_owners_and_clear ... ok"),
                 contains("test-engine", "win::native::tests::pulse_cutoff_boundary_and_gap_evidence ... ok"),
@@ -452,7 +520,7 @@ def main(argv=None):
             "gap": "仅验证当前编码，不证明固件行为。",
         },
         "A05": {
-            "state": "离线通过", "commands": command("test-desktop", "test-engine", "test-padlink"),
+            "commands": command("test-desktop", "test-engine", "test-padlink"),
             "assertions": [
                 contains("test-desktop", "production_unique_uses_online_state_and_identity_intersection ... ok"),
                 contains("test-engine", "win::xinput::tests::stale_slot_is_ignored_and_identity_is_rechecked_before_write ... ok"),
@@ -462,7 +530,7 @@ def main(argv=None):
             "gap": "未连接真实双同 PID 手柄；同型号同槽位热替换序列号无法单独识别。",
         },
         "A06": {
-            "state": "离线通过", "commands": command("test-desktop"),
+            "commands": command("test-desktop"),
             "assertions": [
                 contains("test-desktop", "config::tests::grip_compatible_switch_creates_full_recovery_point ... ok"),
                 contains("test-desktop", "config::tests::grip_switch_failure_preserves_existing_recovery_point ... ok"),
@@ -476,13 +544,13 @@ def main(argv=None):
         "A08": {"state": "受限交付", "actual": "docs/compatibility.md 与 docs/getting-started.md 区分检测到接口、已发命令和玩家确认，并说明双握把兼容模式、脉冲预算及调度限制、非阻塞语音推理和诊断计数。", "gap": "20 标准与精英的实机签收矩阵待真机。"},
         "B01": {"state": "缺资料", "actual": "未取得玩家所指菜单的画面、游戏版本、键位图与 Steam Input 设置；已按标题页/系统菜单/详情/按键提示分类记录缺口，未提交全局换键补丁。", "gap": "需要玩家提供游戏内键位截图/版本。"},
         "B02": {
-            "state": "离线通过", "commands": command("test-padlink"),
+            "commands": command("test-padlink"),
             "assertions": [contains("test-padlink", "input::menu_and_faces_roundtrip ... ok")],
             "actual": "menu_and_faces_roundtrip 黄金向量覆盖 Start/Back/ABXY/触摸/摇杆阈值/扳机/释放与中性帧。",
             "gap": "未验证真实游戏消费。",
         },
         "B03": {
-            "state": "离线通过", "commands": command("usbip", "test-desktop"),
+            "commands": command("usbip", "test-desktop"),
             "assertions": usbip_assertions + [
                 contains("test-desktop", "session::tests::diagnostics_deduplicate_input_summary_and_split_input_edges ... ok"),
                 contains("test-desktop", "session::tests::diagnostics_count_frames_once_across_edges_and_summaries ... ok"),
@@ -494,13 +562,13 @@ def main(argv=None):
         "B04": {"state": "缺资料", "actual": "默认仍为 Start→Options、Back→Create；触摸操作为启用触摸模拟后按住 Back 再按 R3，已在文档说明。未确认目标游戏确实需要不同映射。", "gap": "若真机证明默认键不满足，再按规格加可撤销局部兼容配置。"},
         "B05": {"state": "待真机", "actual": "未执行：需唯一虚拟目标、桥接先就绪、短按 20 次/长按 5 次及返回/详情/切窗/重连验证。", "gap": "缺少游戏与观察记录。"},
         "C01": {
-            "state": "离线通过", "commands": command("test-padlink"),
+            "commands": command("test-padlink"),
             "assertions": [contains("test-padlink", "feedback::fake_clock_replay_reports_per_side_stats ... ok")],
             "actual": "feedback.rs 逐侧 SideStats 与上游批次/拒绝/帧/灯色冲突计数保留；诊断开启时输出 FEEDBACK_DIAG，无逐帧打印。",
             "gap": "未在真实游戏中采集长时统计。",
         },
         "C02": {
-            "state": "离线通过", "commands": command("test-padlink"),
+            "commands": command("test-padlink"),
             "assertions": [
                 contains("test-padlink", "feedback::disable_reenable_requires_fresh_effect ... ok"),
                 contains("test-padlink", "feedback::disable_clears_pulse_segment_and_both_sides ... ok"),
@@ -510,7 +578,7 @@ def main(argv=None):
             "gap": "未在真实 DS 上确认停止后无残振。",
         },
         "C03": {
-            "state": "离线通过", "commands": command("test-padlink"),
+            "commands": command("test-padlink"),
             "assertions": [
                 contains("test-padlink", "feedback::enable_flush_confirms_before_arming_and_keeps_one_shot_new_command ... ok"),
                 contains("test-padlink", "viiper::tests::enable_flush_does_not_submit_new_press_before_confirmation ... ok"),
@@ -520,7 +588,7 @@ def main(argv=None):
             "gap": "flush 依赖引擎每次 exchange 消费闩锁的现有契约，未改帧长度。",
         },
         "C04": {
-            "state": "离线通过", "commands": command("test-padlink", "test-engine"),
+            "commands": command("test-padlink", "test-engine"),
             "assertions": [
                 contains("test-padlink", "feedback::normal_fire_after_long_press_recovers_after_valid_release ... ok"),
                 contains("test-padlink", "feedback::disabled_zones_do_not_spend_the_pulse_budget ... ok"),
@@ -544,7 +612,7 @@ def main(argv=None):
             "gap": "系统长时间阻塞、写入耗时及真实连射手感待真机确认。",
         },
         "C05": {
-            "state": "离线通过", "commands": command("test-engine", "test-padlink"),
+            "commands": command("test-engine", "test-padlink"),
             "assertions": [
                 contains("test-engine", "win::native::tests::pulse_cutoff_boundary_and_gap_evidence ... ok"),
                 contains("test-engine", "win::native::tests::rumble_owners_and_clear ... ok"),
@@ -553,7 +621,7 @@ def main(argv=None):
             "gap": "最终 HID 写入成功字节与真实退振待真机。",
         },
         "C06": {
-            "state": "离线通过", "commands": command("usbip"),
+            "commands": command("usbip"),
             "assertions": usbip_assertions,
             "measured": usbip_bench,
             "actual": "usbip_loopback.py 无负载/满反馈负载输入基准记录 p50/p95/p99/max 与丢键数（见 measured，lost=0）。",
@@ -562,7 +630,7 @@ def main(argv=None):
         "C07": {"state": "待真机", "actual": "未执行：需游戏内 ABXY 每键 20 次、按住 RT 各 5 次、摆荡/暂停/切窗/退出矩阵与 C-OUT/C-IN 分别留证。", "gap": "缺少真实游戏与观察者。"},
         "D01": {"state": "缺资料", "actual": "本轮只做离线验证，缺少用户实际运行的游戏版本及启动方式。", "gap": "需玩家确认实际启动器标题/版本/云串流。"},
         "D02": {
-            "state": "离线通过", "commands": command("test-padlink", "test-engine"),
+            "commands": command("test-padlink", "test-engine"),
             "assertions": [
                 contains("test-padlink", "feedback::rgb_valid_black_release_and_generation ... ok"),
                 contains("test-engine", "win::ds_usb::tests::lightbar_is_latched_merged_and_not_replayed_across_generations ... ok"),
@@ -571,7 +639,7 @@ def main(argv=None):
             "gap": "未验证真实游戏灯色流。",
         },
         "D03": {
-            "state": "离线通过", "commands": command("test-padlink", "test-desktop", "test-web"),
+            "commands": command("test-padlink", "test-desktop", "test-web"),
             "assertions": [
                 contains("test-padlink", "feedback::rgb_valid_black_release_and_generation ... ok"),
                 contains("test-desktop", "session::telemetry::tests::lightbar_line_keeps_static_color_and_marks_release ... ok"),
@@ -584,7 +652,7 @@ def main(argv=None):
         "D05": {"state": "未开始", "actual": "D04 未通过，按规格禁止设计或启用实体灯控、写入持久灯效槽或宣称 PS5 同款。", "gap": "不适用当前阶段。"},
         "E01": {"state": "缺资料", "actual": "未取得授权录音（站立背景/混合动作/保留集），未伪造分轨；机制验证使用合成非音乐噪声与冲击。", "gap": "需玩家提供同地点 30–60 s 录音与时间标注。"},
         "E02": {
-            "state": "离线通过", "commands": command("kp40e-default", "kp40e-background", "kp40e-zelda-background", "test-engine"),
+            "commands": command("kp40e-default", "kp40e-background", "kp40e-zelda-background", "test-engine"),
             "assertions": kp40e_assertions + [
                 contains("test-engine", "voice::tests::stalled_worker_never_blocks_capture_and_queue_is_bounded ... ok"),
                 contains("test-engine", "voice::tests::disconnected_worker_degrades_without_blocking ... ok"),
@@ -604,31 +672,37 @@ def main(argv=None):
         },
         "E04": {"state": "未开始", "actual": "E03 的现有选项通过合成样本检查，仍缺少实景数据，暂未新增 DSP 算法或开关。", "gap": "若真机 E06 未达标再评估。"},
         "E05": {
-            "state": "离线通过", "commands": command("test-web"),
+            "commands": command("test-web"),
             "assertions": [exit_ok("test-web"), regex("test-web", r"ℹ fail 0", "Web 测试无失败")],
             "actual": "game-presets.js 提供“塞尔达 · 旷野之息 / 王国之泪 · 音效优先”手动预设（focusEffects/harmonicSuppression/impactProtection 开启，autoGain 关闭，四通道，无肩键）；Web 测试断言预设字段。",
             "gap": "未增加前后试听专用按钮；使用现有预设切换与恢复默认/备份。",
         },
         "E06": {"state": "待真机", "actual": "未执行：需同手柄同场景盲序 A/B、站立与战斗分开、40 精英两握把/两扳机、保留集与一键还原。", "gap": "缺少现场材料与真机。"},
         "Z01": {
-            "state": "离线通过", "commands": command("test-feedback-evidence"),
+            "commands": command("test-feedback-evidence"),
             "assertions": [exit_ok("test-feedback-evidence"), regex("test-feedback-evidence", r"Ran [1-9]\d* tests[\s\S]*OK", "N1 证据工具测试通过")],
             "actual": "反馈证据工具消费带命令/构建哈希/时间/实际退出码的结果文件；每任务目录在 artifacts/feedback/<ID>/<runId>/ 新建且拒绝覆盖旧运行记录；缺少输入标未验证（导入状态未开始+说明），失败日志/非零退出码/缺少必需断言标需返工；Spec HTML 支持 --spec 显式指定。",
             "gap": "证据为离线结果，真机项单列待验证。",
         },
         "Z02": {
-            "state": "离线通过", "commands": command("test-feedback-evidence"),
+            "commands": command("test-feedback-evidence"),
             "assertions": [exit_ok("test-feedback-evidence"), regex("test-feedback-evidence", r"Ran [1-9]\d* tests[\s\S]*OK", "验收 JSON 生成工具测试通过")],
             "actual": "验收 JSON 已由结果文件重新生成 BT-Haptics-spec-progress.json 与 runs.json，状态区分离线通过/待真机/缺资料/未开始/受限交付/需返工，未把真机项标为已验收。",
             "gap": "需用户在恢复真机后完成已验收状态。",
         },
         "Z03": {
-            "state": "离线通过", "commands": command("publish-local", "source-export", "source-clean-build"),
+            "commands": command("publish-local", "source-export", "source-clean-build"),
             "assertions": [exit_ok("publish-local")] + clean_assertions,
             "actual": f"{action}。候选 SHA-256 {rec.build}。解包重建{'一致' if clean_ok else '未通过'}。",
             "gap": "未运行真实游戏/驱动变更。",
         },
     }
+    errors = installation_errors(env, build, out, root_exe)
+    failed = derive_states(tests, out, rec.build, errors)
+    failed.extend(k for k, v in rec.records.items() if v["exitCode"] != 0)
+    if failed and args.install_root:
+        env["rollback_requested"] = True
+        tests["Z03"].update(state="需返工", actual="验证未通过，已请求回滚根目录 EXE。")
     results = {
         "schema": "bt-feedback-results-v1",
         "runId": run_id,
@@ -641,6 +715,8 @@ def main(argv=None):
     results_path.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(redact(f"wrote {results_path}"))
     print(json.dumps(build, indent=2))
+    if failed:
+        raise SystemExit("verification failed: " + ", ".join(failed))
 
 
 if __name__ == "__main__":
