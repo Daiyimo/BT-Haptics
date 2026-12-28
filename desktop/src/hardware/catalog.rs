@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+use crate::capability;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -79,6 +80,83 @@ pub(super) fn device_id(pid: &str, path: &str) -> String {
     hex::encode_upper(Sha256::digest(format!("{pid}\0{}", path.to_uppercase())))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DsFacts {
+    pub unique_physical: bool,
+    pub association_conflict: bool,
+    pub session_attached: bool,
+    pub standby: bool,
+}
+
+impl Default for DsFacts {
+    fn default() -> Self {
+        Self {
+            unique_physical: true,
+            association_conflict: false,
+            session_attached: false,
+            standby: false,
+        }
+    }
+}
+
+pub(super) fn ds_bridge(pid: &str, path: &str, direct: bool, input: bool, facts: DsFacts) -> Value {
+    let pid_num = capability::parse_pid(pid);
+    let capability = pid_num.and_then(capability::lookup);
+    let identity = capability::path_identity(path);
+    let vid_ok = identity.is_some_and(|(vid, _)| vid == capability::VID);
+    let capability = capability.filter(|_| vid_ok);
+    let path_ok = capability::path_pid(path).is_some() && capability::path_pid(path) == pid_num;
+    let reason = if capability.is_none() {
+        Some("unsupported_product")
+    } else if facts.session_attached {
+        Some("session_attached")
+    } else if !facts.unique_physical || facts.association_conflict {
+        Some("ambiguous_device")
+    } else if !direct || !path_ok {
+        Some("control_unavailable")
+    } else if !input {
+        Some("input_unavailable")
+    } else if facts.standby {
+        Some("standby")
+    } else {
+        None
+    };
+    let policy = capability.map(|entry| entry.policy);
+    json!({
+        "version": 1,
+        "policy": policy.map(|p| p.as_str()),
+        "eligible": reason.is_none(),
+        "reason": reason,
+        "shoulders": capability.is_some_and(|entry| entry.shoulders()),
+        "triggerKind": capability.map_or("none", |entry| entry.trigger_kind().as_str()),
+        "pulseEmulation": capability.is_some_and(|entry| {
+            entry.game_pulse_candidate()
+                && pid_num.is_some_and(capability::pulse_emulation_enabled)
+        }),
+        "motion": capability.is_some_and(|entry| entry.motion_capable()),
+        "isolation": capability.is_some_and(|entry| entry.isolation_capable()),
+    })
+}
+
+pub(crate) fn mark_session_attached(device: &mut Value) {
+    let pid = device["pid"].as_str().unwrap_or_default().to_owned();
+    let path = device["path"].as_str().unwrap_or_default().to_owned();
+    let direct = device["direct"] == true;
+    let input = device["input"] == true;
+    device["sessionAttached"] = json!(true);
+    device["dsBridge"] = ds_bridge(
+        &pid,
+        &path,
+        direct,
+        input,
+        DsFacts {
+            session_attached: true,
+            ..DsFacts::default()
+        },
+    );
+}
+
+#[cfg(test)]
 pub(super) fn info(
     pid: &str,
     path: &str,
@@ -86,6 +164,26 @@ pub(super) fn info(
     direct: bool,
     input: bool,
     report: Option<&str>,
+) -> Value {
+    info_with_facts(
+        pid,
+        path,
+        product,
+        direct,
+        input,
+        report,
+        DsFacts::default(),
+    )
+}
+
+pub(super) fn info_with_facts(
+    pid: &str,
+    path: &str,
+    product: Option<&str>,
+    direct: bool,
+    input: bool,
+    report: Option<&str>,
+    facts: DsFacts,
 ) -> Value {
     let m = model(pid).expect("scanner only emits known controllers");
     let id = device_id(pid, path);
@@ -170,6 +268,7 @@ pub(super) fn info(
         "sessionAttached":false,"input":input,"shoulders":shoulders,
         "channelCount":count,"direct":direct,"nativeRhythm":native,"nativeButtons":m.six(),
         "sharedTriggers":shared,"linearEffects":effects,"linear":linear,"forceTriggers":force,
+        "dsBridge": ds_bridge(pid, path, direct, input, facts),
         "details":format!("{code}  ·  {count} 通道  ·  {label}"),"status":status
     })
 }
@@ -233,5 +332,231 @@ mod tests {
         assert_eq!(b["forceTriggers"], true);
         assert_eq!(b["face"], Value::Null);
         assert_eq!(b["art"], "kunpeng706d.png");
+    }
+
+    fn oracle() -> Value {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/dualsense-auto-routing.matrix.json"
+        )))
+        .unwrap()
+    }
+
+    fn path_for(pid: &str) -> String {
+        format!(
+            r"\\?\hid#vid_20bc&pid_{}&mi_02#fixture",
+            pid.to_ascii_lowercase()
+        )
+    }
+
+    #[test]
+    fn cap_01_and_02_dto_policies_match_the_matrix_oracle() {
+        let oracle = oracle();
+        let mut expected = std::collections::BTreeMap::new();
+        for model in oracle["models"].as_array().unwrap() {
+            for pid in model["pids"].as_array().unwrap() {
+                let pid = pid.as_str().unwrap();
+                expected.insert(pid.to_owned(), model["policy"].as_str().unwrap().to_owned());
+            }
+        }
+        assert_eq!(expected.len(), 50);
+        let mut seen = 0;
+        for model in MODELS {
+            for pid in model.pids {
+                let Some(policy) = expected.get(*pid) else {
+                    continue;
+                };
+                seen += 1;
+                let path = path_for(pid);
+                let device = info_with_facts(
+                    pid,
+                    &path,
+                    None,
+                    true,
+                    true,
+                    Some(&path),
+                    DsFacts::default(),
+                );
+                let ds = &device["dsBridge"];
+                assert_eq!(ds["version"], 1, "{pid}");
+                assert_eq!(ds["policy"], policy.as_str(), "{pid}");
+                assert_eq!(ds["eligible"], true, "{pid}: {ds}");
+                assert!(ds["reason"].is_null(), "{pid}: {ds}");
+                let limits = &oracle["policies"][policy.as_str()];
+                assert_eq!(ds["shoulders"], limits["shoulders"], "{pid}");
+                assert_eq!(ds["triggerKind"], limits["triggerKind"], "{pid}");
+                assert_eq!(ds["motion"], limits["motionCapable"], "{pid}");
+                assert_eq!(ds["isolation"], limits["isolationCapable"], "{pid}");
+                assert_eq!(ds["pulseEmulation"], false, "{pid}");
+            }
+        }
+        assert_eq!(seen, 50);
+        for (pid, policy) in [
+            ("5190", "R4"),
+            ("5191", "R4"),
+            ("515f", "F4"),
+            ("5160", "F4"),
+            ("5173", "S6"),
+            ("5174", "S6"),
+            ("5145", "G4"),
+            ("5146", "G4"),
+            ("5125", "G4"),
+        ] {
+            let path = path_for(pid);
+            let d = info_with_facts(
+                pid,
+                &path,
+                None,
+                true,
+                true,
+                Some(&path),
+                DsFacts::default(),
+            );
+            assert_eq!(d["dsBridge"]["policy"], policy, "{pid}");
+        }
+        let path = path_for("5125");
+        let kp20a = info_with_facts(
+            "5125",
+            &path,
+            Some("KP20A"),
+            true,
+            true,
+            Some(&path),
+            DsFacts::default(),
+        );
+        assert_eq!(kp20a["modelCode"], "KP20A");
+        assert_eq!(kp20a["dsBridge"]["policy"], "G4");
+        assert_eq!(kp20a["dsBridge"]["triggerKind"], "none");
+        let example = info_with_facts(
+            "5191",
+            &path_for("5191"),
+            None,
+            true,
+            true,
+            Some(&path_for("5191")),
+            DsFacts::default(),
+        );
+        assert_eq!(example["pid"], "5191");
+        assert_eq!(example["modelCode"], "KP20EB");
+        assert_eq!(example["channelCount"], 4);
+        assert_eq!(example["nativeButtons"], false);
+        assert_eq!(example["shoulders"], false);
+        assert_eq!(example["forceTriggers"], false);
+        assert_eq!(
+            example["dsBridge"],
+            json!({
+                "version":1,"policy":"R4","eligible":true,"reason":null,
+                "shoulders":false,"triggerKind":"rumble","pulseEmulation":false,
+                "motion":false,"isolation":false
+            })
+        );
+    }
+
+    #[test]
+    fn cap_03_and_04_reject_unknown_products_paths_and_conflicts() {
+        let valid = path_for("5191");
+        for (pid, path) in [
+            ("5196", path_for("5196")),
+            ("5192", path_for("5192")),
+            ("5191", r"\\?\hid#vid_20dd&pid_5191&mi_02#x".to_owned()),
+            ("5191", r"\\?\hid#vid_20bc&pid_51910#x".to_owned()),
+            ("5191", r"\\?\hid#vid_20bc&pid_5190#x".to_owned()),
+        ] {
+            let ds = ds_bridge(pid, &path, true, true, DsFacts::default());
+            assert_eq!(ds["eligible"], false, "{pid} {path}");
+            assert_eq!(
+                ds["reason"],
+                if pid == "5191" && path.contains("pid_5190") {
+                    "control_unavailable"
+                } else {
+                    "unsupported_product"
+                },
+                "{pid} {path}"
+            );
+            if pid != "5191" || !path.contains("pid_5190") {
+                assert!(ds["policy"].is_null(), "{pid} {path}");
+            }
+        }
+        // Standard game interface only: known policy remains visible but not eligible.
+        let grip = info_with_facts(
+            "5191",
+            &valid,
+            None,
+            false,
+            true,
+            Some(&valid),
+            DsFacts::default(),
+        );
+        assert_eq!(grip["access"], "grip");
+        assert_eq!(grip["dsBridge"]["policy"], "R4");
+        assert_eq!(grip["dsBridge"]["eligible"], false);
+        assert_eq!(grip["dsBridge"]["reason"], "control_unavailable");
+        for (facts, reason) in [
+            (
+                DsFacts {
+                    session_attached: true,
+                    ..DsFacts::default()
+                },
+                "session_attached",
+            ),
+            (
+                DsFacts {
+                    unique_physical: false,
+                    ..DsFacts::default()
+                },
+                "ambiguous_device",
+            ),
+            (
+                DsFacts {
+                    association_conflict: true,
+                    ..DsFacts::default()
+                },
+                "ambiguous_device",
+            ),
+            (
+                DsFacts {
+                    standby: true,
+                    ..DsFacts::default()
+                },
+                "standby",
+            ),
+        ] {
+            let ds = ds_bridge("5191", &valid, true, true, facts);
+            assert_eq!(ds["eligible"], false);
+            assert_eq!(ds["reason"], reason);
+            assert_eq!(ds["policy"], "R4");
+        }
+        let ds = ds_bridge("5191", &valid, true, false, DsFacts::default());
+        assert_eq!(ds["reason"], "input_unavailable");
+        // Lowercase PID and path still match, and the ID hashes case-insensitively.
+        let lower = path_for("5190");
+        let a = info_with_facts(
+            "5190",
+            &lower,
+            None,
+            true,
+            true,
+            Some(&lower),
+            DsFacts::default(),
+        );
+        let b = info_with_facts(
+            "5190",
+            &lower.to_uppercase(),
+            None,
+            true,
+            true,
+            Some(&lower),
+            DsFacts::default(),
+        );
+        assert_eq!(a["dsBridge"]["policy"], "R4");
+        assert_eq!(a["dsBridge"]["eligible"], true);
+        assert_eq!(a["id"], b["id"]);
+        // sessionAttached synthesis keeps policy but blocks start.
+        let mut active = a;
+        mark_session_attached(&mut active);
+        assert_eq!(active["sessionAttached"], true);
+        assert_eq!(active["dsBridge"]["policy"], "R4");
+        assert_eq!(active["dsBridge"]["eligible"], false);
+        assert_eq!(active["dsBridge"]["reason"], "session_attached");
     }
 }

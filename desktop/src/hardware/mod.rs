@@ -14,6 +14,7 @@ mod xinput;
 
 pub use art::art;
 pub use catalog::compatible_pids;
+pub(crate) use catalog::mark_session_attached;
 pub use discovery::{scan, scan_display, serial, supported, vendor_running};
 pub(crate) use keep_awake::KeepAwake;
 pub use monitor::{observe, rates};

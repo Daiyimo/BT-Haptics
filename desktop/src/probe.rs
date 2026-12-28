@@ -71,7 +71,8 @@ pub fn audio(action: &str, request: &Value) -> Result<Value> {
     if preview && !(profile["blendEnabled"] == true && profile["audioResponse"] == "rhythm") {
         profile["audioResponse"] = json!("adaptive")
     }
-    let model = json!({"pid":"5173","shoulders":true,"forceTriggers":true,"nativeButtons":true,"nativeRhythm":true,"direct":true,"channelCount":6,"access":"ready","input":true});
+    let model = json!({"pid":"5173","shoulders":true,"forceTriggers":true,"nativeButtons":true,"nativeRhythm":true,"direct":true,"channelCount":6,"access":"ready","input":true,
+        "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,"shoulders":true,"triggerKind":"force","pulseEmulation":false,"motion":true,"isolation":true}});
     let p = config::normalize(&model, profile);
     ensure!(!p.is_null(), config::invalid("配置格式无效。"));
     let mut input = config::settings(&model, &p, 0, 0)?;

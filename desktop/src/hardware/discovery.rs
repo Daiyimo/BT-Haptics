@@ -228,22 +228,63 @@ pub(super) struct Gamepad {
     pub pid: String,
     pub container: Option<Container>,
 }
+pub(super) enum InputMatch<'a> {
+    Found(&'a str),
+    Missing,
+    Ambiguous,
+}
+pub(super) fn match_input_outcome<'a>(
+    pads: &'a [Gamepad],
+    pid: &str,
+    owner: Option<Container>,
+    unique: bool,
+) -> InputMatch<'a> {
+    let candidates: Vec<&Gamepad> = pads
+        .iter()
+        .filter(|p| p.pid.eq_ignore_ascii_case(pid))
+        .collect();
+    if candidates.is_empty() {
+        return InputMatch::Missing;
+    }
+    if let Some(owner) = owner {
+        let exact: Vec<&Gamepad> = candidates
+            .iter()
+            .copied()
+            .filter(|p| p.container == Some(owner))
+            .collect();
+        if exact.len() > 1 {
+            return InputMatch::Ambiguous;
+        }
+        if let Some(p) = exact.first() {
+            return InputMatch::Found(&p.path);
+        }
+        let unknown: Vec<&Gamepad> = candidates
+            .iter()
+            .copied()
+            .filter(|p| p.container.is_none())
+            .collect();
+        return if unknown.len() == 1 && unique {
+            InputMatch::Found(&unknown[0].path)
+        } else {
+            InputMatch::Ambiguous
+        };
+    }
+    if candidates.len() == 1 && unique {
+        InputMatch::Found(&candidates[0].path)
+    } else {
+        InputMatch::Ambiguous
+    }
+}
 pub(super) fn match_input<'a>(
     pads: &'a [Gamepad],
     pid: &str,
     owner: Option<Container>,
     unique: bool,
 ) -> Option<&'a str> {
-    let candidates = pads.iter().filter(|p| p.pid.eq_ignore_ascii_case(pid));
-    if owner.is_some() {
-        let mut exact = candidates.clone().filter(|p| p.container == owner);
-        if let Some(p) = exact.next() {
-            return exact.next().is_none().then_some(&p.path);
-        }
+    match match_input_outcome(pads, pid, owner, unique) {
+        InputMatch::Found(path) => Some(path),
+        InputMatch::Missing | InputMatch::Ambiguous => None,
     }
-    let mut possible = candidates.filter(|p| owner.is_none() || p.container.is_none());
-    let first = possible.next()?;
-    (unique && possible.next().is_none()).then_some(&first.path)
 }
 
 struct Device {
@@ -330,15 +371,21 @@ impl Scan {
             .iter()
             .map(|d| {
                 let unique = self.items.iter().filter(|other| other.pid == d.pid).count() == 1;
-                let report = match_input(&self.pads, d.pid, container(&d.path), unique);
-                catalog::info(
-                    d.pid,
-                    &d.path,
-                    d.product,
-                    d.direct,
-                    unique && xinput::unique(d.pid),
-                    report,
-                )
+                let outcome = match_input_outcome(&self.pads, d.pid, container(&d.path), unique);
+                let (report, association_conflict) = match outcome {
+                    InputMatch::Found(path) => (Some(path), false),
+                    InputMatch::Missing => (None, false),
+                    InputMatch::Ambiguous => (None, true),
+                };
+                let xinput_count = xinput::count(d.pid);
+                let input = unique && matches!(outcome, InputMatch::Found(_)) && xinput_count == 1;
+                let facts = catalog::DsFacts {
+                    unique_physical: unique,
+                    association_conflict: association_conflict || xinput_count > 1,
+                    session_attached: false,
+                    standby: self.sleeping.contains(d.pid) && self.items.is_empty(),
+                };
+                catalog::info_with_facts(d.pid, &d.path, d.product, d.direct, input, report, facts)
             })
             .collect()
     }
@@ -558,6 +605,18 @@ mod tests {
             match_input(&[pad(None), pad(owner)], "5173", owner, false),
             Some("pad")
         );
+        assert!(matches!(
+            match_input_outcome(&[pad(Some([2; 16]))], "5173", owner, true),
+            InputMatch::Ambiguous
+        ));
+        assert!(matches!(
+            match_input_outcome(&[pad(None)], "5173", owner, false),
+            InputMatch::Ambiguous
+        ));
+        assert!(matches!(
+            match_input_outcome(&[], "5173", owner, true),
+            InputMatch::Missing
+        ));
     }
     fn caps(usage_page: u16, usage: u16, input: u16, output: u16) -> HIDP_CAPS {
         HIDP_CAPS {
@@ -693,5 +752,109 @@ mod tests {
             ..seen()
         };
         assert!(unknown.issue().unwrap().contains("无法读取接口信息"));
+    }
+
+    #[test]
+    fn cap_04_duplicate_pid_and_mixed_devices_are_reported_per_device() {
+        let valid = caps(0xff, 3, 0, 64);
+        let mut scan = Scan {
+            seen: true,
+            ..Scan::default()
+        };
+        scan.add(
+            r"\\?\hid#vid_20bc&pid_5191&mi_02#a".into(),
+            "5191",
+            &valid,
+            true,
+            None,
+            Some([1; 16]),
+        );
+        scan.add(
+            r"\\?\hid#vid_20bc&pid_5191&mi_02#b".into(),
+            "5191",
+            &valid,
+            true,
+            None,
+            Some([2; 16]),
+        );
+        let devices = scan.devices();
+        assert_eq!(devices.len(), 2);
+        for device in &devices {
+            assert_eq!(device["dsBridge"]["policy"], "R4");
+            assert_eq!(device["dsBridge"]["eligible"], false);
+            assert_eq!(device["dsBridge"]["reason"], "ambiguous_device");
+            assert_eq!(device["input"], false);
+        }
+
+        let mut mixed = Scan {
+            seen: true,
+            ..Scan::default()
+        };
+        mixed.add(
+            r"\\?\hid#vid_20bc&pid_515f&mi_02#a".into(),
+            "515F",
+            &valid,
+            true,
+            None,
+            Some([1; 16]),
+        );
+        mixed.add(
+            r"\\?\hid#vid_20bc&pid_5174&mi_02#b".into(),
+            "5174",
+            &valid,
+            true,
+            None,
+            Some([2; 16]),
+        );
+        let devices = mixed.devices();
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0]["dsBridge"]["policy"], "F4");
+        assert_eq!(devices[1]["dsBridge"]["policy"], "S6");
+        assert_eq!(devices[0]["dsBridge"]["isolation"], false);
+        assert_eq!(devices[1]["dsBridge"]["isolation"], true);
+        assert_eq!(devices[0]["dsBridge"]["motion"], false);
+        assert_eq!(devices[1]["dsBridge"]["motion"], true);
+
+        // Wrong control collection shape never becomes a device item.
+        let mut wrong = Scan {
+            seen: true,
+            ..Scan::default()
+        };
+        wrong.add(
+            r"\\?\hid#vid_20bc&pid_5191&mi_02#x".into(),
+            "5191",
+            &caps(0xff, 3, 0, 63),
+            true,
+            None,
+            Some([1; 16]),
+        );
+        assert!(wrong.items.is_empty() && wrong.wrong_length);
+        let mut read_only = Scan {
+            seen: true,
+            ..Scan::default()
+        };
+        read_only.add(
+            r"\\?\hid#vid_20bc&pid_5191&mi_02#x".into(),
+            "5191",
+            &valid,
+            false,
+            None,
+            Some([1; 16]),
+        );
+        assert!(read_only.items.is_empty() && read_only.blocked);
+        let mut standard = Scan {
+            seen: true,
+            ..Scan::default()
+        };
+        standard.add(
+            r"\\?\hid#vid_20bc&pid_5191&mi_02#x".into(),
+            "5191",
+            &caps(1, 4, 64, 0),
+            true,
+            None,
+            Some([1; 16]),
+        );
+        assert_eq!(standard.pads.len(), 1);
+        assert!(standard.items.is_empty());
     }
 }

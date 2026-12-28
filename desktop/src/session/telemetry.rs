@@ -127,7 +127,18 @@ impl Telemetry {
             json!("")
         };
     }
+    #[cfg(test)]
     pub fn accept(&mut self, line: &str, s: &mut Value, p: &Value, flags: (bool, bool, bool)) {
+        self.accept_for(line, s, p, flags, &Value::Null);
+    }
+    pub(super) fn accept_for(
+        &mut self,
+        line: &str,
+        s: &mut Value,
+        p: &Value,
+        flags: (bool, bool, bool),
+        device: &Value,
+    ) {
         let (key, args) = line.split_once(' ').unwrap_or((line, ""));
         let now = Instant::now();
         let nums = || {
@@ -208,15 +219,26 @@ impl Telemetry {
                         let max = if i < 4 { 255 } else { 80 };
                         s[*k] = json!((v[i] * 100 + max / 2) / max)
                     }
-                    let force = if p["triggerEffects"] != true {
-                        "扳机力反馈已关闭"
-                    } else if v[7] == 0 {
-                        "等待游戏发送扳机指令"
+                    let route = super::ds_route(device, p, None);
+                    let force = if route.use_game_pulse || route.use_game_force {
+                        if v[7] == 0 {
+                            "等待游戏发送扳机指令"
+                        } else {
+                            "已收到游戏扳机指令"
+                        }
                     } else {
-                        "已收到游戏扳机指令"
+                        match route.policy {
+                            Some(crate::capability::Policy::R4) => "扳机振动模拟已关闭",
+                            Some(crate::capability::Policy::G4) => "当前仅支持握把反馈",
+                            _ => "扳机力反馈已关闭",
+                        }
                     };
-                    let motion = if p["motionEnabled"] != true {
-                        "体感关闭"
+                    let motion = if !route.effective_motion {
+                        if route.policy.is_some_and(|policy| !policy.motion_capable()) {
+                            "此型号不支持体感"
+                        } else {
+                            "体感关闭"
+                        }
                     } else if v[6] == 0 {
                         "等待体感帧"
                     } else {

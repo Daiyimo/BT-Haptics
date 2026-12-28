@@ -64,6 +64,7 @@ impl Link {
 }
 struct Run {
     mix: Option<Link>,
+    mix_audio: Option<Value>,
     mix_gain: Option<(i32, i32)>,
     mode: Mode,
     link: Option<Link>,
@@ -94,22 +95,154 @@ fn label(device: &Value, p: &Value) -> &'static str {
         _ => "Rust · XInput",
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DsRoute {
+    pub policy: Option<crate::capability::Policy>,
+    pub use_game_force: bool,
+    pub use_game_pulse: bool,
+    pub game_owns_triggers: bool,
+    pub audio_can_drive_triggers: bool,
+    pub effective_motion: bool,
+    pub effective_touch: bool,
+    pub pulse_emulation_open: bool,
+    pub audio_channels: [bool; 3],
+}
+
+pub(crate) fn ds_policy(device: &Value) -> Option<crate::capability::Policy> {
+    let pid = crate::capability::parse_pid(field(device, "pid"))?;
+    crate::capability::lookup(pid).map(|entry| entry.policy)
+}
+
+pub(crate) fn ds_route_with_pulse(
+    device: &Value,
+    profile: &Value,
+    audio: Option<&Value>,
+    pulse_open: bool,
+) -> DsRoute {
+    let policy = ds_policy(device);
+    let use_game_force =
+        policy.is_some_and(|p| p.game_force()) && profile["triggerEffects"] == true;
+    let pulse_emulation_open = policy == Some(crate::capability::Policy::R4) && pulse_open;
+    let use_game_pulse = pulse_emulation_open && profile["triggerVibration"] == true;
+    let game_owns_triggers = use_game_force || use_game_pulse;
+    let effective_motion =
+        policy.is_some_and(|p| p.motion_capable()) && profile["motionEnabled"] == true;
+    let effective_touch = profile["touchEnabled"] == true;
+    let audio_channels = match (audio, policy) {
+        (Some(audio), Some(policy)) => {
+            let shoulder = policy.shoulders() && audio["shoulder"] == true;
+            let grip = audio["grip"] == true && audio["audioGrip"] == true;
+            let trigger_flag = if field(audio, "audioResponse") == "adaptive" {
+                audio["adaptiveTriggers"] == true
+            } else {
+                audio["trigger"] == true
+            };
+            let trigger = policy.audio_triggers() && !game_owns_triggers && trigger_flag;
+            [shoulder, grip, trigger]
+        }
+        _ => [false, false, false],
+    };
+    DsRoute {
+        policy,
+        use_game_force,
+        use_game_pulse,
+        game_owns_triggers,
+        audio_can_drive_triggers: profile["audioVibration"] == true && audio_channels[2],
+        effective_motion,
+        effective_touch,
+        pulse_emulation_open,
+        audio_channels,
+    }
+}
+
+pub(crate) fn ds_route(device: &Value, profile: &Value, audio: Option<&Value>) -> DsRoute {
+    let pulse = crate::capability::parse_pid(field(device, "pid"))
+        .and_then(crate::capability::lookup)
+        .is_some_and(|entry| {
+            entry.policy == crate::capability::Policy::R4
+                && crate::capability::pulse_emulation_enabled(entry.pid)
+        });
+    ds_route_with_pulse(device, profile, audio, pulse)
+}
+
+fn ds_reason_message(reason: &str) -> &'static str {
+    match reason {
+        "unsupported_product" => "当前设备还没有可用的 DS 输出方案",
+        "session_attached" => "请先停止当前桥接，等待手柄重新出现",
+        "ambiguous_device" => "同型号请只连接一只，再刷新",
+        "control_unavailable" => "退出北通智控，检查 USB 或接收器，再刷新",
+        "input_unavailable" => "切至 XInput 模式并唤醒手柄",
+        "standby" => "手动唤醒手柄后刷新",
+        _ => "设备信息无效或当前不可用，请刷新设备后重试",
+    }
+}
+
+pub(crate) fn ds_device_error(device: &Value, isolate: bool) -> Option<String> {
+    let pid = field(device, "pid");
+    let Some(entry) = crate::capability::parse_pid(pid).and_then(crate::capability::lookup) else {
+        return Some(ds_reason_message("unsupported_product").into());
+    };
+    let ds = &device["dsBridge"];
+    let pulse_open = entry.policy == crate::capability::Policy::R4
+        && crate::capability::pulse_emulation_enabled(entry.pid);
+    let consistent = ds["version"] == 1
+        && ds["policy"] == entry.policy.as_str()
+        && ds["shoulders"] == entry.shoulders()
+        && ds["triggerKind"] == entry.trigger_kind().as_str()
+        && ds["pulseEmulation"] == pulse_open
+        && ds["motion"] == entry.motion_capable()
+        && ds["isolation"] == entry.isolation_capable()
+        && ds["eligible"] == true
+        && ds["reason"].is_null();
+    if !consistent {
+        let reason = ds["reason"].as_str();
+        return Some(match reason {
+            Some(reason) if reason != "unsupported_product" => ds_reason_message(reason).into(),
+            _ => "请刷新设备或更新到最新版本。".into(),
+        });
+    }
+    if device["input"] != true
+        || device["access"] != "ready"
+        || device["direct"] != true
+        || device["nativeRhythm"] != true
+        || device["sessionAttached"] == true
+        || !crate::hardware::supported(field(device, "path"))
+            .is_some_and(|supported| supported.eq_ignore_ascii_case(pid))
+    {
+        return Some("设备信息无效或当前不可用，请刷新设备后重试。".into());
+    }
+    if isolate && !entry.isolation_capable() {
+        return Some(
+            "isolation_unsupported：当前设备不支持实体手柄隔离，请关闭隔离后重试。".into(),
+        );
+    }
+    None
+}
+
 // Combined mode listens to default playback. It never replaces the saved
 // process, adapter or telemetry configuration used by standalone audio.
-fn mix_settings(device: &Value, audio: &Value, ds_triggers: bool) -> Result<Vec<u8>> {
+fn mix_settings(device: &Value, audio: &Value, route: &DsRoute) -> Result<Vec<u8>> {
     let mut p = audio.clone();
     if !matches!(field(&p, "audioResponse"), "adaptive" | "rhythm") {
         p["audioResponse"] = json!("rhythm");
     }
     p["adapterInput"] = json!(false);
+    if !route.audio_channels[0] {
+        p["shoulder"] = json!(false);
+    }
+    if !route.audio_channels[1] {
+        p["grip"] = json!(false);
+        p["audioGrip"] = json!(false);
+    }
+    if !route.audio_channels[2] {
+        p["trigger"] = json!(false);
+        p["adaptiveTriggers"] = json!(false);
+    }
     let bytes = config::settings(device, &p, 0, 0)?;
     ensure!(
-        bytes[abi::SHOULDER] != 0
-            || bytes[abi::GRIP] != 0
-            || (!ds_triggers && bytes[abi::TRIGGER] != 0),
-        config::invalid(
-            "请先在音频震动页启用可用的音频通道并保存。开启 DS 自适应扳机时，请启用肩键或音频握把。"
-        )
+        bytes[abi::SHOULDER] != 0 || bytes[abi::GRIP] != 0 || bytes[abi::TRIGGER] != 0,
+        config::invalid("请在音频震动页开启握把，或关闭游戏扳机控制后重试。")
     );
     Ok(bytes)
 }
@@ -121,9 +254,10 @@ fn publish(run: &Run) -> Result<()> {
     match run.mode {
         Mode::Software => (),
         Mode::Native => {
+            let route = ds_route(&run.device, &run.profile, run.mix_audio.as_ref());
             for i in 0..4 {
-                let enabled =
-                    p["enabled"][i] == true && (i >= 2 || run.device["shoulders"] == true);
+                let available = i >= 2 || route.policy.is_some_and(|policy| policy.shoulders());
+                let enabled = p["enabled"][i] == true && available;
                 m.put(
                     4 + i * 4,
                     if enabled {
@@ -133,13 +267,10 @@ fn publish(run: &Run) -> Result<()> {
                     },
                 );
             }
-            m.put(
-                20,
-                (run.device["forceTriggers"] == true && p["triggerEffects"] == true).into(),
-            );
+            m.put(20, route.game_owns_triggers.into());
             m.put(
                 28,
-                (p["touchEnabled"] == true) as i32 + 2 * (p["motionEnabled"] == true) as i32,
+                route.effective_touch as i32 + 2 * route.effective_motion as i32,
             );
         }
         Mode::Audio => {
@@ -291,6 +422,11 @@ impl Session {
         };
         let isolated =
             mode == Mode::Native && (app.opt.isolated || request["isolatePhysical"] == true);
+        if mode == Mode::Native
+            && let Some(message) = ds_device_error(&device, isolated)
+        {
+            return Err(anyhow::anyhow!("{message}"));
+        }
         let mut status = idle();
         let id = Uuid::new_v4();
         status["sessionId"] = json!(id.to_string());
@@ -302,6 +438,7 @@ impl Session {
         let path = field(&device, "path");
         let host = std::process::id().to_string();
         let mut mix = None;
+        let mut mix_audio = None;
         let (mut command, link, gains) = if mode == Mode::Audio {
             config::validate(&profile)?;
             let response = field(&profile, "audioResponse");
@@ -363,15 +500,17 @@ impl Session {
             let mut gains = Value::Null;
             if !software && profile["audioVibration"] == true {
                 let audio = config::read(&app.root, &device, "profile")?;
+                let route = ds_route(&device, &profile, Some(&audio));
+                ensure!(
+                    route.audio_channels.iter().any(|enabled| *enabled),
+                    config::invalid("请在音频震动页开启握把，或关闭游戏扳机控制后重试。")
+                );
                 let name = format!("KP70Studio_{}", id.simple());
                 let link = Link::audio(&name)?;
-                link.write_audio(&mix_settings(
-                    &device,
-                    &audio,
-                    profile["triggerEffects"] == true,
-                )?);
+                link.write_audio(&mix_settings(&device, &audio, &route)?);
                 cmd.env("BT_DS_AUDIO_MAP", name);
                 mix = Some(link);
+                mix_audio = Some(audio);
                 status["dualSenseAudio"] = json!("starting");
                 gains = config::read(&app.root, &Value::Null, "options")?["playbackGains"].clone();
             }
@@ -438,6 +577,7 @@ impl Session {
         let run = Run {
             mix_gain: None,
             mix,
+            mix_audio,
             mode,
             link: Some(link),
             device,
@@ -499,6 +639,8 @@ impl Session {
         if kind == "profile" {
             body = config::normalize(d, body);
             config::validate(&body)?;
+        } else if kind == "dualsense" {
+            body = config::dualsense(body)?;
         }
         // Serialize configuration writes without holding the run lock across
         // disk I/O, so the bridge lease and session monitor keep running.
@@ -546,6 +688,20 @@ impl Session {
                     (body["audioVibration"] == true) == r.mix.is_some(),
                     "请先停止 DualSense 兼容再切换音频震动。"
                 );
+                if kind == "dualsense" && r.mix.is_some() {
+                    let old = ds_route(&r.device, &r.profile, r.mix_audio.as_ref());
+                    let new = ds_route(&r.device, &body, r.mix_audio.as_ref());
+                    if old.game_owns_triggers != new.game_owns_triggers {
+                        ensure!(
+                            r.mix_audio.is_some(),
+                            "请先停止 DualSense 兼容再切换游戏扳机控制。"
+                        );
+                        ensure!(
+                            new.audio_channels.iter().any(|enabled| *enabled),
+                            config::invalid("请在音频震动页开启握把，或关闭游戏扳机控制后重试。")
+                        );
+                    }
+                }
             }
             if r.mode == Mode::Audio {
                 let a = field(&r.profile, "audioResponse");
@@ -760,9 +916,13 @@ impl Run {
                     self.status["playbackGainPending"] = json!(true)
                 }
             }
-            _ => self
-                .metrics
-                .accept(line, &mut self.status, &self.profile, self.flags),
+            _ => self.metrics.accept_for(
+                line,
+                &mut self.status,
+                &self.profile,
+                self.flags,
+                &self.device,
+            ),
         }
     }
     fn observe(&mut self, line: &str) {
@@ -1308,6 +1468,7 @@ mod tests {
         let run = Run {
             mix_gain: None,
             mix: None,
+            mix_audio: None,
             mode: Mode::Native,
             link: Some(Link {
                 map,
@@ -1396,15 +1557,23 @@ mod tests {
         let mut d = device();
         d["nativeRhythm"] = json!(true);
         let profile = config::defaults(&d)["profile"].clone();
-        let bytes = mix_settings(&d, &profile, true).unwrap();
+        let ds = json!({"audioVibration":true,"triggerEffects":true});
+        let route = ds_route(&d, &ds, Some(&profile));
+        let bytes = mix_settings(&d, &profile, &route).unwrap();
         assert_eq!(bytes.len(), abi::SETTINGS_SIZE);
         assert_eq!(bytes[abi::GRIP], 1);
         assert_eq!(bytes[abi::SHOULDER], 1);
         let mut only_trigger = profile.clone();
         only_trigger["grip"] = json!(false);
         only_trigger["shoulder"] = json!(false);
-        assert!(mix_settings(&d, &only_trigger, true).is_err());
-        assert!(mix_settings(&d, &only_trigger, false).is_ok());
+        let game = ds_route(&d, &ds, Some(&only_trigger));
+        assert!(game.game_owns_triggers);
+        assert!(!game.audio_channels.iter().any(|enabled| *enabled));
+        assert!(mix_settings(&d, &only_trigger, &game).is_err());
+        let audio = ds_route(&d, &json!({"audioVibration":true}), Some(&only_trigger));
+        assert!(!audio.game_owns_triggers);
+        assert!(audio.audio_channels[2]);
+        assert!(mix_settings(&d, &only_trigger, &audio).is_ok());
         let (session, shared) = fake_session(&Uuid::new_v4().to_string());
         {
             let mut run = shared.lock().unwrap();
@@ -2019,6 +2188,311 @@ mod tests {
         assert!(error.to_string().contains("未能确认手柄退振"), "{error}");
         assert_eq!(session.status()["state"], "error");
         monitor.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn ds_device(
+        pid: &str,
+        policy: &str,
+        shoulders: bool,
+        trigger: &str,
+        motion: bool,
+        isolation: bool,
+    ) -> Value {
+        json!({
+            "pid": pid,
+            "id": "a".repeat(64),
+            "path": format!(r"\\?\hid#vid_20bc&pid_{}&mi_02#fixture", pid.to_ascii_lowercase()),
+            "name": "fixture",
+            "modelCode": "KP70C",
+            "access": "ready",
+            "direct": true,
+            "input": true,
+            "nativeRhythm": true,
+            "shoulders": shoulders,
+            "forceTriggers": trigger == "force",
+            "nativeButtons": policy == "S6",
+            "dsBridge": {
+                "version": 1,
+                "policy": policy,
+                "eligible": true,
+                "reason": null,
+                "shoulders": shoulders,
+                "triggerKind": trigger,
+                "pulseEmulation": false,
+                "motion": motion,
+                "isolation": isolation
+            }
+        })
+    }
+
+    fn audio_profile(shoulder: bool, grip: bool, trigger: bool) -> Value {
+        json!({
+            "audioResponse": "rhythm",
+            "shoulder": shoulder,
+            "shoulderGain": 65,
+            "grip": grip,
+            "audioGrip": grip,
+            "gripGain": 60,
+            "trigger": trigger,
+            "adaptiveTriggers": trigger
+        })
+    }
+
+    #[test]
+    fn cfg_01_effective_route_matrix_matches_policy_and_keeps_saved_preferences() {
+        let ds = json!({
+            "audioVibration": true,
+            "triggerEffects": true,
+            "triggerVibration": true,
+            "motionEnabled": true,
+            "touchEnabled": true
+        });
+        let audio = audio_profile(true, true, true);
+        let s6 = ds_device("5174", "S6", true, "force", true, true);
+        let route = ds_route_with_pulse(&s6, &ds, Some(&audio), false);
+        assert_eq!(route.policy, Some(crate::capability::Policy::S6));
+        assert!(route.use_game_force && route.game_owns_triggers);
+        assert!(!route.use_game_pulse);
+        assert!(route.effective_motion && route.effective_touch);
+        assert_eq!(route.audio_channels, [true, true, false]);
+        assert!(!route.audio_can_drive_triggers);
+        let mut audio_ds = ds.clone();
+        audio_ds["triggerEffects"] = json!(false);
+        let route = ds_route_with_pulse(&s6, &audio_ds, Some(&audio), false);
+        assert!(!route.game_owns_triggers);
+        assert_eq!(route.audio_channels, [true, true, true]);
+        assert!(route.audio_can_drive_triggers);
+
+        let f4 = ds_device("515f", "F4", false, "force", false, false);
+        let route = ds_route_with_pulse(&f4, &ds, Some(&audio), false);
+        assert!(route.use_game_force && route.game_owns_triggers);
+        assert!(!route.effective_motion && route.effective_touch);
+        assert_eq!(route.audio_channels, [false, true, false]);
+
+        let r4 = ds_device("5191", "R4", false, "rumble", false, false);
+        let mut r4_ds = ds.clone();
+        r4_ds["triggerVibration"] = json!(false);
+        let route = ds_route_with_pulse(&r4, &r4_ds, Some(&audio), false);
+        assert!(!route.use_game_force && !route.use_game_pulse);
+        assert!(!route.game_owns_triggers);
+        assert!(!route.effective_motion && route.effective_touch);
+        assert_eq!(route.audio_channels, [false, true, true]);
+        assert!(route.audio_can_drive_triggers);
+        let route = ds_route_with_pulse(&r4, &r4_ds, Some(&audio), true);
+        assert!(!route.use_game_pulse && !route.game_owns_triggers);
+        let route = ds_route_with_pulse(&r4, &ds, Some(&audio), true);
+        assert!(route.use_game_pulse && route.game_owns_triggers);
+        assert_eq!(route.audio_channels, [false, true, false]);
+        assert!(!route.audio_can_drive_triggers);
+
+        let g4 = ds_device("5145", "G4", false, "none", false, false);
+        let route = ds_route_with_pulse(&g4, &ds, Some(&audio), true);
+        assert!(!route.use_game_force && !route.use_game_pulse);
+        assert!(!route.game_owns_triggers && !route.audio_can_drive_triggers);
+        assert!(!route.effective_motion && route.effective_touch);
+        assert_eq!(route.audio_channels, [false, true, false]);
+        // The route never mutates the saved preference records.
+        assert_eq!(ds["triggerEffects"], true);
+        assert_eq!(audio["shoulder"], true);
+        assert_eq!(audio["trigger"], true);
+    }
+
+    #[test]
+    fn cfg_01_control_map_uses_effective_values_without_clearing_preferences() {
+        let (_, shared) = fake_session(&Uuid::new_v4().to_string());
+        let mut run = shared.lock().unwrap();
+        run.device = ds_device("5191", "R4", false, "rumble", false, false);
+        run.profile = json!({
+            "gains": [11, 22, 33, 44],
+            "enabled": [true, true, true, true],
+            "motionEnabled": true,
+            "touchEnabled": true,
+            "triggerEffects": true,
+            "triggerVibration": false
+        });
+        publish(&run).unwrap();
+        let values = {
+            let map = &run.link.as_ref().unwrap().map;
+            [
+                map.get(4),
+                map.get(8),
+                map.get(12),
+                map.get(16),
+                map.get(20),
+                map.get(28),
+            ]
+        };
+        assert_eq!(values, [0, 0, 33, 44, 0, 1]);
+        assert_eq!(run.profile["enabled"][0], true);
+        assert_eq!(run.profile["gains"][0], 11);
+        assert_eq!(run.profile["motionEnabled"], true);
+
+        run.device = ds_device("5174", "S6", true, "force", true, true);
+        publish(&run).unwrap();
+        let map = &run.link.as_ref().unwrap().map;
+        assert_eq!(
+            [
+                map.get(4),
+                map.get(8),
+                map.get(12),
+                map.get(16),
+                map.get(20),
+                map.get(28)
+            ],
+            [11, 22, 33, 44, 1, 3]
+        );
+    }
+
+    #[test]
+    fn cfg_02_hot_ownership_change_preflights_with_the_audio_snapshot() {
+        let root = sandbox();
+        let device = ds_device("5174", "S6", true, "force", true, true);
+        let requested = "a".repeat(64);
+        let old = json!({
+            "audioVibration": true,
+            "triggerEffects": false,
+            "gains": [65, 65, 65, 65],
+            "enabled": [true, true, true, true]
+        });
+        config::write(&root, &device, "dualsense", old.clone()).unwrap();
+        let (session, shared) = fake_session(&Uuid::new_v4().to_string());
+        {
+            let mut run = shared.lock().unwrap();
+            run.device = device.clone();
+            run.profile = old.clone();
+            run.mix_audio = Some(audio_profile(false, false, true));
+            let link = Link::audio(&format!("KP70Studio_{}", Uuid::new_v4().simple())).unwrap();
+            run.mix = Some(link);
+        }
+        let mut next = old.clone();
+        next["triggerEffects"] = json!(true);
+        let error = session
+            .save(
+                &root,
+                &device,
+                "dualsense",
+                next.clone(),
+                Some(&requested),
+                None,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("开启握把"), "{error}");
+        assert_eq!(
+            config::read(&root, &device, "dualsense").unwrap()["triggerEffects"],
+            false
+        );
+        {
+            let run = shared.lock().unwrap();
+            assert_eq!(run.profile["triggerEffects"], false);
+            assert_eq!(run.profile_version, 0);
+        }
+
+        // With a grip channel in the launch snapshot the same change is allowed.
+        {
+            let mut run = shared.lock().unwrap();
+            run.mix_audio = Some(audio_profile(false, true, true));
+        }
+        let saved = session
+            .save(
+                &root,
+                &device,
+                "dualsense",
+                next.clone(),
+                Some(&requested),
+                None,
+            )
+            .unwrap();
+        assert_eq!(saved["triggerEffects"], true);
+        assert_eq!(
+            config::read(&root, &device, "dualsense").unwrap()["triggerEffects"],
+            true
+        );
+        {
+            let run = shared.lock().unwrap();
+            assert_eq!(run.profile["triggerEffects"], true);
+            assert_eq!(run.profile_version, 1);
+            assert_eq!(run.link.as_ref().unwrap().map.get(20), 1);
+            assert_eq!(run.mix_audio.as_ref().unwrap()["grip"], true);
+        }
+
+        // Without a launch snapshot, changing ownership requires a stop.
+        {
+            let mut run = shared.lock().unwrap();
+            run.mix_audio = None;
+        }
+        let mut back = next.clone();
+        back["triggerEffects"] = json!(false);
+        let error = session
+            .save(&root, &device, "dualsense", back, Some(&requested), None)
+            .unwrap_err();
+        assert!(error.to_string().contains("请先停止"), "{error}");
+        assert_eq!(
+            config::read(&root, &device, "dualsense").unwrap()["triggerEffects"],
+            true
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn api_03_isolation_and_forged_dto_are_rejected_before_bridge_start() {
+        let s6 = ds_device("5174", "S6", true, "force", true, true);
+        assert_eq!(ds_device_error(&s6, true), None);
+        let r4 = ds_device("5191", "R4", false, "rumble", false, false);
+        assert_eq!(ds_device_error(&r4, false), None);
+        let error = ds_device_error(&r4, true).unwrap();
+        assert!(error.contains("isolation_unsupported"), "{error}");
+        let mut forged = r4.clone();
+        forged["dsBridge"]["shoulders"] = json!(true);
+        assert!(ds_device_error(&forged, false).unwrap().contains("刷新"));
+        let mut missing = r4.clone();
+        missing.as_object_mut().unwrap().remove("dsBridge");
+        assert!(ds_device_error(&missing, false).unwrap().contains("刷新"));
+        let mut ambiguous = r4.clone();
+        ambiguous["dsBridge"]["eligible"] = json!(false);
+        ambiguous["dsBridge"]["reason"] = json!("ambiguous_device");
+        assert!(
+            ds_device_error(&ambiguous, false)
+                .unwrap()
+                .contains("只连接一只")
+        );
+
+        let root = sandbox();
+        let profile = config::dualsense(json!({"audioVibration":false})).unwrap();
+        for (forced, requested) in [(false, true), (true, false)] {
+            let app = App {
+                root: root.clone(),
+                opt: Launch {
+                    isolated: forced,
+                    ..Launch::default()
+                },
+                build: String::new(),
+                secret: String::new(),
+                warning: None,
+                visits: AtomicUsize::new(0),
+                studio: Mutex::default(),
+                operation: Mutex::default(),
+                device_io: Mutex::default(),
+                keep_awake: Default::default(),
+                closing: Default::default(),
+                session: Default::default(),
+            };
+            let request = json!({
+                "mode": "dualsense",
+                "pid": "5191",
+                "deviceId": "a".repeat(64),
+                "isolatePhysical": requested
+            });
+            let mut session = Session::default();
+            let error = session
+                .start(&app, &request, r4.clone(), profile.clone())
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("isolation_unsupported"),
+                "{error}"
+            );
+            assert!(!session.active());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

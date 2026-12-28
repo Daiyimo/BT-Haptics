@@ -67,6 +67,24 @@ pub(super) fn unique(pid: &str) -> bool {
     unique_with(pid, read_state, identify)
 }
 
+fn count_with(
+    pid: &str,
+    mut read: impl FnMut(u32) -> Option<XINPUT_GAMEPAD>,
+    identity: impl FnMut(u32) -> Option<(u16, u16)>,
+) -> usize {
+    let Some(product) = u16::from_str_radix(pid, 16).ok() else {
+        return 0;
+    };
+    let mut identity = identity;
+    (0..4)
+        .filter(|&slot| read(slot).is_some() && identity(slot) == Some((0x20bc, product)))
+        .count()
+}
+
+pub(super) fn count(pid: &str) -> usize {
+    count_with(pid, read_state, identify)
+}
+
 pub fn can_grip(device: &Value, profile: &Value) -> bool {
     device["input"] == true
         && profile["grip"] == true
@@ -188,5 +206,33 @@ mod tests {
         assert!(unique_with("5173", online, moved));
         let online = |slot: u32| (slot == 0).then_some(XINPUT_GAMEPAD::default());
         assert!(!unique_with("5173", online, moved));
+    }
+    #[test]
+    fn count_distinguishes_zero_one_and_two_live_matches() {
+        let identity = |slot: u32| match slot {
+            0 | 1 => Some((0x20bc, 0x5191)),
+            _ => None,
+        };
+        assert_eq!(count_with("5191", |_| None::<XINPUT_GAMEPAD>, identity), 0);
+        assert_eq!(
+            count_with(
+                "5191",
+                |slot| (slot == 1).then_some(XINPUT_GAMEPAD::default()),
+                identity
+            ),
+            1
+        );
+        assert_eq!(
+            count_with(
+                "5191",
+                |slot| (slot <= 1).then_some(XINPUT_GAMEPAD::default()),
+                identity
+            ),
+            2
+        );
+        assert_eq!(
+            count_with("bad", |_| Some(XINPUT_GAMEPAD::default()), identity),
+            0
+        );
     }
 }

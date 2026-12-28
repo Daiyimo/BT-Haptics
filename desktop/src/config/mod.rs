@@ -84,6 +84,7 @@ record!(DualSense {
     motion_enabled: bool = false,
     touch_enabled: bool = false,
     trigger_effects: bool = false,
+    trigger_vibration: bool = false,
     audio_vibration: bool = false,
     sticks: Option<sticks::Stick> = None
 });
@@ -355,6 +356,12 @@ pub fn normalize(device: &Value, profile: Value) -> Value {
 }
 pub fn validate(profile: &Value) -> Result<()> {
     serde_json::from_value::<Profile>(profile.clone())?.validate()
+}
+pub fn dualsense(mut body: Value) -> Result<Value> {
+    canonicalize(&mut body, Scope::DualSense)?;
+    Ok(json!(
+        serde_json::from_value::<DualSense>(body)?.normalized()
+    ))
 }
 // Explicit "grip-only compatibility" mode: keep the existing continuous path
 // (audio-driven grips only) and remember the previous switches so the native,

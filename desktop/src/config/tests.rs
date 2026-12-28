@@ -42,6 +42,49 @@ fn ds_audio_is_opt_in_and_round_trips() -> Result<()> {
 }
 
 #[test]
+fn trigger_vibration_defaults_off_and_validates_types() -> Result<()> {
+    let dir = Sandbox::new();
+    let d = device();
+    assert_eq!(read(&dir.0, &d, "dualsense")?["triggerVibration"], false);
+    let old_path = Paths::new(&dir.0, &d, "dualsense")?.own;
+    fs::write(
+        &old_path,
+        br#"{"audioVibration":true,"triggerEffects":true}"#,
+    )?;
+    let before = fs::read(&old_path)?;
+    let old = read(&dir.0, &d, "dualsense")?;
+    assert_eq!(old["triggerVibration"], false);
+    assert_eq!(old["triggerEffects"], true);
+    assert_eq!(
+        fs::read(&old_path)?,
+        before,
+        "reading must not rewrite old files"
+    );
+    let saved = write(&dir.0, &d, "dualsense", json!({"triggerVibration":true}))?;
+    assert_eq!(saved["triggerVibration"], true);
+    assert_eq!(read(&dir.0, &d, "dualsense")?["triggerVibration"], true);
+    for bad in [
+        json!({"triggerVibration":"true"}),
+        json!({"triggerVibration":1}),
+        json!({"triggerVibration":null}),
+    ] {
+        assert!(dualsense(bad).is_err());
+        assert!(write(&dir.0, &d, "dualsense", json!({"triggerVibration":"true"})).is_err());
+    }
+    assert_eq!(read(&dir.0, &d, "dualsense")?["triggerVibration"], true);
+    // A later save rotates the previous generation, including the new field.
+    write(
+        &dir.0,
+        &d,
+        "dualsense",
+        json!({"triggerVibration":false,"gains":[1,2,3,4]}),
+    )?;
+    let backup = backup(&dir.0, &d, "dualsense")?;
+    assert_eq!(backup["triggerVibration"], true);
+    Ok(())
+}
+
+#[test]
 fn ini_accepts_last_valid_port() -> Result<()> {
     let dir = Sandbox::new();
     assert_eq!(port(&dir.0), 18821);

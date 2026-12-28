@@ -13,6 +13,7 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 use subtle::ConstantTimeEq;
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct StartRequest {
     #[serde(default)]
@@ -255,8 +256,8 @@ impl Studio {
         if display {
             let mut active = app.session().device();
             if !active.is_null() && !devices.iter().any(|d| d["id"] == active["id"]) {
-                active["sessionAttached"] = json!(true);
                 active["status"] = json!("当前会话使用中，设备可能暂时隐藏");
+                hardware::mark_session_attached(&mut active);
                 devices.push(active);
             }
             if !devices.is_empty() {
@@ -552,20 +553,18 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let ds = request.mode.as_deref() == Some("dualsense");
             if ds {
                 ensure!(
-                    d["input"] == true
-                        && d["access"] == "ready"
-                        && d["nativeButtons"] == true
-                        && d["nativeRhythm"] == true
-                        && d["sessionAttached"] != true
-                        && hardware::supported(field(&d, "path")) == d["pid"].as_str()
-                        && studio
-                            .devices
-                            .iter()
-                            .filter(|x| x["pid"] == d["pid"])
-                            .count()
-                            == 1,
-                    "请连接唯一一台可用的鲲鹏 70 6D 并切换为 XInput 模式。"
+                    studio
+                        .devices
+                        .iter()
+                        .filter(|x| x["pid"] == d["pid"])
+                        .count()
+                        == 1,
+                    "同型号请只连接一只，再刷新。"
                 );
+                let isolate = app.opt.isolated || request.isolate_physical;
+                if let Some(message) = session::ds_device_error(&d, isolate) {
+                    bail!("{message}");
+                }
             }
             drop(studio);
             if ds {
@@ -877,6 +876,19 @@ mod tests {
         }
         let wrong = r#"{"pid":5173,"mode":"audio","deviceId":"a"}"#;
         assert_eq!(call(&app, "POST", "/api/session/start", wrong, None), 400);
+        for extra in [
+            r#""path":"fixture""#,
+            r#""dsBridge":{"policy":"S6"}"#,
+            r#""channel":2"#,
+            r#""nativeButtons":true"#,
+        ] {
+            let body = format!(r#"{{"pid":"5173","mode":"audio","deviceId":"a",{extra}}}"#);
+            assert_eq!(
+                call(&app, "POST", "/api/session/start", &body, None),
+                400,
+                "{extra}"
+            );
+        }
 
         assert_eq!(
             call(&app, "PUT", "/api/options", r#"{"theme":"dark"}"#, None),

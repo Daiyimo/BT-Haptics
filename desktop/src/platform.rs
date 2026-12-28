@@ -114,6 +114,11 @@ impl Map {
         unsafe { &*self.view.Value.byte_add(offset).cast::<AtomicI32>() }
             .store(value, Ordering::Release)
     }
+    #[cfg(test)]
+    pub fn get(&self, offset: usize) -> i32 {
+        assert!(offset.is_multiple_of(4) && offset + 4 <= self.len);
+        unsafe { &*self.view.Value.byte_add(offset).cast::<AtomicI32>() }.load(Ordering::Acquire)
+    }
 }
 pub fn start_time() -> Result<u64> {
     let mut t = [FILETIME::default(); 4];
