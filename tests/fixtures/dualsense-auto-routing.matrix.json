@@ -1,0 +1,788 @@
+{
+  "schemaVersion": 1,
+  "purpose": "spec_test_oracle_only",
+  "baseline": "f9c1c53ead5398eb0822be3ecd6bb79660bdaa8f",
+  "platform": "Windows x64",
+  "hardwareVerifiedByThisSpec": false,
+  "vid": "20BC",
+  "pidOrderIndicatesTransport": false,
+  "requiredControl": {
+    "usagePage": "00FF",
+    "usage": "0003",
+    "outputReportBytes": 64,
+    "writable": true
+  },
+  "requiresUniqueXInput": true,
+  "requiresUniquePhysicalTarget": true,
+  "defaultPolicy": null,
+  "expectedPidCount": 50,
+  "policies": {
+    "S6": {
+      "expectedPidCount": 10,
+      "layout": "Six",
+      "nominalChannels": 6,
+      "triggerKind": "force",
+      "reportSlots": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "allowedOpcodes": [
+        "76",
+        "16",
+        "56",
+        "35"
+      ],
+      "shoulders": true,
+      "motionCapable": true,
+      "isolationCapable": true,
+      "gameForce": true,
+      "gamePulseCandidate": false,
+      "gamePulseEnabledByDefault": false,
+      "audioTriggers": true
+    },
+    "F4": {
+      "expectedPidCount": 6,
+      "layout": "Force",
+      "nominalChannels": 4,
+      "triggerKind": "force",
+      "reportSlots": [
+        2,
+        3,
+        4
+      ],
+      "allowedOpcodes": [
+        "16",
+        "56"
+      ],
+      "shoulders": false,
+      "motionCapable": false,
+      "isolationCapable": false,
+      "gameForce": true,
+      "gamePulseCandidate": false,
+      "gamePulseEnabledByDefault": false,
+      "audioTriggers": true
+    },
+    "R4": {
+      "expectedPidCount": 28,
+      "layout": "Rumble",
+      "nominalChannels": 4,
+      "triggerKind": "rumble",
+      "reportSlots": [
+        2
+      ],
+      "allowedOpcodes": [
+        "16"
+      ],
+      "shoulders": false,
+      "motionCapable": false,
+      "isolationCapable": false,
+      "gameForce": false,
+      "gamePulseCandidate": true,
+      "gamePulseEnabledByDefault": false,
+      "audioTriggers": true
+    },
+    "G4": {
+      "expectedPidCount": 6,
+      "layout": "Rumble",
+      "nominalChannels": 4,
+      "triggerKind": "none",
+      "reportSlots": [
+        2
+      ],
+      "allowedOpcodes": [
+        "16"
+      ],
+      "shoulders": false,
+      "motionCapable": false,
+      "isolationCapable": false,
+      "gameForce": false,
+      "gamePulseCandidate": false,
+      "gamePulseEnabledByDefault": false,
+      "audioTriggers": false
+    }
+  },
+  "models": [
+    {
+      "code": "KP20A",
+      "label": "北通鲲鹏20 智控游戏手柄",
+      "pids": [
+        "5126",
+        "5128"
+      ],
+      "policy": "G4",
+      "evidence": "kp20:1673"
+    },
+    {
+      "code": "KP20D",
+      "label": "北通鲲鹏20 绝尘白",
+      "pids": [
+        "5158",
+        "5159"
+      ],
+      "policy": "R4",
+      "evidence": "kp20d:2007"
+    },
+    {
+      "code": "KP20DL",
+      "label": "北通鲲鹏20 战双帕弥什联名款",
+      "pids": [
+        "516F",
+        "5170"
+      ],
+      "policy": "R4",
+      "evidence": "kp20dl:1999"
+    },
+    {
+      "code": "KP20EB",
+      "label": "北通鲲鹏20 精英版 · 丁未",
+      "pids": [
+        "5190",
+        "5191"
+      ],
+      "policy": "R4",
+      "evidence": "kp20eb:2161"
+    },
+    {
+      "code": "KP40A",
+      "label": "北通鲲鹏40 智控游戏手柄",
+      "pids": [
+        "5125",
+        "5127"
+      ],
+      "policy": "G4",
+      "evidence": "kp40:1671"
+    },
+    {
+      "code": "KP40",
+      "label": "北通鲲鹏40",
+      "pids": [
+        "5145",
+        "5146"
+      ],
+      "policy": "G4",
+      "evidence": "kp40b:1801 vs kp40v1r:1671"
+    },
+    {
+      "code": "KP40D",
+      "label": "北通鲲鹏40 明末联动款",
+      "pids": [
+        "5154",
+        "5155"
+      ],
+      "policy": "R4",
+      "evidence": "kp40b1:1797"
+    },
+    {
+      "code": "KP40D",
+      "label": "北通鲲鹏40 御铠白",
+      "pids": [
+        "515B",
+        "515C"
+      ],
+      "policy": "R4",
+      "evidence": "kp40d:1989"
+    },
+    {
+      "code": "KP40F",
+      "label": "北通鲲鹏40 风驰白",
+      "pids": [
+        "515D",
+        "515E"
+      ],
+      "policy": "R4",
+      "evidence": "kp40b1w:1691"
+    },
+    {
+      "code": "KP40F",
+      "label": "北通鲲鹏40 电掣黑",
+      "pids": [
+        "5169",
+        "516A"
+      ],
+      "policy": "R4",
+      "evidence": "kp40b2:1814"
+    },
+    {
+      "code": "KP40MCK",
+      "label": "北通鲲鹏40 鸣潮联名款",
+      "pids": [
+        "5163",
+        "5164"
+      ],
+      "policy": "R4",
+      "evidence": "kp40dk:1989"
+    },
+    {
+      "code": "KP40MCF",
+      "label": "北通鲲鹏40 鸣潮联名款",
+      "pids": [
+        "5165",
+        "5166"
+      ],
+      "policy": "R4",
+      "evidence": "kp40df:1989"
+    },
+    {
+      "code": "KP40E",
+      "label": "北通鲲鹏40 精英版",
+      "pids": [
+        "5194",
+        "5195"
+      ],
+      "policy": "R4",
+      "evidence": "kp40e:2435"
+    },
+    {
+      "code": "KP50B",
+      "label": "北通鲲鹏50 云翼白",
+      "pids": [
+        "5133",
+        "5134"
+      ],
+      "policy": "R4",
+      "evidence": "kp50p:1747"
+    },
+    {
+      "code": "KP50C",
+      "label": "北通鲲鹏50 星穹紫",
+      "pids": [
+        "5149",
+        "514A"
+      ],
+      "policy": "R4",
+      "evidence": "kp50c:1747"
+    },
+    {
+      "code": "KP50D",
+      "label": "北通鲲鹏50 解限机联名款",
+      "pids": [
+        "5150",
+        "5151"
+      ],
+      "policy": "R4",
+      "evidence": "kp50d1:1728"
+    },
+    {
+      "code": "KP50E",
+      "label": "北通鲲鹏50 解限机联名款",
+      "pids": [
+        "5152",
+        "5153"
+      ],
+      "policy": "R4",
+      "evidence": "kp50d2:1728"
+    },
+    {
+      "code": "KP70A",
+      "label": "北通鲲鹏70 4D",
+      "pids": [
+        "512F",
+        "5130"
+      ],
+      "policy": "F4",
+      "evidence": "native.rs:35"
+    },
+    {
+      "code": "KP70A1",
+      "label": "北通鲲鹏70 午马限定款",
+      "pids": [
+        "516D",
+        "516E"
+      ],
+      "policy": "F4",
+      "evidence": "native.rs:35"
+    },
+    {
+      "code": "KP70B",
+      "label": "北通鲲鹏70 精英版 · 4D",
+      "pids": [
+        "515F",
+        "5160"
+      ],
+      "policy": "F4",
+      "evidence": "native.rs:35"
+    },
+    {
+      "code": "KP70C",
+      "label": "北通鲲鹏70 6D升级款",
+      "pids": [
+        "5173",
+        "5174"
+      ],
+      "policy": "S6",
+      "evidence": "native.rs:34"
+    },
+    {
+      "code": "KP70C1",
+      "label": "北通鲲鹏70 异环联名款 · 薄荷",
+      "pids": [
+        "518A",
+        "518B"
+      ],
+      "policy": "S6",
+      "evidence": "native.rs:34"
+    },
+    {
+      "code": "KP70C2",
+      "label": "北通鲲鹏70 异环联名款 · 安魂曲",
+      "pids": [
+        "518C",
+        "518D"
+      ],
+      "policy": "S6",
+      "evidence": "native.rs:34"
+    },
+    {
+      "code": "KP70C3",
+      "label": "北通鲲鹏70 异环联名款 · 娜娜莉",
+      "pids": [
+        "519B",
+        "519C"
+      ],
+      "policy": "S6",
+      "evidence": "native.rs:34"
+    },
+    {
+      "code": "KP70C4",
+      "label": "北通鲲鹏70 异环联名款 · 小吱",
+      "pids": [
+        "519D",
+        "519E"
+      ],
+      "policy": "S6",
+      "evidence": "native.rs:34"
+    }
+  ],
+  "reject": [
+    {
+      "vid": "20BC",
+      "pid": "5196"
+    },
+    {
+      "vid": "20BC",
+      "pid": "5161"
+    },
+    {
+      "vid": "20BC",
+      "pid": "5177"
+    },
+    {
+      "vid": "20BC",
+      "pid": "5197"
+    },
+    {
+      "vid": "20BC",
+      "pid": "519A"
+    },
+    {
+      "vid": "20BC",
+      "pid": "5162"
+    },
+    {
+      "vid": "20BC",
+      "pid": "FFFF"
+    },
+    {
+      "vid": "20BC",
+      "pid": "5192"
+    },
+    {
+      "vid": "20DD",
+      "pid": "5191"
+    },
+    {
+      "vid": "1234",
+      "pid": "5174"
+    }
+  ],
+  "wireFormat": {
+    "units": "hex",
+    "padding": "zero_to_64_bytes",
+    "stage": "steady_state_after_routing_before_scheduling",
+    "order": [
+      "SL",
+      "SR",
+      "GL",
+      "GR",
+      "TL",
+      "TR"
+    ],
+    "triggerFields": [
+      "mode",
+      "start",
+      "force",
+      "param"
+    ],
+    "defaultTrigger": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "unspecifiedAudio": "absent",
+    "unspecifiedP1": false,
+    "otherFrameFields": "fresh_valid",
+    "inputs": "decimal_after_gains",
+    "output": "expected_packet_prefixes_by_slot_not_write_order"
+  },
+  "vectors": [
+    {
+      "id": "six-force",
+      "pid": "5174",
+      "gameOwns": true,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        2,
+        0,
+        40,
+        12
+      ],
+      "expectedPrefixes": {
+        "0": "02 76 01 04 0A",
+        "1": "02 76 01 05 14",
+        "2": "02 16 1E 28 00 00",
+        "3": "02 56 00 02 00 28 28 0C",
+        "4": "02 56 01 00"
+      }
+    },
+    {
+      "id": "four-force",
+      "pid": "515F",
+      "gameOwns": true,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        2,
+        0,
+        40,
+        12
+      ],
+      "expectedPrefixes": {
+        "2": "02 16 1E 28 00 00",
+        "3": "02 56 00 02 00 28 28 0C",
+        "4": "02 56 01 00"
+      }
+    },
+    {
+      "id": "four-force-unowned",
+      "pid": "515F",
+      "gameOwns": false,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        2,
+        0,
+        40,
+        12
+      ],
+      "expectedPrefixes": {
+        "2": "02 16 1E 28 00 00",
+        "3": "02 56 00 00",
+        "4": "02 56 01 00"
+      }
+    },
+    {
+      "id": "rumble-default",
+      "pid": "5191",
+      "gameOwns": false,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        2,
+        0,
+        40,
+        12
+      ],
+      "expectedPrefixes": {
+        "2": "02 16 1E 28 00 00"
+      }
+    },
+    {
+      "id": "rumble-gate-injected-p0",
+      "pid": "5191",
+      "gameOwns": true,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        2,
+        0,
+        40,
+        12
+      ],
+      "expectedPrefixes": {
+        "2": "02 16 1E 28 00 00"
+      }
+    },
+    {
+      "id": "rumble-audio",
+      "pid": "5190",
+      "gameOwns": false,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        2,
+        0,
+        40,
+        12
+      ],
+      "audioLevels": [
+        0,
+        0,
+        60,
+        10,
+        12,
+        24
+      ],
+      "expectedPrefixes": {
+        "2": "02 16 3C 28 0C 18"
+      }
+    },
+    {
+      "id": "rumble-p1",
+      "pid": "5191",
+      "gameOwns": true,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        2,
+        0,
+        40,
+        12
+      ],
+      "p1": true,
+      "audioLevels": [
+        0,
+        0,
+        60,
+        10,
+        12,
+        24
+      ],
+      "expectedPrefixes": {
+        "2": "02 16 3C 28 30 00"
+      }
+    },
+    {
+      "id": "rumble-p1-rest",
+      "pid": "5191",
+      "gameOwns": true,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        0,
+        0
+      ],
+      "left": [
+        2,
+        0,
+        40,
+        12
+      ],
+      "p1": true,
+      "expectedPrefixes": {
+        "2": "02 16 1E 28 00 00"
+      }
+    },
+    {
+      "id": "rumble-p1-wall",
+      "pid": "5191",
+      "gameOwns": true,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        1,
+        0,
+        40,
+        0
+      ],
+      "p1": true,
+      "expectedPrefixes": {
+        "2": "02 16 1E 28 00 00"
+      }
+    },
+    {
+      "id": "rumble-p1-detent",
+      "pid": "5191",
+      "gameOwns": true,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        3,
+        15,
+        40,
+        10
+      ],
+      "p1": true,
+      "expectedPrefixes": {
+        "2": "02 16 1E 28 00 00"
+      }
+    },
+    {
+      "id": "rumble-p1-max-right",
+      "pid": "5191",
+      "gameOwns": true,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        0,
+        255
+      ],
+      "raw": [
+        0,
+        255
+      ],
+      "left": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "p1": true,
+      "right": [
+        2,
+        0,
+        80,
+        12
+      ],
+      "expectedPrefixes": {
+        "2": "02 16 1E 28 00 60"
+      }
+    },
+    {
+      "id": "grip-only",
+      "pid": "5145",
+      "gameOwns": false,
+      "gameLevels": [
+        10,
+        20,
+        30,
+        40,
+        255,
+        0
+      ],
+      "raw": [
+        128,
+        0
+      ],
+      "left": [
+        2,
+        0,
+        40,
+        12
+      ],
+      "audioLevels": [
+        0,
+        0,
+        60,
+        10,
+        12,
+        24
+      ],
+      "expectedPrefixes": {
+        "2": "02 16 3C 28 00 00"
+      }
+    }
+  ]
+}

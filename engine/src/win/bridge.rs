@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::{Result, ipc::Session, native::NativeMotors, pulse};
+use crate::capability::{self, Policy};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -37,6 +38,7 @@ struct Output {
     trigger: [[u8; 3]; 2],
     trigger_mode: [u8; 2],
     motion: bool,
+    pulse: [bool; 2],
 }
 
 // WASAPI capture can block or reconnect. The bridge always drives the device
@@ -51,11 +53,23 @@ struct MixState {
     // ownership returned, including blocks still being processed at handoff.
     audio_triggers_since: Option<Instant>,
     buttons: (u16, [u8; 2]),
+    policy: Policy,
+    samples: u64,
 }
 
 impl AudioMix {
+    #[cfg(test)]
+    fn test_mix(policy: Policy) -> Self {
+        Self(Arc::new(Mutex::new(MixState {
+            policy,
+            ..MixState::default()
+        })))
+    }
     fn start(name: String, parent: u32, product: u16) -> Self {
-        let audio = Self::default();
+        let audio = Self(Arc::new(Mutex::new(MixState {
+            policy: capability::policy(product).unwrap_or(Policy::S6),
+            ..MixState::default()
+        })));
         let producer = audio.clone();
         let started = std::thread::Builder::new()
             .name("ds-audio".into())
@@ -113,8 +127,21 @@ impl AudioMix {
                 }
             }),
             motion: false,
+            pulse: [false; 2],
         };
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).latest = Some((now, sample));
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.latest = Some((now, sample));
+        state.samples = state.samples.wrapping_add(1);
+    }
+    fn samples(&self) -> u64 {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).samples
+    }
+    fn latest_fresh(&self, now: Instant) -> bool {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.latest.as_ref().is_some_and(|(at, _)| {
+            now.checked_duration_since(*at)
+                .is_some_and(|age| age < Duration::from_millis(120))
+        })
     }
     pub(super) fn clear(&self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).latest = None;
@@ -122,20 +149,23 @@ impl AudioMix {
 
     pub(super) fn input(&self, settings: &mut crate::protocol::Settings) -> (u16, [u8; 2]) {
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.policy.shoulders() {
+            settings.enabled[..2].fill(false);
+        }
         // Mask before DSP priority mixing so an inaudible trigger cannot
         // duck the grips or shoulders while the game controls both triggers.
-        if state.audio_triggers_since.is_none() {
+        if !state.policy.audio_triggers() || state.audio_triggers_since.is_none() {
             settings.enabled[4..].fill(false);
         }
         state.buttons
     }
 
-    fn merge(&self, out: &mut Output, ds_triggers: bool, raw: [u8; 4], now: Instant) -> bool {
+    fn merge(&self, out: &mut Output, game_owns: bool, raw: [u8; 4], now: Instant) -> bool {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.buttons = (u16::from_le_bytes([raw[0], raw[1]]), [raw[2], raw[3]]);
-        let changed = state.audio_triggers_since.is_none() != ds_triggers;
+        let changed = state.audio_triggers_since.is_none() != game_owns;
         if changed {
-            state.audio_triggers_since = (!ds_triggers).then_some(now);
+            state.audio_triggers_since = (!game_owns).then_some(now);
         }
         let Some((at, sample)) = &state.latest else {
             return changed;
@@ -143,10 +173,16 @@ impl AudioMix {
         if now.duration_since(*at) >= Duration::from_millis(120) {
             return changed;
         }
-        for i in 0..4 {
+        let shoulders = if state.policy.shoulders() { 2 } else { 0 };
+        for i in 0..shoulders {
             out.levels[i] = out.levels[i].max(sample.levels[i]);
         }
-        if state.audio_triggers_since.is_some_and(|start| *at >= start) {
+        for i in 2..4 {
+            out.levels[i] = out.levels[i].max(sample.levels[i]);
+        }
+        if state.policy.audio_triggers()
+            && state.audio_triggers_since.is_some_and(|start| *at >= start)
+        {
             out.levels[4..].copy_from_slice(&sample.levels[4..]);
             out.trigger = sample.trigger;
             out.trigger_mode = sample.trigger_mode;
@@ -164,16 +200,91 @@ impl PulseLimits {
         // 4 ms poll + 20 ms maximum mapping lock wait + one tick of slack.
         const MARGIN: Duration = Duration::from_millis(28);
         for (side, budget) in self.0.iter_mut().enumerate() {
-            let pulse = out.trigger_mode[side] == 2;
+            let pulse = out.pulse[side] || out.trigger_mode[side] == 2;
             if !budget.allow(now, pulse, MARGIN) && pulse {
                 out.levels[4 + side] = 0;
                 out.trigger_mode[side] = 0;
                 out.trigger[side] = [0; 3];
+                out.pulse[side] = false;
             }
         }
     }
 }
 
+fn route_game(
+    policy: Policy,
+    p1_open: bool,
+    out: &mut Output,
+    game_owns_bit: bool,
+    raw: [u8; 4],
+) -> bool {
+    if !policy.shoulders() {
+        out.levels[..2].fill(0);
+    }
+    if !policy.motion_capable() {
+        out.motion = false;
+    }
+    let game_owns =
+        game_owns_bit && (policy.game_force() || (policy.game_pulse_candidate() && p1_open));
+    if !game_owns {
+        out.levels[4..].fill(0);
+        out.trigger = [[0; 3]; 2];
+        out.trigger_mode = [0; 2];
+    }
+    if game_owns && policy.game_pulse_candidate() {
+        for side in 0..2 {
+            let amp = if out.trigger_mode[side] == 2 && raw[2 + side] > 0 {
+                let force = u32::from(out.trigger[side][1]);
+                let level = u32::from(out.levels[4 + side]);
+                ((96u32 * force * level + 10200) / 20400).min(96) as u8
+            } else {
+                0
+            };
+            out.levels[4 + side] = amp;
+            out.trigger[side] = [0; 3];
+            out.trigger_mode[side] = 0;
+        }
+    }
+    game_owns
+}
+
+fn mark_pulse(policy: Policy, out: &mut Output) {
+    match policy {
+        Policy::R4 => out.pulse = [out.levels[4] > 0, out.levels[5] > 0],
+        Policy::G4 => {
+            out.levels[4..].fill(0);
+            out.trigger = [[0; 3]; 2];
+            out.trigger_mode = [0; 2];
+            out.pulse = [false; 2];
+        }
+        Policy::S6 | Policy::F4 => {
+            out.pulse = [out.trigger_mode[0] == 2, out.trigger_mode[1] == 2];
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn route_output(
+    policy: Option<Policy>,
+    p1_open: bool,
+    out: &mut Output,
+    audio: Option<&AudioMix>,
+    limits: Option<&mut PulseLimits>,
+    game_owns_bit: bool,
+    raw: [u8; 4],
+    now: Instant,
+) -> (bool, bool) {
+    let policy = policy.unwrap_or(Policy::S6);
+    let game_owns = route_game(policy, p1_open, out, game_owns_bit, raw);
+    let switched = audio.is_some_and(|mix| mix.merge(out, game_owns, raw, now));
+    mark_pulse(policy, out);
+    if let Some(limits) = limits {
+        limits.apply(out, now);
+    }
+    (switched, game_owns)
+}
+
+#[cfg(test)]
 fn mix_and_limit(
     out: &mut Output,
     audio: Option<&AudioMix>,
@@ -182,12 +293,7 @@ fn mix_and_limit(
     raw: [u8; 4],
     now: Instant,
 ) -> bool {
-    let switched = audio.is_some_and(|mix| mix.merge(out, ds, raw, now));
-    // Charge the source actually driving each motor, across handoffs.
-    if let Some(limits) = limits {
-        limits.apply(out, now);
-    }
-    switched
+    route_output(Some(Policy::S6), false, out, audio, limits, ds, raw, now).0
 }
 
 fn decode(frame: [u8; 25], now: u64) -> Result<Output> {
@@ -222,10 +328,17 @@ fn decode(frame: [u8; 25], now: u64) -> Result<Output> {
 
 pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<()> {
     let dry_run = path == "-" && product == 0;
-    let valid_target = super::native::supports_bridge(product)
-        && path
-            .to_ascii_lowercase()
-            .starts_with(&format!(r"\\?\hid#vid_20bc&pid_{product:04x}"));
+    let policy = if dry_run {
+        None
+    } else {
+        let capability = capability::lookup(product)
+            .ok_or_else(|| "Invalid native bridge target".to_string())?;
+        if !capability::valid_target_path(path, product) {
+            return Err("Invalid native bridge target".into());
+        }
+        Some(capability.policy)
+    };
+    let valid_target = dry_run || policy.is_some();
     if !name
         .strip_prefix(PREFIX)
         .is_some_and(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
@@ -241,7 +354,7 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
     let mut motors = if dry_run {
         None
     } else {
-        Some(NativeMotors::open(path, product)?)
+        Some(NativeMotors::open_bridge(path, product)?)
     };
     if let Some(m) = &mut motors {
         m.silence()?;
@@ -249,6 +362,16 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
     session.write_u64(ACK_OFFSET, unsafe { GetTickCount64() })?;
     session.write_u64(ACK_SEQUENCE_OFFSET, 0)?;
     println!("FEEDBACK_READY v1");
+    let p1_open = !dry_run && capability::pulse_emulation_enabled(product);
+    let diag = std::env::var("BT_HAPTICS_DIAGNOSTICS").as_deref() == Ok("1");
+    if diag {
+        println!(
+            "BRIDGE_ENGINE v1 pid={product:04X} policy={} p1={} dry_run={}",
+            policy.map_or("none", Policy::as_str),
+            u8::from(p1_open),
+            u8::from(dry_run)
+        );
+    }
     let audio = if dry_run {
         None
     } else {
@@ -257,8 +380,16 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
             .map(|name| AudioMix::start(name, parent, product))
     };
     let mut next_motion = 0;
-    let mut limits =
-        pulse::enabled(std::env::var("BT_PULSE_GUARD").ok().as_deref()).then(PulseLimits::default);
+    let mut limits = if policy == Some(Policy::R4) {
+        Some(PulseLimits::default())
+    } else {
+        pulse::enabled(std::env::var("BT_PULSE_GUARD").ok().as_deref()).then(PulseLimits::default)
+    };
+    let mut previous_owns = None;
+    let mut frames = 0u64;
+    let mut diag_at = Instant::now();
+    let mut last_source = "none";
+    let mut last_target = [0u8; 6];
     let result = (|| -> Result<()> {
         while !session.wait_for_stop(4)? {
             let packet = session.read_locked::<56>(20)?;
@@ -273,23 +404,58 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
                     .unwrap(),
             );
             let mut out = decode(frame, unsafe { GetTickCount64() })?;
-            let switched = mix_and_limit(
+            if diag {
+                frames += 1;
+            }
+            let raw: [u8; 4] = packet[25..29].try_into().unwrap();
+            let (switched, game_owns) = route_output(
+                policy,
+                p1_open,
                 &mut out,
                 audio.as_ref(),
                 limits.as_mut(),
                 frame[24] & 2 != 0,
-                packet[25..29].try_into().unwrap(),
+                raw,
                 Instant::now(),
             );
+            if diag {
+                last_source = if game_owns {
+                    "game"
+                } else if audio
+                    .as_ref()
+                    .is_some_and(|mix| mix.latest_fresh(Instant::now()))
+                {
+                    "audio"
+                } else {
+                    "none"
+                };
+                last_target = out.levels;
+            }
             if let Some(m) = &mut motors {
-                if switched {
+                if switched || previous_owns.is_some_and(|previous| previous != game_owns) {
                     m.trigger_handoff();
                 }
-                m.drive_modes(out.levels, out.trigger, out.trigger_mode)?;
+                previous_owns = Some(game_owns);
+                m.drive_bridge_at(out.levels, out.trigger, out.trigger_mode, Instant::now())?;
                 let now = unsafe { GetTickCount64() };
                 if out.motion && now >= next_motion {
                     m.query_motion()?;
                     next_motion = now + 25;
+                }
+                if diag && diag_at.elapsed() >= Duration::from_secs(1) {
+                    diag_at = Instant::now();
+                    let writes = m.take_writes();
+                    let cmds = m.take_command_counts();
+                    println!(
+                        "BRIDGE_DIAG v1 frames={frames} source={last_source} game_owns={} target={:?} cmds=76:{} 16:{} 56:{} 35:{} writes={writes} audio_samples={}",
+                        u8::from(game_owns),
+                        last_target,
+                        cmds[0],
+                        cmds[1],
+                        cmds[2],
+                        cmds[3],
+                        audio.as_ref().map_or(0, |mix| mix.samples())
+                    );
                 }
             } else if out.levels != [0; 6] {
                 println!("SAMPLE {:?}", out.levels);
@@ -299,8 +465,27 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
         }
         Ok(())
     })();
-    if let Some(m) = &mut motors {
-        m.finish()?;
+    if diag && let Err(error) = &result {
+        println!("BRIDGE_FAIL v1 {error}");
+    }
+    let finish_error = motors.as_mut().and_then(|m| m.finish().err());
+    if diag {
+        let writes = motors.as_mut().map_or(0, |m| m.take_writes());
+        let cmds = motors.as_mut().map_or([0; 4], |m| m.take_command_counts());
+        if let Some(error) = &finish_error {
+            println!("BRIDGE_FAIL v1 {error}");
+        }
+        println!(
+            "BRIDGE_EXIT v1 frames={frames} source={last_source} target={last_target:?} cmds=76:{} 16:{} 56:{} 35:{} writes={writes} audio_samples={}",
+            cmds[0],
+            cmds[1],
+            cmds[2],
+            cmds[3],
+            audio.as_ref().map_or(0, |mix| mix.samples())
+        );
+    }
+    if let Some(error) = finish_error {
+        return Err(error);
     }
     println!("FEEDBACK_CLOSED v1");
     result
@@ -343,6 +528,7 @@ mod tests {
                         trigger_mode: [2, 1],
                         trigger: [[5, 30, 25], [5, 30, 0]],
                         motion: false,
+                        pulse: [false; 2],
                     }
                 } else {
                     Output::default()
@@ -376,6 +562,7 @@ mod tests {
                 trigger_mode: [if active { 2 } else { 0 }, 1],
                 trigger: [[0, 20, 60], [1, 10, 0]],
                 motion: true,
+                pulse: [false; 2],
             };
             limits.apply(&mut out, t + Duration::from_millis(ms));
             if out.trigger_mode[0] == 2 {
@@ -570,6 +757,7 @@ mod tests {
                 trigger: [[15, 40, 18], [0; 3]],
                 levels: [0, 0, 0, 0, 255, 0],
                 motion: true,
+                pulse: [false; 2],
             };
             mix.merge(&mut game, true, [0; 4], now);
             assert_eq!(game.trigger_mode, [3, 0]);
@@ -673,6 +861,7 @@ mod tests {
                             trigger_mode: [if level { 2 } else { 0 }, 1],
                             trigger: [[0, 40, 20], [0, 50, 0]],
                             motion: false,
+                            pulse: [false; 2],
                         };
                         consumer.apply(&mut out, now);
                         assert_eq!(out.trigger_mode[1], 1);
@@ -706,6 +895,497 @@ mod tests {
             } else {
                 assert_eq!(missed_runs, 32);
                 assert!(lost < 1600, "overload must recover during repeated bursts");
+            }
+        }
+    }
+
+    fn parse_hex(text: &str) -> [u8; 64] {
+        let mut packet = [0u8; 64];
+        let bytes: Vec<u8> = text
+            .split_whitespace()
+            .map(|part| u8::from_str_radix(part, 16).unwrap())
+            .collect();
+        packet[..bytes.len()].copy_from_slice(&bytes);
+        packet
+    }
+
+    fn packet_index(packet: &[u8; 64]) -> usize {
+        match packet[1] {
+            0x76 => (packet[3] - 4) as usize,
+            0x16 => 2,
+            0x56 => 3 + packet[2] as usize,
+            other => panic!("unexpected opcode {other:02X}"),
+        }
+    }
+
+    #[test]
+    fn out_01_matrix_vectors_match_routed_packets() {
+        use crate::capability;
+        use serde_json::Value;
+        let oracle: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/dualsense-auto-routing.matrix.json"
+        )))
+        .unwrap();
+        let vectors = oracle["vectors"].as_array().unwrap();
+        assert_eq!(vectors.len(), 12);
+        for vector in vectors {
+            let id = vector["id"].as_str().unwrap();
+            let pid = u16::from_str_radix(vector["pid"].as_str().unwrap(), 16).unwrap();
+            let entry = capability::lookup(pid).unwrap();
+            let p1 = vector["p1"].as_bool().unwrap_or(false);
+            let game_owns = vector["gameOwns"].as_bool().unwrap();
+            let game_levels: [u8; 6] = vector["gameLevels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            let raw = &vector["raw"];
+            let raw = [
+                0,
+                0,
+                raw[0].as_u64().unwrap() as u8,
+                raw[1].as_u64().unwrap() as u8,
+            ];
+            let side = |name: &str| -> [u8; 4] {
+                vector
+                    .get(name)
+                    .and_then(|v| v.as_array())
+                    .map(|values| {
+                        values
+                            .iter()
+                            .map(|v| v.as_u64().unwrap() as u8)
+                            .collect::<Vec<_>>()
+                            .try_into()
+                            .unwrap()
+                    })
+                    .unwrap_or([0; 4])
+            };
+            let left = side("left");
+            let right = side("right");
+            let mut out = Output {
+                levels: game_levels,
+                trigger: [[left[1], left[2], left[3]], [right[1], right[2], right[3]]],
+                trigger_mode: [left[0], right[0]],
+                motion: false,
+                pulse: [false; 2],
+            };
+            let now = Instant::now();
+            let mix = vector.get("audioLevels").map(|levels| {
+                let levels: [u8; 6] = levels
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_u64().unwrap() as u8)
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap();
+                let mix = AudioMix::test_mix(entry.policy);
+                mix.publish(levels, [[0; 3]; 2], [false; 2], now);
+                mix
+            });
+            route_output(
+                Some(entry.policy),
+                p1,
+                &mut out,
+                mix.as_ref(),
+                None,
+                game_owns,
+                raw,
+                now,
+            );
+            let mut motors = super::super::native::NativeMotors::test_motors(pid, true);
+            motors
+                .drive_bridge_at(out.levels, out.trigger, out.trigger_mode, now)
+                .unwrap();
+            let recorded = motors.recorded();
+            let expected = vector["expectedPrefixes"].as_object().unwrap();
+            let mut seen = Vec::new();
+            for packet in recorded {
+                let index = packet_index(packet);
+                assert!(
+                    entry.policy.report_indices().contains(&index),
+                    "{id}: index {index} not allowed"
+                );
+                assert!(
+                    entry.policy.allows_opcode(packet[1]),
+                    "{id}: opcode {:02X} not allowed",
+                    packet[1]
+                );
+                seen.push(index);
+                let expected = expected
+                    .get(&index.to_string())
+                    .unwrap_or_else(|| panic!("{id}: no expected packet for index {index}"));
+                assert_eq!(
+                    *packet,
+                    parse_hex(expected.as_str().unwrap()),
+                    "{id}: index {index}"
+                );
+            }
+            let mut expected_indices: Vec<usize> =
+                expected.keys().map(|key| key.parse().unwrap()).collect();
+            expected_indices.sort();
+            seen.sort();
+            assert_eq!(seen, expected_indices, "{id}: packet set");
+        }
+    }
+
+    #[test]
+    fn out_02_age_boundary_future_ticks_and_policy_clipping() {
+        let mut frame = [0u8; 25];
+        frame[..8].copy_from_slice(&200u64.to_le_bytes());
+        frame[22..24].copy_from_slice(b"B2");
+        assert!(decode(frame, 319).is_ok(), "119 ms frame is valid");
+        assert!(decode(frame, 320).is_err(), "120 ms frame expires");
+        assert!(decode(frame, 199).is_err(), "future tick is rejected");
+        assert!(decode(frame, 200).is_ok());
+
+        // Legal but unsupported output is clipped to zero later.
+        let now = Instant::now();
+        let mut r4_p0 = Output {
+            levels: [0, 0, 30, 40, 255, 0],
+            trigger: [[0, 40, 12], [0; 3]],
+            trigger_mode: [2, 0],
+            motion: true,
+            pulse: [false; 2],
+        };
+        let (_, owns) = route_output(
+            Some(Policy::R4),
+            false,
+            &mut r4_p0,
+            None,
+            None,
+            true,
+            [0, 0, 128, 0],
+            now,
+        );
+        assert!(!owns);
+        assert_eq!(r4_p0.levels, [0, 0, 30, 40, 0, 0]);
+        assert_eq!(r4_p0.trigger_mode, [0, 0]);
+        assert!(!r4_p0.motion);
+
+        let mut g4 = Output {
+            levels: [255, 255, 30, 40, 255, 255],
+            trigger: [[0, 40, 12], [0, 40, 12]],
+            trigger_mode: [2, 2],
+            motion: true,
+            pulse: [false; 2],
+        };
+        let mix = AudioMix::test_mix(Policy::G4);
+        mix.publish([255; 6], [[2, 40, 12]; 2], [false; 2], now);
+        route_output(
+            Some(Policy::G4),
+            false,
+            &mut g4,
+            Some(&mix),
+            None,
+            true,
+            [0, 0, 255, 255],
+            now,
+        );
+        assert_eq!(g4.levels, [0, 0, 255, 255, 0, 0]);
+        assert_eq!(g4.trigger_mode, [0, 0]);
+        assert!(!g4.motion);
+
+        let mut f4 = Output {
+            levels: [255, 255, 30, 40, 0, 0],
+            trigger: [[0; 3]; 2],
+            trigger_mode: [0, 0],
+            motion: true,
+            pulse: [false; 2],
+        };
+        let mix = AudioMix::test_mix(Policy::F4);
+        mix.publish([255, 255, 60, 10, 0, 0], [[0; 3]; 2], [false; 2], now);
+        route_output(
+            Some(Policy::F4),
+            false,
+            &mut f4,
+            Some(&mix),
+            None,
+            false,
+            [0, 0, 0, 0],
+            now,
+        );
+        assert_eq!(f4.levels, [0, 0, 60, 40, 0, 0]);
+        assert!(!f4.motion);
+    }
+
+    #[test]
+    fn mix_01_ownership_switch_and_audio_expiry_keep_current_source_only() {
+        let t = Instant::now();
+        let mix = AudioMix::test_mix(Policy::R4);
+        mix.publish([0, 0, 60, 10, 12, 24], [[0; 3]; 2], [false; 2], t);
+        let game = || Output {
+            levels: [0, 0, 30, 40, 255, 0],
+            trigger: [[0, 40, 12], [0; 3]],
+            trigger_mode: [2, 0],
+            motion: false,
+            pulse: [false; 2],
+        };
+        let mut out = game();
+        route_output(
+            Some(Policy::R4),
+            true,
+            &mut out,
+            Some(&mix),
+            None,
+            true,
+            [0, 0, 128, 0],
+            t,
+        );
+        assert_eq!(out.levels, [0, 0, 60, 40, 48, 0]);
+        // Handoff to audio rejects the pre-handoff sample until a fresh one arrives.
+        let mut out = game();
+        route_output(
+            Some(Policy::R4),
+            true,
+            &mut out,
+            Some(&mix),
+            None,
+            false,
+            [0, 0, 128, 0],
+            t + Duration::from_millis(4),
+        );
+        assert_eq!(out.levels, [0, 0, 60, 40, 0, 0]);
+        let fresh = t + Duration::from_millis(4);
+        mix.publish([0, 0, 60, 10, 12, 24], [[0; 3]; 2], [false; 2], fresh);
+        let mut out = game();
+        route_output(
+            Some(Policy::R4),
+            true,
+            &mut out,
+            Some(&mix),
+            None,
+            false,
+            [0, 0, 128, 0],
+            fresh,
+        );
+        assert_eq!(out.levels, [0, 0, 60, 40, 12, 24]);
+        assert_eq!(out.trigger_mode, [2, 2]);
+        // After 120 ms the audio sample contributes nothing; fresh game grips stay.
+        let mut out = game();
+        route_output(
+            Some(Policy::R4),
+            true,
+            &mut out,
+            Some(&mix),
+            None,
+            false,
+            [0, 0, 0, 0],
+            fresh + Duration::from_millis(120),
+        );
+        assert_eq!(out.levels, [0, 0, 30, 40, 0, 0]);
+        assert_eq!(out.trigger_mode, [0, 0]);
+    }
+
+    #[test]
+    fn mix_02_r4_rolling_budget_holds_across_sources_and_modes() {
+        use std::collections::VecDeque;
+        let t = Instant::now();
+        let mix = AudioMix::test_mix(Policy::R4);
+        let mut limits = PulseLimits::default();
+        let mut rolling = [VecDeque::new(), VecDeque::new()];
+        for ms in (0..10_000u64).step_by(4) {
+            let now = t + Duration::from_millis(ms);
+            let audio_phase = (2000..4000).contains(&ms);
+            if audio_phase {
+                mix.publish([0, 0, 60, 10, 200, 200], [[0; 3]; 2], [false; 2], now);
+            }
+            let mut out = Output {
+                levels: [0, 0, 30, 40, 255, 255],
+                trigger: [[0, 40, 12], [0, 40, 12]],
+                trigger_mode: [2, 2],
+                motion: false,
+                pulse: [false; 2],
+            };
+            if (4000..6000).contains(&ms) {
+                out.trigger[0][2] = 40 + ((ms / 400) % 2) as u8 * 20;
+                out.trigger[1] = [0; 3];
+                out.trigger_mode[1] = 0;
+                out.levels[5] = 0;
+            }
+            let (_, _) = route_output(
+                Some(Policy::R4),
+                true,
+                &mut out,
+                if audio_phase { Some(&mix) } else { None },
+                Some(&mut limits),
+                !audio_phase,
+                [0, 0, 255, 255],
+                now,
+            );
+            for side in 0..2 {
+                let active = out.levels[4 + side] > 0;
+                rolling[side].push_back((ms, active));
+                while rolling[side]
+                    .front()
+                    .is_some_and(|(at, _)| ms.saturating_sub(*at) >= 1000)
+                {
+                    rolling[side].pop_front();
+                }
+                let active_ms =
+                    rolling[side].iter().filter(|(_, active)| *active).count() as u64 * 4;
+                assert!(active_ms <= 650, "side {side} ms {ms} active {active_ms}ms");
+                if active {}
+            }
+        }
+        // A continuous request that exhausted its budget does not resume on its own.
+        let t = Instant::now();
+        let mut limits = PulseLimits::default();
+        for ms in (0..2000u64).step_by(4) {
+            let now = t + Duration::from_millis(ms);
+            let mut out = Output {
+                levels: [0, 0, 0, 0, 255, 0],
+                trigger: [[0, 40, 12], [0; 3]],
+                trigger_mode: [2, 0],
+                motion: false,
+                pulse: [false; 2],
+            };
+            route_output(
+                Some(Policy::R4),
+                true,
+                &mut out,
+                None,
+                Some(&mut limits),
+                true,
+                [0, 0, 255, 0],
+                now,
+            );
+            if ms > 700 && out.levels[4] > 0 {
+                panic!("blocked continuous request resumed at {ms}ms");
+            }
+        }
+    }
+
+    #[test]
+    fn out_03_r4_pulse_conversion_sides_release_and_audio_passthrough() {
+        let t = Instant::now();
+        let mut out = Output {
+            levels: [0, 0, 30, 40, 0, 255],
+            trigger: [[0; 3], [0, 80, 12]],
+            trigger_mode: [0, 2],
+            motion: false,
+            pulse: [false; 2],
+        };
+        route_output(
+            Some(Policy::R4),
+            true,
+            &mut out,
+            None,
+            None,
+            true,
+            [0, 0, 0, 255],
+            t,
+        );
+        assert_eq!(out.levels, [0, 0, 30, 40, 0, 96]);
+        assert!(out.pulse == [false, true]);
+        let mut out = Output {
+            levels: [0, 0, 30, 40, 0, 255],
+            trigger: [[0; 3], [0, 80, 12]],
+            trigger_mode: [0, 2],
+            motion: false,
+            pulse: [false; 2],
+        };
+        route_output(
+            Some(Policy::R4),
+            true,
+            &mut out,
+            None,
+            None,
+            true,
+            [0, 0, 0, 0],
+            t,
+        );
+        assert_eq!(out.levels[5], 0);
+        assert_eq!(out.pulse, [false, false]);
+        for mode in [1, 3] {
+            let mut out = Output {
+                levels: [0, 0, 30, 40, 255, 0],
+                trigger: [[0, 40, 12], [0; 3]],
+                trigger_mode: [mode, 0],
+                motion: false,
+                pulse: [false; 2],
+            };
+            route_output(
+                Some(Policy::R4),
+                true,
+                &mut out,
+                None,
+                None,
+                true,
+                [0, 0, 128, 0],
+                t,
+            );
+            assert_eq!(out.levels[4], 0);
+        }
+        let mix = AudioMix::test_mix(Policy::R4);
+        mix.publish([0, 0, 30, 40, 200, 10], [[0; 3]; 2], [false; 2], t);
+        let mut out = Output::default();
+        route_output(
+            Some(Policy::R4),
+            false,
+            &mut out,
+            Some(&mix),
+            None,
+            false,
+            [0, 0, 255, 255],
+            t,
+        );
+        assert_eq!(out.levels[4..], [200, 10]);
+    }
+
+    #[test]
+    fn out_01_every_pid_max_injection_stays_inside_policy() {
+        use crate::capability;
+        for entry in capability::capabilities() {
+            let now = Instant::now();
+            let mut out = Output {
+                levels: [255; 6],
+                trigger: [[0, 80, 12], [0, 80, 12]],
+                trigger_mode: [2, 2],
+                motion: true,
+                pulse: [false; 2],
+            };
+            route_output(
+                Some(entry.policy),
+                false,
+                &mut out,
+                None,
+                None,
+                true,
+                [0, 0, 255, 255],
+                now,
+            );
+            let mut motors = super::super::native::NativeMotors::test_motors(entry.pid, true);
+            motors
+                .drive_bridge_at(out.levels, out.trigger, out.trigger_mode, now)
+                .unwrap();
+            let _ = motors.finish_at(now + Duration::from_millis(1));
+            for packet in motors.recorded() {
+                assert_eq!(packet[0], 2);
+                assert!(entry.policy.allows_opcode(packet[1]));
+                let index = packet_index(packet);
+                assert!(entry.policy.report_indices().contains(&index));
+                if entry.policy == Policy::R4 {
+                    // P0 R4 never turns the injected game level=255 into full rumble.
+                    assert_eq!(&packet[4..6], &[0, 0], "{:04X}", entry.pid);
+                }
+                if entry.policy == Policy::G4 {
+                    assert_eq!(&packet[4..6], &[0, 0]);
+                }
+                if entry.policy.game_force() && packet[1] == 0x16 {
+                    assert_eq!(&packet[4..6], &[0, 0]);
+                }
+                let end = match packet[1] {
+                    0x76 => 5,
+                    0x16 => 6,
+                    0x56 => 8,
+                    _ => unreachable!(),
+                };
+                assert!(packet[end..].iter().all(|byte| *byte == 0));
             }
         }
     }

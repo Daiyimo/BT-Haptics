@@ -3,6 +3,9 @@
 #[cfg(windows)]
 mod adaptive;
 #[cfg(windows)]
+#[allow(dead_code)]
+mod capability;
+#[cfg(windows)]
 mod conditioning;
 #[cfg(windows)]
 mod dsp;

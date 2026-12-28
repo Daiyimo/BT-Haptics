@@ -43,6 +43,10 @@ pub fn run() -> Result<()> {
     result
 }
 
+fn product(text: &str) -> Result<u16> {
+    crate::capability::parse_pid(text).ok_or_else(|| "Invalid product id".into())
+}
+
 fn dispatch() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [cmd, path, mode] = args.as_slice()
@@ -91,26 +95,16 @@ fn dispatch() -> Result<()> {
     if let [command, path, product, channel] = args.as_slice()
         && command == "--motor-test"
     {
-        return native::test(path, u16::from_str_radix(product, 16)?, channel.parse()?);
+        return native::test(path, self::product(product)?, channel.parse()?);
     }
     let [command, name, parent, product, path, extra @ ..] = args.as_slice() else {
         return Err("Usage: bt-haptics-engine --studio-calibration MAP PARENT_PID PRODUCT_ID PATH [--dry-run]".into());
     };
     if command == "--bridge-feedback-v2" && extra.is_empty() {
-        return bridge::run(
-            name,
-            parent.parse()?,
-            u16::from_str_radix(product, 16)?,
-            path,
-        );
+        return bridge::run(name, parent.parse()?, self::product(product)?, path);
     }
     if command == "--studio-calibration" && extra == ["--forza-horizon-5"] {
-        return rhythm_worker::run_forza(
-            name,
-            parent.parse()?,
-            u16::from_str_radix(product, 16)?,
-            path,
-        );
+        return rhythm_worker::run_forza(name, parent.parse()?, self::product(product)?, path);
     }
     if command == "--studio-calibration"
         && extra
@@ -133,7 +127,7 @@ fn dispatch() -> Result<()> {
         return rhythm_worker::run(
             name,
             parent.parse()?,
-            u16::from_str_radix(product, 16)?,
+            self::product(product)?,
             path,
             dry_run,
             source,
@@ -149,7 +143,7 @@ fn dispatch() -> Result<()> {
         return Err("Unknown worker command".into());
     }
     let mut session = Session::open(name, parent.parse()?)?;
-    let product = u16::from_str_radix(product, 16)?;
+    let product = self::product(product)?;
     let _com = Com::initialize()?;
     let mut motors = if dry_run {
         None
