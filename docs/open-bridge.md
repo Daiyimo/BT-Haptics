@@ -48,11 +48,11 @@ Rust 会话进程管理 XInput 选择、滤波、体感、反馈混合、隔离�
 | Start-Native-Preview.cmd | --ds-native-preview | 在主页面启用 DualSense 兼容。启动时要求已有可用的 usbip-win2 UDE，实体手柄仍可见，游戏可能收到重复输入 |
 | Start-Isolated-Preview.cmd | --ds-isolated-preview | 在原生预览的基础上，启动桥接时尝试通过已安装的 HidHide 临时隔离。先关闭游戏和 HidHide 配置窗口，确认桥接就绪后再开游戏 |
 
-三种模式都不安装驱动。开启原生或隔离预览后，「环境与设置 → DualSense 兼容驱动」提供两个官方 Windows x64 直链。只用音频触觉时无需安装。原生启动会重扫设备，按设备 ID 和已保存的配置版本启动选中的 KP70C 系列手柄。其他 PID 的手柄可保持连接，目标 PID 只能对应一台设备和一个 XInput 槽。体感、触摸模拟和自适应扳机新配置默认关闭。两种原生入口只从主界面的 DualSense 模式启动。使用软件回环不会打开原生入口。
+三种模式都不安装驱动。开启原生或隔离预览后，「环境与设置 → DualSense 兼容驱动」提供两个官方 Windows x64 直链。只用音频触觉时无需安装。原生启动会重扫设备，按设备 ID 和已保存的配置版本启动选中的兼容鲲鹏手柄；50 个鲲鹏 PID 按静态策略自动走 S6/F4/R4/G4，其余 PID 与 PG01A 不建桥。其他 PID 的手柄可保持连接，目标 PID 只能对应一台设备和一个 XInput 槽。体感、触摸模拟和自适应扳机新配置默认关闭；R4 的游戏扳机振动模拟（无阻力效果）默认关闭且未开放 PID。两种原生入口只从主界面的 DualSense 模式启动。使用软件回环不会打开原生入口。
 
 ### 临时隔离与异常退出
 
-完整版默认保留实体设备可见。检测到 HidHide 驱动和命令行工具后，直接在「DualSense 兼容」开启「实体手柄隔离」。保留旧启动参数 `--isolated`，指定时开关锁定为开启。若已打开的 Steam 持有旧句柄，可试用 `BT-Haptics.exe --isolated --cycle-port`。该选项单独启用，要求[管理员权限](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_hub_cycle_port)，不会自动提权。启动和停止 DS 会话时会让所选接收器所在的单个 USB 端口短暂离线，接收器连接的其他设备也会受影响。未经真机验证，不保证 Steam 一定释放旧句柄。
+完整版默认保留实体设备可见。检测到 HidHide 驱动和命令行工具后，直接在「DualSense 兼容」开启「实体手柄隔离」。仅 S6 六通道路由支持隔离；F4/R4/G4 请求隔离会在启动前以 `isolation_unsupported` 拒绝，不会静默降级，旧隔离偏好可在页面显式关闭。保留旧启动参数 `--isolated`，指定时开关锁定为开启且四通道路由不能绕过。若已打开的 Steam 持有旧句柄，可试用 `BT-Haptics.exe --isolated --cycle-port`。该选项单独启用，要求[管理员权限](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_hub_cycle_port)，不会自动提权。启动和停止 DS 会话时会让所选接收器所在的单个 USB 端口短暂离线，接收器连接的其他设备也会受影响。未经真机验证，不保证 Steam 一定释放旧句柄。
 
 守护进程用所选 HID 路径追溯实时 PnP 子树，要求唯一的 USB 父设备和 MI_00，并查找 IG 接口。另从 `--dev-gaming` 采集同容器历史 IG。中文输出截断时只用实时树。重连后重新核实接口，若出现不在允许名单中的新接口或设备超时，停止并尝试撤销规则。
 

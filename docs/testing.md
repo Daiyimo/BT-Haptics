@@ -55,6 +55,10 @@ cargo test --locked
 
 覆盖同源混合比例和两端输出、适配器端口占用后重试、设置布局解码、曲线点校验、播放增益代际、静音门、DSP 释放与自适应路由，以及 rhythm 输出、Timing 分位数、writable ack 偏移、HID 64 字节边界与 bridge decode 的 trigger 边界、快速换侧和 XInput 退振重试。
 
+### DualSense 自动路由离线用例
+
+`engine/src/capability.rs` 与 `tests/fixtures/dualsense-auto-routing.matrix.json` 固定 50 个鲲鹏 PID 的 S6/F4/R4/G4 策略和 12 组报文向量；测试把 JSON 当独立预期值，生产代码不读取该文件。运行 `./tools/build-engine.ps1` 后依次执行 `cargo fmt --manifest-path engine/Cargo.toml --all -- --check`、`cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings`、`cargo test --locked --manifest-path engine/Cargo.toml`、`cargo test --locked --manifest-path padlink/Cargo.toml`、`cargo test --locked --manifest-path desktop/Cargo.toml --features full`、`node --test "tests/web/*.test.mjs"`、`python tests/test_source_pack.py` 和 `git diff --check`。这些用例覆盖能力表与 DTO、路径/PID 边界、隔离与伪造能力拒绝、R4 合包释放/重试/限速与预算、G4 零写入、S6 等价输出、配置兼容与热保存预检；不连接物理 HID、不操作驱动或游戏。详细逐项状态见 [DualSense 自动路由验证记录](dualsense-auto-routing-verification.md)。
+
 ### 前端
 
 ```powershell
@@ -62,6 +66,8 @@ node --test "tests/web/*.test.mjs"
 ```
 
 覆盖请求令牌/超时/取消与下载、ETag/错误、桥接就绪判断、配置深拷贝、通道分组与预设命名/锁定、未保存修改确认与扳机预设模式校验。Node 测试只运行纯逻辑，不启动浏览器。
+
+`tests/web/bridge.test.mjs` 另覆盖 `ds-bridge.js` 的无 DOM 判定：策略可见控件、三套扳机文案互斥、原因码、重复 PID、驱动/隔离门控、无效或矛盾 DTO 阻断，以及 `triggerVibration` 的默认值和保存回读。
 
 ### 接收器防休眠验收
 
@@ -107,6 +113,7 @@ python tests/e2e/webui_e2e.py --candidate artifacts/bridge-web-lab-local --out a
 - [ ] 马达测试与物理按键读取，且与北通智控互斥。
 - [ ] 预设新增、重命名、删除、导入、导出与多窗口版本冲突。
 - [ ] DualSense：驱动就绪、桥接启动、停止后实体手柄恢复；恢复未确认时保持锁。
+- [ ] DualSense 自动路由：5190/5191 按键与握把、515F/5160 力反馈、5145/5146 仅握把、5173/5174 六通道回归；逐台记录固件与连接方式。未获真机授权前仅记录为待验证，不勾选。
 - [ ] 浏览器控制台无未捕获异常，主要页面在 1440px 与较小窗口可用。
 
 自动化测试不能替代真实手柄、驱动与游戏兼容性验收。未执行的手工项应在 PR 或发布说明中明确写出。
