@@ -666,11 +666,6 @@ impl Schedule {
         let c = &mut self.combined;
         c.bypass = false;
         let input_triggers = [p[4], p[5]];
-        for side in 0..2 {
-            if input_triggers[side] != 0 {
-                c.retry_at[side] = None;
-            }
-        }
         if policy == Policy::R4 {
             for side in 0..2 {
                 if input_triggers[side] == 0 {
@@ -1312,5 +1307,105 @@ mod tests {
         shoulder[..5].copy_from_slice(&[2, 0x76, 1, 4, 9]);
         assert!(!sanitize_packet(Policy::F4, 0, &mut shoulder));
         assert!(sanitize_packet(Policy::S6, 0, &mut shoulder));
+    }
+
+    #[test]
+    fn r2_unwritten_short_pulse_never_cancels_release_retry() {
+        let t = Instant::now();
+        for right in [false, true] {
+            let mut motors = NativeMotors::test_motors(0x5191, true);
+            let drive = |motors: &mut NativeMotors, ms: u64, left: u8, right_level: u8| {
+                let levels = if right {
+                    [0, 0, 30, 40, right_level, left]
+                } else {
+                    [0, 0, 30, 40, left, right_level]
+                };
+                motors
+                    .drive_bridge_at(levels, [[0; 3]; 2], [0; 2], t + Duration::from_millis(ms))
+                    .unwrap();
+            };
+            drive(&mut motors, 0, 48, 0);
+            drive(&mut motors, 4, 0, 0);
+            drive(&mut motors, 8, 24, 0);
+            drive(&mut motors, 12, 0, 0);
+            drive(&mut motors, 16, 0, 0);
+            drive(&mut motors, 32, 0, 0);
+            drive(&mut motors, 36, 0, 0);
+            drive(&mut motors, 40, 0, 0);
+            let packets: Vec<Vec<u8>> = motors
+                .recorded()
+                .iter()
+                .map(|packet| packet[..6].to_vec())
+                .collect();
+            let active = if right {
+                vec![2, 0x16, 30, 40, 0, 48]
+            } else {
+                vec![2, 0x16, 30, 40, 48, 0]
+            };
+            assert_eq!(
+                packets,
+                vec![
+                    active,
+                    vec![2, 0x16, 30, 40, 0, 0],
+                    vec![2, 0x16, 30, 40, 0, 0]
+                ],
+                "right={right}"
+            );
+            assert!(
+                motors
+                    .recorded()
+                    .iter()
+                    .all(|packet| packet[4 + usize::from(right)] != 24),
+                "rate-limited 24 must never be written"
+            );
+        }
+    }
+
+    #[test]
+    fn r2_retry_keeps_the_active_side_and_exits_zero() {
+        let t = Instant::now();
+        let mut motors = NativeMotors::test_motors(0x5191, true);
+        let drive = |motors: &mut NativeMotors, ms: u64, levels: [u8; 6]| {
+            motors
+                .drive_bridge_at(levels, [[0; 3]; 2], [0; 2], t + Duration::from_millis(ms))
+                .unwrap();
+        };
+        drive(&mut motors, 0, [0, 0, 30, 40, 48, 32]);
+        drive(&mut motors, 4, [0, 0, 30, 40, 0, 32]);
+        drive(&mut motors, 36, [0, 0, 30, 40, 0, 32]);
+        assert_eq!(
+            motors.recorded()[2][..6],
+            [2, 0x16, 30, 40, 0, 32],
+            "retry must keep the other side and current grips"
+        );
+
+        let mut exiting = NativeMotors::test_motors(0x5191, true);
+        let drive_exit = |motors: &mut NativeMotors, ms: u64, levels: [u8; 6]| {
+            motors
+                .drive_bridge_at(levels, [[0; 3]; 2], [0; 2], t + Duration::from_millis(ms))
+                .unwrap();
+        };
+        drive_exit(&mut exiting, 0, [0, 0, 30, 40, 48, 0]);
+        drive_exit(&mut exiting, 4, [0, 0, 30, 40, 0, 0]);
+        drive_exit(&mut exiting, 8, [0, 0, 30, 40, 24, 0]);
+        exiting.finish_at(t + Duration::from_millis(10)).unwrap();
+        let recorded = exiting.recorded();
+        assert_eq!(
+            &recorded[..2],
+            &[
+                {
+                    let mut p = [0; 64];
+                    p[..6].copy_from_slice(&[2, 0x16, 30, 40, 48, 0]);
+                    p
+                },
+                {
+                    let mut p = [0; 64];
+                    p[..6].copy_from_slice(&[2, 0x16, 30, 40, 0, 0]);
+                    p
+                }
+            ]
+        );
+        assert!(recorded.iter().skip(2).all(|packet| packet[2..6] == [0; 4]));
+        assert!(recorded.iter().all(|packet| packet[4] != 24));
     }
 }

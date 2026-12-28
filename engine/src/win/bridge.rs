@@ -326,7 +326,95 @@ fn decode(frame: [u8; 25], now: u64) -> Result<Output> {
     Ok(out)
 }
 
+struct DiagSummary {
+    frames: u64,
+    source: &'static str,
+    target: [u8; 6],
+    writes: u64,
+    cmds: [u64; 4],
+    samples: u64,
+}
+impl Default for DiagSummary {
+    fn default() -> Self {
+        Self {
+            frames: 0,
+            source: "none",
+            target: [0; 6],
+            writes: 0,
+            cmds: [0; 4],
+            samples: 0,
+        }
+    }
+}
+fn format_target(target: [u8; 6]) -> String {
+    target
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+fn error_code(error: &str) -> &'static str {
+    if error.contains("NATIVE_HID_WRITE_TIMEOUT") || error.contains("NATIVE_HID_SHORT_REPORT") {
+        "hid_write_error"
+    } else if error.contains("NATIVE_HID_CANCEL_UNCONFIRMED") {
+        "hid_cancel_unconfirmed"
+    } else if error.contains("Missing or stale bridge feedback") {
+        "stale_feedback"
+    } else if error.contains("Invalid bridge trigger command") {
+        "invalid_trigger"
+    } else if error.contains("Bridge feedback lock timed out") {
+        "lock_timeout"
+    } else if error.contains("Native HID policy violation") {
+        "policy_violation"
+    } else if error.contains("Invalid native bridge target") {
+        "invalid_target"
+    } else if error.contains("Native controller identity changed") {
+        "identity_changed"
+    } else if error.contains("Native HID output interface mismatch")
+        || error.contains("Native HID metadata unavailable")
+    {
+        "hid_interface_error"
+    } else if error.contains("Unsupported native motor product") {
+        "unsupported_product"
+    } else if error.contains("Telemetry pipe unavailable") {
+        "telemetry_pipe"
+    } else {
+        "worker_error"
+    }
+}
+
 pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<()> {
+    let diag = std::env::var("BT_HAPTICS_DIAGNOSTICS").as_deref() == Ok("1");
+    let mut summary = DiagSummary::default();
+    let result = run_body(name, parent, product, path, diag, &mut summary);
+    if diag {
+        if let Err(error) = &result {
+            println!("BRIDGE_FAIL v1 code={}", error_code(&error.to_string()));
+        }
+        println!(
+            "BRIDGE_EXIT v1 frames_total={} source={} target={} cmds_total=76:{},16:{},56:{},35:{} writes_total={} audio_samples_total={}",
+            summary.frames,
+            summary.source,
+            format_target(summary.target),
+            summary.cmds[0],
+            summary.cmds[1],
+            summary.cmds[2],
+            summary.cmds[3],
+            summary.writes,
+            summary.samples
+        );
+    }
+    result
+}
+
+fn run_body(
+    name: &str,
+    parent: u32,
+    product: u16,
+    path: &str,
+    diag: bool,
+    summary: &mut DiagSummary,
+) -> Result<()> {
     let dry_run = path == "-" && product == 0;
     let policy = if dry_run {
         None
@@ -363,7 +451,6 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
     session.write_u64(ACK_SEQUENCE_OFFSET, 0)?;
     println!("FEEDBACK_READY v1");
     let p1_open = !dry_run && capability::pulse_emulation_enabled(product);
-    let diag = std::env::var("BT_HAPTICS_DIAGNOSTICS").as_deref() == Ok("1");
     if diag {
         println!(
             "BRIDGE_ENGINE v1 pid={product:04X} policy={} p1={} dry_run={}",
@@ -390,6 +477,8 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
     let mut diag_at = Instant::now();
     let mut last_source = "none";
     let mut last_target = [0u8; 6];
+    let mut total_writes = 0u64;
+    let mut total_cmds = [0u64; 4];
     let result = (|| -> Result<()> {
         while !session.wait_for_stop(4)? {
             let packet = session.read_locked::<56>(20)?;
@@ -446,10 +535,14 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
                     diag_at = Instant::now();
                     let writes = m.take_writes();
                     let cmds = m.take_command_counts();
+                    total_writes = total_writes.saturating_add(writes);
+                    for i in 0..4 {
+                        total_cmds[i] = total_cmds[i].saturating_add(cmds[i]);
+                    }
                     println!(
-                        "BRIDGE_DIAG v1 frames={frames} source={last_source} game_owns={} target={:?} cmds=76:{} 16:{} 56:{} 35:{} writes={writes} audio_samples={}",
+                        "BRIDGE_DIAG v1 frames_total={frames} source={last_source} game_owns={} target={} cmds_interval=76:{},16:{},56:{},35:{} writes_interval={writes} audio_samples_total={}",
                         u8::from(game_owns),
-                        last_target,
+                        format_target(last_target),
                         cmds[0],
                         cmds[1],
                         cmds[2],
@@ -465,24 +558,21 @@ pub(super) fn run(name: &str, parent: u32, product: u16, path: &str) -> Result<(
         }
         Ok(())
     })();
-    if diag && let Err(error) = &result {
-        println!("BRIDGE_FAIL v1 {error}");
-    }
     let finish_error = motors.as_mut().and_then(|m| m.finish().err());
     if diag {
-        let writes = motors.as_mut().map_or(0, |m| m.take_writes());
-        let cmds = motors.as_mut().map_or([0; 4], |m| m.take_command_counts());
-        if let Some(error) = &finish_error {
-            println!("BRIDGE_FAIL v1 {error}");
+        if let Some(m) = &mut motors {
+            total_writes = total_writes.saturating_add(m.take_writes());
+            let cmds = m.take_command_counts();
+            for i in 0..4 {
+                total_cmds[i] = total_cmds[i].saturating_add(cmds[i]);
+            }
         }
-        println!(
-            "BRIDGE_EXIT v1 frames={frames} source={last_source} target={last_target:?} cmds=76:{} 16:{} 56:{} 35:{} writes={writes} audio_samples={}",
-            cmds[0],
-            cmds[1],
-            cmds[2],
-            cmds[3],
-            audio.as_ref().map_or(0, |mix| mix.samples())
-        );
+        summary.frames = frames;
+        summary.source = last_source;
+        summary.target = last_target;
+        summary.writes = total_writes;
+        summary.cmds = total_cmds;
+        summary.samples = audio.as_ref().map_or(0, |mix| mix.samples());
     }
     if let Some(error) = finish_error {
         return Err(error);
@@ -1388,5 +1478,158 @@ mod tests {
                 assert!(packet[end..].iter().all(|byte| *byte == 0));
             }
         }
+    }
+
+    #[test]
+    fn r3_audio_trigger_handoff_restores_dynamic_mask_for_s6_and_f4() {
+        use crate::protocol::Settings;
+        for policy in [Policy::S6, Policy::F4] {
+            let t = Instant::now();
+            let mix = AudioMix::test_mix(policy);
+            let fresh_settings = || Settings {
+                enabled: [true; 6],
+                ..Default::default()
+            };
+            // Before any merge the game owns triggers: DSP masks them.
+            let mut settings = fresh_settings();
+            mix.input(&mut settings);
+            assert_eq!(settings.enabled[4..], [false, false]);
+            assert_eq!(settings.enabled[..2], [policy.shoulders(); 2]);
+
+            // Game owns triggers: audio samples still drive grips/shoulders only.
+            let mut out = Output {
+                levels: [1, 2, 30, 40, 255, 0],
+                trigger: [[0, 40, 12], [0; 3]],
+                trigger_mode: [2, 0],
+                motion: false,
+                pulse: [false; 2],
+            };
+            mix.publish([10, 20, 60, 10, 90, 80], [[0; 3]; 2], [false; 2], t);
+            route_output(
+                Some(policy),
+                false,
+                &mut out,
+                Some(&mix),
+                None,
+                true,
+                [0, 0, 128, 0],
+                t,
+            );
+            assert_eq!(out.levels[2..4], [60, 40]);
+            assert_eq!(out.levels[4..], [255, 0]);
+            let mut settings = fresh_settings();
+            mix.input(&mut settings);
+            assert_eq!(settings.enabled[4..], [false, false]);
+
+            // Handoff to audio: pre-handoff sample must not replay, new sample drives.
+            let handoff = t + Duration::from_millis(4);
+            let mut out = Output {
+                levels: [1, 2, 30, 40, 255, 0],
+                trigger: [[0, 40, 12], [0; 3]],
+                trigger_mode: [2, 0],
+                motion: false,
+                pulse: [false; 2],
+            };
+            route_output(
+                Some(policy),
+                false,
+                &mut out,
+                Some(&mix),
+                None,
+                false,
+                [0, 0, 128, 0],
+                handoff,
+            );
+            assert_eq!(out.levels[4..], [0, 0]);
+            let mut settings = fresh_settings();
+            mix.input(&mut settings);
+            assert_eq!(settings.enabled[4..], [true, true]);
+            let fresh = handoff + Duration::from_millis(4);
+            mix.publish([10, 20, 60, 10, 90, 80], [[0; 3]; 2], [false; 2], fresh);
+            let mut out = Output {
+                levels: [0, 0, 30, 40, 0, 0],
+                ..Output::default()
+            };
+            route_output(
+                Some(policy),
+                false,
+                &mut out,
+                Some(&mix),
+                None,
+                false,
+                [0, 0, 0, 0],
+                fresh,
+            );
+            assert_eq!(out.levels[2..], [60, 40, 90, 80]);
+
+            // Hand back to game and release again: old samples still cannot replay.
+            let mut out = Output::default();
+            route_output(
+                Some(policy),
+                false,
+                &mut out,
+                Some(&mix),
+                None,
+                true,
+                [0, 0, 0, 0],
+                fresh + Duration::from_millis(1),
+            );
+            let mut settings = fresh_settings();
+            mix.input(&mut settings);
+            assert_eq!(settings.enabled[4..], [false, false]);
+            let second = fresh + Duration::from_millis(2);
+            let mut out = Output::default();
+            route_output(
+                Some(policy),
+                false,
+                &mut out,
+                Some(&mix),
+                None,
+                false,
+                [0, 0, 0, 0],
+                second,
+            );
+            assert_eq!(out.levels[4..], [0, 0]);
+            mix.publish([10, 20, 60, 10, 90, 80], [[0; 3]; 2], [false; 2], second);
+            let mut out = Output {
+                levels: [0, 0, 30, 40, 0, 0],
+                ..Output::default()
+            };
+            route_output(
+                Some(policy),
+                false,
+                &mut out,
+                Some(&mix),
+                None,
+                false,
+                [0, 0, 0, 0],
+                second,
+            );
+            assert_eq!(out.levels[4..], [90, 80]);
+        }
+    }
+
+    #[test]
+    fn r5_error_codes_are_controlled_and_never_echo_raw_paths() {
+        for (text, code) in [
+            ("NATIVE_HID_WRITE_TIMEOUT", "hid_write_error"),
+            ("NATIVE_HID_SHORT_REPORT", "hid_write_error"),
+            ("NATIVE_HID_CANCEL_UNCONFIRMED", "hid_cancel_unconfirmed"),
+            ("Missing or stale bridge feedback", "stale_feedback"),
+            ("Invalid bridge trigger command", "invalid_trigger"),
+            ("Bridge feedback lock timed out", "lock_timeout"),
+            ("Native HID policy violation", "policy_violation"),
+            ("Invalid native bridge target", "invalid_target"),
+            ("Native controller identity changed", "identity_changed"),
+            (
+                "Native HID output interface mismatch",
+                "hid_interface_error",
+            ),
+            ("Unsupported native motor product", "unsupported_product"),
+            (r"C:\Users\secret\file not found", "worker_error"),
+        ] {
+            assert_eq!(error_code(text), code, "{text}");
+        }
+        assert_eq!(format_target([1, 2, 3, 4, 5, 6]), "1,2,3,4,5,6");
     }
 }
