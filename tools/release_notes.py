@@ -85,7 +85,7 @@ def build_notes(tag, changelog, previous_tag=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", required=True, help="release tag, e.g. v1.3.0-rc.12")
+    parser.add_argument("--tag", required=True, help="release tag, e.g. v1.3.0-rc.13")
     parser.add_argument("--changelog", default="CHANGELOG.md")
     parser.add_argument("--previous-tag", default=None)
     parser.add_argument("--output", default=None, help="write here instead of stdout")
