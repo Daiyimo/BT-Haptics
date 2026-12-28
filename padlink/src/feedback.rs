@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! ASB14 feedback. Each HID update renews only the fields it carries.
+use crate::capability::Policy;
 use std::{
     io::{self, Write},
     time::{Duration, Instant},
@@ -147,6 +148,7 @@ struct Trigger {
     requested_force: u8,
     final_force: u8,
     pulse_guard: bool,
+    r4_pulse: bool,
     budget: crate::pulse::PulseBudget,
 }
 // Allow for a delayed exchange and publication before the next zero.
@@ -158,6 +160,7 @@ impl Trigger {
     fn reset(&mut self) {
         *self = Self {
             pulse_guard: self.pulse_guard,
+            r4_pulse: self.r4_pulse,
             budget: std::mem::take(&mut self.budget),
             ..Self::default()
         };
@@ -240,6 +243,11 @@ impl Trigger {
                 mode = 0;
                 self.release_reason = "outside-zone";
             }
+        }
+        if self.r4_pulse && self.effect.zones.is_none() && mode == 2 && (pos == 0 || pos < start) {
+            mode = 0;
+            force = 0;
+            self.release_reason = "outside-zone";
         }
         if self.pulse_guard {
             let allowed = self.budget.allow(now, mode == 2, PULSE_MARGIN);
@@ -372,6 +380,16 @@ impl Feedback {
     pub fn with_diagnostics(mut self, enabled: bool) -> Self {
         self.diag = enabled;
         self
+    }
+    pub fn configure_bridge(&mut self, policy: Policy, p1_open: bool) {
+        let r4 = policy == Policy::R4 && p1_open;
+        for trigger in &mut self.triggers {
+            trigger.r4_pulse = r4;
+            if r4 {
+                // The R4 game-pulse path must always keep its pulse protection.
+                trigger.pulse_guard = true;
+            }
+        }
     }
     pub fn stats(&self, now: Instant) -> [SideStats; 2] {
         std::array::from_fn(|i| {
@@ -1791,4 +1809,60 @@ fn delayed_tick_at_budget_boundary_is_reserved_before_publication() {
             );
         }
     }
+}
+
+#[test]
+fn out_03_r4_p1_legacy_start_and_forced_pulse_guard() {
+    let t = Instant::now();
+    // Legacy pulse without zones: pos must be > 0 and >= start (0-255 scale).
+    let legacy = [6, 35, 63, 64, 0, 0, 0, 0, 0, 0, 0];
+    let frame = trigger_frame(0x08, Some(legacy), None);
+    for (pos, active) in [(0, 0), (1, 0), (63, 0), (64, 255), (255, 255)] {
+        let mut state = Feedback::configured(false, false, false);
+        state.configure_bridge(Policy::R4, true);
+        assert!(state.accept(&frame, t));
+        let out = state.levels([0; 4], true, [pos, 0], t);
+        assert_eq!(out[4], active, "pos {pos}");
+    }
+    // Zoned pulses keep their own sampling and expiry; the legacy start rule
+    // must not reinterpret the already sampled force.
+    let zoned = trigger_frame(0x08, Some(PULSE), None);
+    let mut state = Feedback::configured(false, false, false);
+    state.configure_bridge(Policy::R4, true);
+    assert!(state.accept(&zoned, t));
+    assert_eq!(state.levels([0; 4], true, [0, 0], t)[4], 0);
+    assert_ne!(state.levels([0; 4], true, [128, 0], t)[4], 0);
+    assert_eq!(
+        state.levels([0; 4], true, [128, 0], t + Duration::from_millis(349))[4],
+        255
+    );
+    assert_eq!(
+        state.levels([0; 4], true, [128, 0], t + Duration::from_millis(350))[4],
+        0
+    );
+    // R4 P1 forces the producer pulse guard on even with the env opt-out.
+    let mut state = Feedback::configured(false, false, false);
+    state.configure_bridge(Policy::R4, true);
+    let pulse = trigger_frame(0x08, Some(PULSE), None);
+    let mut active = 0u64;
+    for ms in (0..1000u64).step_by(4) {
+        let now = t + Duration::from_millis(ms);
+        assert!(state.accept(&pulse, now));
+        if state.levels([0; 4], true, [128; 2], now)[4] != 0 {
+            active += 4;
+        }
+    }
+    assert!((600..=650).contains(&active), "active {active}");
+    // When P1 is not open, the env opt-out keeps its old behavior.
+    let mut off = Feedback::configured(false, false, false);
+    off.configure_bridge(Policy::R4, false);
+    let mut active = 0u64;
+    for ms in (0..1000u64).step_by(4) {
+        let now = t + Duration::from_millis(ms);
+        assert!(off.accept(&pulse, now));
+        if off.levels([0; 4], true, [128; 2], now)[4] != 0 {
+            active += 4;
+        }
+    }
+    assert!(active > 900, "active {active}");
 }

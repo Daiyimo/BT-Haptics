@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#[allow(dead_code)]
+#[path = "../../engine/src/capability.rs"]
+mod capability;
 mod feedback;
 mod input;
 mod ipc;

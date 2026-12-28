@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use crate::{
     Result,
+    capability::{self, Policy},
     input::{Controller, Mapper, Pad},
     ipc::{Cadence, Handle, Mapping, Timing, cleanup, ticks},
     isolation::Guard,
@@ -16,6 +17,31 @@ use std::{
 };
 
 const INVALID: &str = "Invalid managed loopback arguments.";
+
+fn validate_target(
+    text: &str,
+    path: &str,
+    isolated: bool,
+) -> Result<(u16, capability::Capability)> {
+    let Some(product) = capability::parse_pid(text) else {
+        return Err(INVALID.into());
+    };
+    let Some(capability) = capability::lookup(product) else {
+        return Err("Invalid native bridge target".into());
+    };
+    if !capability::valid_target_path(path, product) {
+        return Err("Invalid native bridge target".into());
+    }
+    if isolated && !capability.isolation_capable() {
+        return Err("isolation_unsupported: 当前设备不支持实体手柄隔离，请关闭隔离后重试。".into());
+    }
+    Ok((product, capability))
+}
+
+fn effective_game_triggers(policy: Policy, p1_open: bool, owns: bool) -> bool {
+    owns && (policy.game_force() || (policy.game_pulse_candidate() && p1_open))
+}
+
 fn valid_map(name: &str, native: bool) -> bool {
     let prefix = if native {
         r"Local\BTHaptics.DsNative.v1."
@@ -55,6 +81,8 @@ struct Native<'a> {
     product: u16,
     path: &'a str,
     mapper: Mapper,
+    policy: Policy,
+    p1_open: bool,
 }
 impl Native<'_> {
     fn wait_for_pad(&mut self, host: &Host) -> Result<()> {
@@ -133,10 +161,7 @@ pub fn run(args: &[&str]) -> Result<()> {
             return Ok(());
         }
         let mut native = if let Some((text, path)) = target {
-            if !text.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err(INVALID.into());
-            }
-            let product = u16::from_str_radix(text, 16)?;
+            let (product, capability) = validate_target(text, path, isolate.is_some())?;
             let pad = Controller::open(product)?;
             let slot = pad.unique()?;
             let mut device = Native {
@@ -145,9 +170,12 @@ pub fn run(args: &[&str]) -> Result<()> {
                 product,
                 path,
                 mapper,
+                policy: capability.policy,
+                p1_open: capability::pulse_emulation_enabled(product),
             };
             if let Some(cycle) = isolate {
-                guard = Some(Guard::start(text, path, engine, cycle, data_dir)?);
+                let pid = format!("{product:04X}");
+                guard = Some(Guard::start(&pid, path, engine, cycle, data_dir)?);
                 device.wait_for_pad(&host)?;
             }
             Some(device)
@@ -166,6 +194,11 @@ pub fn run(args: &[&str]) -> Result<()> {
             }
             return Ok(());
         };
+        if let Some(device) = &native {
+            bridge
+                .feedback
+                .configure_bridge(device.policy, device.p1_open);
+        }
         let result = stream(&host, &mut bridge, native.as_mut(), guard.as_mut(), engine);
         cleanup(result, bridge.stop())
     })();
@@ -182,8 +215,12 @@ fn stream(
     engine: &str,
 ) -> Result<()> {
     let neutral = Pad::default().report();
+    let diag = std::env::var("BT_HAPTICS_DIAGNOSTICS").as_deref() == Ok("1");
+    let first_triggers = native.as_ref().is_some_and(|device| {
+        effective_game_triggers(device.policy, device.p1_open, host.settings.read(20) == 1)
+    });
     // An already-enabled game can send a one-shot effect on the first reply.
-    bridge.send_gated(&neutral, native.is_some() && host.settings.read(20) == 1)?;
+    bridge.send_gated(&neutral, first_triggers)?;
     let mut motion = None;
     let mut output = None;
     let result = (|| -> Result<()> {
@@ -192,7 +229,19 @@ fn stream(
         }
         if let Some(device) = &native {
             output = Some(Output::start(engine, device.product, device.path)?);
-            motion = Some(Motion::new(device.path));
+            if device.policy.motion_capable() {
+                motion = Some(Motion::new(device.path));
+            }
+        }
+        if diag && let Some(device) = &native {
+            writeln!(
+                io::stdout(),
+                "BRIDGE_POLICY v1 pid={:04X} policy={} p1={} isolate={}",
+                device.product,
+                device.policy.as_str(),
+                u8::from(device.p1_open),
+                u8::from(guard.is_some())
+            )?;
         }
         if !host.requested()? {
             return Ok(());
@@ -205,16 +254,14 @@ fn stream(
         let mut previous = None;
         let mut period = Timing::default();
         let mut motion_live = false;
-        let diag = std::env::var("BT_HAPTICS_DIAGNOSTICS").as_deref() == Ok("1");
         let (mut raw_n, mut map_n, mut ok_n, mut err_n, mut max_send_us) =
             (0u64, 0u64, 0u64, 0u64, 0u64);
         let (mut raw_total, mut map_total, mut ok_total, mut err_total) = (0u64, 0u64, 0u64, 0u64);
         let mut last_raw: Option<(u16, u8, u8)> = None;
         let mut last_keys: Option<(u16, bool)> = None;
+        let mut diag_effective = false;
         while host.requested()? {
-            if let (Some(device), Some(output), Some(motion)) =
-                (&mut native, &mut output, &mut motion)
-            {
+            if let (Some(device), Some(output)) = (&mut native, &mut output) {
                 let now = Instant::now();
                 let dt = previous.replace(now).map_or(0., |last| {
                     let dt = now.duration_since(last);
@@ -236,11 +283,37 @@ fn stream(
                     }
                 }
                 let flags = host.settings.read(28);
-                let triggers = host.settings.read(20) == 1;
+                let owns_bit = host.settings.read(20) == 1;
+                let triggers = effective_game_triggers(device.policy, device.p1_open, owns_bit);
                 let mut report = device.mapper.map(raw, dt, flags & 1 != 0);
                 map_n += 1;
                 map_total += 1;
-                motion_live = flags & 2 != 0 && motion.apply(&mut report);
+                let motion_request = flags & 2 != 0 && device.policy.motion_capable();
+                if diag && !diag_effective {
+                    diag_effective = true;
+                    writeln!(
+                        io::stdout(),
+                        "BRIDGE_EFFECTIVE v1 touch={} motion={} game_triggers={} owns_bit={}",
+                        u8::from(flags & 1 != 0),
+                        u8::from(motion_request),
+                        u8::from(triggers),
+                        u8::from(owns_bit)
+                    )?;
+                    if owns_bit && !triggers {
+                        let reason = if device.policy == Policy::G4 {
+                            "g4_no_game_triggers"
+                        } else if device.policy == Policy::R4 && !device.p1_open {
+                            "r4_p1_closed"
+                        } else {
+                            "disabled"
+                        };
+                        writeln!(io::stdout(), "BRIDGE_REJECT v1 reason={reason}")?;
+                    }
+                }
+                motion_live = motion_request
+                    && motion
+                        .as_mut()
+                        .is_some_and(|motion| motion.apply(&mut report));
                 let keys = (u16::from_le_bytes([report[7], report[8]]), report[13] != 0);
                 let mapped_edge = diag && last_keys != Some(keys);
                 if mapped_edge {
@@ -284,7 +357,7 @@ fn stream(
                     gains,
                     triggers,
                     raw.signature(),
-                    flags & 2 != 0,
+                    motion_request,
                 )?;
                 output.check_alive()?;
             }
@@ -354,4 +427,43 @@ fn lease_and_map() {
     assert!(valid_map(name, true));
     assert!(!valid_map(name, false));
     assert!(!valid_map(&name[1..], true));
+}
+
+#[test]
+fn target_policy_path_and_isolation_are_rejected_before_opening() {
+    let r4 = r"\\?\hid#vid_20bc&pid_5191&mi_02#x";
+    let (product, capability) = validate_target("5191", r4, false).unwrap();
+    assert_eq!(product, 0x5191);
+    assert_eq!(capability.policy, Policy::R4);
+    let error = validate_target("5191", r4, true).unwrap_err().to_string();
+    assert!(error.contains("isolation_unsupported"), "{error}");
+    let s6 = r"\\?\HID#VID_20bc&PID_5174&mi_02#x";
+    assert_eq!(
+        validate_target("5174", s6, true).unwrap().1.policy,
+        Policy::S6
+    );
+    for (text, path) in [
+        ("5191", r"\\?\hid#vid_20dd&pid_5191&mi_02#x"),
+        ("5191", r"\\?\hid#vid_20bc&pid_51910#x"),
+        ("5191", r"\\?\hid#vid_20bc&pid_5190#x"),
+        ("5196", r"\\?\hid#vid_20bc&pid_5196&mi_02#x"),
+        ("5192", r"\\?\hid#vid_20bc&pid_5192&mi_02#x"),
+        ("519", r"\\?\hid#vid_20bc&pid_5191&mi_02#x"),
+        ("5191", "-"),
+    ] {
+        assert!(validate_target(text, path, false).is_err(), "{text} {path}");
+        let error = validate_target(text, path, true).unwrap_err().to_string();
+        assert!(!error.contains("isolation_unsupported"), "{text} {path}");
+    }
+    for (policy, p1, owns, expected) in [
+        (Policy::S6, false, true, true),
+        (Policy::F4, false, true, true),
+        (Policy::R4, false, true, false),
+        (Policy::R4, true, true, true),
+        (Policy::R4, true, false, false),
+        (Policy::G4, true, true, false),
+        (Policy::S6, true, false, false),
+    ] {
+        assert_eq!(effective_game_triggers(policy, p1, owns), expected);
+    }
 }
