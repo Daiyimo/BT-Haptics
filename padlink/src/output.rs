@@ -26,6 +26,44 @@ use windows::{
 };
 const ACK_TIMEOUT: u64 = 1000;
 
+fn diagnostic_line(line: &str) -> bool {
+    if line.len() > 512
+        || line
+            .bytes()
+            .any(|byte| !(byte.is_ascii_alphanumeric() || b" _=:,.-".contains(&byte)))
+    {
+        return false;
+    }
+    if let Some(code) = line.strip_prefix("BRIDGE_FAIL v1 code=") {
+        return !code.is_empty()
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    }
+    ["BRIDGE_ENGINE ", "BRIDGE_DIAG ", "BRIDGE_EXIT "]
+        .iter()
+        .any(|prefix| {
+            line.strip_prefix(prefix)
+                .is_some_and(|rest| !rest.trim().is_empty())
+        })
+}
+
+fn output_line(line: &str) -> Option<String> {
+    if line.starts_with("AUDIO_ENDPOINT ") || line == "AUDIO_RECONNECT" {
+        Some(format!("DS_{line}"))
+    } else if line == "DS_AUDIO_ERROR" {
+        Some(line.to_owned())
+    } else if line.starts_with("STUDIO ") {
+        line.split_whitespace()
+            .nth(2)
+            .map(|level| format!("DS_AUDIO_LEVEL {level}"))
+    } else if diagnostic_line(line) {
+        Some(line.to_owned())
+    } else {
+        None
+    }
+}
+
 fn live_ack(ack: u64, now: u64) -> bool {
     ack > 0 && now.checked_sub(ack).is_some_and(|age| age < ACK_TIMEOUT)
 }
@@ -83,6 +121,9 @@ impl Output {
                 .recv_timeout(Duration::from_millis(15))
             {
                 Ok(line) if line == "FEEDBACK_READY v1" => return Ok(output),
+                Ok(line) if diagnostic_line(&line) => {
+                    writeln!(io::stdout(), "{line}")?;
+                }
                 Err(RecvTimeoutError::Timeout) if began.elapsed() < Duration::from_secs(3) => {
                     output.publish()?
                 }
@@ -132,14 +173,8 @@ impl Output {
         self.check_worker()?;
         if let Some((_, rx)) = &self.process {
             for line in rx.try_iter() {
-                if line.starts_with("AUDIO_ENDPOINT ") || line == "AUDIO_RECONNECT" {
-                    writeln!(io::stdout(), "DS_{line}")?;
-                } else if line == "DS_AUDIO_ERROR" {
+                if let Some(line) = output_line(&line) {
                     writeln!(io::stdout(), "{line}")?;
-                } else if line.starts_with("STUDIO ")
-                    && let Some(level) = line.split_whitespace().nth(2)
-                {
-                    writeln!(io::stdout(), "DS_AUDIO_LEVEL {level}")?;
                 }
             }
         }
@@ -166,6 +201,9 @@ impl Output {
         let mut closed = false;
         while let Ok(line) = rx.recv_timeout(Duration::from_secs(1)) {
             if line.starts_with("PERF ") {
+                let _ = writeln!(io::stdout(), "{line}");
+            }
+            if diagnostic_line(&line) {
                 let _ = writeln!(io::stdout(), "{line}");
             }
             if line == "FEEDBACK_CLOSED v1" {
@@ -380,4 +418,34 @@ fn ack_must_be_positive_recent_and_observed_before_now() {
     assert!(!live_ack(0, 10));
     assert!(!live_ack(45, 44));
     assert!(!live_ack(u64::MAX, 44));
+}
+
+#[test]
+fn r5_diagnostics_forward_controlled_fields_and_drop_raw_errors() {
+    assert_eq!(
+        output_line("AUDIO_ENDPOINT 1\tid\tname"),
+        Some("DS_AUDIO_ENDPOINT 1\tid\tname".to_owned())
+    );
+    assert_eq!(
+        output_line("STUDIO 1 32 0 0 0 0 0 0 2 2"),
+        Some("DS_AUDIO_LEVEL 32".to_owned())
+    );
+    for line in [
+        "BRIDGE_ENGINE v1 pid=5174 policy=S6 p1=0 dry_run=0",
+        "BRIDGE_DIAG v1 frames_total=10 source=game game_owns=1 target=1,2,3,4,5,6 cmds_interval=76:0,16:1,56:0,35:0 writes_interval=1 audio_samples_total=2",
+        "BRIDGE_EXIT v1 frames_total=10 source=game target=1,2,3,4,5,6 cmds_total=76:0,16:1,56:0,35:0 writes_total=1 audio_samples_total=2",
+        "BRIDGE_FAIL v1 code=hid_write_error",
+    ] {
+        assert_eq!(output_line(line), Some(line.to_owned()), "{line}");
+    }
+    for bad in [
+        "BRIDGE_FAIL v1 C:\\Users\\secret\\file",
+        "BRIDGE_FAIL v1 code=bad/path",
+        "BRIDGE_DIAG v1 bad\npath",
+        "BRIDGE_DIAG ",
+        "PERF hid_write count=1",
+        "random",
+    ] {
+        assert_eq!(output_line(bad), None, "{bad}");
+    }
 }
