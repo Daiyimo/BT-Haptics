@@ -135,6 +135,16 @@ impl Drop for Request<'_> {
 const KEYS: u8 = 0x25;
 const STATUS: u8 = 0x21;
 const BATTERY: u8 = 0x15;
+const RATE_SYNC: u8 = 0x11;
+const RATE_SAVE: u8 = 0x13;
+const RATE_READ: u8 = 0x52;
+const RATE_WRITE: u8 = 0x62;
+const EXCLUSIVE: u8 = 0xFE;
+const RATE_FLAG_OFFSET: usize = 510;
+const PROFILE_CHUNK: usize = 48;
+const RATE_CHUNK_OFFSET: usize = RATE_FLAG_OFFSET / PROFILE_CHUNK * PROFILE_CHUNK;
+const RATE_FLAG_INDEX: usize = RATE_FLAG_OFFSET - RATE_CHUNK_OFFSET;
+const RATE_UNSUPPORTED: &str = "仅鲲鹏 70 6D 系列支持切换回报率。";
 
 const DRAINING: &str = "正在等待手柄取消上次按键查询，请稍后重试。";
 
@@ -156,6 +166,31 @@ fn exchange(
     ms: u64,
     deadline: Instant,
 ) -> Result<Option<Vec<u8>>> {
+    let request = request_bytes(command);
+    let min_len = if command == KEYS { 12 } else { 5 };
+    let accepts = [command];
+    let report = Report {
+        request: &request,
+        accepts: &accepts,
+        min_len,
+    };
+    exchange_report(file, len, permit, report, ms, deadline)
+}
+
+struct Report<'a> {
+    request: &'a [u8; 64],
+    accepts: &'a [u8],
+    min_len: usize,
+}
+
+fn exchange_report(
+    file: &OwnedHandle,
+    len: u16,
+    permit: &Arc<Permit>,
+    report: Report<'_>,
+    ms: u64,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>> {
     let end = deadline.min(Instant::now() + Duration::from_millis(ms));
     let left = || end.saturating_duration_since(Instant::now()).as_millis() as u32;
     // A timed-out attempt can still own a read or write. Do not retry
@@ -163,7 +198,7 @@ fn exchange(
     ensure!(Arc::strong_count(permit) == 1, DRAINING);
     let mut read = Request::new(file, len, permit.clone())?;
     let mut write = Request::new(file, 64, permit.clone())?;
-    write.data.copy_from_slice(&request_bytes(command));
+    write.data.copy_from_slice(report.request);
     ensure!(Instant::now() < end, DRAINING);
     read.begin(false)?;
     // A driver can stall even when submitting overlapped I/O. In particular,
@@ -178,12 +213,139 @@ fn exchange(
         let Some(data) = read.wait(left())? else {
             break;
         };
-        if data.starts_with(&[2, command]) && data.len() >= if command == KEYS { 12 } else { 5 } {
+        if data.len() >= report.min_len
+            && report
+                .accepts
+                .iter()
+                .any(|command| data.starts_with(&[2, *command]))
+        {
             return Ok(Some(data.to_vec()));
         }
         read.begin(false)?;
     }
     Ok(None)
+}
+
+fn profile_address(offset: usize) -> Result<(u16, u16)> {
+    ensure!(offset.is_multiple_of(16), "配置块偏移未对齐。");
+    let address = offset / 16;
+    ensure!(address <= 0x3ff, "配置块偏移超出范围。");
+    Ok((address as u16, (PROFILE_CHUNK / 16) as u16))
+}
+
+fn profile_position(offset: usize) -> Result<u16> {
+    let (address, length) = profile_address(offset)?;
+    Ok(address | (length << 10))
+}
+
+fn profile_request(offset: usize) -> Result<[u8; 64]> {
+    let (address, length) = profile_address(offset)?;
+    let mut report = [0; 64];
+    report[..4].copy_from_slice(&[
+        2,
+        RATE_READ,
+        (address & 0xff) as u8,
+        (((address >> 8) & 3) as u8) | ((length as u8) << 2),
+    ]);
+    Ok(report)
+}
+
+fn profile_write_request(offset: usize, chunk: &[u8; PROFILE_CHUNK]) -> Result<[u8; 64]> {
+    let position = profile_position(offset)?;
+    let mut report = [0; 64];
+    report[..4].copy_from_slice(&[
+        2,
+        RATE_WRITE,
+        (position & 0xff) as u8,
+        (position >> 8) as u8,
+    ]);
+    report[4..4 + PROFILE_CHUNK].copy_from_slice(chunk);
+    Ok(report)
+}
+
+fn parse_profile_chunk(data: &[u8], offset: usize) -> Result<[u8; PROFILE_CHUNK]> {
+    let position = profile_position(offset)?;
+    ensure!(
+        data.len() >= 4 + PROFILE_CHUNK && data.starts_with(&[2, RATE_READ]),
+        "手柄返回的配置读取响应无效。"
+    );
+    ensure!(
+        u16::from_le_bytes([data[2], data[3]]) == position,
+        "手柄返回的配置块位置不匹配。"
+    );
+    let mut chunk = [0; PROFILE_CHUNK];
+    chunk.copy_from_slice(&data[4..4 + PROFILE_CHUNK]);
+    Ok(chunk)
+}
+
+fn profile_checksum(chunk: &[u8; PROFILE_CHUNK]) -> u16 {
+    (chunk.iter().map(|byte| u32::from(*byte)).sum::<u32>() & 0xffff) as u16
+}
+
+fn parse_write_ack(data: &[u8], offset: usize, chunk: &[u8; PROFILE_CHUNK]) -> Result<()> {
+    let position = profile_position(offset)?;
+    ensure!(
+        data.len() >= 6 && data.starts_with(&[2, RATE_WRITE]),
+        "手柄未确认配置写入。"
+    );
+    ensure!(
+        u16::from_le_bytes([data[2], data[3]]) == position,
+        "手柄确认的配置块位置不匹配。"
+    );
+    ensure!(
+        u16::from_le_bytes([data[4], data[5]]) == profile_checksum(chunk),
+        "手柄校验配置写入失败，请重试。"
+    );
+    Ok(())
+}
+
+fn sync_request(mode: u8, profile: u8) -> [u8; 64] {
+    let mut report = [0; 64];
+    report[..4].copy_from_slice(&[2, RATE_SYNC, mode & 0x0f, (profile & 0x0f) | 0x10]);
+    report
+}
+
+fn parse_mode_profile(data: &[u8]) -> Result<(u8, u8)> {
+    ensure!(
+        data.len() >= 4 && data[0] == 2 && matches!(data[1], STATUS | RATE_SYNC),
+        "手柄返回的状态响应无效。"
+    );
+    Ok((data[2] & 0x0f, data[3] & 0x0f))
+}
+
+fn save_request() -> [u8; 64] {
+    let mut report = [0; 64];
+    report[..2].copy_from_slice(&[2, RATE_SAVE]);
+    report
+}
+
+fn parse_save_ack(data: &[u8]) -> Result<()> {
+    ensure!(
+        data.len() >= 3 && data.starts_with(&[2, RATE_SAVE]),
+        "手柄未确认保存配置。"
+    );
+    ensure!(data[2] == 0, "手柄拒绝保存配置（错误码 {}）。", data[2]);
+    Ok(())
+}
+
+fn decode_rate_flag(flag: u8) -> Result<u16> {
+    match flag {
+        0 => Ok(500),
+        1 => Ok(1000),
+        _ => bail!("手柄返回了未知的回报率配置值（{flag}）。"),
+    }
+}
+
+fn encode_rate_flag(rate_hz: u16) -> Result<u8> {
+    match rate_hz {
+        500 => Ok(0),
+        1000 => Ok(1),
+        _ => Err(crate::config::invalid("回报率只能设置为 500Hz 或 1000Hz。")),
+    }
+}
+
+fn rate_json(supported: bool, rate_hz: Option<u16>, message: &str) -> Value {
+    json!({"supported": supported, "rateHz": rate_hz, "message": message})
 }
 
 fn open_control(pid: &str, path: &str) -> Result<(OwnedHandle, u16)> {
@@ -273,7 +435,27 @@ impl Permit {
             DRAINING
         );
         let key = (id.to_owned(), command);
-        ensure!(!busy.contains_key(&key), "正在进行其他设备操作。");
+        ensure!(
+            !busy.contains_key(&key) && !busy.contains_key(&(id.to_owned(), EXCLUSIVE)),
+            "正在进行其他设备操作。"
+        );
+        busy.insert(key.clone(), deadline);
+        Ok(Self(key))
+    }
+    fn reserve_exclusive(id: &str, deadline: Instant) -> Result<Self> {
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        ensure!(
+            !busy
+                .iter()
+                .any(|((other, _), end)| other == id && *end <= now),
+            DRAINING
+        );
+        ensure!(
+            !busy.keys().any(|(other, _)| other == id),
+            "正在进行其他设备操作。"
+        );
+        let key = (id.to_owned(), EXCLUSIVE);
         busy.insert(key.clone(), deadline);
         Ok(Self(key))
     }
@@ -320,6 +502,258 @@ fn query(device: &Value, command: u8) -> Result<Value> {
     rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .context(DRAINING)?
 }
+
+pub fn report_rate_supported(device: &Value) -> bool {
+    super::catalog::model(field(device, "pid")).is_some_and(|m| m.six())
+}
+
+fn open_rate(device: &Value) -> Result<(OwnedHandle, u16)> {
+    let (file, len) = open_control(field(device, "pid"), field(device, "path"))?;
+    ensure!(
+        len >= (4 + PROFILE_CHUNK) as u16,
+        "当前控制接口无法读取完整配置块。"
+    );
+    unsafe {
+        HidD_SetNumInputBuffers(file.as_raw_handle(), 128);
+    }
+    Ok((file, len))
+}
+
+fn select_profile(
+    file: &OwnedHandle,
+    len: u16,
+    permit: &Arc<Permit>,
+    deadline: Instant,
+) -> Result<()> {
+    let ping_request = request_bytes(STATUS);
+    let status_accepts = [STATUS];
+    let ping = exchange_report(
+        file,
+        len,
+        permit,
+        Report {
+            request: &ping_request,
+            accepts: &status_accepts,
+            min_len: 5,
+        },
+        300,
+        deadline,
+    )?
+    .context("手柄未响应状态查询。")?;
+    let (mode, profile) = parse_mode_profile(&ping)?;
+    let sync = sync_request(mode, profile);
+    let sync_accepts = [RATE_SYNC, STATUS];
+    let response = exchange_report(
+        file,
+        len,
+        permit,
+        Report {
+            request: &sync,
+            accepts: &sync_accepts,
+            min_len: 4,
+        },
+        300,
+        deadline,
+    )?
+    .context("手柄未确认当前配置。")?;
+    let (actual_mode, actual_profile) = parse_mode_profile(&response)?;
+    ensure!(
+        actual_mode == mode && actual_profile == profile,
+        "手柄未切换到当前基础配置。"
+    );
+    Ok(())
+}
+
+fn read_profile_chunk(
+    file: &OwnedHandle,
+    len: u16,
+    permit: &Arc<Permit>,
+    deadline: Instant,
+) -> Result<[u8; PROFILE_CHUNK]> {
+    let request = profile_request(RATE_CHUNK_OFFSET)?;
+    let accepts = [RATE_READ];
+    let response = exchange_report(
+        file,
+        len,
+        permit,
+        Report {
+            request: &request,
+            accepts: &accepts,
+            min_len: 4 + PROFILE_CHUNK,
+        },
+        300,
+        deadline,
+    )?
+    .context("手柄未返回回报率配置。")?;
+    parse_profile_chunk(&response, RATE_CHUNK_OFFSET)
+}
+
+fn read_rate(device: &Value, deadline: Instant, permit: &Arc<Permit>) -> Result<Value> {
+    let (file, len) = open_rate(device)?;
+    select_profile(&file, len, permit, deadline)?;
+    let chunk = read_profile_chunk(&file, len, permit, deadline)?;
+    let rate = decode_rate_flag(chunk[RATE_FLAG_INDEX])?;
+    Ok(rate_json(
+        true,
+        Some(rate),
+        &format!("当前基础配置：{rate}Hz。"),
+    ))
+}
+
+fn restore_chunk(
+    file: &OwnedHandle,
+    len: u16,
+    permit: &Arc<Permit>,
+    deadline: Instant,
+    chunk: &[u8; PROFILE_CHUNK],
+) -> Result<()> {
+    let request = profile_write_request(RATE_CHUNK_OFFSET, chunk)?;
+    let accepts = [RATE_WRITE];
+    let response = exchange_report(
+        file,
+        len,
+        permit,
+        Report {
+            request: &request,
+            accepts: &accepts,
+            min_len: 6,
+        },
+        300,
+        deadline,
+    )?
+    .context("手柄未确认恢复原配置。")?;
+    parse_write_ack(&response, RATE_CHUNK_OFFSET, chunk)
+}
+
+fn write_rate(
+    device: &Value,
+    rate_hz: u16,
+    deadline: Instant,
+    permit: &Arc<Permit>,
+) -> Result<Value> {
+    let target = encode_rate_flag(rate_hz)?;
+    let (file, len) = open_rate(device)?;
+    select_profile(&file, len, permit, deadline)?;
+    let original = read_profile_chunk(&file, len, permit, deadline)?;
+    let current = decode_rate_flag(original[RATE_FLAG_INDEX])?;
+    if current == rate_hz {
+        return Ok(rate_json(
+            true,
+            Some(rate_hz),
+            &format!("当前基础配置已是 {rate_hz}Hz，无需修改。"),
+        ));
+    }
+    let mut updated = original;
+    updated[RATE_FLAG_INDEX] = target;
+    let write_request = profile_write_request(RATE_CHUNK_OFFSET, &updated)?;
+    let write_accepts = [RATE_WRITE];
+    let ack = exchange_report(
+        &file,
+        len,
+        permit,
+        Report {
+            request: &write_request,
+            accepts: &write_accepts,
+            min_len: 6,
+        },
+        400,
+        deadline,
+    )?
+    .context("手柄未确认回报率写入。")?;
+    parse_write_ack(&ack, RATE_CHUNK_OFFSET, &updated)?;
+    let save = save_request();
+    let save_accepts = [RATE_SAVE];
+    let saved = exchange_report(
+        &file,
+        len,
+        permit,
+        Report {
+            request: &save,
+            accepts: &save_accepts,
+            min_len: 3,
+        },
+        400,
+        deadline,
+    )?
+    .context("手柄未确认保存回报率配置。")?;
+    if let Err(error) = parse_save_ack(&saved) {
+        let _ = restore_chunk(&file, len, permit, deadline, &original);
+        return Err(error);
+    }
+    let verified = read_profile_chunk(&file, len, permit, deadline)?;
+    let stored = decode_rate_flag(verified[RATE_FLAG_INDEX])?;
+    ensure!(
+        stored == rate_hz,
+        "回报率写入后回读为 {stored}Hz，与目标 {rate_hz}Hz 不一致。"
+    );
+    Ok(rate_json(
+        true,
+        Some(stored),
+        &format!("已写入并保存当前基础配置：{stored}Hz。"),
+    ))
+}
+
+pub fn report_rate(device: &Value) -> Result<Value> {
+    if !report_rate_supported(device) {
+        return Ok(rate_json(false, None, RATE_UNSUPPORTED));
+    }
+    if device["access"] != "ready" || device["sessionAttached"] == true {
+        return Ok(rate_json(
+            true,
+            None,
+            "请确认手柄以有线或接收器直连，并先停止音频触觉或 DS 兼容，再读取手柄回报率。",
+        ));
+    }
+    if discovery::vendor_running() {
+        return Ok(rate_json(
+            true,
+            None,
+            "北通智控正在运行，请从托盘退出后读取手柄回报率。",
+        ));
+    }
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    let permit = Arc::new(Permit::reserve_exclusive(field(device, "id"), deadline)?);
+    let device = device.clone();
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("hid-rate".into())
+        .spawn(move || {
+            let value = read_rate(&device, deadline, &permit);
+            drop(permit);
+            let _ = tx.send(value);
+        })?;
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .context(DRAINING)?
+}
+
+pub fn set_report_rate(device: &Value, rate_hz: u16) -> Result<Value> {
+    encode_rate_flag(rate_hz)?;
+    if !report_rate_supported(device) {
+        return Err(crate::config::invalid(RATE_UNSUPPORTED));
+    }
+    ensure!(
+        device["access"] == "ready" && device["sessionAttached"] != true,
+        "请确认手柄以有线或接收器直连，并先停止音频触觉或 DS 兼容，再修改手柄回报率。"
+    );
+    ensure!(
+        !discovery::vendor_running(),
+        "北通智控正在运行，请从托盘退出后再修改回报率。"
+    );
+    let deadline = Instant::now() + Duration::from_millis(4000);
+    let permit = Arc::new(Permit::reserve_exclusive(field(device, "id"), deadline)?);
+    let device = device.clone();
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("hid-rate".into())
+        .spawn(move || {
+            let value = write_rate(&device, rate_hz, deadline, &permit);
+            drop(permit);
+            let _ = tx.send(value);
+        })?;
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .context(DRAINING)?
+}
+
 pub fn buttons(device: &Value) -> Result<Value> {
     Ok(query(device, KEYS).unwrap_or_else(|e| unavailable(field(device, "id"), &e.to_string())))
 }
@@ -502,5 +936,126 @@ mod tests {
         assert_eq!(decode("id", &report[..11])["available"], false);
         report[2] = 128;
         assert_eq!(decode("id", &report)["axes"][0], 0.);
+    }
+
+    #[test]
+    fn rate_profile_protocol_encodes_kp70c_offset_and_checksum() {
+        assert_eq!(RATE_CHUNK_OFFSET, 480);
+        assert_eq!(RATE_FLAG_INDEX, 30);
+        let read = profile_request(RATE_CHUNK_OFFSET).unwrap();
+        assert_eq!(&read[..4], &[2, RATE_READ, 0x1e, 0x0c]);
+        assert_eq!(&read[4..], &[0; 60]);
+        let sync = sync_request(0xf2, 0x23);
+        assert_eq!(&sync[..4], &[2, RATE_SYNC, 2, 0x13]);
+        assert_eq!(&sync[4..], &[0; 60]);
+        assert_eq!(&save_request()[..3], &[2, RATE_SAVE, 0]);
+        assert_eq!(&save_request()[3..], &[0; 61]);
+
+        let mut chunk = [0; PROFILE_CHUNK];
+        for (index, byte) in chunk.iter_mut().enumerate() {
+            *byte = index as u8;
+        }
+        let write = profile_write_request(RATE_CHUNK_OFFSET, &chunk).unwrap();
+        assert_eq!(&write[..4], &[2, RATE_WRITE, 0x1e, 0x0c]);
+        assert_eq!(&write[4..52], &chunk);
+        assert_eq!(&write[52..], &[0; 12]);
+
+        let mut response = vec![0u8; 64];
+        response[..4].copy_from_slice(&[2, RATE_READ, 0x1e, 0x0c]);
+        response[4..52].copy_from_slice(&chunk);
+        assert_eq!(
+            parse_profile_chunk(&response, RATE_CHUNK_OFFSET).unwrap(),
+            chunk
+        );
+        response[2] = 0x1f;
+        assert!(parse_profile_chunk(&response, RATE_CHUNK_OFFSET).is_err());
+        assert!(parse_profile_chunk(&response[..51], RATE_CHUNK_OFFSET).is_err());
+
+        let checksum = profile_checksum(&chunk);
+        let ack = [
+            2,
+            RATE_WRITE,
+            0x1e,
+            0x0c,
+            (checksum & 0xff) as u8,
+            (checksum >> 8) as u8,
+        ];
+        assert!(parse_write_ack(&ack, RATE_CHUNK_OFFSET, &chunk).is_ok());
+        let mut bad = ack;
+        bad[5] ^= 1;
+        assert!(parse_write_ack(&bad, RATE_CHUNK_OFFSET, &chunk).is_err());
+        assert!(parse_write_ack(&[2, RATE_WRITE, 0x1e, 0x0c], RATE_CHUNK_OFFSET, &chunk).is_err());
+
+        assert!(parse_save_ack(&[2, RATE_SAVE, 0]).is_ok());
+        assert!(parse_save_ack(&[2, RATE_SAVE, 1]).is_err());
+        assert!(parse_save_ack(&[2, RATE_SAVE]).is_err());
+    }
+
+    #[test]
+    fn rate_flag_mapping_and_chunk_preservation_are_exact() {
+        assert_eq!(decode_rate_flag(0).unwrap(), 500);
+        assert_eq!(decode_rate_flag(1).unwrap(), 1000);
+        assert!(decode_rate_flag(2).is_err());
+        assert_eq!(encode_rate_flag(500).unwrap(), 0);
+        assert_eq!(encode_rate_flag(1000).unwrap(), 1);
+        assert!(encode_rate_flag(750).is_err());
+
+        let ping = [2, STATUS, 0x52, 0x13, 0, 0];
+        assert_eq!(parse_mode_profile(&ping).unwrap(), (2, 3));
+        let sync = [2, RATE_SYNC, 0x02, 0x13];
+        assert_eq!(parse_mode_profile(&sync).unwrap(), (2, 3));
+        assert!(parse_mode_profile(&[2, 0x99, 2, 3]).is_err());
+        assert!(parse_mode_profile(&[2, STATUS, 2]).is_err());
+
+        let mut chunk = [0x5a; PROFILE_CHUNK];
+        chunk[RATE_FLAG_INDEX] = 1;
+        let write = profile_write_request(RATE_CHUNK_OFFSET, &chunk).unwrap();
+        assert_eq!(&write[4..4 + RATE_FLAG_INDEX], &[0x5a; RATE_FLAG_INDEX]);
+        assert_eq!(write[4 + RATE_FLAG_INDEX], 1);
+        assert_eq!(
+            &write[4 + RATE_FLAG_INDEX + 1..4 + PROFILE_CHUNK],
+            &[0x5a; PROFILE_CHUNK - RATE_FLAG_INDEX - 1]
+        );
+    }
+
+    #[test]
+    fn exclusive_rate_permit_blocks_battery_keys_and_other_rates() {
+        let end = Instant::now() + Duration::from_secs(60);
+        let rate = Permit::reserve_exclusive("rate-pad", end).unwrap();
+        assert!(Permit::reserve("rate-pad", KEYS, end).is_err());
+        assert!(Permit::reserve("rate-pad", BATTERY, end).is_err());
+        assert!(Permit::reserve_exclusive("rate-pad", end).is_err());
+        assert!(Permit::reserve("other-rate-pad", BATTERY, end).is_ok());
+        drop(rate);
+        let keys = Permit::reserve("rate-pad", KEYS, end).unwrap();
+        assert!(Permit::reserve_exclusive("rate-pad", end).is_err());
+        drop(keys);
+        let battery = Permit::reserve("rate-pad", BATTERY, end).unwrap();
+        assert!(Permit::reserve_exclusive("rate-pad", end).is_err());
+        drop(battery);
+        assert!(Permit::reserve_exclusive("rate-pad", end).is_ok());
+    }
+
+    #[test]
+    fn report_rate_rejects_unsupported_models_and_invalid_targets() {
+        assert!(report_rate_supported(&json!({"pid": "5174"})));
+        assert!(report_rate_supported(&json!({"pid": "519E"})));
+        assert!(!report_rate_supported(&json!({"pid": "5126"})));
+        let value = report_rate(&json!({"pid": "5126", "id": "x", "access": "ready"})).unwrap();
+        assert_eq!(value["supported"], false);
+        assert!(value["rateHz"].is_null());
+        assert!(value["message"].as_str().unwrap().contains("鲲鹏 70 6D"));
+        let attached = report_rate(&json!({
+            "pid": "5174", "id": "x", "access": "ready", "sessionAttached": true
+        }))
+        .unwrap();
+        assert_eq!(attached["supported"], true);
+        assert!(attached["rateHz"].is_null());
+        assert!(attached["message"].as_str().unwrap().contains("停止"));
+        assert!(set_report_rate(&json!({"pid": "5174"}), 750).is_err());
+        assert!(set_report_rate(&json!({"pid": "5126"}), 500).is_err());
+        assert!(
+            set_report_rate(&json!({"pid": "5174", "id": "x", "access": "grip"}), 500).is_err()
+        );
     }
 }

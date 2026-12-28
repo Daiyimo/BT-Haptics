@@ -653,6 +653,37 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 json!({"deviceId":id,"available":false,"mask":0,"message":"正在进行其他设备操作。"})
             }
         }
+        ("GET", ["devices", key, "report-rate"]) => {
+            let d = device(key, id)?;
+            if !hardware::report_rate_supported(&d) {
+                json!({"supported":false,"rateHz":null,"message":"仅鲲鹏 70 6D 系列支持切换回报率。"})
+            } else if app.session().active() || hardware::vendor_running() {
+                json!({"supported":true,"rateHz":null,"message":"请先停止会话并退出北通智控，再读取手柄回报率。"})
+            } else if let Some(_poll) = app.poll_device() {
+                hardware::report_rate(&d)?
+            } else {
+                json!({"supported":true,"rateHz":null,"message":"正在进行其他设备操作，请稍后重试。"})
+            }
+        }
+        ("PUT", ["devices", key, "report-rate"]) => {
+            let Some(rate) = body["rateHz"]
+                .as_u64()
+                .and_then(|value| u16::try_from(value).ok())
+            else {
+                return Ok(invalid());
+            };
+            if !matches!(rate, 500 | 1000) {
+                return Ok(invalid());
+            }
+            ensure!(!app.session().active(), "请先停止当前会话。");
+            ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
+            let _device_io = app.claim_device();
+            let mut studio = app.lock();
+            studio.scan(app, false)?;
+            let d = studio.device(key, id)?;
+            drop(studio);
+            hardware::set_report_rate(&d, rate)?
+        }
         ("POST", ["audio", action @ ("preview" | "replay")]) => {
             ensure!(!app.session().active(), "请先停止当前会话。");
             probe::audio(action, &body)?
@@ -776,6 +807,54 @@ mod tests {
         h.remove("origin");
         h.append("host", "localhost:8000".parse().unwrap());
         assert_eq!(test(&h, "GET"), 403);
+    }
+    #[test]
+    fn report_rate_route_reports_unsupported_model_and_rejects_invalid_rate() {
+        let app = test_app(&env::temp_dir());
+        app.lock().devices.push(json!({
+            "pid":"5126","id":"a","path":"fixture","access":"ready","nativeButtons":false
+        }));
+        let response = call_response(
+            &app,
+            "GET",
+            "/api/devices/5126/report-rate?deviceId=a",
+            "",
+            None,
+        );
+        assert_eq!(response.status(), 200);
+        let body = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(axum::body::to_bytes(response.into_body(), usize::MAX))
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["supported"], false);
+        assert!(body["rateHz"].is_null());
+        assert!(body["message"].as_str().unwrap().contains("鲲鹏 70 6D"));
+        for invalid in [r#"{"rateHz":750}"#, r#"{"rateHz":"500"}"#, r#"{}"#] {
+            assert_eq!(
+                call(
+                    &app,
+                    "PUT",
+                    "/api/devices/5126/report-rate?deviceId=a",
+                    invalid,
+                    None
+                ),
+                400,
+                "{invalid}"
+            );
+        }
+        assert_eq!(
+            call(
+                &app,
+                "GET",
+                "/api/devices/5126/report-rate?deviceId=missing",
+                "",
+                None
+            ),
+            404
+        );
     }
     #[test]
     fn identity_and_privacy() {
