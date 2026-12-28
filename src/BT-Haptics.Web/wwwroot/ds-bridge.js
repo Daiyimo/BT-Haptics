@@ -47,8 +47,9 @@ const POLICIES = {
 };
 
 const TRIGGER_HINTS = {
-  force: "扳机力反馈默认关闭。启用并保存后，还需要游戏发送 DualSense 扳机指令。普通震动不会自动转换成扳机阻力。体感轴向与比例尚待实测。",
+  force: "扳机力反馈默认关闭。启用并保存后，还需要游戏发送 DualSense 扳机指令。普通震动不会自动转换成扳机阻力。",
   pulse: "模拟游戏扳机振动（无阻力效果）。保存后，游戏扳机脉冲会按行程转换为线性扳机振动，不提供阻力、卡点或完整 DualSense 效果。",
+  rumble: "可叠加音频扳机振动，当前未开放游戏扳机模拟。",
   none: "此型号当前仅启用握把反馈，按键和扳机输入可用；音频扳机振动也不会输出。"
 };
 
@@ -103,19 +104,21 @@ export function dsDecision({
 } = {}) {
   const bridge = dsBridge(device);
   const spec = bridge ? POLICIES[bridge.policy] : null;
+  const triggerMode = spec
+    ? spec.triggerKind === "force" ? "force"
+      : spec.triggerKind === "rumble" ? (bridge.pulseEmulation ? "pulse" : "rumble")
+      : "none"
+    : "none";
   const visibleControls = spec ? {
     shoulders: spec.shoulders,
     grips: true,
     motion: spec.motion,
-    triggerOption: spec.triggerKind === "force" && device?.dsBridge?.triggerKind === "force"
-      ? "force" : bridge?.triggerKind === "rumble" && bridge.pulseEmulation ? "pulse" : "none",
+    triggerOption: triggerMode === "force" || triggerMode === "pulse" ? triggerMode : "none",
     isolation: spec.isolation,
     sticks: true,
     touch: true,
     audioOverlayNote: spec.audioOverlayNote,
-    triggerHint: TRIGGER_HINTS[
-      spec.triggerKind === "force" ? "force" : bridge?.triggerKind === "rumble" && bridge.pulseEmulation ? "pulse" : "none"
-    ]
+    triggerHint: TRIGGER_HINTS[triggerMode]
   } : {
     shoulders: false, grips: false, motion: false, triggerOption: "none", isolation: false,
     sticks: false, touch: false, audioOverlayNote: "", triggerHint: ""

@@ -86,6 +86,7 @@ test("policy decisions expose only supported controls and mutually exclusive tri
   assert.match(f4.visibleControls.audioOverlayNote, /握把/);
   assert.doesNotMatch(f4.visibleControls.audioOverlayNote, /肩部/);
   assert.match(f4.summary, /握把及自适应扳机/);
+  assert.doesNotMatch(f4.visibleControls.triggerHint, /体感/);
 
   const r4 = decision(device("R4"));
   assert.equal(r4.canStart, true);
@@ -95,6 +96,9 @@ test("policy decisions expose only supported controls and mutually exclusive tri
   assert.equal(r4.visibleControls.isolation, false);
   assert.match(r4.summary, /音频扳机振动/);
   assert.doesNotMatch(r4.summary, /模拟游戏/);
+  assert.match(r4.visibleControls.triggerHint, /可叠加音频扳机振动/);
+  assert.match(r4.visibleControls.triggerHint, /未开放游戏扳机模拟/);
+  assert.doesNotMatch(r4.visibleControls.triggerHint, /不会输出/);
 
   const pulseDevice = device("R4");
   pulseDevice.dsBridge.pulseEmulation = true;
@@ -110,6 +114,8 @@ test("policy decisions expose only supported controls and mutually exclusive tri
   assert.equal(g4.visibleControls.motion, false);
   assert.match(g4.summary, /仅启用握把反馈/);
   assert.doesNotMatch(g4.visibleControls.audioOverlayNote, /肩部/);
+  assert.match(g4.visibleControls.triggerHint, /仅启用握把反馈/);
+  assert.match(g4.visibleControls.triggerHint, /不会输出/);
 });
 
 test("invalid or contradictory DTOs block instead of falling back to old capability guesses", () => {
