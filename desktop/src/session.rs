@@ -106,6 +106,7 @@ pub(crate) struct DsRoute {
     pub effective_motion: bool,
     pub effective_touch: bool,
     pub pulse_emulation_open: bool,
+    pub static_audio_channels: [bool; 3],
     pub audio_channels: [bool; 3],
 }
 
@@ -129,7 +130,7 @@ pub(crate) fn ds_route_with_pulse(
     let effective_motion =
         policy.is_some_and(|p| p.motion_capable()) && profile["motionEnabled"] == true;
     let effective_touch = profile["touchEnabled"] == true;
-    let audio_channels = match (audio, policy) {
+    let static_audio_channels = match (audio, policy) {
         (Some(audio), Some(policy)) => {
             let shoulder = policy.shoulders() && audio["shoulder"] == true;
             let grip = audio["grip"] == true && audio["audioGrip"] == true;
@@ -138,11 +139,16 @@ pub(crate) fn ds_route_with_pulse(
             } else {
                 audio["trigger"] == true
             };
-            let trigger = policy.audio_triggers() && !game_owns_triggers && trigger_flag;
+            let trigger = policy.audio_triggers() && trigger_flag;
             [shoulder, grip, trigger]
         }
         _ => [false, false, false],
     };
+    let audio_channels = [
+        static_audio_channels[0],
+        static_audio_channels[1],
+        static_audio_channels[2] && !game_owns_triggers,
+    ];
     DsRoute {
         policy,
         use_game_force,
@@ -152,6 +158,7 @@ pub(crate) fn ds_route_with_pulse(
         effective_motion,
         effective_touch,
         pulse_emulation_open,
+        static_audio_channels,
         audio_channels,
     }
 }
@@ -228,14 +235,14 @@ fn mix_settings(device: &Value, audio: &Value, route: &DsRoute) -> Result<Vec<u8
         p["audioResponse"] = json!("rhythm");
     }
     p["adapterInput"] = json!(false);
-    if !route.audio_channels[0] {
+    if !route.static_audio_channels[0] {
         p["shoulder"] = json!(false);
     }
-    if !route.audio_channels[1] {
+    if !route.static_audio_channels[1] {
         p["grip"] = json!(false);
         p["audioGrip"] = json!(false);
     }
-    if !route.audio_channels[2] {
+    if !route.static_audio_channels[2] {
         p["trigger"] = json!(false);
         p["adaptiveTriggers"] = json!(false);
     }
@@ -1144,6 +1151,8 @@ impl Run {
                 self.diag
                     .record("bridge", "virtualObserved", None, None, "retry", None)
             }
+            "BRIDGE_POLICY" | "BRIDGE_EFFECTIVE" | "BRIDGE_REJECT" | "BRIDGE_ENGINE"
+            | "BRIDGE_DIAG" | "BRIDGE_FAIL" | "BRIDGE_EXIT" => self.diag.bridge_line(key, args),
             "FORZA" => self.diag.record(
                 "engine",
                 "audioIn",
@@ -1569,7 +1578,11 @@ mod tests {
         let game = ds_route(&d, &ds, Some(&only_trigger));
         assert!(game.game_owns_triggers);
         assert!(!game.audio_channels.iter().any(|enabled| *enabled));
-        assert!(mix_settings(&d, &only_trigger, &game).is_err());
+        assert_eq!(game.static_audio_channels, [false, false, true]);
+        // The launch mapping keeps static hardware capability; the engine
+        // masks game-owned trigger slots before DSP and restores them on handoff.
+        let game_bytes = mix_settings(&d, &only_trigger, &game).unwrap();
+        assert_eq!(game_bytes[abi::TRIGGER], 1);
         let audio = ds_route(&d, &json!({"audioVibration":true}), Some(&only_trigger));
         assert!(!audio.game_owns_triggers);
         assert!(audio.audio_channels[2]);
@@ -2494,5 +2507,110 @@ mod tests {
             assert!(!session.active());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn r3_launch_mapping_keeps_trigger_capability_and_hot_handoff_restores_audio() {
+        let root = sandbox();
+        let device = ds_device("5174", "S6", true, "force", true, true);
+        let requested = "a".repeat(64);
+        for response in ["rhythm", "adaptive"] {
+            let mut audio = audio_profile(true, true, true);
+            audio["audioResponse"] = json!(response);
+            let ds = json!({
+                "audioVibration": true,
+                "triggerEffects": true,
+                "triggerVibration": false,
+                "gains": [65, 65, 65, 65],
+                "enabled": [true, true, true, true]
+            });
+            let route = ds_route(&device, &ds, Some(&audio));
+            assert!(route.game_owns_triggers);
+            assert_eq!(route.static_audio_channels, [true, true, true]);
+            assert_eq!(route.audio_channels, [true, true, false]);
+            let bytes = mix_settings(&device, &audio, &route).unwrap();
+            assert_eq!(bytes[abi::GRIP], 1, "{response}");
+            assert_eq!(
+                bytes[abi::TRIGGER],
+                1,
+                "{response} mapping keeps trigger slot"
+            );
+            assert_eq!(bytes[abi::SHOULDER], 1, "{response}");
+            let old = ds.clone();
+            config::write(&root, &device, "dualsense", old.clone()).unwrap();
+            let (session, shared) = fake_session(&Uuid::new_v4().to_string());
+            {
+                let mut run = shared.lock().unwrap();
+                run.device = device.clone();
+                run.profile = old.clone();
+                run.mix_audio = Some(audio.clone());
+                let link = Link::audio(&format!("KP70Studio_{}", Uuid::new_v4().simple())).unwrap();
+                link.write_audio(&bytes);
+                run.mix = Some(link);
+                publish(&run).unwrap();
+                assert_eq!(run.link.as_ref().unwrap().map.get(20), 1);
+            }
+            let mut next = old.clone();
+            next["triggerEffects"] = json!(false);
+            session
+                .save(&root, &device, "dualsense", next, Some(&requested), None)
+                .unwrap();
+            let run = shared.lock().unwrap();
+            assert_eq!(run.link.as_ref().unwrap().map.get(20), 0, "{response}");
+            let audio_map = &run.mix.as_ref().unwrap().map;
+            assert_eq!(audio_map.get(abi::TRIGGER), 1, "{response}");
+            assert_eq!(audio_map.get(abi::GRIP), 1, "{response}");
+            assert_eq!(run.profile["triggerEffects"], false);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn r5_host_parses_bridge_diagnostics_and_keeps_first_failure_and_exit() {
+        let (session, shared) = fake_session("r5");
+        {
+            let mut run = shared.lock().unwrap();
+            run.diag = Diagnostics::new("r5", true);
+            for line in [
+                "BRIDGE_POLICY v1 pid=5174 policy=S6 p1=0 isolate=0",
+                "BRIDGE_EFFECTIVE v1 touch=1 motion=1 game_triggers=1 owns_bit=1",
+                "BRIDGE_REJECT v1 reason=r4_p1_closed",
+                "BRIDGE_ENGINE v1 pid=5174 policy=S6 p1=0 dry_run=0",
+                "BRIDGE_DIAG v1 frames_total=2 source=game game_owns=1 target=1,2,3,4,5,6 cmds_interval=76:0,16:1,56:0,35:0 writes_interval=1 audio_samples_total=0",
+                "BRIDGE_FAIL v1 code=hid_write_error",
+                "BRIDGE_FAIL v1 code=stale_feedback",
+                r"BRIDGE_FAIL v1 C:\Users\secret\path",
+                "BRIDGE_EXIT v1 frames_total=2 source=game target=1,2,3,4,5,6 cmds_total=76:0,16:1,56:0,35:0 writes_total=1 audio_samples_total=0",
+            ] {
+                run.line(line);
+            }
+        }
+        let diagnostics = session.diagnostics();
+        assert_eq!(diagnostics["bridge"]["policy"]["pid"], "5174");
+        assert_eq!(diagnostics["bridge"]["effective"]["game_triggers"], "1");
+        assert_eq!(diagnostics["bridge"]["reject"]["reason"], "r4_p1_closed");
+        assert_eq!(diagnostics["bridge"]["engine"]["policy"], "S6");
+        assert_eq!(
+            diagnostics["bridge"]["lastInterval"]["writes_interval"],
+            "1"
+        );
+        assert_eq!(diagnostics["bridge"]["exit"]["writes_total"], "1");
+        assert_eq!(diagnostics["bridge"]["failures"], 2);
+        assert_eq!(
+            diagnostics["bridge"]["firstFailure"]["code"],
+            "hid_write_error"
+        );
+        assert_eq!(
+            diagnostics["bridge"]["lastFailure"]["code"],
+            "stale_feedback"
+        );
+        assert!(!diagnostics.to_string().contains("secret"));
+
+        let (off, _) = fake_session("r5-off");
+        assert!(off.diagnostics().is_null());
+        shared.lock().unwrap().diag.reset();
+        assert_eq!(session.diagnostics()["bridge"]["policy"]["pid"], "5174");
+        assert_eq!(session.diagnostics()["bridge"]["failures"], 2);
+        assert_eq!(session.diagnostics()["bridge"]["exit"]["writes_total"], "1");
     }
 }

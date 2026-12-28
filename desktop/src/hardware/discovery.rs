@@ -292,6 +292,7 @@ struct Device {
     pid: &'static str,
     direct: bool,
     product: Option<&'static str>,
+    container: Option<Container>,
 }
 
 #[derive(Default)]
@@ -342,6 +343,7 @@ impl Scan {
             pid,
             direct: true,
             product,
+            container,
         });
     }
     fn issue(&self) -> Option<&'static str> {
@@ -367,18 +369,23 @@ impl Scan {
         }
     }
     fn devices(&self) -> Vec<Value> {
+        self.devices_with(xinput::count)
+    }
+    fn devices_with(&self, mut xinput_count: impl FnMut(&str) -> usize) -> Vec<Value> {
         self.items
             .iter()
             .map(|d| {
                 let unique = self.items.iter().filter(|other| other.pid == d.pid).count() == 1;
-                let outcome = match_input_outcome(&self.pads, d.pid, container(&d.path), unique);
+                let outcome = match_input_outcome(&self.pads, d.pid, d.container, unique);
                 let (report, association_conflict) = match outcome {
                     InputMatch::Found(path) => (Some(path), false),
                     InputMatch::Missing => (None, false),
                     InputMatch::Ambiguous => (None, true),
                 };
-                let xinput_count = xinput::count(d.pid);
-                let input = unique && matches!(outcome, InputMatch::Found(_)) && xinput_count == 1;
+                let xinput_count = xinput_count(d.pid);
+                // The standard game HID collection is optional: XInput is the
+                // bridge input source and reportPath is only used for monitoring.
+                let input = unique && !association_conflict && xinput_count == 1;
                 let facts = catalog::DsFacts {
                     unique_physical: unique,
                     association_conflict: association_conflict || xinput_count > 1,
@@ -453,6 +460,7 @@ fn probe() -> Result<Value> {
                 pid,
                 direct: false,
                 product: None,
+                container: pad.container,
             });
         }
     }
@@ -856,5 +864,84 @@ mod tests {
         );
         assert_eq!(standard.pads.len(), 1);
         assert!(standard.items.is_empty());
+    }
+
+    #[test]
+    fn r1_optional_monitor_collection_does_not_block_unique_xinput() {
+        let control = caps(0xff, 3, 0, 64);
+        for (pid, policy) in [("5191", "R4"), ("5174", "S6")] {
+            let path = format!(r"\\?\hid#vid_20bc&pid_{pid}&mi_02#control");
+            let mut scan = Scan {
+                seen: true,
+                ..Scan::default()
+            };
+            scan.add(path.clone(), pid, &control, true, None, Some([1; 16]));
+            let devices = scan.devices_with(|_| 1);
+            assert_eq!(devices.len(), 1);
+            assert_eq!(devices[0]["dsBridge"]["policy"], policy);
+            assert_eq!(devices[0]["input"], true, "{pid}");
+            assert_eq!(devices[0]["dsBridge"]["eligible"], true, "{pid}");
+            assert!(devices[0]["dsBridge"]["reason"].is_null(), "{pid}");
+            assert!(devices[0]["reportPath"].is_null(), "{pid}");
+            assert_eq!(
+                crate::session::ds_device_error(&devices[0], false),
+                None,
+                "{pid} reaches host start validation without a monitor collection"
+            );
+
+            // A standard HID input collection remains an optional monitor path.
+            let mut with_input = Scan {
+                seen: true,
+                ..Scan::default()
+            };
+            with_input.add(path.clone(), pid, &control, true, None, Some([1; 16]));
+            with_input.add(
+                format!(r"\\?\hid#vid_20bc&pid_{pid}&mi_03#input"),
+                pid,
+                &caps(1, 4, 64, 0),
+                true,
+                None,
+                Some([1; 16]),
+            );
+            let devices = with_input.devices_with(|_| 1);
+            assert_eq!(devices[0]["input"], true, "{pid}");
+            assert_eq!(devices[0]["dsBridge"]["eligible"], true, "{pid}");
+            assert!(devices[0]["reportPath"].is_string(), "{pid}");
+
+            // A real container conflict still rejects the device.
+            let mut conflict = Scan {
+                seen: true,
+                ..Scan::default()
+            };
+            conflict.add(path.clone(), pid, &control, true, None, Some([1; 16]));
+            conflict.add(
+                format!(r"\\?\hid#vid_20bc&pid_{pid}&mi_03#input"),
+                pid,
+                &caps(1, 4, 64, 0),
+                true,
+                None,
+                Some([2; 16]),
+            );
+            let devices = conflict.devices_with(|_| 1);
+            assert_eq!(devices[0]["input"], false, "{pid}");
+            assert_eq!(devices[0]["dsBridge"]["eligible"], false, "{pid}");
+            assert_eq!(
+                devices[0]["dsBridge"]["reason"], "ambiguous_device",
+                "{pid}"
+            );
+
+            // Missing or duplicate XInput slots keep their distinct reasons.
+            let no_xinput = scan.devices_with(|_| 0);
+            assert_eq!(
+                no_xinput[0]["dsBridge"]["reason"], "input_unavailable",
+                "{pid}"
+            );
+            let two_xinput = scan.devices_with(|_| 2);
+            assert_eq!(
+                two_xinput[0]["dsBridge"]["reason"], "ambiguous_device",
+                "{pid}"
+            );
+            assert_eq!(two_xinput[0]["input"], false, "{pid}");
+        }
     }
 }

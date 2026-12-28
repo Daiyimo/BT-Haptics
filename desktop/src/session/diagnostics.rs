@@ -104,6 +104,15 @@ pub(super) struct Diagnostics {
     dropped: u64,
     buckets: VecDeque<Bucket>,
     edges: VecDeque<Value>,
+    bridge_policy: Option<Value>,
+    bridge_effective: Option<Value>,
+    bridge_reject: Option<Value>,
+    bridge_engine: Option<Value>,
+    bridge_interval: Option<Value>,
+    bridge_exit: Option<Value>,
+    bridge_first_failure: Option<Value>,
+    bridge_last_failure: Option<Value>,
+    bridge_failures: u32,
 }
 
 impl Diagnostics {
@@ -119,6 +128,15 @@ impl Diagnostics {
             dropped: 0,
             buckets: VecDeque::new(),
             edges: VecDeque::new(),
+            bridge_policy: None,
+            bridge_effective: None,
+            bridge_reject: None,
+            bridge_engine: None,
+            bridge_interval: None,
+            bridge_exit: None,
+            bridge_first_failure: None,
+            bridge_last_failure: None,
+            bridge_failures: 0,
         }
     }
     pub fn enabled(&self) -> bool {
@@ -269,6 +287,48 @@ impl Diagnostics {
             }));
         }
     }
+    pub fn bridge_line(&mut self, key: &str, args: &str) {
+        if !self.enabled {
+            return;
+        }
+        let mut fields = serde_json::Map::new();
+        for token in args.split_whitespace() {
+            let Some((name, value)) = token.split_once('=') else {
+                continue;
+            };
+            if name.is_empty()
+                || name.len() > 32
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                || value.is_empty()
+                || value.len() > 128
+                || !value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b",.:_-".contains(&byte))
+            {
+                continue;
+            }
+            fields.insert(name.to_owned(), json!(value));
+        }
+        let fields = Value::Object(fields);
+        match key {
+            "BRIDGE_POLICY" => self.bridge_policy = Some(fields),
+            "BRIDGE_EFFECTIVE" => self.bridge_effective = Some(fields),
+            "BRIDGE_REJECT" => self.bridge_reject = Some(fields),
+            "BRIDGE_ENGINE" => self.bridge_engine = Some(fields),
+            "BRIDGE_DIAG" => self.bridge_interval = Some(fields),
+            "BRIDGE_EXIT" => self.bridge_exit = Some(fields),
+            "BRIDGE_FAIL" if fields.get("code").is_some() => {
+                self.bridge_failures = self.bridge_failures.saturating_add(1);
+                if self.bridge_first_failure.is_none() {
+                    self.bridge_first_failure = Some(fields.clone());
+                }
+                self.bridge_last_failure = Some(fields);
+            }
+            _ => {}
+        }
+    }
     pub fn snapshot(&self) -> Value {
         if !self.enabled {
             return Value::Null;
@@ -324,6 +384,17 @@ impl Diagnostics {
             "buckets": buckets,
             "edges": self.edges.iter().filter(|edge| now_ms.saturating_sub(edge["tMonoMs"].as_u64().unwrap_or_default()) < WINDOW_MS).cloned().collect::<Vec<_>>(),
             "layers": layers,
+            "bridge": {
+                "policy": self.bridge_policy.clone(),
+                "effective": self.bridge_effective.clone(),
+                "reject": self.bridge_reject.clone(),
+                "engine": self.bridge_engine.clone(),
+                "lastInterval": self.bridge_interval.clone(),
+                "exit": self.bridge_exit.clone(),
+                "firstFailure": self.bridge_first_failure.clone(),
+                "lastFailure": self.bridge_last_failure.clone(),
+                "failures": self.bridge_failures,
+            },
         })
     }
 }
@@ -435,5 +506,48 @@ mod tests {
         let snap = d.snapshot();
         assert_eq!(snap["layers"]["writeOk"]["state"], "pending");
         assert_eq!(snap["layers"]["writeOk"]["failed"], 0);
+    }
+
+    #[test]
+    fn r5_bridge_diagnostics_keep_policy_first_failure_and_exit_summary() {
+        let mut d = Diagnostics::new("run-bridge", true);
+        d.bridge_line("BRIDGE_POLICY", "v1 pid=5174 policy=S6 p1=0 isolate=0");
+        d.bridge_line(
+            "BRIDGE_EFFECTIVE",
+            "v1 touch=1 motion=1 game_triggers=1 owns_bit=1",
+        );
+        d.bridge_line("BRIDGE_REJECT", "v1 reason=r4_p1_closed");
+        d.bridge_line("BRIDGE_ENGINE", "v1 pid=5174 policy=S6 p1=0 dry_run=0");
+        d.bridge_line(
+            "BRIDGE_DIAG",
+            "v1 frames_total=10 source=game game_owns=1 target=1,2,3,4,5,6 cmds_interval=76:0,16:1,56:0,35:0 writes_interval=1 audio_samples_total=2",
+        );
+        d.bridge_line("BRIDGE_FAIL", "v1 code=hid_write_error");
+        d.bridge_line("BRIDGE_FAIL", "v1 code=stale_feedback");
+        d.bridge_line("BRIDGE_FAIL", r"v1 C:\Users\secret\file");
+        d.bridge_line(
+            "BRIDGE_EXIT",
+            "v1 frames_total=10 source=game target=1,2,3,4,5,6 cmds_total=76:0,16:1,56:0,35:0 writes_total=1 audio_samples_total=2",
+        );
+        let snap = d.snapshot();
+        assert_eq!(snap["bridge"]["policy"]["pid"], "5174");
+        assert_eq!(snap["bridge"]["effective"]["game_triggers"], "1");
+        assert_eq!(snap["bridge"]["reject"]["reason"], "r4_p1_closed");
+        assert_eq!(snap["bridge"]["engine"]["policy"], "S6");
+        assert_eq!(snap["bridge"]["lastInterval"]["writes_interval"], "1");
+        assert_eq!(snap["bridge"]["exit"]["writes_total"], "1");
+        assert_eq!(snap["bridge"]["failures"], 2);
+        assert_eq!(snap["bridge"]["firstFailure"]["code"], "hid_write_error");
+        assert_eq!(snap["bridge"]["lastFailure"]["code"], "stale_feedback");
+        assert!(!snap.to_string().contains("secret"));
+        d.reset();
+        let reset = d.snapshot();
+        assert_eq!(reset["bridge"]["policy"]["pid"], "5174");
+        assert_eq!(reset["bridge"]["failures"], 2);
+        assert_eq!(reset["bridge"]["exit"]["writes_total"], "1");
+
+        let mut off = Diagnostics::new("run-off", false);
+        off.bridge_line("BRIDGE_FAIL", "v1 code=hid_write_error");
+        assert!(off.snapshot().is_null());
     }
 }
