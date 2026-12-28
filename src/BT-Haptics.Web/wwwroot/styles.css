@@ -41,6 +41,9 @@
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body { margin: 0; min-width: 320px; background: var(--bg); color: var(--ink); font: 14px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+.access-help { max-width: 480px; margin: 15vh auto 0; padding: 28px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.access-help h1 { font-size: 21px; margin: 12px 0; }
+.access-help p { color: var(--body); line-height: 1.8; }
 button, input, select { font: inherit; }
 button, a, input, select { -webkit-tap-highlight-color: transparent; }
 button { color: inherit; }
@@ -359,6 +362,7 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .setting-block { padding: 17px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); }
 .setting-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12.5px; font-weight: 700; }
 .setting-block p { margin: 8px 0 13px; color: var(--muted); font-size: 12px; }
+.path-block { grid-column: 1 / -1; }
 .path-block p { margin: 5px 0; font: 11px/1.5 var(--mono); overflow-wrap: anywhere; }
 .page-footer { padding: 22px 0 4px; color: var(--muted); font-size: 11px; text-align: center; }
 

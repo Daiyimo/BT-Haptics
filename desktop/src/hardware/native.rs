@@ -10,7 +10,7 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
-    Devices::HumanInterfaceDevice::HidD_SetNumInputBuffers,
+    Devices::HumanInterfaceDevice::{HidD_FlushQueue, HidD_SetNumInputBuffers},
     Foundation::{
         ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
@@ -138,6 +138,16 @@ const BATTERY: u8 = 0x15;
 
 const DRAINING: &str = "正在等待手柄取消上次按键查询，请稍后重试。";
 
+fn request_bytes(command: u8) -> [u8; 64] {
+    let mut report = [0; 64];
+    report[..2].copy_from_slice(&[2, command]);
+    if command == STATUS {
+        // KP70C assistant channel 1, sync ping only. No mode/profile write.
+        report[3] = 0x10;
+    }
+    report
+}
+
 fn exchange(
     file: &OwnedHandle,
     len: u16,
@@ -153,11 +163,7 @@ fn exchange(
     ensure!(Arc::strong_count(permit) == 1, DRAINING);
     let mut read = Request::new(file, len, permit.clone())?;
     let mut write = Request::new(file, 64, permit.clone())?;
-    write.data[0] = 2;
-    write.data[1] = command;
-    if command == STATUS {
-        write.data[3] = 0x10;
-    }
+    write.data.copy_from_slice(&request_bytes(command));
     ensure!(Instant::now() < end, DRAINING);
     read.begin(false)?;
     // A driver can stall even when submitting overlapped I/O. In particular,
@@ -180,8 +186,7 @@ fn exchange(
     Ok(None)
 }
 
-fn read(device: &Value, command: u8, deadline: Instant, permit: &Arc<Permit>) -> Result<Value> {
-    let (pid, path) = (field(device, "pid"), field(device, "path"));
+fn open_control(pid: &str, path: &str) -> Result<(OwnedHandle, u16)> {
     ensure!(
         discovery::supported(path) == Some(pid)
             && super::catalog::model(pid).is_some_and(|m| m.six()),
@@ -196,6 +201,40 @@ fn read(device: &Value, command: u8, deadline: Instant, permit: &Arc<Permit>) ->
     );
     let len = caps.InputReportByteLength;
     ensure!(len >= 12, "原生按键报告的长度不足。");
+    Ok((file, len))
+}
+
+pub(super) struct Receiver {
+    file: OwnedHandle,
+    len: u16,
+    id: String,
+}
+
+impl Receiver {
+    pub fn open(path: &str) -> Result<Self> {
+        let (file, len) = open_control("5174", path)?;
+        Ok(Self {
+            file,
+            len,
+            id: super::catalog::device_id("5174", path),
+        })
+    }
+
+    pub fn ping(&self) -> Result<bool> {
+        let until = Instant::now() + Duration::from_millis(180);
+        let permit = Arc::new(Permit::reserve(&self.id, STATUS, until)?);
+        // This handle belongs only to the heartbeat thread. Discard old reports
+        // before arming the read, without touching the game's input queue.
+        ensure!(
+            unsafe { HidD_FlushQueue(self.file.as_raw_handle()) },
+            "无法清空心跳读取队列"
+        );
+        Ok(exchange(&self.file, self.len, &permit, STATUS, 180, until)?.is_some())
+    }
+}
+
+fn read(device: &Value, command: u8, deadline: Instant, permit: &Arc<Permit>) -> Result<Value> {
+    let (file, len) = open_control(field(device, "pid"), field(device, "path"))?;
     unsafe {
         HidD_SetNumInputBuffers(file.as_raw_handle(), 128);
     }
@@ -323,6 +362,15 @@ fn decode(id: &str, data: &[u8]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receiver_ping_has_no_motor_or_profile_payload() {
+        let ping = request_bytes(STATUS);
+        assert_eq!(&ping[..4], &[2, 0x21, 0, 0x10]);
+        assert_eq!(&ping[4..], &[0; 60]);
+        assert_eq!(&request_bytes(BATTERY)[..4], &[2, 0x15, 0, 0]);
+        assert_eq!(&request_bytes(KEYS)[..4], &[2, 0x25, 0, 0]);
+    }
 
     #[test]
     fn battery_and_keys_have_separate_queues_but_stalled_io_blocks_both() {

@@ -299,10 +299,18 @@ fn options(root: &Path) -> Result<Value> {
     opts["startAtLogin"] = json!(hardware::login());
     Ok(opts)
 }
-fn save_options(root: &Path, value: Value, current: Value) -> Result<Value> {
+fn save_options(app: &App, value: Value, current: Value) -> Result<Value> {
+    let root = &app.root;
     // Full type validation and normalization happen before the startup entry
     // or any file can be modified.
+    let has_keep_awake = value
+        .as_object()
+        .is_some_and(|obj| obj.keys().any(|k| k.eq_ignore_ascii_case("keepAwake")));
     let mut value = config::options(value)?;
+    if !has_keep_awake {
+        value["keepAwake"] = current["keepAwake"].clone();
+    }
+    let keep_awake = value["keepAwake"] == true;
     let enabled = value["startAtLogin"].as_bool().unwrap_or(false);
     let before = current["startAtLogin"] == true;
     value["playbackGains"] = current["playbackGains"].clone();
@@ -315,6 +323,7 @@ fn save_options(root: &Path, value: Value, current: Value) -> Result<Value> {
         }
         return Err(e);
     }
+    app.keep_awake.set(keep_awake);
     options(root)
 }
 type Query = HashMap<String, String>;
@@ -340,7 +349,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             };
             return Ok(Json(json!({"version":VERSION,"port":app.opt.port,"build":app.build,"profileDirectory":root,"logDirectory":root.join("logs"),
     "selectedDevicePid":field(&active,"pid"),"session":status,"activeDevice":public(active),
-    "inputRates":hardware::rates(),"drivers":hardware::drivers(),"configurationWarning":app.warning.clone().or_else(config::warning)})).into_response());
+    "keepAwake":app.keep_awake.status(),"inputRates":hardware::rates(),"drivers":hardware::drivers(),"configurationWarning":app.warning.clone().or_else(config::warning)})).into_response());
         }
         ("GET", ["session"]) => return Ok(Json(app.session().status()).into_response()),
         ("GET", ["session", "diagnostics"]) => {
@@ -457,7 +466,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             if tag != etag(&current) {
                 return Ok(stale());
             }
-            return Ok(versioned(save_options(root, body, current)?));
+            return Ok(versioned(save_options(app, body, current)?));
         }
         ("GET", ["devices", key, "serial"]) => {
             json!({"serial":hardware::serial(&device(key,None)?)?})
@@ -727,6 +736,7 @@ mod tests {
             studio: Mutex::default(),
             operation: Mutex::default(),
             device_io: Mutex::default(),
+            keep_awake: Default::default(),
             closing: Default::default(),
             session: Default::default(),
         };
@@ -792,6 +802,7 @@ mod tests {
             studio: Mutex::default(),
             operation: Mutex::default(),
             device_io: Mutex::default(),
+            keep_awake: Default::default(),
             closing: Default::default(),
             session: Default::default(),
         })

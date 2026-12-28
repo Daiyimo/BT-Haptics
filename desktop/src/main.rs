@@ -214,6 +214,7 @@ struct App {
     studio: Mutex<Studio>,
     operation: Mutex<()>,
     device_io: Mutex<()>,
+    keep_awake: hardware::KeepAwake,
     closing: std::sync::atomic::AtomicBool,
     session: std::sync::RwLock<session::Session>,
 }
@@ -329,9 +330,11 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         studio: Mutex::default(),
         operation: Mutex::default(),
         device_io: Mutex::default(),
+        keep_awake: Default::default(),
         closing: Default::default(),
         session: Default::default(),
     });
+    hardware::KeepAwake::start(&app);
     let router = axum::Router::new()
         .fallback(http::serve)
         .with_state(app.clone());

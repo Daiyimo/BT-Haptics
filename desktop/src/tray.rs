@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+mod menu;
 use super::*;
 use platform::wide;
 use std::{ptr::null_mut, sync::atomic::Ordering, thread, time::Instant};
@@ -11,6 +12,7 @@ use windows_sys::Win32::{
 const NOTIFY: u32 = WM_APP + 1;
 const REOPEN: u32 = WM_APP + 2;
 const RESTART: u32 = WM_APP + 3;
+const SETTINGS: u32 = WM_APP + 5;
 pub fn alert(text: &str) {
     unsafe {
         MessageBoxW(
@@ -30,39 +32,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                         PostMessageW(hwnd, REOPEN, 0, 0);
                     }
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
-                        let menu = CreatePopupMenu();
-                        for (id, label) in
-                            [(1, "打开配置页面"), (2, "重启 USB 接收器…"), (3, "退出")]
-                        {
-                            AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
-                        }
-                        let mut pos = POINT::default();
-                        GetCursorPos(&mut pos);
-                        SetForegroundWindow(hwnd);
-                        let action = TrackPopupMenu(
-                            menu,
-                            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                            pos.x,
-                            pos.y,
-                            0,
-                            hwnd,
-                            null_mut(),
-                        );
-                        DestroyMenu(menu);
-                        PostMessageW(
-                            hwnd,
-                            match action {
-                                1 => REOPEN,
-                                2 => RESTART,
-                                3 => WM_CLOSE,
-                                _ => WM_NULL,
-                            },
-                            0,
-                            0,
-                        );
+                        menu::show(hwnd);
                     }
                     _ => (),
                 }
+                0
+            }
+            WM_MEASUREITEM if w == 0 => menu::measure(l),
+            WM_DRAWITEM if w == 0 => menu::draw(l),
+            WM_ENTERIDLE if w == MSGF_MENU as usize => {
+                menu::round_popup(l as HWND);
                 0
             }
             WM_CLOSE => {
@@ -73,7 +52,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         }
     }
 }
-fn open(app: Arc<App>) {
+fn open(app: Arc<App>, action: u32) {
     if thread::Builder::new()
         .spawn(move || {
             let route = if app.opt.loopback() {
@@ -81,36 +60,37 @@ fn open(app: Arc<App>) {
             } else {
                 "release"
             };
+            let section = if action == SETTINGS { "drivers&" } else { "" };
             let url = format!(
-                "http://127.0.0.1:{}/{route}/#bth-token={}",
+                "http://127.0.0.1:{}/{route}/#{section}bth-token={}",
                 app.opt.port, app.secret
             );
             let n = app.visits.load(Ordering::Relaxed);
-            for prefix in ["", "microsoft-edge:"] {
-                if !prefix.is_empty() {
-                    eprintln!("Trying Edge once")
+            let code = unsafe {
+                ShellExecuteW(
+                    null_mut(),
+                    wide("open").as_ptr(),
+                    wide(&url).as_ptr(),
+                    null_mut(),
+                    null_mut(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if code as usize <= 32 {
+                return alert("无法打开默认浏览器。请检查 Windows 的 HTTP 默认应用。");
+            }
+            // A slow browser startup must not send the token to a second browser.
+            for _ in 0..120 {
+                thread::sleep(Duration::from_millis(100));
+                if app.visits.load(Ordering::Relaxed) != n {
+                    eprintln!("Desktop browser reached");
+                    return;
                 }
-                let code = unsafe {
-                    ShellExecuteW(
-                        null_mut(),
-                        wide("open").as_ptr(),
-                        wide(&format!("{prefix}{url}")).as_ptr(),
-                        null_mut(),
-                        null_mut(),
-                        SW_SHOWNORMAL,
-                    )
-                };
-                if code as usize > 32 {
-                    for _ in 0..50 {
-                        thread::sleep(Duration::from_millis(100));
-                        if app.visits.load(Ordering::Relaxed) != n {
-                            eprintln!("Desktop browser reached");
-                            return;
-                        }
-                    }
+                if app.closing.load(Ordering::Acquire) {
+                    return;
                 }
             }
-            alert("未收到浏览器访问，请检查默认浏览器后从托盘菜单重新打开配置页面。")
+            alert("未收到浏览器访问。请检查浏览器后从托盘菜单重新打开配置页面。")
         })
         .is_err()
     {
@@ -140,6 +120,8 @@ fn exit(app: &App) -> Result<()> {
 pub fn run(app: Arc<App>, activate: Object) -> Result<()> {
     // Keep the Explorer callback and menu on one message-pump thread.
     unsafe {
+        use windows_sys::Win32::UI::HiDpi::*;
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let module = GetModuleHandleW(null_mut());
         let class = wide("BT.Haptics.Desktop");
         let wc = WNDCLASSW {
@@ -181,7 +163,7 @@ pub fn run(app: Arc<App>, activate: Object) -> Result<()> {
             eprintln!("Windows 未能添加托盘图标")
         }
         if !app.opt.quiet {
-            open(app.clone())
+            open(app.clone(), REOPEN)
         }
         SetTimer(hwnd, 1, 200, None);
         let mut msg = MSG::default();
@@ -207,8 +189,8 @@ pub fn run(app: Arc<App>, activate: Object) -> Result<()> {
                 }
             }
             match msg.message {
-                REOPEN => open(app.clone()),
-                WM_TIMER if activate.fired() => open(app.clone()),
+                REOPEN | SETTINGS => open(app.clone(), msg.message),
+                WM_TIMER if activate.fired() => open(app.clone(), REOPEN),
                 RESTART => {
                     let app = app.clone();
                     if thread::Builder::new()

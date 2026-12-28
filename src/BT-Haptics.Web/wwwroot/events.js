@@ -15,7 +15,7 @@ import { bindSixChannelPreview } from "./six-channel-preview.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
 import { buildMusicRhythmProfile, buildRhythmTriggerProfile, refreshTriggerPresets, renderTriggerTuning, setSharedTriggerFields, setSideTrigger, sharedTrigger, sideTrigger, triggerPresetModeError, triggerSharedFields, triggerSides, triggerStarts } from "./trigger-tuning.js";
 import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
-import { commitPlaybackGain, loadOptions, pollStatus, refreshDevices, selectDevice } from "./workspace.js";
+import { bindOptions, commitPlaybackGain, pollStatus, refreshDevices, selectDevice } from "./workspace.js";
 
 async function toggleSession() {
   const device = selectedDevice();
@@ -379,25 +379,7 @@ export function bindEvents() {
     catch (error) { toast(error.message, true); }
   });
 
-  $("startAtLogin").addEventListener("change", async () => {
-    $("startAtLogin").disabled = true;
-    try {
-      const saved = await request("/api/options", {
-        method: "PUT", headers: { "If-Match": state.optionsTag },
-        body: JSON.stringify({ ...state.options, startAtLogin: $("startAtLogin").checked })
-      }, true);
-      state.options = saved.data;
-      state.optionsTag = saved.tag;
-      $("startAtLogin").checked = !!state.options.startAtLogin;
-      toast("启动设置已保存。");
-    } catch (error) {
-      $("startAtLogin").checked = !!state.options?.startAtLogin;
-      try { await loadOptions(); } catch { /* keep the last confirmed value */ }
-      toast(error.message, true);
-    } finally {
-      $("startAtLogin").disabled = !state.optionsTag;
-    }
-  });
+  bindOptions();
 
   window.addEventListener("beforeunload", (event) => {
     if (!state.dirty.size) return;

@@ -13,7 +13,7 @@ export function bindGamepadMonitor() {
   let mode = "native", selected = "", signature = "", layout = "", frame = 0;
   let seen = new Set(), peaks = [0, 0], trails = [[], []], circles = [[], []];
   let rateStart = 0, samples = 0, lastPaint = 0, rumbling = false;
-  let lastActuator = null;
+  let lastOutput = null;
   let rumbleMessage = "";
   let pressedSignature = null;
   let nativeTarget = null, nativeSessionActive = false, nativeMotorBusy = false;
@@ -138,8 +138,11 @@ export function bindGamepadMonitor() {
   }
   function currentPad() { return pads().find(pad => M.key(pad) === selected); }
   function stopRumble() {
-    try { const result = lastActuator?.reset?.(); result?.catch?.(() => {}); } catch { /* Disconnected actuator. */ }
-    lastActuator = null;
+    try {
+      const result = lastOutput?.type === "pulse" ? lastOutput.actuator.pulse(0, 0) : lastOutput?.actuator.reset?.();
+      result?.catch?.(() => {});
+    } catch { /* Disconnected actuator. */ }
+    lastOutput = null;
   }
   function reset() {
     nativeSeen = 0;
@@ -347,10 +350,22 @@ export function bindGamepadMonitor() {
       ...pad.buttons.map((button, i) => `B${i}: ${M.buttonValue(button).toFixed(3)}`),
       ...pad.axes.map((value, i) => `A${i}: ${M.axis(value).toFixed(4)}`)
     ].join("    ") : "等待设备输入";
-    const supportsRumble = typeof pad?.vibrationActuator?.playEffect === "function"
-      && (!pad.vibrationActuator.effects || pad.vibrationActuator.effects.includes("dual-rumble"));
-    document.querySelectorAll("[data-test-rumble]").forEach(button => { button.disabled = !supportsRumble || rumbling || nativeMotorBusy || (mode === "native" && nativeSessionActive); });
-    el("testRumbleHint").textContent = mode === "native" && nativeSessionActive ? "请先停止当前会话再测试实体马达。" : rumbleMessage || (supportsRumble ? "点击测试普通双马达反馈。左/右对应低频/高频通道，实际位置取决于手柄；音频触觉可能覆盖测试震动。" : pad ? "此设备或浏览器未提供普通双马达震动接口。" : "连接后检查浏览器是否支持震动。");
+    const output = M.rumbleOutput(pad);
+    const pulseOnly = output?.type === "pulse";
+    const rumbleBlocked = mode === "native" && nativeSessionActive;
+    document.querySelectorAll("[data-test-rumble]").forEach(button => {
+      const both = button.dataset.testRumble === "both";
+      button.disabled = !output || rumbling || nativeMotorBusy || rumbleBlocked || (pulseOnly && !both);
+      if (both) {
+        const label = pulseOnly ? "整体震动" : "双握把";
+        if (button.textContent !== label) button.textContent = label;
+      }
+    });
+    const hint = pulseOnly ? "当前浏览器仅提供整体震动。要分左右测试，请使用北通原生马达。"
+      : output ? "左／右对应低频／高频通道，实际位置取决于手柄。"
+      : local || !pad ? "按一下手柄按键，让浏览器识别设备后再测试。"
+      : "浏览器或设备未提供震动接口。北通手柄可使用原生马达测试。";
+    el("testRumbleHint").textContent = rumbleBlocked ? "请先停止当前会话再测试实体马达。" : rumbleMessage || hint;
   }
   function renderNativeMotors() {
     document.querySelectorAll("[data-test-mode]").forEach(button => { button.disabled = nativeMotorBusy; });
@@ -484,16 +499,15 @@ export function bindGamepadMonitor() {
     renderNativeMotors();
   });
   document.querySelectorAll("[data-test-rumble]").forEach(button => button.addEventListener("click", async () => {
-    const pad = currentPad(), actuator = pad?.vibrationActuator;
-    if (!actuator?.playEffect || rumbling || nativeMotorBusy || (mode === "native" && nativeSessionActive)) return;
-    const captured = selected; rumbling = true; lastActuator = actuator; render(pad);
+    const pad = currentPad(), output = M.rumbleOutput(pad);
+    if (button.disabled || !output || rumbling || nativeMotorBusy || (mode === "native" && nativeSessionActive)) return;
+    const captured = selected; rumbling = true; lastOutput = output; render(pad);
     rumbleMessage = "正在测试…";
     try {
-      const side = button.dataset.testRumble;
-      const result = await actuator.playEffect("dual-rumble", { startDelay: 0, duration: 400, strongMagnitude: side === "right" ? 0 : .5, weakMagnitude: side === "left" ? 0 : .5 });
-      if (captured === selected) rumbleMessage = result === "complete" ? "震动指令已完成，请根据实际手感确认。" : "震动已中断。";
+      const done = await M.playRumble(output, button.dataset.testRumble);
+      if (captured === selected) rumbleMessage = done ? "震动指令已完成，请根据实际手感确认。" : "震动已中断。";
     } catch { if (captured === selected) rumbleMessage = "震动调用失败，浏览器或设备可能不支持。"; }
-    finally { rumbling = false; }
+    finally { rumbling = false; lastOutput = null; }
   }));
   document.addEventListener("bth:route", sync);
   setInterval(pollInputs, 25);

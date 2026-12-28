@@ -75,6 +75,10 @@ pub(super) fn product_code(pid: &str, product: &str) -> Option<&'static str> {
     codes.into_iter().find(|s| upper.contains(s))
 }
 
+pub(super) fn device_id(pid: &str, path: &str) -> String {
+    hex::encode_upper(Sha256::digest(format!("{pid}\0{}", path.to_uppercase())))
+}
+
 pub(super) fn info(
     pid: &str,
     path: &str,
@@ -84,7 +88,7 @@ pub(super) fn info(
     report: Option<&str>,
 ) -> Value {
     let m = model(pid).expect("scanner only emits known controllers");
-    let id = hex::encode_upper(Sha256::digest(format!("{pid}\0{}", path.to_uppercase())));
+    let id = device_id(pid, path);
     let code = product.unwrap_or(m.code);
     let face_pid = match code {
         "KP20A" if m.code != code => "5126",

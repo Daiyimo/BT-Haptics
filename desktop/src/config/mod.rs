@@ -103,7 +103,8 @@ record!(Options {
     close_action: String = "ask".into(),
     shortcut: Option<Shortcut> = None,
     playback_gains: Option<BTreeMap<String, i32>> = None,
-    start_at_login: bool = false
+    start_at_login: bool = false,
+    keep_awake: bool = true
 });
 record!(Preset {
     name: Option<String> = None,

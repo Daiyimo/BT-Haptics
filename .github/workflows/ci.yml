@@ -125,8 +125,20 @@ jobs:
         working-directory: attachments
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "BT-Haptics $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md" ./*
+          # A retagged candidate should refresh the same draft. Never replace
+          # published assets or upload an older run over a newer candidate.
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/$GITHUB_REF_NAME" --jq '.sha')" = "$GITHUB_SHA"
+          matches=$(gh api "$repo/releases?per_page=100" --paginate --slurp |
+            jq --arg tag "$GITHUB_REF_NAME" '[.[][] | select(.tag_name == $tag)]')
+          if jq -e 'length == 0' <<<"$matches" >/dev/null; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "BT-Haptics $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md" ./*
+          else
+            id=$(jq -er 'select(length == 1 and .[0].draft == true) | .[0].id' <<<"$matches")
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber ./*
+            gh api -X PATCH "$repo/releases/$id" -F draft=true -F body=@"$RUNNER_TEMP/release-notes.md" --silent
+          fi
       - name: Confirm the draft is bound to the tag
         env:
           GH_TOKEN: ${{ github.token }}

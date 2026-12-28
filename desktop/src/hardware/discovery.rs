@@ -311,7 +311,7 @@ impl Scan {
                 && self.sleeping.iter().all(|pid| catalog::receiver(pid)) =>
             {
                 Some(
-                    "已检测到 USB 接收器。请按 Home 键唤醒手柄，再刷新设备列表。若仍无法连接，可在托盘菜单中尝试重启 USB 接收器（需管理员授权）。",
+                    "已检测到 USB 接收器。请按 Home 键唤醒手柄。防休眠仅在连接后生效，重启接收器无法唤醒手柄。",
                 )
             }
             _ if !self.seen => Some("请按 Home 键唤醒手柄，再刷新设备列表。"),
@@ -344,12 +344,23 @@ impl Scan {
     }
 }
 
-fn probe() -> Result<Value> {
+fn hid_paths() -> Result<Vec<String>> {
     let mut guid = GUID::from_u128(0);
     unsafe { HidD_GetHidGuid(&mut guid) };
+    enumerate(Some(guid))
+}
+
+pub(super) fn receiver_paths() -> Result<Vec<String>> {
+    Ok(hid_paths()?
+        .into_iter()
+        .filter(|p| supported(p) == Some("5174"))
+        .collect())
+}
+
+fn probe() -> Result<Value> {
     let mut seen_paths = HashSet::new();
     let mut scan = Scan::default();
-    for path in enumerate(Some(guid))? {
+    for path in hid_paths()? {
         if !seen_paths.insert(path.to_uppercase()) {
             continue;
         }

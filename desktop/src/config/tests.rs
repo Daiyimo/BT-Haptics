@@ -195,6 +195,20 @@ fn backup_and_recovery_preserve_both_generations() -> Result<()> {
 }
 
 #[test]
+fn keep_awake_defaults_on_and_persists_opt_out() -> Result<()> {
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let d = &Value::Null;
+    assert_eq!(read(root, d, "options")?["keepAwake"], true);
+    fs::write(root.join("app-options.json"), r#"{"startAtLogin":false}"#)?;
+    assert_eq!(read(root, d, "options")?["keepAwake"], true);
+    write(root, d, "options", json!({"keepAwake":false}))?;
+    assert_eq!(read(root, d, "options")?["keepAwake"], false);
+    assert!(validate_options(&json!({"keepAwake": "true"})).is_err());
+    Ok(())
+}
+
+#[test]
 fn locked_options_cannot_be_overwritten() -> Result<()> {
     let dir = Sandbox::new();
     let root = &dir.0;

@@ -1603,6 +1603,7 @@ mod tests {
             studio: Mutex::default(),
             operation: Mutex::default(),
             device_io: Mutex::default(),
+            keep_awake: Default::default(),
             closing: Default::default(),
             session: Default::default(),
         };

@@ -30,6 +30,28 @@ function isPlayStation(id) {
 function candidates(pads, mode) {
   return Array.from(pads || []).filter(pad => pad?.connected && (mode === "dualsense" ? isDualSense(pad.id) : !isPlayStation(pad.id)));
 }
+
+// Firefox exposes pulse() on hapticActuators. It has no left/right channel
+// selector, so never substitute a combined pulse for a single-side test.
+export function rumbleOutput(pad) {
+  const dual = pad?.vibrationActuator;
+  if (typeof dual?.playEffect === "function" && (!dual.effects || dual.effects.includes("dual-rumble"))) {
+    return { type: "dual", actuator: dual };
+  }
+  const pulse = pad?.hapticActuators?.find(a => typeof a?.pulse === "function");
+  return pulse ? { type: "pulse", actuator: pulse } : null;
+}
+
+export async function playRumble(output, side) {
+  if (output.type === "pulse") {
+    if (side !== "both") return false;
+    return await output.actuator.pulse(.5, 400) === true;
+  }
+  const result = await output.actuator.playEffect("dual-rumble", {
+    startDelay: 0, duration: 400, strongMagnitude: side === "right" ? 0 : .5, weakMagnitude: side === "left" ? 0 : .5
+  });
+  return result === "complete";
+}
 // Prefer browser game input when available, but a device-specific report
 // is enough to run the tester before the first browser gamepad event.
 export function reportPad(report, name, bits = report?.buttons) {

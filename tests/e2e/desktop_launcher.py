@@ -69,13 +69,12 @@ def check_desktop(exe, startup):
                             raise RuntimeError('Web icon differs from tray.ico')
                     if not list(Path(temp, 'ds-bridge').glob('*/KunpengBridge.Preview.exe')):
                         raise RuntimeError('Expected the bundled DualSense launcher, got the audio-only build')
-                    route = 'Edge retry' if b'Trying Edge once' in Path(log.name).read_bytes() else 'default browser'
                     window = registered(proc.pid)
                     if not window or not ct.windll.user32.PostMessageW(win.HWND(window), 0x0010, 0, 0):
                         raise RuntimeError("Could not request tray shutdown")
                     if proc.wait(timeout=8) != 0 or (Path(temp) / "api-token.txt").exists() or registered(proc.pid):
                         raise RuntimeError("Tray shutdown or token cleanup failed")
-                    print(f'PASS: cold start, Explorer tray, {route}, icon, DualSense bridge')
+                    print('PASS: cold start, Explorer tray, default browser, icon, DualSense bridge')
                     return
                 time.sleep(0.2)
             raise RuntimeError('Launcher did not pass desktop checks. ' + activation_state(proc, log))

@@ -6,6 +6,7 @@
 mod art;
 mod catalog;
 mod discovery;
+mod keep_awake;
 mod monitor;
 mod native;
 mod system;
@@ -14,6 +15,7 @@ mod xinput;
 pub use art::art;
 pub use catalog::compatible_pids;
 pub use discovery::{scan, scan_display, serial, supported, vendor_running};
+pub(crate) use keep_awake::KeepAwake;
 pub use monitor::{observe, rates};
 pub use native::buttons;
 pub use system::{drivers, fresh_drivers, login, preview_drivers, recover, set_login, usbip};

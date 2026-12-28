@@ -8,6 +8,14 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <template id="accessHelp">
+    <main class="access-help">
+      <img src="/app-icon.ico" alt="BT-Haptics" width="48" height="48">
+      <h1>请从托盘打开配置页面</h1>
+      <p>复制网址不会传递访问权限。当前标签页无法控制手柄。</p>
+      <p>右键单击 Windows 托盘中的手柄图标，选择「打开配置页面」。如需更换浏览器，请先在 Windows 设置中更改默认浏览器，再从托盘打开。</p>
+    </main>
+  </template>
   <svg class="svg-sprite" aria-hidden="true">
     <defs>
       <linearGradient id="dpad-face" x2=".4" y2="1"><stop stop-color="#fff"/><stop offset=".55" stop-color="#e5e5e6"/><stop offset="1" stop-color="#c5c6c8"/></linearGradient>
@@ -751,7 +759,7 @@
               <button class="secondary-button" data-native-motor="2" type="button" disabled>左握把</button><button class="secondary-button" data-native-motor="3" type="button" disabled>右握把</button>
               <button class="secondary-button" data-native-motor="4" type="button" disabled>左扳机</button><button class="secondary-button" data-native-motor="5" type="button" disabled>右扳机</button>
             </div><p class="panel-hint">直接向所选手柄发送两次短脉冲，不播放测试音，不使用音响。扳机力反馈请轻扣扳机感受；测试结束自动清零，不改动保存的配置。</p><p id="testNativeMotorHint" class="panel-hint" aria-live="polite">请先停止音频触觉和 DS 兼容，再测试各通道。</p></div>
-            <div class="test-browser-rumble"><h4>浏览器普通双马达</h4><div class="panel-actions test-rumble"><button class="secondary-button" data-test-rumble="left" type="button" disabled>左握把／低频</button><button class="secondary-button" data-test-rumble="right" type="button" disabled>右握把／高频</button><button class="secondary-button" data-test-rumble="both" type="button" disabled>双握把</button></div><p id="testRumbleHint" class="panel-hint" aria-live="polite">连接后检查浏览器是否支持震动。</p><p class="panel-hint">此接口只提供普通双马达反馈；DS 模式下不能从这里单独指定北通肩键。需要逐个测试马达时，请停止兼容并切到北通原生测试。</p></div>
+            <div class="test-browser-rumble"><h4>浏览器震动测试</h4><div class="panel-actions test-rumble"><button class="secondary-button" data-test-rumble="left" type="button" disabled>左握把／低频</button><button class="secondary-button" data-test-rumble="right" type="button" disabled>右握把／高频</button><button class="secondary-button" data-test-rumble="both" type="button" disabled>双握把</button></div><p id="testRumbleHint" class="panel-hint" aria-live="polite">连接后检查浏览器是否支持震动。</p><p class="panel-hint">需要逐个测试北通马达时，请停止兼容并切到北通原生测试。</p></div>
           </div></section>
           <section class="panel"><header class="panel-head"><div><h3>原始输入</h3><span id="testRawInfo">0 键 · 0 轴</span></div></header><div class="panel-body"><div id="testRaw" class="test-raw">等待设备输入</div></div></section>
         </div>
@@ -765,6 +773,11 @@
         <div class="panel">
           <div class="panel-body"><div class="settings-grid">
             <div class="setting-block"><div class="setting-title"><span>随 Windows 启动</span><label class="switch"><input type="checkbox" id="startAtLogin" disabled aria-label="随 Windows 启动"><span class="track"></span></label></div><p>登录后驻留托盘，不自动打开浏览器。</p></div>
+            <div class="setting-block">
+              <div class="setting-title"><span>手柄防休眠（实验）</span><label class="switch"><input type="checkbox" id="keepAwake" disabled aria-label="手柄防休眠" aria-describedby="keepAwakeHelp keepAwakeStatus"><span class="track"></span></label></div>
+              <p id="keepAwakeHelp">适用于鲲鹏 70 6D 升级款的 2.4G 接收器。驻留托盘时定期发送心跳，可能增加耗电。关闭开关或退出程序后恢复原休眠策略。</p>
+              <div class="driver-status" id="keepAwakeStatus" role="status">正在检测手柄…</div>
+            </div>
             <div class="setting-block path-block"><div class="setting-title"><span>本机数据</span></div><p id="profilePath">—</p><p id="logPath">—</p></div>
           </div></div>
         </div>

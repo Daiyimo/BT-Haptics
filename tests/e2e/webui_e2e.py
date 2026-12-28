@@ -99,6 +99,35 @@ def wait_until(page, expression, timeout=10000):
             raise TimeoutError(expression + " | " + page.locator("body").inner_text()[:350])
         page.wait_for_timeout(50)
 
+def check_browser_rumble(browser, base, token, check, issues):
+    page = browser.new_page()
+    attach(page, issues)
+    page.route("**/api/devices?details=true", lambda route: route.fulfill(json=dict(devices=[], issue=None)))
+    page.add_init_script("""
+        window.pulses = [];
+        const pad = {index: 0, id: '20bc-5174-BEITONG', connected: true, mapping: 'standard',
+          buttons: Array.from({length:17}, () => ({pressed:false, value:0})), axes: [0,0,0,0],
+          hapticActuators: [{pulse: async (...args) => { pulses.push(args); return true; }}]};
+        navigator.getGamepads = () => [pad];
+    """)
+    page.goto(base + '/release/#gamepad-test&bth-token=' + token)
+    both = page.locator('[data-test-rumble="both"]')
+    wait_until(page, """!document.querySelector('[data-test-rumble="both"]').disabled""")
+    check('pulse-only controller offers combined vibration only', both.inner_text() == '整体震动'
+          and page.locator('[data-test-rumble="left"]').is_disabled()
+          and page.locator('[data-test-rumble="right"]').is_disabled())
+    both.click()
+    wait_until(page, "document.querySelector('#testRumbleHint').textContent.includes('已完成')")
+    check('pulse-only test sends a single bounded vibration', page.evaluate('pulses') == [[0.5, 400]])
+    copied = browser.new_page()
+    attach(copied, issues)
+    copied.goto(page.url)
+    check('copied address explains tray authorization and hides controls',
+          copied.locator('.access-help').is_visible() and '默认浏览器' in copied.locator('.access-help').inner_text()
+          and not copied.locator('#sessionButton').count())
+    copied.close()
+    page.close()
+
 def check_706d_ui(page, base, check, out, native):
     # Persist fixture edits in memory only. Never forward a write to hardware.
     device = dict(id='fixture', pid='5173', modelCode='KP70C', name='北通鲲鹏70 6D升级款', art='kunpeng706d.png', transport='usb', channelCount=6,
@@ -836,6 +865,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
         browser = pw.chromium.launch(headless=True, executable_path=os.environ.get('BT_CHROME'))
         data_dir = Path(tempfile.mkdtemp(prefix='profile-', dir=out)).resolve()
         with launch(app, [], out, 'release', data_dir) as (base, token):
+            check_browser_rumble(browser, base, token, check, issues)
             context = browser.new_context(viewport={'width': 1440, 'height': 1000})
             page = context.new_page()
             attach(page, issues)
@@ -1183,6 +1213,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                     base + '/api/drivers/manage', headers=headers, data={}).status == 404)
             options = page.request.get(base + '/api/options', headers=get_headers)
             check('options return a version', bool(options.headers.get('etag')))
+            check('receiver heartbeat defaults on', options.json().get('keepAwake') is True)
             for tag, expected in [(None, 428), ('"stale"', 412)]:
                 h = {**headers, **({'If-Match':tag} if tag else {})}
                 check(f'options reject invalid version with {expected}',
@@ -1197,11 +1228,13 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                   page.request.get(base + '/api/session', headers=get_headers).json()['state'] == 'stopped')
             actual_dir = Path(page.request.get(base + '/api/status', headers=get_headers).json()['profileDirectory'])
             check('test profile is isolated from player settings', actual_dir.resolve() == data_dir)
-            updated = {**options.json(), 'theme': 'dark'}
+            updated = {**options.json(), 'theme': 'dark', 'keepAwake': False}
             versioned = {**headers, 'If-Match': options.headers['etag']}
             saved = page.request.put(base + '/api/options', data=updated, headers=versioned)
             check('real options save changes revision', saved.status == 200
                   and saved.headers['etag'] != options.headers['etag'] and saved.json() == updated)
+            heartbeat = page.request.get(base + '/api/status', headers=get_headers).json()['keepAwake']
+            check('opt-out stops heartbeat', not heartbeat['enabled'] and not heartbeat['responding'])
             check('second window cannot overwrite saved settings', page.request.put(
                 base + '/api/options', data=options.json(), headers=versioned).status == 412)
             page.close()
@@ -1215,6 +1248,8 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             restored = page.request.get(base + '/api/options', headers={'X-BT-Haptics-Token': token})
             check('real options survive EXE restart', restored.json() == updated
                   and restored.headers['etag'] == saved.headers['etag'])
+            check('receiver heartbeat stays disabled after restart', not page.request.get(
+                base + '/api/status', headers={'X-BT-Haptics-Token': token}).json()['keepAwake']['enabled'])
             page.close()
         blocked = data_dir / 'blocked'
         blocked.write_text('file instead of directory', encoding='utf-8')

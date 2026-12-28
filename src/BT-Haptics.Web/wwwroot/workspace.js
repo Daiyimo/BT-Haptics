@@ -362,20 +362,53 @@ async function loadDeviceData(device) {
 }
 
 let optionsRequest = 0;
+const optionKeys = ["startAtLogin", "keepAwake"];
+function renderOptions(busy) {
+  for (const key of optionKeys) {
+    const input = $(key);
+    input.disabled = busy || !state.optionsTag;
+    if (busy || !state.optionsTag) continue;
+    input.title = "";
+    input.checked = state.options[key] === true;
+  }
+}
+
 export async function loadOptions() {
   const revision = ++optionsRequest;
-  $("startAtLogin").disabled = true;
-  let result;
-  try { result = await request("/api/options", {}, true); }
-  finally {
-    if (revision === optionsRequest && state.optionsTag) $("startAtLogin").disabled = false;
+  renderOptions(true);
+  try {
+    const result = await request("/api/options", {}, true);
+    if (revision !== optionsRequest) return;
+    state.options = result.data;
+    state.optionsTag = result.tag;
+  } finally {
+    if (revision === optionsRequest) renderOptions(false);
   }
-  if (revision !== optionsRequest) return;
-  state.options = result.data;
-  state.optionsTag = result.tag;
-  $("startAtLogin").disabled = false;
-  $("startAtLogin").title = "";
-  $("startAtLogin").checked = !!state.options.startAtLogin;
+}
+
+export function bindOptions() {
+  for (const key of optionKeys) {
+    $(key).addEventListener("change", async () => {
+      const revision = ++optionsRequest;
+      renderOptions(true);
+      try {
+        const saved = await request("/api/options", {
+          method: "PUT", headers: { "If-Match": state.optionsTag },
+          body: JSON.stringify({ ...state.options, [key]: $(key).checked })
+        }, true);
+        if (revision !== optionsRequest) return;
+        state.options = saved.data;
+        state.optionsTag = saved.tag;
+        toast(key === "keepAwake" ? "防休眠设置已保存。" : "启动设置已保存。");
+      } catch (error) {
+        if (revision !== optionsRequest) return;
+        toast(error.message, true);
+        try { await loadOptions(); } catch { /* retain the last confirmed values */ }
+      } finally {
+        if (revision === optionsRequest) renderOptions(false);
+      }
+    });
+  }
 }
 
 export async function commitPlaybackGain(value, playbackRevision) {
@@ -421,6 +454,10 @@ export async function pollStatus() {
     state.inputRates = status.inputRates ?? [];
     renderDeviceReadings();
     state.drivers = status.drivers;
+    const heartbeat = $("keepAwakeStatus");
+    const message = status.keepAwake?.message || "暂时无法读取心跳状态";
+    if (heartbeat.textContent !== message) heartbeat.textContent = message;
+    heartbeat.dataset.tone = status.keepAwake?.responding ? "ok" : "";
     const warning = $("configurationWarning");
     if (warning.textContent !== (status.configurationWarning || "")) {
       warning.textContent = status.configurationWarning || "";
@@ -443,6 +480,8 @@ export async function pollStatus() {
     statusApplied = revision;
     if (!state.serviceDisconnected) resetFormatScan();
     state.serviceDisconnected = true;
+    $("keepAwakeStatus").textContent = "服务连接中断，无法确认心跳状态";
+    $("keepAwakeStatus").dataset.tone = "warn";
     $("serviceState").textContent = "连接中断";
     // Keep the session lock until a fresh status arrives. Never infer a stop
     // or a successful USB restore from a failed request.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-import { toast } from "./api.js";
+import { getApiToken, toast } from "./api.js";
 import { selectedDevice } from "./ui.js";
 import { bindEvents, runMotorTest } from "./events.js";
 import { bindGamepadMonitor } from "./gamepad-monitor.js";
@@ -33,6 +33,7 @@ async function init() {
   } catch (error) {
     toast(error.message, true);
     $("startAtLogin").title = "设置读取失败，请刷新设备重试";
+    $("keepAwake").title = "设置读取失败，请刷新设备重试";
   }
 }
 
@@ -89,7 +90,11 @@ function bindGuide() {
   if (!seen && ["", "#workspace"].includes(location.hash)) open();
 }
 
-bindGamepadMonitor();
-bindEvents();
-bindGuide();
-init();
+if (!getApiToken()) {
+  document.body.replaceChildren($("accessHelp").content.cloneNode(true));
+} else {
+  bindGamepadMonitor();
+  bindEvents();
+  bindGuide();
+  init();
+}
