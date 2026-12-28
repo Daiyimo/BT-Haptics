@@ -18,9 +18,12 @@ let statusApplied = 0;
 
 let statusPolling = false;
 
+let reportRateRequest = 0;
+let reportRateBusy = false;
+
 export async function refreshDevices(event, background = false) {
   const buttons = [$("refreshDevices"), $("setupRefresh")];
-  if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting) return;
+  if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting || reportRateBusy) return;
   for (const button of buttons) button.disabled = true;
   if (event) {
     refreshSetupAudio();
@@ -46,6 +49,7 @@ export async function refreshDevices(event, background = false) {
       renderDevices();
       renderSession(state.session);
       if (!state.loading && (!state.profile || !state.dualSense || !state.presetTag)) await retryMissingData(selectedDevice());
+      if (event && !$("drivers").hidden && !reportRateBusy) loadReportRate(selectedDevice());
       return;
     }
     if (state.demo && !state.devices.length) {
@@ -214,7 +218,7 @@ function renderDeviceReadings(disconnected = false) {
 
 export async function selectDevice(device) {
   if (state.selectedId === device.id) return;
-  if (state.busy || state.motorTesting || state.saving || state.presetsBusy || state.resetting || state.serviceDisconnected) {
+  if (state.busy || state.motorTesting || state.saving || state.presetsBusy || state.resetting || state.serviceDisconnected || reportRateBusy) {
     toast("请等待当前操作结束再切换设备。", true);
     return;
   }
@@ -309,11 +313,14 @@ async function loadDeviceData(device) {
   state.presets = [];
   state.presetTag = null;
   state.dualSense = null;
+  state.reportRate = null;
   renderDevices();
   renderPresets();
   renderDevicePresentation(device);
   renderSaveState();
   renderSession(state.session);
+  if (!$("drivers").hidden) loadReportRate(device);
+  else renderReportRate(null, device ? "打开「环境与设置」后读取手柄回报率。" : "请先选择手柄。");
   try {
     const results = device ? await Promise.allSettled([
       request(`/api/devices/${device.settingsKey ?? device.pid}/profile`, {}, true),
@@ -412,6 +419,77 @@ export function bindOptions() {
   }
 }
 
+function reportRatePath(device) {
+  return `/api/devices/${device.settingsKey ?? device.pid}/report-rate?deviceId=${encodeURIComponent(device.id)}`;
+}
+
+function renderReportRate(result = state.reportRate, message = "", tone = "") {
+  const select = $("reportRate");
+  const status = $("reportRateStatus");
+  if (!select || !status) return;
+  const device = selectedDevice();
+  const supported = !!device && result?.supported === true;
+  const rate = Number.isInteger(result?.rateHz) ? result.rateHz : null;
+  const text = message || result?.message || (!device ? "请先选择手柄。" : "正在读取手柄回报率…");
+  if (status.textContent !== text) status.textContent = text;
+  status.dataset.tone = tone || (result ? (supported && rate ? "ok" : "warn") : "");
+  select.disabled = reportRateBusy || !supported || !rate || activeSession() || state.serviceDisconnected;
+  if (!reportRateBusy) select.value = supported && rate ? String(rate) : "";
+}
+
+export async function loadReportRate(device = selectedDevice()) {
+  const revision = ++reportRateRequest;
+  reportRateBusy = false;
+  if (!device || state.demo) {
+    state.reportRate = null;
+    renderReportRate(null, !device ? "请先选择手柄。" : "演示模式不读取真实手柄回报率。");
+    return;
+  }
+  state.reportRate = null;
+  renderReportRate(null, "正在读取手柄回报率…");
+  try {
+    const result = await request(reportRatePath(device), { cache: "no-store", timeoutMs: 8000 });
+    if (revision !== reportRateRequest || device.id !== state.selectedId) return;
+    state.reportRate = result;
+    renderReportRate(result);
+  } catch (error) {
+    if (revision !== reportRateRequest || device.id !== state.selectedId) return;
+    state.reportRate = null;
+    renderReportRate(null, error.message || "读取回报率失败。", "warn");
+  }
+}
+
+export function bindReportRate() {
+  $("reportRate").addEventListener("change", async () => {
+    const device = selectedDevice();
+    const select = $("reportRate");
+    const rate = Number(select.value);
+    if (!device || !state.reportRate?.supported || ![500, 1000].includes(rate) ||
+        reportRateBusy || activeSession() || state.serviceDisconnected) return;
+    const revision = ++reportRateRequest;
+    reportRateBusy = true;
+    renderReportRate(state.reportRate, `正在写入手柄并保存为 ${rate}Hz…`);
+    try {
+      const result = await request(reportRatePath(device), {
+        method: "PUT", body: JSON.stringify({ rateHz: rate }), timeoutMs: 10000
+      });
+      if (revision !== reportRateRequest || device.id !== state.selectedId) return;
+      state.reportRate = result;
+      reportRateBusy = false;
+      renderReportRate(result);
+      toast(result.message || `回报率已保存为 ${rate}Hz。`);
+    } catch (error) {
+      if (revision !== reportRateRequest || device.id !== state.selectedId) return;
+      reportRateBusy = false;
+      toast(error.message, true);
+      await loadReportRate(device);
+    }
+  });
+  document.addEventListener("bth:route", event => {
+    if (event.detail === "drivers" && !reportRateBusy) loadReportRate();
+  });
+}
+
 export async function commitPlaybackGain(value, playbackRevision) {
   if (!playbackRevision || state.gainSaving) return;
   state.gainSaving = true;
@@ -444,9 +522,15 @@ export async function pollStatus() {
     const wasActive = activeSession();
     if (state.serviceDisconnected || state.session?.sessionId !== status.session.sessionId ||
         state.session?.dualSenseStage !== status.session.dualSenseStage) resetFormatScan();
+    const wasDisconnected = state.serviceDisconnected;
     state.serviceDisconnected = false;
     state.session = status.session;
-    if (wasActive && !activeSession()) {
+    const nowActive = activeSession();
+    if ((wasDisconnected || wasActive !== nowActive) && !$("drivers").hidden) {
+      if (nowActive) renderReportRate(state.reportRate, "请先停止会话并退出北通智控，再修改手柄回报率。", "warn");
+      else loadReportRate();
+    }
+    if (wasActive && !nowActive) {
       refreshSetupAudio();
       // HidHide has released the physical interface. Clear cached attached-only entries.
       if (state.devices.some(d => d.sessionAttached)) setTimeout(() => refreshDevices(), 350);
@@ -494,6 +578,7 @@ export async function pollStatus() {
     $("topbarServiceState").textContent = "连接中断";
     $("serviceDot").className = "status-dot error";
     $("serviceCardDot").className = "status-dot error";
+    if (!$("drivers").hidden) renderReportRate(state.reportRate, "服务连接中断，无法读取手柄回报率。", "warn");
   } finally {
     statusPolling = false;
   }

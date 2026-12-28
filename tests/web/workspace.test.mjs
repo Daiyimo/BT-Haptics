@@ -33,3 +33,18 @@ test("background refresh reacts to dsBridge changes and stale device results are
   const retry = code.slice(start, end);
   assert.match(retry, /device\.id === state\.selectedId/);
 });
+
+test("report rate settings target the selected device and refresh on the drivers route", () => {
+  const start = code.indexOf("function reportRatePath");
+  const end = code.indexOf("export async function commitPlaybackGain", start);
+  assert.ok(start >= 0 && end > start, "report rate section must exist");
+  const section = code.slice(start, end);
+  assert.match(section, /\/report-rate\?deviceId=\$\{encodeURIComponent\(device\.id\)\}/);
+  assert.match(section, /method: "PUT", body: JSON\.stringify\(\{ rateHz: rate \}\)/);
+  assert.match(section, /event\.detail === "drivers" && !reportRateBusy/);
+  assert.match(section, /device\.id !== state\.selectedId/);
+  const html = readFileSync(new URL("../../src/BT-Haptics.Web/wwwroot/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="reportRate"/);
+  assert.match(html, /value="500"/);
+  assert.match(html, /value="1000"/);
+});

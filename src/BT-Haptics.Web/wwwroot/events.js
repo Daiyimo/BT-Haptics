@@ -15,7 +15,7 @@ import { bindSixChannelPreview } from "./six-channel-preview.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
 import { buildMusicRhythmProfile, buildRhythmTriggerProfile, refreshTriggerPresets, renderTriggerTuning, setSharedTriggerFields, setSideTrigger, sharedTrigger, sideTrigger, triggerPresetModeError, triggerSharedFields, triggerSides, triggerStarts } from "./trigger-tuning.js";
 import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
-import { bindOptions, commitPlaybackGain, pollStatus, refreshDevices, selectDevice } from "./workspace.js";
+import { bindOptions, bindReportRate, commitPlaybackGain, pollStatus, refreshDevices, selectDevice } from "./workspace.js";
 
 async function toggleSession() {
   const device = selectedDevice();
@@ -384,6 +384,7 @@ export function bindEvents() {
   });
 
   bindOptions();
+  bindReportRate();
 
   window.addEventListener("beforeunload", (event) => {
     if (!state.dirty.size) return;

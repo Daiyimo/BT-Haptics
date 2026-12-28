@@ -26,6 +26,7 @@ export const state = {
   serviceDisconnected: false,
   activeDevice: null,
   inputRates: [],
+  reportRate: null,
   drivers: null,
   defaultPlayback: undefined,
   audioProcessId: "",
