@@ -18,9 +18,9 @@
 | `./tools/build-engine.ps1` | 通过（release 构建，路径脱敏检查通过） |
 | `cargo fmt --manifest-path engine/Cargo.toml --all -- --check` | 通过 |
 | `cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings` | 通过 |
-| `cargo test --locked --manifest-path engine/Cargo.toml` | 通过（123 项） |
-| `cargo test --locked --manifest-path padlink/Cargo.toml` | 通过（51 单元 + 5 worker 集成） |
-| `cargo test --locked --manifest-path desktop/Cargo.toml --features full` | 通过（114 项，1 项 live 枚举忽略） |
+| `cargo test --locked --manifest-path engine/Cargo.toml` | 通过（127 项） |
+| `cargo test --locked --manifest-path padlink/Cargo.toml` | 通过（52 单元 + 5 worker 集成） |
+| `cargo test --locked --manifest-path desktop/Cargo.toml --features full` | 通过（118 项，1 项 live 枚举忽略） |
 | `node --test "tests/web/*.test.mjs"` | 通过（51 项） |
 | `python tests/test_source_pack.py` | 通过 |
 | `git diff --check` | 通过 |
@@ -66,3 +66,13 @@
 - R4 P1 不开放任何 PID，`pulseEmulation=false`；需要按型号完成真机行程、退振与固件核对后再单独开放。
 - 四通道隔离、USB 重枚举、体感（S6 回归）、具体游戏内菜单/双输入优先级、长时间稳定性与驱动安装/卸载未执行。
 - 若真机出现 1/96 满幅、左右颠倒、松开不释放或需额外配置，按 Spec 立即禁用对应 PID 的 DS 扳机输出并降为 G4。
+
+## 审核问题修复（2026-12-28）
+
+| 编号 | 修复 | 回归验证 |
+|---|---|---|
+| R1 | `discovery` 区分 `Missing`/`Ambiguous`：唯一可写控制接口 + 唯一实时 XInput 且无容器冲突时允许缺少可选标准 HID 输入集合；监控路径缺失单独降级，不再误报 `input_unavailable` | 5191/5174 有/无标准 HID 集合、容器冲突、0/2 XInput 均走到宿主 `ds_device_error` 检查 |
+| R2 | R4/G4 合包仅在**同侧非零实际成功写出**后清除旧停振重试；未写出的限速短请求不再吞掉 32 ms 重试，重试用当前合包且不覆盖另一侧 | 左右对称时间线 `[48,0,0]`、另一侧保持非零、退出全零边界 |
+| R3 | 启动音频映射按静态硬件能力写入可用扳机槽；有效所有权只用于预检与动态屏蔽，引擎在 DSP 前按游戏占用屏蔽/恢复，G4 永久屏蔽 | S6/F4 的 rhythm/adaptive 启动映射 `TRIGGER=1`，热保存交还控制后偏移 20 归零且音频槽可恢复；引擎双向交接不重放旧样本 |
+| R4 | R4 未开放 P1 时使用独立“可叠加音频扳机振动，当前未开放游戏扳机模拟”提示；G4 才提示仅握把且音频扳机不输出；F4 力反馈提示移除体感文字 | Node 文案一致性断言（R4 开/关、G4、F4） |
+| R5 | 定义受控诊断字段 `BRIDGE_POLICY/EFFECTIVE/REJECT/ENGINE/DIAG/FAIL/EXIT`；padlink 在运行和退出阶段转发，引擎错误仅输出受控错误码；desktop 解析并保留首错、最近错误与退出摘要，默认关闭 | 模拟子进程行测试正常/失败/退出、路径脱敏与默认关闭；padlink 受控行过滤测试；引擎错误码映射测试 |
