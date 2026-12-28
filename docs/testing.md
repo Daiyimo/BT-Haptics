@@ -78,7 +78,7 @@ node --test "tests/web/*.test.mjs"
 ### 桥接输出
 
 ```powershell
-./tools/test-bridge-output.ps1 -Preview artifacts/local-1.3.0-rc.13/bridge/KunpengBridge.Preview.exe -Engine engine/target/release/bt-haptics-engine.exe
+./tools/test-bridge-output.ps1 -Preview artifacts/local-1.3.0-rc.14/bridge/KunpengBridge.Preview.exe -Engine engine/target/release/bt-haptics-engine.exe
 ```
 
 运行 `--test-output` 的 ack/挂起/终止自测，并解析 `--bench-feedback` 的 request-id 回显分位数。输出为软件 dry-run，不是真机 HID 延迟。
