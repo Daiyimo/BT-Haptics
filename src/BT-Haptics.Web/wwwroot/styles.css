@@ -305,6 +305,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 :is(.trigger-common, .advanced-settings) summary, .trigger-side-details summary { color: var(--body); font-size: 12px; font-weight: 650; cursor: pointer; }
 :is(.trigger-common, .advanced-settings) summary + .control-grid, .trigger-side-details .range-field { margin-top: 12px; }
 .ds-motor { display: grid; gap: 9px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+#dualSenseMotors:has(> .ds-motor[hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#dsIsolationClear { margin-top: 8px; }
+@media (max-width: 520px) {
+  #dualSenseMotors:has(> .ds-motor[hidden]) { grid-template-columns: 1fr; }
+}
 .ds-checklist { margin-top: 16px; font-size: 13px; line-height: 1.6; color: var(--body); }
 .ds-checklist p { margin: 6px 0; }
 #dsCheckFormats { margin: 8px 0 2px; }

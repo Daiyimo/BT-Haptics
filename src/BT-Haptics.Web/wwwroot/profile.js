@@ -4,7 +4,7 @@ import { loadRack } from "./effect-rack.js";
 import { readSticks, loadSticks } from "./stick-tuning.js";
 import { request, toast } from "./api.js";
 import { syncGripRoute, updateModeAvailability } from "./audio-controls.js";
-import { effectFields, cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
+import { effectFields, cloneDualSense, cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
 import { gameMixes } from "./game-presets.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { $, activeSession, hasModeProfile, demoProfile, state } from "./state.js";
@@ -82,6 +82,7 @@ export function applyDualSenseToForm() {
   $("dsMotion").checked = !!profile.motionEnabled;
   $("dsTouch").checked = !!profile.touchEnabled;
   $("dsEffects").checked = !!profile.triggerEffects;
+  $("dsTriggerVibration").checked = !!profile.triggerVibration;
   for (let index = 0; index < 4; index++) {
     setRange(`dsGain${index}`, profile.gains[index], `dsGain${index}Value`);
     $(`dsEnabled${index}`).checked = !!profile.enabled[index];
@@ -96,7 +97,8 @@ export function readDualSenseFromForm() {
     enabled: [0, 1, 2, 3].map((index) => $(`dsEnabled${index}`).checked),
     ...(sticks.enabled || state.dualSense?.sticks ? { sticks } : {}),
     audioVibration: $("dsAudioVibration").checked,
-    motionEnabled: $("dsMotion").checked, touchEnabled: $("dsTouch").checked, triggerEffects: $("dsEffects").checked
+    motionEnabled: $("dsMotion").checked, touchEnabled: $("dsTouch").checked,
+    triggerEffects: $("dsEffects").checked, triggerVibration: $("dsTriggerVibration").checked
   };
 }
 
@@ -110,7 +112,7 @@ export async function resetProfile(backup = false) {
   try {
     const defaults = backup
       ? { [mode === "audio" ? "profile" : "dualSense"]: await request('/api/devices/' + (selectedDevice().settingsKey ?? selectedDevice().pid) + '/backup/' + mode, {cache:"no-store"}) }
-      : state.demo ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true]}}
+      : state.demo ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true],triggerVibration:false}}
       : await request(`/api/devices/${selectedDevice().settingsKey ?? selectedDevice().pid}/defaults`);
     if (selection !== state.loadRevision || edit !== state.editRevision || mode !== state.mode || activeSession()) return;
     if (mode === "audio") {
@@ -150,7 +152,8 @@ export async function saveProfile() {
     state.profileTags[mode] = saved.tag;
     if (edit !== state.editRevision) return false;
     applySavedProfile(mode, saved);
-    toast("配置已保存。");
+    const dsRunning = activeSession() && mode === "audio" && String(state.session.engine || "").startsWith("DualSense 桥接");
+    toast(dsRunning ? "配置已保存，下次启动 DualSense 兼容时生效。" : "配置已保存。");
     return true;
   } catch (error) {
     if ([412, 428].includes(error.status) && selection === state.loadRevision && edit === state.editRevision &&
@@ -266,7 +269,7 @@ export function applySavedProfile(mode, saved) {
     applyProfileToForm();
     if (usesGameAudio() && !state.busy) refreshAudioProcesses();
   } else {
-    state.dualSense = saved.data;
+    state.dualSense = cloneDualSense(saved.data);
     applyDualSenseToForm();
   }
   state.profileTags[mode] = saved.tag;

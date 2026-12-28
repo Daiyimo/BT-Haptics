@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
+import { dsDecision, isolationIssue } from "./ds-bridge.js";
 import { $, activeSession, state } from "./state.js";
+import { editableDevice } from "./ui.js";
+
+export { isolationIssue };
 
 let formatScan;
 
@@ -72,15 +76,53 @@ export function setIsolationChoice(enabled) {
   } catch { /* Private browsing may allow only the in-memory preference. */ }
 }
 
-function isolationIssue(drivers) {
-  if (!drivers) return "正在检测 HidHide…";
-  if (drivers.hidHideInstalled == null) return "无法确认 HidHide 安装状态，请检查「环境与设置」。";
-  if (!drivers.hidHideInstalled) return "尚未安装 HidHide，可在「环境与设置」下载。";
-  if (!drivers.hidHideCliAvailable) return "未找到 HidHide 命令行工具，请修复安装。";
-  return "";
+function browserClasses() {
+  return typeof document !== "undefined" ? document.documentElement.classList : null;
 }
 
-function renderIsolation(session, drivers) {
+export function currentDsDecision(device = editableDevice(), isolate = isolationRequested()) {
+  const classes = browserClasses();
+  return dsDecision({
+    device,
+    devices: state.devices,
+    drivers: state.drivers,
+    hasDualSense: !!state.dualSense && !!state.profileTags.dualsense,
+    serviceDisconnected: state.serviceDisconnected,
+    bridgeNative: classes ? classes.contains("bridge-native") : true,
+    forcedIsolation: classes ? classes.contains("bridge-isolated") : false,
+    isolationRequested: isolate,
+    active: activeSession(),
+    demo: state.demo,
+    loading: state.loading
+  });
+}
+
+export function applyDsDecision(decision) {
+  const controls = decision.visibleControls;
+  const text = (id, value) => {
+    const node = $(id);
+    if (node && node.textContent !== value) node.textContent = value;
+  };
+  text("dsSummary", decision.summary);
+  text("dsAudioNote", controls.audioOverlayNote || "使用已保存的音频设置，跟随 Windows 默认播放设备的全部声音。");
+  text("dsTriggerHint", controls.triggerHint || "");
+  for (let index = 0; index < 2; index++) {
+    const node = $(`dsMotor${index}`);
+    if (node) node.hidden = !controls.shoulders;
+  }
+  for (const [id, visible] of [
+    ["dsMotionRow", controls.motion],
+    ["dsEffectsRow", controls.triggerOption === "force"],
+    ["dsTriggerVibrationRow", controls.triggerOption === "pulse"]
+  ]) {
+    const node = $(id);
+    if (node) node.hidden = !visible;
+  }
+  const panel = $("dualsensePanel");
+  if (panel) panel.inert = state.loading || !state.dualSense || !decision.validBridge;
+}
+
+function renderIsolation(session, drivers, decision) {
   const active = activeSession(session);
   const ds = state.mode === "dualsense";
   $("dsIsolationRow").hidden = !ds;
@@ -91,12 +133,25 @@ function renderIsolation(session, drivers) {
   const forced = document.documentElement.classList.contains("bridge-isolated");
   const enabled = active ? !!session.dualSenseIsolation : isolationRequested();
   const issue = isolationIssue(drivers);
+  const capable = decision.visibleControls.isolation;
   const toggle = $("dsIsolation");
   toggle.checked = enabled;
   toggle.disabled = forced || active || state.busy || state.loading || state.serviceDisconnected
-    || !state.selectedId || (!enabled && !!issue);
+    || !state.selectedId || (!enabled && !!issue) || !capable;
+  const clear = $("dsIsolationClear");
+  if (clear) {
+    clear.hidden = forced || active || capable || !enabled || state.busy || state.loading
+      || state.serviceDisconnected || !state.selectedId;
+  }
   let hint;
   if (state.serviceDisconnected) hint = "本地服务连接中断，暂时无法确认隔离状态。";
+  else if (!capable) {
+    hint = forced
+      ? "当前启动器强制隔离，此型号不支持；请使用普通桥接构建。"
+      : enabled
+        ? "当前型号不支持实体手柄隔离。请关闭此设备的隔离后继续。"
+        : "当前型号不支持实体手柄隔离；游戏可能同时看到实体和虚拟设备，无法保证游戏优先选中 DualSense。";
+  }
   else if (active) hint = !enabled ? "实体手柄仍可见。停止兼容后可调整隔离。"
     : bridgeReady(session) ? "实体手柄已隔离，停止兼容后自动恢复。"
     : session.state === "starting" ? "正在准备隔离…" : "等待确认实体手柄恢复。";
@@ -108,7 +163,8 @@ function renderIsolation(session, drivers) {
   else hint = enabled ? "启动时隐藏这台手柄，停止后恢复。请先退出游戏和 Steam。"
     : "已检测到 HidHide。开启后可避免游戏同时识别两个手柄。";
   if ($("dsIsolationNote").textContent !== hint) $("dsIsolationNote").textContent = hint;
-  const label = enabled ? "隔离预览 · HidHide + USB/IP" : "原生预览 · 实体手柄仍可见";
+  const label = !capable ? "原生预览 · 实体手柄仍可见"
+    : enabled ? "隔离预览 · HidHide + USB/IP" : "原生预览 · 实体手柄仍可见";
   if ($("dualSenseState").textContent !== label) $("dualSenseState").textContent = label;
   $("dsDriverCheck").textContent = drivers?.usbMessage ? label + " · " + drivers.usbMessage
     : drivers?.message || "正在检查桥接环境…";
@@ -119,8 +175,11 @@ export function confirmVisiblePad() {
   if (dialog.open) return Promise.resolve(false);
   dialog.dataset.device = state.selectedId;
   dialog.returnValue = "cancel";
-  $("dsConfirmHint").textContent = isolationIssue(state.drivers)
-    || "想避免双输入？点「取消」，在首页开启「实体手柄隔离」后再启动。";
+  const decision = currentDsDecision();
+  $("dsConfirmHint").textContent = !decision.visibleControls.isolation
+    ? "此型号不支持实体手柄隔离，游戏可能同时看到实体和虚拟手柄，无法保证游戏优先选中 DualSense。"
+    : isolationIssue(state.drivers)
+      || "想避免双输入？点「取消」，在首页开启「实体手柄隔离」后再启动。";
   dialog.showModal();
   return new Promise(resolve => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "continue"), { once: true });
@@ -130,17 +189,21 @@ export function confirmVisiblePad() {
 // Mirror the single-controller checks in StudioService.SelectBridgeTarget.
 // The service still rescans under the session lock before opening a device.
 export function dsStartIssue(device, devices, drivers, isolate = false) {
-  if (state.serviceDisconnected) return "本地服务连接中断，请从托盘重新打开。";
-  if (!device) return "接入一台鲲鹏 70 6D，切换至 XInput 后刷新。";
-  if (devices.filter(d => d.pid === device.pid).length !== 1) return "相同 PID 的手柄请只连接一台，以便识别 XInput 输入。";
-  if (device.shoulders === false) return "当前 DS 桥接仅支持鲲鹏 70 6D 系列。";
-  if (!device.input) return "未匹配唯一的 XInput 输入，请检查手柄模式后刷新。";
-  if (!device.nativeRhythm || device.access !== "ready" || device.sessionAttached)
-    return "控制接口不可用。请退出北通智控后刷新。";
-  if (!state.dualSense || !state.profileTags.dualsense) return "未读取到 DualSense 配置，请刷新手柄。";
-  if (isolate && isolationIssue(drivers)) return isolationIssue(drivers);
-  if (!drivers?.previewReady) return drivers?.message || "正在检查 USB/IP 控制器…";
-  return "";
+  const classes = browserClasses();
+  const decision = dsDecision({
+    device,
+    devices,
+    drivers,
+    hasDualSense: !!state.dualSense && !!state.profileTags.dualsense,
+    serviceDisconnected: state.serviceDisconnected,
+    bridgeNative: classes ? classes.contains("bridge-native") : true,
+    forcedIsolation: classes ? classes.contains("bridge-isolated") : false,
+    isolationRequested: isolate,
+    active: activeSession(),
+    demo: state.demo,
+    loading: state.loading
+  });
+  return decision.canStart ? "" : decision.reason;
 }
 
 function renderDriverStatus(drivers) {
@@ -168,8 +231,9 @@ function renderDriverStatus(drivers) {
 }
 
 export function renderDsChecks(session, drivers) {
+  const decision = currentDsDecision(editableDevice(), isolationRequested());
   renderDriverStatus(drivers);
-  renderIsolation(session, drivers);
+  renderIsolation(session, drivers, decision);
   $("dsCheckFormats").disabled = state.serviceDisconnected || !!formatScan;
   if (state.serviceDisconnected) {
     for (const id of ["dsDriverCheck","dsBridgeCheck","dsInputCheck","dsFeedbackCheck","dsLiveState"])
@@ -185,9 +249,11 @@ export function renderDsChecks(session, drivers) {
   const hz = session?.virtualReportRateHz;
   $("dsInputCheck").textContent = bridgeReady(session) && Number.isFinite(hz) && hz > 0
     ? `桥接写入 ${hz.toFixed(1)} Hz，未验证游戏是否收到` : "尚无可确认的报告";
+  const channels = decision.visibleControls.shoulders
+    ? [["肩部","shoulder"],["握把","grip"],["扳机","trigger"]]
+    : [["握把","grip"],["扳机","trigger"]];
   $("dsFeedbackCheck").textContent = bridgeReady(session)
-    ? (session.dualSenseAudio ? "游戏反馈 · " : "") + ["肩部","握把","扳机"].map((label,i) => {
-        const k = ["shoulder","grip","trigger"][i];
-        return label + " " + session[k+"Left"] + "/" + session[k+"Right"] + "%";
-      }).join(" · ") + " · " + session.triggerState : "等待桥接";
+    ? (session.dualSenseAudio ? "游戏反馈 · " : "") + channels.map(([label,key]) =>
+        label + " " + session[key+"Left"] + "/" + session[key+"Right"] + "%"
+      ).join(" · ") + " · " + session.triggerState : "等待桥接";
 }

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { request, toast } from "./api.js";
 import { updateModeAvailability } from "./audio-controls.js";
-import { cloneProfile } from "./channels.js";
+import { cloneDualSense, cloneProfile } from "./channels.js";
 import { renderDsChecks, resetFormatScan } from "./dualsense.js";
 import { renderPresets } from "./presets.js";
 import { applyDualSenseToForm, applyProfileToForm } from "./profile.js";
@@ -37,7 +37,8 @@ export async function refreshDevices(event, background = false) {
         (scan.issue === state.scanIssue && scan.devices.length === previousDevices.length &&
          scan.devices.every((d,i) => d.id === previousDevices[i].id && d.art === previousDevices[i].art &&
            d.name === previousDevices[i].name && d.input === previousDevices[i].input &&
-           d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status)))) return;
+           d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status &&
+           JSON.stringify(d.dsBridge) === JSON.stringify(previousDevices[i].dsBridge))))) return;
     state.devices = scan.devices;
     state.scanIssue = scan.issue;
     if (previous && selectedDevice() && (state.profile || state.dualSense || state.presetTag)) {
@@ -78,9 +79,9 @@ async function retryMissingData(device) {
   const retry = async (section, apply) => {
     try {
       const result = await request(`/api/devices/${device.settingsKey ?? device.pid}/${section}`, {}, true);
-      if (revision === state.loadRevision) apply(result);
+      if (revision === state.loadRevision && device.id === state.selectedId) apply(result);
     } catch (error) {
-      if (revision === state.loadRevision) toast(error.message, true);
+      if (revision === state.loadRevision && device.id === state.selectedId) toast(error.message, true);
     }
   };
   await Promise.all([
@@ -91,7 +92,7 @@ async function retryMissingData(device) {
       if (usesGameAudio()) refreshAudioProcesses();
     }),
     !state.dualSense && retry("dualsense", ({data, tag}) => {
-      state.dualSense = data;
+      state.dualSense = cloneDualSense(data);
       state.profileTags.dualsense = tag;
       applyDualSenseToForm();
     }),
@@ -321,7 +322,7 @@ async function loadDeviceData(device) {
     ]) : [
       { status: "fulfilled", value: { data: cloneProfile(demoProfile), tag: null } },
       { status: "fulfilled", value: { data: [], tag: null } },
-      { status: "fulfilled", value: { data: { gains: [65, 65, 65, 65], enabled: [true, true, true, true] }, tag: null } }
+      { status: "fulfilled", value: { data: { gains: [65, 65, 65, 65], enabled: [true, true, true, true], triggerVibration: false }, tag: null } }
     ];
     if (revision !== state.loadRevision) return;
     const [profile, presetList, dualSense] = results;
@@ -334,7 +335,7 @@ async function loadDeviceData(device) {
       state.presetTag = presetList.value.tag;
     }
     if (dualSense.status === "fulfilled") {
-      state.dualSense = dualSense.value.data;
+      state.dualSense = cloneDualSense(dualSense.value.data);
       state.profileTags.dualsense = dualSense.value.tag;
     }
     state.loading = false;

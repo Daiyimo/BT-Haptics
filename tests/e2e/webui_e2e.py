@@ -132,7 +132,9 @@ def check_706d_ui(page, base, check, out, native):
     # Persist fixture edits in memory only. Never forward a write to hardware.
     device = dict(id='fixture', pid='5173', modelCode='KP70C', name='北通鲲鹏70 6D升级款', art='kunpeng706d.png', transport='usb', channelCount=6,
                   details='KP70C · 20BC:5173', input=True, access='ready', shoulders=True, direct=True,
-                  nativeRhythm=True, nativeButtons=True, forceTriggers=True, status='肩键震动 · 握把震动 · 扳机力反馈')
+                  nativeRhythm=True, nativeButtons=True, forceTriggers=True, status='肩键震动 · 握把震动 · 扳机力反馈',
+                  dsBridge=dict(version=1, policy='S6', eligible=True, reason=None, shoulders=True,
+                                triggerKind='force', pulseEmulation=False, motion=True, isolation=True))
     profile = dict(audioResponse='rhythm', shoulder=True, shoulderGain=65, shoulderThreshold=2,
                    grip=True, audioGrip=True, gripGain=50, gripThreshold=5, trigger=True,
                    base=9, kick=30, start=12, frequency=20, sensitivity=100, triggerThreshold=20)
@@ -363,10 +365,12 @@ def check_706d_ui(page, base, check, out, native):
         check('bridge launch reflects controller probe', page.locator('#sessionButton').is_enabled()
               == page.evaluate("async () => (await import('/state.js')).state.drivers.usbControllerCount === 1"))
         device['input'] = False
+        device['dsBridge'] = dict(device['dsBridge'], eligible=False, reason='input_unavailable')
         page.locator('#setupRefresh').click()
         wait_until(page, "document.querySelector('#setupPlaybackHint').textContent.includes('XInput')")
         check('missing XInput blocks DS launch', page.locator('#sessionButton').is_disabled())
         device['input'] = True
+        device['dsBridge'] = dict(device['dsBridge'], eligible=True, reason=None)
         page.locator('#setupRefresh').click()
         wait_until(page, "!document.querySelector('#setupRefresh').disabled")
         page.evaluate("""() => {

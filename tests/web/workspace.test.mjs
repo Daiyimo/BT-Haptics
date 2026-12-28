@@ -25,3 +25,11 @@ test("device data loading settles each request independently", () => {
   assert.doesNotMatch(load, /Promise\.all\(/);
   assert.match(load, /部分配置读取失败/);
 });
+
+test("background refresh reacts to dsBridge changes and stale device results are dropped", () => {
+  assert.match(code, /JSON\.stringify\(d\.dsBridge\) === JSON\.stringify\(previousDevices\[i\]\.dsBridge\)/);
+  const start = code.indexOf("async function retryMissingData(");
+  const end = code.indexOf("function renderDevices", start);
+  const retry = code.slice(start, end);
+  assert.match(retry, /device\.id === state\.selectedId/);
+});

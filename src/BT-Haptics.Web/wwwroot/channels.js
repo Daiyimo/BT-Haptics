@@ -24,6 +24,22 @@ export function cloneProfile(profile) {
   };
 }
 
+export function cloneDualSense(profile) {
+  if (!profile) return profile;
+  const sticks = profile.sticks ? {
+    ...profile.sticks,
+    lt: profile.sticks.lt ? { ...profile.sticks.lt } : profile.sticks.lt,
+    rt: profile.sticks.rt ? { ...profile.sticks.rt } : profile.sticks.rt,
+    right: profile.sticks.right ? { ...profile.sticks.right } : profile.sticks.right
+  } : profile.sticks;
+  return {
+    ...profile,
+    gains: profile.gains ? [...profile.gains] : profile.gains,
+    enabled: profile.enabled ? [...profile.enabled] : profile.enabled,
+    sticks
+  };
+}
+
 export function commonChannel(profile, index) {
   if (index < 2) {
     return {

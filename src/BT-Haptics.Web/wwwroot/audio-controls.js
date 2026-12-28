@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { loadChannel } from "./channels.js";
+import { applyDsDecision, currentDsDecision } from "./dualsense.js";
 import { $, activeSession, state } from "./state.js";
 import { renderTriggerTuning } from "./trigger-tuning.js";
 import { editableDevice } from "./ui.js";
 
 export function updateModeAvailability() {
   const device = editableDevice();
+  const decision = currentDsDecision(device);
   const rhythmSupported = state.demo || !!device?.nativeRhythm;
   $("audioResponse").querySelector('[value="rhythm"]').disabled = !rhythmSupported;
   $("audioResponse").querySelector('[value="adaptive"]').disabled = !rhythmSupported;
@@ -16,9 +18,8 @@ export function updateModeAvailability() {
   updateAudioResponseControls();
   const dualSenseButton = document.querySelector('.segmented button[data-mode="dualsense"]');
   const publicRelease = !document.documentElement.classList.contains("bridge-native");
-  dualSenseButton.disabled = publicRelease || !(device?.forceTriggers && device.shoulders);
-  dualSenseButton.title = device?.forceTriggers && device.shoulders ? "" : "当前设备不支持 DualSense 兼容";
-  if (state.mode === "dualsense" && (publicRelease || !(device?.forceTriggers && device.shoulders)) && !(activeSession() && state.activeDevice?.id === state.selectedId && state.session.engine === "DualSense 桥接")) state.mode = "audio";
+  dualSenseButton.disabled = !decision.canSelect;
+  dualSenseButton.title = decision.canSelect ? "" : decision.reason || "当前设备不支持 DualSense 兼容";
   document.querySelectorAll(".segmented button[data-mode]").forEach((button) => {
     button.setAttribute("aria-pressed", button.dataset.mode === state.mode ? "true" : "false");
   });
@@ -32,8 +33,7 @@ export function updateModeAvailability() {
   $("triggerPanel").querySelectorAll(".trigger-common [data-force]").forEach(input => input.hidden = !!device?.linear);
   $("channelPanel").hidden = !state.profile;
   $("audioPanels").inert = state.loading || !state.profile;
-  $("dualsensePanel").inert = state.loading || !state.dualSense;
-  for (let index = 0; index < 2; index++) $(`dsMotor${index}`).hidden = !device?.shoulders;
+  applyDsDecision(decision);
   renderTriggerTuning();
 }
 

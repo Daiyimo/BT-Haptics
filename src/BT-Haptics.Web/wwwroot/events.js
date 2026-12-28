@@ -298,7 +298,11 @@ export function bindEvents() {
     });
   }
 
-  for (const id of ["dsMotion","dsTouch","dsEffects","dsAudioVibration"]) $(id).addEventListener("change", () => markDirty("dualsense"));
+  for (const id of ["dsMotion","dsTouch","dsEffects","dsTriggerVibration","dsAudioVibration"]) $(id).addEventListener("change", () => markDirty("dualsense"));
+  $("dsIsolationClear").addEventListener("click", () => {
+    setIsolationChoice(false);
+    renderSession(state.session);
+  });
   $("dsCheckFormats").addEventListener("click", checkRenderFormats);
 
   for (const id of ["gripEnabled", "gripSource", "triggerEnabled", "triggerPress", "shoulderEnabled", "shoulderPress", "bgmSuppression", "dialogueLowLatency","adaptiveGripCurve","adaptiveShoulderEcho","adaptiveResistance",

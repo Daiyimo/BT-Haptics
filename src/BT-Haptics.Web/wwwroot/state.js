@@ -40,7 +40,14 @@ export const state = {
 };
 
 export const demoDevice = {
-  nativeRhythm: true, linear: false, linearEffects: false, direct: true, shoulders: true, forceTriggers: true, details: "演示"
+  pid: "5173", input: true, access: "ready", channelCount: 6,
+  nativeRhythm: true, nativeButtons: true, linear: false, linearEffects: false, direct: true,
+  shoulders: true, forceTriggers: true, details: "演示",
+  dsBridge: {
+    version: 1, policy: "S6", eligible: true, reason: null,
+    shoulders: true, triggerKind: "force", pulseEmulation: false,
+    motion: true, isolation: true
+  }
 };
 export const demoProfile = {
   audioResponse: "rhythm",

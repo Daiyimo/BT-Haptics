@@ -204,6 +204,7 @@
               <div>
                 <label for="dsIsolation">实体手柄隔离</label>
                 <small id="dsIsolationNote"></small>
+                <button class="secondary-button compact-button" id="dsIsolationClear" type="button" hidden>关闭此设备的隔离并继续</button>
               </div>
               <label class="switch">
                 <input type="checkbox" role="switch" id="dsIsolation" aria-label="实体手柄隔离" aria-describedby="dsIsolationNote" disabled>
@@ -562,6 +563,7 @@
         <section class="panel" id="dualsensePanel" hidden>
           <header class="panel-head"><div><h3>DualSense 兼容</h3><span>Virtual controller</span></div><span class="panel-note" id="dualSenseState">正在检查桥接环境</span></header>
           <div class="panel-body">
+            <p class="panel-hint" id="dsSummary" role="status"></p>
             <div class="control-grid" id="dualSenseMotors">
               <div class="ds-motor" id="dsMotor0">
                 <label class="check-row"><input type="checkbox" id="dsEnabled0" aria-label="启用左肩键"><span>左肩键</span></label>
@@ -580,10 +582,11 @@
                 <label class="range-field"><span>强度 <output id="dsGain3Value">65%</output></span><input type="range" aria-label="右握把强度" id="dsGain3" min="0" max="200" step="1" value="65"></label>
               </div>
             </div>
-            <label class="check-row"><input type="checkbox" id="dsMotion"><span>向虚拟 DualSense 转发体感</span></label>
+            <label class="check-row" id="dsMotionRow"><input type="checkbox" id="dsMotion"><span>向虚拟 DualSense 转发体感</span></label>
             <label class="check-row"><input type="checkbox" id="dsTouch"><span>按住 Back 移动右摇杆模拟触摸，按下右摇杆模拟点击</span></label>
-            <label class="check-row"><input type="checkbox" id="dsEffects"><span>启用自适应扳机力反馈（实验性，支持硬段落和渐进阻力，力度上限 80）</span></label>
-            <p class="panel-hint">扳机力反馈默认关闭。启用并保存后，还需要游戏发送 DualSense 扳机指令。普通震动不会自动转换成扳机阻力。体感轴向与比例尚待实测。</p>
+            <label class="check-row" id="dsEffectsRow"><input type="checkbox" id="dsEffects"><span>启用自适应扳机力反馈（实验性，支持硬段落和渐进阻力，力度上限 80）</span></label>
+            <label class="check-row" id="dsTriggerVibrationRow" hidden><input type="checkbox" id="dsTriggerVibration"><span>模拟游戏扳机振动（无阻力效果）</span></label>
+            <p class="panel-hint" id="dsTriggerHint">扳机力反馈默认关闭。启用并保存后，还需要游戏发送 DualSense 扳机指令。普通震动不会自动转换成扳机阻力。体感轴向与比例尚待实测。</p>
             <details class="advanced-settings bridge-only" id="stickTuning">
               <summary>摇杆响应曲线 · DualSense</summary>
               <p class="panel-hint">仅影响虚拟手柄。保存后下次启动桥接生效，原生测试仍显示原始输入。</p>
@@ -820,7 +823,7 @@
         </section></details>
       </section>
 
-      <p class="public-only panel-hint">纯音频版 · 如需 DualSense 兼容和 DS 测试，请使用鲲鹏 70 6D 完整版。</p>
+      <p class="public-only panel-hint">纯音频版 · 如需 DualSense 兼容和 DS 测试，请使用完整版。</p>
       <footer class="page-footer">BT-Haptics Community · 非官方开源社区项目 · 关闭页面不会停止触觉会话，请从托盘退出。</footer>
     </main>
   </div>

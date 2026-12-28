@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
 import { syncResponsePicker, updateModeAvailability } from "./audio-controls.js";
-import { bridgeReady, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
+import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
 import { renderTriggerOutput } from "./trigger-tuning.js";
@@ -335,10 +335,12 @@ export function renderSession(session) {
     : gameOnly() ? (state.dirty.has("audio") ? "保存原生模式" : "游戏控制震动")
     : state.mode === "dualsense" ? "启动 DualSense 兼容" : $("audioResponse").value === "forza" ? "启动遥测" : "启动音频震动";
   const device = editableDevice();
+  const dsState = currentDsDecision(device);
+  applyDsDecision(dsState);
   document.querySelectorAll(".segmented button[data-mode]").forEach((item) => {
-    const unsupported = item.dataset.mode === "dualsense" &&
-      (!document.documentElement.classList.contains("bridge-native") || !(device?.forceTriggers && device.shoulders));
+    const unsupported = item.dataset.mode === "dualsense" && !dsState.canSelect;
     item.disabled = unsupported || running || ["starting", "stopping"].includes(session.state);
+    if (item.dataset.mode === "dualsense") item.title = dsState.canSelect ? "" : dsState.reason || "";
   });
   $("audioResponse").disabled = running || state.loading;
   syncResponsePicker();
