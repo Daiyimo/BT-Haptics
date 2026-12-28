@@ -141,6 +141,8 @@ def check_706d_ui(page, base, check, out, native):
     scan = dict(devices=[], issue='已发现 706D，但控制接口被占用或拒绝访问。')
     data = {'devices?details=true': scan, 'devices/5173/profile': profile, 'devices/5173/presets': [],
             'devices/5173/dualsense': dict(gains=[65]*4, enabled=[True]*4)}
+    data['devices/5173/report-rate?deviceId=fixture'] = dict(
+        supported=True, rateHz=1000, message='当前基础配置：1000Hz。')
     data['audio/default-playback'] = dict(name='扬声器 (USB 音频设备)')
     data['devices/5173/backup/audio'] = {**profile, 'gripGain': 23, 'triggerThreshold': 0,
         'channels': [None]*4 + [dict(gain=100, kick=0, start=4, base=0, frequency=12,
@@ -602,6 +604,8 @@ def check_706d_ui(page, base, check, out, native):
         data[f'test/buttons/{pid}?deviceId={key}'] = dict(deviceId=key, available=True, mask=mask, buttons=1)
         for name in ('profile', 'dualsense', 'presets'):
             data[f'devices/{pid}/{name}'] = data[f'devices/5173/{name}']
+        data[f'devices/{pid}/report-rate?deviceId={key}'] = dict(
+            supported=True, rateHz=1000, message='当前基础配置：1000Hz。')
     data['devices/fixture/serial'] = dict(serial='SIM-ONE')
     data['devices/second/serial'] = dict(serial='SIM-TWO')
     data['test/input/5174?deviceId=second'] = dict(deviceId='second', available=False)
@@ -789,6 +793,9 @@ def check_706d_ui(page, base, check, out, native):
                                      hidHideCliAvailable=True)
     page.locator('[data-nav][data-route=drivers]:visible').first.click()
     wait_until(page, "document.querySelector('#usbDriverStatus').textContent.includes('未启用')")
+    wait_until(page, "document.querySelector('#reportRateStatus').textContent.includes('1000Hz')")
+    check('KP70C report rate setting loads for the selected fixture',
+          page.locator('#reportRate').input_value() == '1000')
     check('driver cards distinguish installed from enabled',
           '已安装' in page.locator('#usbDriverStatus').inner_text()
           and '已安装' in page.locator('#hidHideDriverStatus').inner_text())
