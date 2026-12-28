@@ -20,8 +20,8 @@
 | `cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings` | 通过 |
 | `cargo test --locked --manifest-path engine/Cargo.toml` | 通过（127 项） |
 | `cargo test --locked --manifest-path padlink/Cargo.toml` | 通过（52 单元 + 5 worker 集成） |
-| `cargo test --locked --manifest-path desktop/Cargo.toml --features full` | 通过（118 项，1 项 live 枚举忽略） |
-| `node --test "tests/web/*.test.mjs"` | 通过（51 项） |
+| `cargo test --locked --manifest-path desktop/Cargo.toml --features full` | 通过（121 项，1 项 live 枚举忽略） |
+| `node --test "tests/web/*.test.mjs"` | 通过（52 项） |
 | `python tests/test_source_pack.py` | 通过 |
 | `git diff --check` | 通过 |
 
@@ -76,3 +76,5 @@
 | R3 | 启动音频映射按静态硬件能力写入可用扳机槽；有效所有权只用于预检与动态屏蔽，引擎在 DSP 前按游戏占用屏蔽/恢复，G4 永久屏蔽 | S6/F4 的 rhythm/adaptive 启动映射 `TRIGGER=1`，热保存交还控制后偏移 20 归零且音频槽可恢复；引擎双向交接不重放旧样本 |
 | R4 | R4 未开放 P1 时使用独立“可叠加音频扳机振动，当前未开放游戏扳机模拟”提示；G4 才提示仅握把且音频扳机不输出；F4 力反馈提示移除体感文字 | Node 文案一致性断言（R4 开/关、G4、F4） |
 | R5 | 定义受控诊断字段 `BRIDGE_POLICY/EFFECTIVE/REJECT/ENGINE/DIAG/FAIL/EXIT`；padlink 在运行和退出阶段转发，引擎错误仅输出受控错误码；desktop 解析并保留首错、最近错误与退出摘要，默认关闭 | 模拟子进程行测试正常/失败/退出、路径脱敏与默认关闭；padlink 受控行过滤测试；引擎错误码映射测试 |
+| R5-A | 诊断启用时，停止中、停止后及异常结束的终态快照继续通过 `session.status()`/`session.diagnostics()` 与导出端点可读；保留 `runId` 与 bridge 首错/退出摘要；新会话启动（含启动失败）清空旧结果，默认关闭仍返回 null；WebUI 终态仍显示导出入口 | 真实走 `stop` + 注入 `BRIDGE_EXIT`/`BTH_LOOPBACK_CLOSED` + `finish(true)`、注入 `BRIDGE_FAIL` + `finish(false)`、启动失败清空旧结果、默认关闭，以及 WebUI 面板可见性测试 |
+| R5-B | `padlink --test-output` 的样本读取在固定总超时内跳过并转发受控诊断元数据，真实错误、未知输出和样本不符仍失败 | release engine + debug padlink 在 `BT_HAPTICS_DIAGNOSTICS=0` 与 `=1` 下均退出码 0 并输出 PASS |

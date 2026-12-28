@@ -315,7 +315,10 @@ impl Session {
         let mut s = run.status.clone();
         if s["running"] == true {
             run.metrics.snapshot(&mut s);
-            s["diagnosticsV1"] = run.diag.snapshot();
+        }
+        let snapshot = run.diag.snapshot();
+        if !snapshot.is_null() {
+            s["diagnosticsV1"] = snapshot;
         }
         s
     }
@@ -420,6 +423,15 @@ impl Session {
         profile: Value,
     ) -> Result<()> {
         ensure!(!self.active(), "请先停止当前会话。");
+        // A finished run keeps its terminal diagnostics readable, but starting
+        // a new session must not inherit results from another device/session.
+        let finished = self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.lock().unwrap_or_else(|e| e.into_inner()).link.is_none());
+        if finished {
+            self.run = None;
+        }
         let mode = if device.is_null() {
             Mode::Software
         } else if request["mode"] == "audio" {
@@ -2612,5 +2624,112 @@ mod tests {
         assert_eq!(session.diagnostics()["bridge"]["policy"]["pid"], "5174");
         assert_eq!(session.diagnostics()["bridge"]["failures"], 2);
         assert_eq!(session.diagnostics()["bridge"]["exit"]["writes_total"], "1");
+    }
+
+    #[test]
+    fn r5_terminal_diagnostics_are_readable_after_stop_and_finish() {
+        let root = sandbox();
+        let id = Uuid::new_v4().to_string();
+        let (session, shared) = fake_session(&id);
+        {
+            let mut run = shared.lock().unwrap();
+            run.diag = Diagnostics::new(&id, true);
+            run.line("BRIDGE_ENGINE v1 pid=5191 policy=R4 p1=0 dry_run=0");
+        }
+        assert_eq!(session.diagnostics()["bridge"]["engine"]["pid"], "5191");
+        session.stop(None).unwrap();
+        assert_eq!(
+            session.diagnostics()["bridge"]["engine"]["pid"],
+            "5191",
+            "stopping state still exposes the live diagnostic snapshot"
+        );
+        {
+            let mut run = shared.lock().unwrap();
+            run.line(
+                "BRIDGE_EXIT v1 frames_total=42 source=audio target=0,0,20,0,0,0 cmds_total=76:0,16:3,56:0,35:0 writes_total=3 audio_samples_total=40",
+            );
+            run.line("BTH_LOOPBACK_CLOSED v1");
+            run.finish(true, &root);
+        }
+        let status = session.status();
+        assert_eq!(status["state"], "stopped");
+        let diagnostics = session.diagnostics();
+        assert_eq!(diagnostics["runId"], id);
+        assert_eq!(diagnostics["bridge"]["engine"]["pid"], "5191");
+        assert_eq!(diagnostics["bridge"]["exit"]["writes_total"], "3");
+        assert_eq!(diagnostics["bridge"]["exit"]["audio_samples_total"], "40");
+        assert_eq!(
+            diagnostics["bridge"]["exit"]["cmds_total"],
+            "76:0,16:3,56:0,35:0"
+        );
+        assert_eq!(status["diagnosticsV1"], diagnostics);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn r5_terminal_error_diagnostics_clear_when_a_new_start_fails() {
+        let root = sandbox();
+        let (mut session, shared) = fake_session(&Uuid::new_v4().to_string());
+        {
+            let mut run = shared.lock().unwrap();
+            run.diag = Diagnostics::new("terminal-error", true);
+            run.line("BRIDGE_FAIL v1 code=stale_feedback");
+            run.line(
+                "BRIDGE_EXIT v1 frames_total=1 source=none target=0,0,0,0,0,0 cmds_total=76:0,16:0,56:0,35:0 writes_total=0 audio_samples_total=0",
+            );
+            run.finish(false, &root);
+        }
+        let status = session.status();
+        assert_eq!(status["state"], "error");
+        let diagnostics = session.diagnostics();
+        assert_eq!(diagnostics["runId"], "terminal-error");
+        assert_eq!(
+            diagnostics["bridge"]["firstFailure"]["code"],
+            "stale_feedback"
+        );
+        assert_eq!(diagnostics["bridge"]["exit"]["writes_total"], "0");
+        let app = App {
+            root: root.clone(),
+            opt: Launch::default(),
+            build: String::new(),
+            secret: String::new(),
+            warning: None,
+            visits: AtomicUsize::new(0),
+            studio: Mutex::default(),
+            operation: Mutex::default(),
+            device_io: Mutex::default(),
+            keep_awake: Default::default(),
+            closing: Default::default(),
+            session: Default::default(),
+        };
+        let error = session
+            .start(
+                &app,
+                &json!({"mode": "dualsense"}),
+                Value::Null,
+                Value::Null,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("未启用桥接"), "{error}");
+        assert!(session.diagnostics().is_null());
+        assert_eq!(session.status()["state"], "stopped");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn r5_terminal_diagnostics_stay_null_when_disabled() {
+        let root = sandbox();
+        let (session, shared) = fake_session(&Uuid::new_v4().to_string());
+        {
+            let mut run = shared.lock().unwrap();
+            run.line("BRIDGE_FAIL v1 code=stale_feedback");
+            run.stop_at = Some(Instant::now());
+            run.line("BTH_LOOPBACK_CLOSED v1");
+            run.finish(true, &root);
+        }
+        assert_eq!(session.status()["state"], "stopped");
+        assert!(session.diagnostics().is_null());
+        assert!(session.status()["diagnosticsV1"].is_null());
+        fs::remove_dir_all(root).unwrap();
     }
 }

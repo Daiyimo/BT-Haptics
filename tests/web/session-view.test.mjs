@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { setApiToken } from "../../src/BT-Haptics.Web/wwwroot/api.js";
 import { diagnosticsV1Summary, lightbarLabel, refreshAudioProcesses } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
 import { outputIssue, refreshOutputIssue } from "../../src/BT-Haptics.Web/wwwroot/audio-controls.js";
@@ -115,4 +116,16 @@ test("restoring the grip hides the warning before saving the profile", () => {
     delete globalThis.document;
     state.profile = saved;
   }
+});
+
+test("terminal diagnostics keep the export panel available after a session stops", () => {
+  const source = readFileSync(
+    new URL("../../src/BT-Haptics.Web/wwwroot/session-view.js", import.meta.url),
+    "utf8"
+  );
+  const start = source.indexOf("function renderDiagnosticsV1(");
+  const end = source.indexOf("function renderDiagnostics(", start);
+  const panel = source.slice(start, end);
+  assert.match(panel, /panel\.hidden = !data \|\| state\.serviceDisconnected;/);
+  assert.doesNotMatch(panel, /activeSession|session\.running|session\.state/);
 });

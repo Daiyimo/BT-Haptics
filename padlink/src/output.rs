@@ -216,16 +216,23 @@ impl Output {
         Ok(())
     }
     fn sample(&self, expected: &str) -> Result<()> {
-        let line = self
-            .process
-            .as_ref()
-            .unwrap()
-            .1
-            .recv_timeout(Duration::from_secs(1))?;
-        if line != expected {
+        let started = Instant::now();
+        let rx = &self.process.as_ref().unwrap().1;
+        loop {
+            let remaining = Duration::from_secs(1).saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err("Feedback sample timeout.".into());
+            }
+            let line = rx.recv_timeout(remaining)?;
+            if line == expected {
+                return Ok(());
+            }
+            if diagnostic_line(&line) {
+                writeln!(io::stdout(), "{line}")?;
+                continue;
+            }
             return Err(format!("Feedback sample mismatch: {line}").into());
         }
-        Ok(())
     }
     fn wait_ack(&self, request: u64, spin: bool) -> Result<()> {
         let start = Instant::now();
