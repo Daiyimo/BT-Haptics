@@ -21,7 +21,7 @@ REQUIRED = ("LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md", "rust-toolchain
             "docs/public-release.md", "tools/publish.ps1", "tools/build-engine.ps1", "tools/collect-licenses.ps1",
             "tools/public_release.py", "tools/test-public-release.ps1", "tools/haptics_replay.py",
             "tools/haptics_adapter.py", "tools/kp40e_replay.py", "tools/feedback_evidence.py",
-            "tools/feedback_collect.py",
+            "tools/feedback_collect.py", "tools/check-kp70c-light.mjs",
             "docs/spec-voice-haptics.md")
 SOURCE = "desktop/src/Tracked.rs"
 PREVIEW = "padlink/src/Tracked.rs"

@@ -52,6 +52,10 @@ test("DS launch needs one writable eligible device, XInput, loaded settings and 
     state.dualSense = {};
     state.profileTags = { dualsense: '"saved"' };
     assert.equal(dsStartIssue(pad, [pad], drivers), "");
+    for (const pid of ["5190", "5191"]) {
+      const elite = { ...device("R4"), pid };
+      assert.equal(dsStartIssue(elite, [elite], drivers), "");
+    }
     assert.match(dsStartIssue(pad, [pad], { previewReady: true }, true), /HidHide/);
     const installed = { previewReady: true, hidHideInstalled: true };
     assert.match(dsStartIssue(pad, [pad], installed, true), /命令行/);

@@ -901,6 +901,8 @@ mod tests {
             (0x515f, 2..5),
             (0x5195, 2..3),
             (0x5126, 2..3),
+            (0x5190, 2..3),
+            (0x5191, 2..3),
         ] {
             let layout = capability::layout(pid).unwrap();
             assert_eq!(layout_indices(layout), indices);
