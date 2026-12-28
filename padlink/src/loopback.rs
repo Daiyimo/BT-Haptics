@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use crate::{
     Result,
+    feedback::Lightbar,
     input::{Controller, Mapper, Pad},
     ipc::{Cadence, Handle, Mapping, Timing, cleanup, ticks},
     isolation::Guard,
@@ -206,6 +207,12 @@ fn stream(
         let mut period = Timing::default();
         let mut motion_live = false;
         let diag = std::env::var("BT_HAPTICS_DIAGNOSTICS").as_deref() == Ok("1");
+        // Preview is status only. Never send profile data to the motor worker.
+        let preview = native
+            .as_ref()
+            .is_some_and(|d| matches!(d.product, 0x5173 | 0x5174));
+        let mut shown = Lightbar::None;
+        let mut next_color = started;
         let (mut raw_n, mut map_n, mut ok_n, mut err_n, mut max_send_us) =
             (0u64, 0u64, 0u64, 0u64, 0u64);
         let (mut raw_total, mut map_total, mut ok_total, mut err_total) = (0u64, 0u64, 0u64, 0u64);
@@ -289,6 +296,13 @@ fn stream(
                 output.check_alive()?;
             }
             let now = ticks();
+            if preview && !diag && now >= next_color && bridge.feedback.lightbar() != shown {
+                shown = bridge.feedback.lightbar();
+                if let Some(line) = bridge.feedback.lightbar_line(Instant::now(), true) {
+                    writeln!(io::stdout(), "{line}")?;
+                }
+                next_color = now + 100;
+            }
             if now >= next_pulse {
                 if native.is_none() {
                     bridge.send_gated(&neutral, false)?
@@ -301,7 +315,7 @@ fn stream(
                     writeln!(io::stdout(), "{}", out.telemetry(motion_live))?;
                 }
                 let now_instant = Instant::now();
-                if let Some(line) = bridge.feedback.lightbar_line(now_instant) {
+                if let Some(line) = bridge.feedback.lightbar_line(now_instant, false) {
                     writeln!(io::stdout(), "{line}")?;
                 }
                 if let Some(line) = bridge.feedback.diag_line(now_instant) {

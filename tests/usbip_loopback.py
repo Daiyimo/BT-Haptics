@@ -177,10 +177,14 @@ def test_device(sock, stream, device, child):
     def latency_benchmark(loaded):
         latencies, lost = [], 0
         for i in range(120):
-            keys = [0x20, 0x40, 0x10, 0x80, 0x20F0][i % 5]
+            keys = [0x20, 0x40, 0x10, 0x80, 0x20F0, 0x2000, 0x00, 0x1000][i % 8]
             if loaded:
+                # Mix changing lightbar requests with both triggers and grip rumble.
+                combined = bytearray(hid)
+                combined[2] |= 0x04
+                combined[45:48] = bytes([i, 255 - i, 40])
                 for _ in range(3):
-                    submit(8, 3, 0, 48, payload=hid)
+                    submit(8, 3, 0, 48, payload=combined)
             started = time.perf_counter()
             send_input(child, asb_input(keys))
             buttons, _ = virtual_buttons(submit(9, 4, 1, 64))

@@ -407,7 +407,6 @@ impl Feedback {
             self.lightbar_conflicts,
         )
     }
-    #[cfg(test)]
     pub fn lightbar(&self) -> Lightbar {
         self.lightbar
     }
@@ -450,8 +449,8 @@ impl Feedback {
             self.lightbar_conflicts
         ))
     }
-    pub fn lightbar_line(&self, now: Instant) -> Option<String> {
-        if !self.diag {
+    pub fn lightbar_line(&self, now: Instant, preview: bool) -> Option<String> {
+        if !self.diag && !preview {
             return None;
         }
         let (state, r, g, b) = match self.lightbar {
@@ -1159,6 +1158,9 @@ fn fake_clock_replay_reports_per_side_stats() {
 }
 
 #[cfg(test)]
+mod light_profile;
+
+#[cfg(test)]
 fn rgb_frame(flags2: u8, rgb: [u8; 3]) -> [u8; 33] {
     let mut frame = [0u8; 33];
     frame[..4].copy_from_slice(&[1, 30, 0, 0]);
@@ -1176,6 +1178,10 @@ fn rgb_valid_black_release_and_generation() {
     assert_eq!(state.lightbar(), Lightbar::None);
     assert!(state.accept(&rgb_frame(0x04, [12, 34, 56]), t0));
     assert_eq!(state.lightbar(), Lightbar::Rgb(12, 34, 56));
+    assert_eq!(
+        state.lightbar_line(t0, true).as_deref(),
+        Some("LIGHTBAR v1 state=rgb r=12 g=34 b=56 source=host age_ms=0")
+    );
     assert_eq!(
         state.lightbar_age(t0 + Duration::from_millis(70)),
         Some(Duration::from_millis(70))
@@ -1221,10 +1227,12 @@ fn rgb_valid_black_release_and_generation() {
     );
     // A rebuilt session (new generation) starts without the old color.
     assert_eq!(Feedback::default().lightbar(), Lightbar::None);
-    assert!(state.lightbar_line(t0).is_none());
+    assert!(state.lightbar_line(t0, false).is_none());
     let mut diag = Feedback::default().with_diagnostics(true);
     assert!(diag.accept(&rgb_frame(0x04, [12, 34, 56]), t0));
-    let line = diag.lightbar_line(t0 + Duration::from_millis(5)).unwrap();
+    let line = diag
+        .lightbar_line(t0 + Duration::from_millis(5), false)
+        .unwrap();
     assert!(
         line.starts_with("LIGHTBAR v1 state=rgb r=12 g=34 b=56 source=host age_ms=5"),
         "{line}"

@@ -529,8 +529,11 @@ mod tests {
             (0x515f, 2..5),
             (0x5195, 2..3),
             (0x5126, 2..3),
+            (0x5190, 2..3),
+            (0x5191, 2..3),
         ] {
             let layout = Layout::for_product(pid).unwrap();
+            assert_eq!(supports_bridge(pid), layout == Layout::Six);
             assert_eq!(layout.indices(), indices);
             let data = layout.reports(levels, [[3, 12, 20]; 2], [2; 2]);
             let clear = layout.reports([0; 6], [[0; 3]; 2], [0; 2]);

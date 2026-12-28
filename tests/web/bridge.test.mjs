@@ -15,6 +15,10 @@ test("DS launch needs one writable 706D, XInput, loaded settings and the USB/IP 
     state.dualSense = {};
     state.profileTags = { dualsense: '"saved"' };
     assert.equal(dsStartIssue(pad, [pad], drivers), "");
+    for (const pid of ["5190", "5191"]) {
+      const elite = { ...pad, modelCode: "KP20EB", pid, shoulders: false, channelCount: 4 };
+      assert.match(dsStartIssue(elite, [elite], drivers), /仅支持鲲鹏 70 6D/);
+    }
     assert.match(dsStartIssue(pad, [pad], drivers, true), /HidHide/);
     const installed = { ...drivers, hidHideInstalled: true };
     assert.match(dsStartIssue(pad, [pad], installed, true), /命令行/);

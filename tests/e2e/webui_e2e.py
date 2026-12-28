@@ -299,6 +299,21 @@ def check_706d_ui(page, base, check, out, native):
                 check('isolated session locks switch without warning', session_calls[-1][1]['isolatePhysical']
                       and page.locator('#dsIsolation').is_disabled() and not page.locator('#dsConfirm').is_visible())
                 page.screenshot(path=str(out / 'basic-ds.png'), clip=dict(x=0, y=0, width=1440, height=620))
+                preview = page.locator('#dsLightbar')
+                session = data['status']['session']
+                session['lightbar'] = dict(state='rgb', r=245, g=72, b=84)
+                wait_until(page, "document.querySelector('#dsLightbarText').textContent.includes('245,72,84')")
+                check('DS preview shows three screen-only zones', preview.is_visible()
+                      and '仅屏幕' in preview.inner_text()
+                      and preview.locator('i').evaluate_all('els => els.map(e => getComputedStyle(e).backgroundColor)')
+                      == ['rgb(245, 72, 84)'] * 3)
+                preview.screenshot(path=str(out / 'light-preview.png'))
+                session['lightbar'] = dict(state='black')
+                wait_until(page, "document.querySelector('#dsLightbarText').textContent.includes('关闭灯条')")
+                session['lightbar'] = dict(state='released')
+                wait_until(page, "document.querySelector('#dsLightbarText').textContent.includes('已释放')")
+                check('release clears the preview', preview.locator('i').first.evaluate(
+                    'el => getComputedStyle(el).backgroundColor') == 'rgba(0, 0, 0, 0)')
             else:
                 check('audio never requests isolation', 'isolatePhysical' not in session_calls[-1][1]
                       and page.locator('#dsIsolationRow').is_hidden())
@@ -307,6 +322,7 @@ def check_706d_ui(page, base, check, out, native):
                   and stop.is_visible())
             stop.click()
             stop.wait_for(state='hidden')
+            check('no light preview after stopping ' + mode, page.locator('#dsLightbar').is_hidden())
             check('topbar stops only the selected session ' + mode,
                   session_calls[-1] == ('session/stop', dict(sessionId=live_id)) and ds_mode.is_enabled())
             page.set_viewport_size(dict(width=1440, height=900))

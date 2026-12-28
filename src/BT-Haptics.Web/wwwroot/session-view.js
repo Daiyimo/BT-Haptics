@@ -269,14 +269,13 @@ export function renderSession(session) {
   renderRace(session, virtual, racing && sessionActive);
   renderDiagnostics(session, virtual, racing);
   renderDiagnosticsV1(session, virtual);
-  const lightbar = !otherTarget && !state.serviceDisconnected ? lightbarLabel(session.lightbar) : null;
+  const lightbar = virtual && session.running && !otherTarget && !state.serviceDisconnected
+    ? lightbarLabel(session.lightbar) : null;
   const lightbarBox = $("dsLightbar");
   if (lightbarBox) {
-    lightbarBox.hidden = !virtual || !lightbar;
-    if (lightbar) {
-      $("dsLightbarSwatch").style.background = lightbar.css;
-      $("dsLightbarText").textContent = lightbar.text;
-    }
+    lightbarBox.hidden = !lightbar;
+    $("dsLightbarSwatch").style.color = lightbar?.css ?? "transparent";
+    $("dsLightbarText").textContent = lightbar?.text ?? "";
   }
   const values = {
     shoulderLeft: session.shoulderLeft,
