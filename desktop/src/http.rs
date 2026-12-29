@@ -300,21 +300,32 @@ fn options(root: &Path) -> Result<Value> {
     opts["startAtLogin"] = json!(hardware::login());
     Ok(opts)
 }
-fn save_options(app: &App, value: Value, current: Value) -> Result<Value> {
-    let root = &app.root;
-    // Full type validation and normalization happen before the startup entry
-    // or any file can be modified.
-    let has_keep_awake = value
-        .as_object()
-        .is_some_and(|obj| obj.keys().any(|k| k.eq_ignore_ascii_case("keepAwake")));
+fn merge_options(value: Value, current: &Value) -> Result<Value> {
+    let has = |key: &str| {
+        value
+            .as_object()
+            .is_some_and(|obj| obj.keys().any(|k| k.eq_ignore_ascii_case(key)))
+    };
+    let has_keep_awake = has("keepAwake");
+    let has_start_at_login = has("startAtLogin");
     let mut value = config::options(value)?;
     if !has_keep_awake {
         value["keepAwake"] = current["keepAwake"].clone();
     }
+    if !has_start_at_login {
+        value["startAtLogin"] = current["startAtLogin"].clone();
+    }
+    value["playbackGains"] = current["playbackGains"].clone();
+    Ok(value)
+}
+fn save_options(app: &App, value: Value, current: Value) -> Result<Value> {
+    let root = &app.root;
+    // Full type validation and normalization happen before the startup entry
+    // or any file can be modified.
+    let value = merge_options(value, &current)?;
     let keep_awake = value["keepAwake"] == true;
     let enabled = value["startAtLogin"].as_bool().unwrap_or(false);
     let before = current["startAtLogin"] == true;
-    value["playbackGains"] = current["playbackGains"].clone();
     if enabled != before {
         hardware::set_login(enabled)?
     }
@@ -374,7 +385,10 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "audio",
                 action @ ("default-playback" | "render-formats" | "processes"),
             ],
-        ) => return Ok(Json(probe::list(action)?).into_response()),
+        ) => {
+            let _probe = app.begin_probe()?;
+            return Ok(Json(probe::list(action)?).into_response());
+        }
         ("POST", ["session", "start"]) => {
             let Ok(request) = serde_json::from_value::<StartRequest>(body.clone()) else {
                 return Ok(invalid());
@@ -547,6 +561,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "{}",
                 crate::ISOLATION_RECOVERY_BLOCKED
             );
+            let _probe = app.begin_probe()?;
             let request = start_request.context("启动请求未校验。")?;
             ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
             let _device_io = app.claim_device();
@@ -710,6 +725,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             hardware::set_report_rate(&d, rate)?
         }
         ("POST", ["audio", action @ ("preview" | "replay")]) => {
+            let _probe = app.begin_probe()?;
             ensure!(!app.session().active(), "请先停止当前会话。");
             probe::audio(action, &body)?
         }
@@ -776,6 +792,111 @@ mod tests {
                 "程序正在退出。"
             );
         }
+    }
+    #[test]
+    fn audio_probe_gate_keeps_status_and_stop_responsive() -> Result<()> {
+        let app = test_app(&env::temp_dir());
+        let held = app.begin_probe()?;
+        assert!(app.begin_probe().is_err());
+        assert_eq!(call(&app, "GET", "/api/session", "", None), 200);
+        assert_eq!(call(&app, "GET", "/api/status", "", None), 200);
+        let audio = call_response(
+            &app,
+            "POST",
+            "/api/audio/preview",
+            r#"{"profile":{},"signal":"impact"}"#,
+            None,
+        );
+        assert_eq!(audio.status(), 409);
+        assert!(error_message(audio).contains("音频探针"));
+        let list = call_response(&app, "GET", "/api/audio/processes", "", None);
+        assert_eq!(list.status(), 409);
+        assert!(error_message(list).contains("音频探针"));
+        let stop = call_response(
+            &app,
+            "POST",
+            "/api/session/stop",
+            r#"{"sessionId":"550e8400-e29b-41d4-a716-446655440000"}"#,
+            None,
+        );
+        assert_eq!(stop.status(), 409);
+        assert_eq!(error_message(stop), "会话已结束。");
+        drop(held);
+        assert!(app.begin_probe().is_ok());
+        Ok(())
+    }
+    #[test]
+    fn audio_probe_gate_rejects_session_start_before_device_claim() -> Result<()> {
+        let root = env::temp_dir().join(format!("bt-http-probe-{}", Uuid::new_v4().simple()));
+        fs::create_dir(&root)?;
+        let app = test_app(&root);
+        app.lock().devices.push(json!({
+            "pid":"5173","id":"a","path":"fixture","shoulders":true,"direct":true,
+            "nativeRhythm":true,"forceTriggers":true,"nativeButtons":true,"access":"ready"
+        }));
+        let query = Query::from([("deviceId".to_owned(), "a".to_owned())]);
+        let profile = api(
+            &app,
+            "GET",
+            "/api/devices/5173/profile",
+            &query,
+            "",
+            Value::Null,
+        )?;
+        let tag = header(profile.headers(), "etag").to_owned();
+        let held = app.begin_probe()?;
+        let response = call_response(
+            &app,
+            "POST",
+            "/api/session/start",
+            r#"{"pid":"5173","mode":"audio","deviceId":"a"}"#,
+            Some(tag.as_str()),
+        );
+        assert_eq!(response.status(), 409);
+        assert!(error_message(response).contains("音频探针"));
+        assert!(app.device_io.try_lock().is_ok());
+        assert_eq!(call(&app, "GET", "/api/session", "", None), 200);
+        drop(held);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn closing_waits_for_inflight_probe_and_rejects_new_ones() -> Result<()> {
+        let app = test_app(&env::temp_dir());
+        let held = app.begin_probe()?;
+        app.closing.store(true, Ordering::Release);
+        let audio = call_response(&app, "GET", "/api/audio/processes", "", None);
+        assert_eq!(audio.status(), 409);
+        assert_eq!(error_message(audio), "程序正在退出。");
+        assert_eq!(call(&app, "GET", "/api/session", "", None), 200);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiting = app.clone();
+        let worker = std::thread::spawn(move || {
+            let _probe = waiting.wait_probe();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+        Ok(())
+    }
+    #[test]
+    fn options_without_start_at_login_preserve_current_values() -> Result<()> {
+        let current = json!({
+            "theme":"dark","closeAction":"tray","keepAwake":false,
+            "startAtLogin":true,"playbackGains":{"pad":12}
+        });
+        let merged = merge_options(json!({"theme":"light"}), &current)?;
+        assert_eq!(merged["theme"], "light");
+        assert_eq!(merged["startAtLogin"], true);
+        assert_eq!(merged["keepAwake"], false);
+        assert_eq!(merged["playbackGains"], current["playbackGains"]);
+        let merged = merge_options(json!({"startAtLogin":false}), &current)?;
+        assert_eq!(merged["startAtLogin"], false);
+        let merged = merge_options(json!({"StartAtLogin":false}), &current)?;
+        assert_eq!(merged["startAtLogin"], false);
+        Ok(())
     }
     #[test]
     fn pending_isolation_blocks_restart_motor_and_report_rate_writes() -> Result<()> {
@@ -919,6 +1040,7 @@ mod tests {
             visits: AtomicUsize::new(0),
             studio: Mutex::default(),
             operation: Mutex::default(),
+            probe: Mutex::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),
@@ -1071,6 +1193,7 @@ mod tests {
             visits: AtomicUsize::new(0),
             studio: Mutex::default(),
             operation: Mutex::default(),
+            probe: Mutex::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),
@@ -1198,7 +1321,7 @@ mod tests {
             &app,
             "PUT",
             "/api/options",
-            r#"{"theme":"dark","closeAction":"tray","startAtLogin":false}"#,
+            r#"{"theme":"dark","closeAction":"tray"}"#,
             Some(&tag),
         );
         assert_eq!(saved.status(), 200);

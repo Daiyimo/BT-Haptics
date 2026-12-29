@@ -101,6 +101,7 @@ fn exit(app: &App) -> Result<()> {
     {
         let _operation = app.begin_operation()?;
         app.closing.store(true, Ordering::Release);
+        let _probe = app.wait_probe();
         app.session().stop(None)?;
     }
     let start = Instant::now();

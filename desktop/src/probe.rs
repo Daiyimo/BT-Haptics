@@ -34,7 +34,7 @@ pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Resu
             stderr.read_to_end(&mut data).map(|_| data)
         })
         .map_err(&mut failed)?;
-    let start = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
@@ -45,21 +45,32 @@ pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Resu
                 return Err(e.into());
             }
         }
-        if start.elapsed().as_secs() >= seconds {
-            child.kill()?;
-            child.wait()?;
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
             bail!("引擎响应超时。")
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let errors = diagnostics.join().ok().context("读取引擎诊断失败")??;
+    let errors = join_before(diagnostics, deadline).context("读取引擎诊断失败")??;
     ensure!(
         status.success(),
         "引擎操作失败（{status}）。{}",
         session::worker_error(&errors)
     );
-    write.join().ok().context("写入引擎失败")??;
-    Ok(read.join().ok().context("读取引擎失败")??)
+    join_before(write, deadline).context("写入引擎失败")??;
+    Ok(join_before(read, deadline).context("读取引擎失败")??)
+}
+fn join_before<T>(handle: thread::JoinHandle<T>, deadline: Instant) -> Result<T> {
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            bail!("引擎响应超时。");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("引擎操作线程异常。"))
 }
 pub fn audio(action: &str, request: &Value) -> Result<Value> {
     let preview = action == "preview";
@@ -156,4 +167,28 @@ pub fn list(action: &str) -> Result<Value> {
 fn worker_diagnostics_translate_codes_without_echoing_stderr() {
     assert!(session::worker_error(b"Error: CONTROL open 32 secret").contains("拒绝访问"));
     assert!(!session::worker_error(b"unknown secret").contains("secret"));
+}
+#[test]
+fn execute_returns_output_and_enforces_total_timeout() {
+    let out = execute(Path::new("cmd.exe"), &["/C", "echo ok"], vec![], 2).unwrap();
+    assert_eq!(out.trim(), "ok");
+    let started = Instant::now();
+    let error = execute(
+        Path::new("powershell.exe"),
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 5",
+        ],
+        vec![],
+        1,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("引擎响应超时。"), "{error}");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
 }

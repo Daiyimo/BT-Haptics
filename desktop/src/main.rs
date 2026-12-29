@@ -216,6 +216,7 @@ struct App {
     visits: AtomicUsize,
     studio: Mutex<Studio>,
     operation: Mutex<()>,
+    probe: Mutex<()>,
     device_io: Mutex<()>,
     keep_awake: hardware::KeepAwake,
     closing: std::sync::atomic::AtomicBool,
@@ -239,6 +240,23 @@ impl App {
     // can wait for the current bounded query, without rejecting config writes.
     fn claim_device(&self) -> std::sync::MutexGuard<'_, ()> {
         self.device_io.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    // Audio probes are serialized separately so status reads and session stop
+    // stay responsive. Session start and exit take this gate as well.
+    fn begin_probe(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        let guard = match self.probe.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => bail!("音频探针正在运行，请稍后重试。"),
+        };
+        ensure!(
+            !self.closing.load(std::sync::atomic::Ordering::Acquire),
+            "程序正在退出。"
+        );
+        Ok(guard)
+    }
+    fn wait_probe(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.probe.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn poll_device(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
         let guard = match self.device_io.try_lock() {
@@ -334,6 +352,7 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         visits: AtomicUsize::new(0),
         studio: Mutex::default(),
         operation: Mutex::default(),
+        probe: Mutex::default(),
         device_io: Mutex::default(),
         keep_awake: Default::default(),
         closing: Default::default(),
