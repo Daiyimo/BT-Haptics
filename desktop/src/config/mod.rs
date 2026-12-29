@@ -524,7 +524,9 @@ fn normalize_presets(d: Device, presets: &mut Presets, current: &Presets) -> Res
 
 fn usable_presets(list: &mut Presets, d: Device) {
     list.retain_mut(|entry| {
-        let Some(p) = entry.as_mut() else { return false };
+        let Some(p) = entry.as_mut() else {
+            return false;
+        };
         if p.name.as_deref().is_none_or(|name| name.trim().is_empty()) {
             return false;
         }
@@ -539,6 +541,18 @@ fn usable_presets(list: &mut Presets, d: Device) {
 fn load_presets(path: &Path, d: Device) -> Result<Presets> {
     let mut list: Presets = store::read(path)?.unwrap_or_default();
     usable_presets(&mut list, d);
+    Ok(list)
+}
+
+// A non-empty backup with no usable entries is not an empty list to restore:
+// it must not replace the user's current presets.
+fn usable_backup_presets(path: &Path, d: Device) -> Result<Presets> {
+    let mut list: Presets = store::backup(path)?;
+    let had_entries = !list.is_empty();
+    usable_presets(&mut list, d);
+    if had_entries && list.is_empty() {
+        bail!(ConfigError::MissingBackup);
+    }
     Ok(list)
 }
 
@@ -592,7 +606,21 @@ pub fn write(root: &Path, device: &Value, kind: &str, mut body: Value) -> Result
         ),
         Kind::Presets => {
             let mut list = serde_json::from_value(body)?;
-            normalize_presets(d, &mut list, &load_presets(&paths.existing(), d)?)?;
+            let current = load_presets(&paths.existing(), d)?;
+            // Restoring the exact usable backup list may keep its legacy names
+            // and unchanged settings. New, edited or imported lists stay strict.
+            let backup = usable_backup_presets(&paths.backup(), d).ok();
+            let reference = match backup {
+                Some(previous)
+                    if !previous.is_empty()
+                        && serde_json::to_value(&list).ok()
+                            == serde_json::to_value(&previous).ok() =>
+                {
+                    previous
+                }
+                _ => current,
+            };
+            normalize_presets(d, &mut list, &reference)?;
             store::write(path, &list)
         }
     }
@@ -673,11 +701,7 @@ pub fn backup(root: &Path, device: &Value, mode: &str) -> Result<Value> {
             json!(p)
         }
         Kind::DualSense => json!(store::backup::<DualSense>(&path)?.normalized()),
-        Kind::Presets => {
-            let mut list = store::backup(&path)?;
-            usable_presets(&mut list, d);
-            json!(list)
-        }
+        Kind::Presets => json!(usable_backup_presets(&path, d)?),
         Kind::Options => unreachable!(),
     })
 }

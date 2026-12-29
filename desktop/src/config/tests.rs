@@ -377,6 +377,93 @@ fn preset_backup_keeps_usable_legacy_entries_without_rewriting_the_backup() -> R
 }
 
 #[test]
+fn restoring_the_exact_previous_preset_list_keeps_legacy_names() -> Result<()> {
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let d = device();
+    let long = "长".repeat(41);
+    let original = json!([
+        {"name":long.clone(),"settings":{"gripGain":42}},
+        {"name":"normal","settings":{}}
+    ]);
+    fs::write(
+        root.join("5173.presets.json"),
+        serde_json::to_vec(&original)?,
+    )?;
+    write(root, &d, "presets", json!([]))?;
+    let previous = backup(root, &d, "presets")?;
+    assert_eq!(previous.as_array().unwrap().len(), 2);
+    assert_eq!(previous[0]["name"], long);
+    assert_eq!(previous[0]["settings"]["gripGain"], 42);
+    let restored = write(root, &d, "presets", previous)?;
+    assert_eq!(restored[0]["name"], long);
+    assert_eq!(restored[0]["settings"]["gripGain"], 42);
+    assert_eq!(read(root, &d, "presets")?, restored);
+    Ok(())
+}
+
+#[test]
+fn changed_or_new_long_named_presets_are_still_rejected() -> Result<()> {
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let d = device();
+    let long = "长".repeat(41);
+    let original = json!([
+        {"name":long.clone(),"settings":{"gripGain":42}},
+        {"name":"normal","settings":{}}
+    ]);
+    fs::write(
+        root.join("5173.presets.json"),
+        serde_json::to_vec(&original)?,
+    )?;
+    write(root, &d, "presets", json!([]))?;
+    let main = fs::read(root.join("5173.presets.json"))?;
+    let bak = fs::read(root.join("5173.presets.json.bak"))?;
+    let previous = backup(root, &d, "presets")?;
+    let mut changed = previous.clone();
+    changed[0]["settings"]["gripGain"] = json!(43);
+    let error = write(root, &d, "presets", changed).unwrap_err();
+    assert!(error.to_string().contains("40 个字符"), "{error}");
+    let mut added = previous;
+    added
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"新".repeat(41),"settings":{}}));
+    let error = write(root, &d, "presets", added).unwrap_err();
+    assert!(error.to_string().contains("40 个字符"), "{error}");
+    let error = import(root, &d, json!([{"name":"导".repeat(41),"settings":{}}])).unwrap_err();
+    assert!(error.to_string().contains("40 个字符"), "{error}");
+    assert_eq!(fs::read(root.join("5173.presets.json"))?, main);
+    assert_eq!(fs::read(root.join("5173.presets.json.bak"))?, bak);
+    Ok(())
+}
+
+#[test]
+fn unusable_nonempty_backup_is_not_an_empty_restore() -> Result<()> {
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let d = device();
+    let main = root.join("5173.presets.json");
+    let original = serde_json::to_vec(&json!([{"name":"existing","settings":{}}]))?;
+    fs::write(&main, &original)?;
+    fs::write(
+        root.join("5173.presets.json.bak"),
+        serde_json::to_vec(&json!([
+            null,
+            {"name":"","settings":{}},
+            {"name":"missing-settings"}
+        ]))?,
+    )?;
+    let error = backup(root, &d, "presets").unwrap_err();
+    assert_eq!(super::error_status(&error), Some(404), "{error}");
+    assert_eq!(fs::read(&main)?, original);
+    let empty = Sandbox::new();
+    fs::write(empty.0.join("5173.presets.json.bak"), b"[]")?;
+    assert_eq!(backup(&empty.0, &d, "presets")?, json!([]));
+    Ok(())
+}
+
+#[test]
 fn invalid_new_or_imported_presets_fail_without_touching_files() -> Result<()> {
     let dir = Sandbox::new();
     let root = &dir.0;
@@ -403,19 +490,18 @@ fn invalid_new_or_imported_presets_fail_without_touching_files() -> Result<()> {
     )
     .unwrap_err();
     assert!(
-        error.to_string().contains("对白频段和背景声抑制仅适用于连续模式"),
+        error
+            .to_string()
+            .contains("对白频段和背景声抑制仅适用于连续模式"),
         "{error}"
     );
     assert_eq!(fs::read(&main)?, before_main);
     assert_eq!(fs::read(&bak)?, before_bak);
-    let error = import(
-        root,
-        &d,
-        json!([{"name":"bad-import","settings":invalid}]),
-    )
-    .unwrap_err();
+    let error = import(root, &d, json!([{"name":"bad-import","settings":invalid}])).unwrap_err();
     assert!(
-        error.to_string().contains("对白频段和背景声抑制仅适用于连续模式"),
+        error
+            .to_string()
+            .contains("对白频段和背景声抑制仅适用于连续模式"),
         "{error}"
     );
     assert_eq!(fs::read(&main)?, before_main);
@@ -455,19 +541,14 @@ fn legacy_invalid_presets_stay_readable_and_unchanged_entries_can_be_kept() -> R
         {"name":long.clone(),"settings":{"audioResponse":"rhythm","dialogueStrength":60}},
         {"name":"normal","settings":{}}
     ]);
-    fs::write(
-        root.join("5173.presets.json"),
-        serde_json::to_vec(&legacy)?,
-    )?;
+    fs::write(root.join("5173.presets.json"), serde_json::to_vec(&legacy)?)?;
     let loaded = read(root, &d, "presets")?;
     assert_eq!(loaded.as_array().unwrap().len(), 2);
     assert_eq!(loaded[0]["name"], long);
     assert_eq!(loaded[0]["settings"]["dialogueStrength"], 60);
     let current: Presets = serde_json::from_value(loaded.clone())?;
     let mut kept = current.clone();
-    kept.push(serde_json::from_value(
-        json!({"name":"new","settings":{}}),
-    )?);
+    kept.push(serde_json::from_value(json!({"name":"new","settings":{}}))?);
     normalize_presets((&d).into(), &mut kept, &current)?;
     assert_eq!(kept.len(), 3);
     let mut changed_json = loaded;
@@ -475,7 +556,9 @@ fn legacy_invalid_presets_stay_readable_and_unchanged_entries_can_be_kept() -> R
     let mut changed: Presets = serde_json::from_value(changed_json)?;
     let error = normalize_presets((&d).into(), &mut changed, &kept).unwrap_err();
     assert!(
-        error.to_string().contains("对白频段和背景声抑制仅适用于连续模式"),
+        error
+            .to_string()
+            .contains("对白频段和背景声抑制仅适用于连续模式"),
         "{error}"
     );
     Ok(())
