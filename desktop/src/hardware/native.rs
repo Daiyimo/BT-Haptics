@@ -625,6 +625,57 @@ fn restore_chunk(
     parse_write_ack(&response, RATE_CHUNK_OFFSET, chunk)
 }
 
+fn uncertain(error: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!("{error} 手柄当前配置状态不确定，请重新连接手柄并核实回报率。")
+}
+
+fn finish_write(
+    ack: Result<Option<Vec<u8>>>,
+    offset: usize,
+    chunk: &[u8; PROFILE_CHUNK],
+) -> Result<()> {
+    let ack = ack
+        .map_err(uncertain)?
+        .ok_or_else(|| uncertain("手柄未确认回报率写入。"))?;
+    parse_write_ack(&ack, offset, chunk).map_err(uncertain)
+}
+
+fn finish_save(saved: Result<Option<Vec<u8>>>, restore: impl FnOnce() -> Result<()>) -> Result<()> {
+    let saved = saved
+        .map_err(uncertain)?
+        .ok_or_else(|| uncertain("手柄未确认保存回报率配置。"))?;
+    match parse_save_ack(&saved) {
+        Ok(()) => Ok(()),
+        // 仅手柄返回明确错误码时才视为拒绝保存并尝试恢复原块。
+        Err(error) if saved.len() >= 3 && saved.starts_with(&[2, RATE_SAVE]) && saved[2] != 0 => {
+            match restore() {
+                Ok(()) => Err(error),
+                Err(restore) => Err(anyhow::anyhow!(
+                    "{error} 恢复原配置块失败（{restore}），请重新连接手柄并核实回报率。"
+                )),
+            }
+        }
+        Err(error) => Err(uncertain(error)),
+    }
+}
+
+fn verify_saved(
+    verified: &[u8; PROFILE_CHUNK],
+    expected: &[u8; PROFILE_CHUNK],
+    rate_hz: u16,
+) -> Result<u16> {
+    let stored = decode_rate_flag(verified[RATE_FLAG_INDEX]).map_err(uncertain)?;
+    ensure!(
+        stored == rate_hz,
+        "回报率写入后回读为 {stored}Hz，与目标 {rate_hz}Hz 不一致。"
+    );
+    ensure!(
+        verified == expected,
+        "保存后回读的配置块与写入内容不一致，其他配置可能被意外改动，请重新连接手柄核实。"
+    );
+    Ok(stored)
+}
+
 fn write_rate(
     device: &Value,
     rate_hz: u16,
@@ -658,9 +709,8 @@ fn write_rate(
         },
         400,
         deadline,
-    )?
-    .context("手柄未确认回报率写入。")?;
-    parse_write_ack(&ack, RATE_CHUNK_OFFSET, &updated)?;
+    );
+    finish_write(ack, RATE_CHUNK_OFFSET, &updated)?;
     let save = save_request();
     let save_accepts = [RATE_SAVE];
     let saved = exchange_report(
@@ -674,18 +724,12 @@ fn write_rate(
         },
         400,
         deadline,
-    )?
-    .context("手柄未确认保存回报率配置。")?;
-    if let Err(error) = parse_save_ack(&saved) {
-        let _ = restore_chunk(&file, len, permit, deadline, &original);
-        return Err(error);
-    }
-    let verified = read_profile_chunk(&file, len, permit, deadline)?;
-    let stored = decode_rate_flag(verified[RATE_FLAG_INDEX])?;
-    ensure!(
-        stored == rate_hz,
-        "回报率写入后回读为 {stored}Hz，与目标 {rate_hz}Hz 不一致。"
     );
+    finish_save(saved, || {
+        restore_chunk(&file, len, permit, deadline, &original)
+    })?;
+    let verified = read_profile_chunk(&file, len, permit, deadline).map_err(uncertain)?;
+    let stored = verify_saved(&verified, &updated, rate_hz)?;
     Ok(rate_json(
         true,
         Some(stored),
@@ -751,7 +795,7 @@ pub fn set_report_rate(device: &Value, rate_hz: u16) -> Result<Value> {
             let _ = tx.send(value);
         })?;
     rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .context(DRAINING)?
+        .map_err(|_| uncertain("未收到回报率写入结果。"))?
 }
 
 pub fn buttons(device: &Value) -> Result<Value> {
@@ -1057,5 +1101,89 @@ mod tests {
         assert!(
             set_report_rate(&json!({"pid": "5174", "id": "x", "access": "grip"}), 500).is_err()
         );
+    }
+
+    #[test]
+    fn save_rejection_restores_once_and_reports_restore_failure() {
+        let mut called = 0;
+        let error = finish_save(Ok(Some(vec![2, RATE_SAVE, 1])), || {
+            called += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(called, 1);
+        assert!(error.to_string().contains("错误码 1"));
+        assert!(!error.to_string().contains("恢复原配置块失败"));
+
+        called = 0;
+        let error = finish_save(Ok(Some(vec![2, RATE_SAVE, 2])), || {
+            called += 1;
+            bail!("恢复写入超时")
+        })
+        .unwrap_err();
+        assert_eq!(called, 1);
+        let text = format!("{error:#}");
+        assert!(text.contains("错误码 2"));
+        assert!(text.contains("恢复原配置块失败"));
+        assert!(text.contains("恢复写入超时"));
+        assert!(text.contains("重新连接"));
+    }
+
+    #[test]
+    fn uncertain_acknowledgements_never_retry_writes() {
+        for response in [
+            Ok(None),
+            Err(anyhow::anyhow!("原生输入读取失败。")),
+            Ok(Some(vec![2, RATE_SAVE])),
+            Ok(Some(vec![2, 0x99, 0])),
+        ] {
+            let text = finish_save(response, || panic!("unexpected restore"))
+                .unwrap_err()
+                .to_string();
+            assert!(text.contains("状态不确定"));
+            assert!(text.contains("重新连接手柄并核实"));
+        }
+        let chunk = [0x5a; PROFILE_CHUNK];
+        let acks: [Result<Option<Vec<u8>>>; 2] =
+            [Ok(None), Ok(Some(vec![2, RATE_WRITE, 0x1e, 0x0c, 0, 0]))];
+        for ack in acks {
+            let error = finish_write(ack, RATE_CHUNK_OFFSET, &chunk)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("状态不确定"));
+        }
+        assert!(
+            finish_save(Ok(Some(vec![2, RATE_SAVE, 0])), || {
+                panic!("confirmed save must not restore")
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn readback_checks_all_48_bytes_without_overwriting() {
+        let mut original = [0x5a; PROFILE_CHUNK];
+        original[RATE_FLAG_INDEX] = 0;
+        let mut updated = original;
+        updated[RATE_FLAG_INDEX] = 1;
+        assert_eq!(verify_saved(&updated, &updated, 1000).unwrap(), 1000);
+
+        let mut changed = updated;
+        changed[0] ^= 0x01;
+        let error = verify_saved(&changed, &updated, 1000)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("意外改动"));
+        assert!(!error.contains("与目标"));
+
+        let mut changed = updated;
+        changed[PROFILE_CHUNK - 1] ^= 0x80;
+        assert!(verify_saved(&changed, &updated, 1000).is_err());
+
+        let mut slow = updated;
+        slow[RATE_FLAG_INDEX] = 0;
+        let error = verify_saved(&slow, &updated, 1000).unwrap_err().to_string();
+        assert!(error.contains("回读为 500Hz"));
+        assert!(error.contains("与目标 1000Hz 不一致"));
     }
 }

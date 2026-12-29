@@ -35,7 +35,7 @@ export async function refreshDevices(event, background = false) {
     const previous = state.selectedId;
     const revision = state.loadRevision;
     const scan = await request("/api/devices?details=true");
-    if (revision !== state.loadRevision || state.motorTesting || state.resetting || state.saving) return;
+    if (revision !== state.loadRevision || state.motorTesting || state.resetting || state.saving || reportRateBusy) return;
     if (background && (activeSession() || state.dirty.size || state.loading || state.busy ||
         (scan.issue === state.scanIssue && scan.devices.length === previousDevices.length &&
          scan.devices.every((d,i) => d.id === previousDevices[i].id && d.art === previousDevices[i].art &&
@@ -438,8 +438,8 @@ function renderReportRate(result = state.reportRate, message = "", tone = "") {
 }
 
 export async function loadReportRate(device = selectedDevice()) {
+  if (reportRateBusy) return;
   const revision = ++reportRateRequest;
-  reportRateBusy = false;
   if (!device || state.demo) {
     state.reportRate = null;
     renderReportRate(null, !device ? "请先选择手柄。" : "演示模式不读取真实手柄回报率。");
@@ -466,24 +466,26 @@ export function bindReportRate() {
     const rate = Number(select.value);
     if (!device || !state.reportRate?.supported || ![500, 1000].includes(rate) ||
         reportRateBusy || activeSession() || state.serviceDisconnected) return;
-    const revision = ++reportRateRequest;
+    reportRateRequest++;
     reportRateBusy = true;
     renderReportRate(state.reportRate, `正在写入手柄并保存为 ${rate}Hz…`);
+    let saved = false;
     try {
       const result = await request(reportRatePath(device), {
         method: "PUT", body: JSON.stringify({ rateHz: rate }), timeoutMs: 10000
       });
-      if (revision !== reportRateRequest || device.id !== state.selectedId) return;
-      state.reportRate = result;
-      reportRateBusy = false;
-      renderReportRate(result);
-      toast(result.message || `回报率已保存为 ${rate}Hz。`);
+      if (device.id === state.selectedId) {
+        state.reportRate = result;
+        saved = true;
+      }
     } catch (error) {
-      if (revision !== reportRateRequest || device.id !== state.selectedId) return;
+      if (device.id === state.selectedId) toast(error.message, true);
+    } finally {
       reportRateBusy = false;
-      toast(error.message, true);
-      await loadReportRate(device);
     }
+    if (!saved) return loadReportRate();
+    renderReportRate(state.reportRate);
+    toast(state.reportRate.message || `回报率已保存为 ${rate}Hz。`);
   });
   document.addEventListener("bth:route", event => {
     if (event.detail === "drivers" && !reportRateBusy) loadReportRate();
@@ -594,6 +596,6 @@ function ownerWithoutLoadedProfile() {
   const owner = state.activeDevice;
   if (browsingSession && browsingSession === state.session?.sessionId && selectedDevice()) return null;
   return activeSession() && owner && owner.id !== state.selectedId && !state.dirty.size
-    && !state.loading && !state.saving && !state.presetsBusy && !state.motorTesting && !state.busy && !state.resetting
+    && !state.loading && !state.saving && !state.presetsBusy && !state.motorTesting && !state.busy && !state.resetting && !reportRateBusy
     ? owner : null;
 }

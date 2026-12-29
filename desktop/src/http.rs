@@ -654,18 +654,26 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             }
         }
         ("GET", ["devices", key, "report-rate"]) => {
-            let d = device(key, id)?;
+            let Some(id) = id.filter(|s| !s.trim().is_empty()) else {
+                return Ok(invalid());
+            };
+            let d = device(key, Some(id))?;
             if !hardware::report_rate_supported(&d) {
                 json!({"supported":false,"rateHz":null,"message":"仅鲲鹏 70 6D 系列支持切换回报率。"})
-            } else if app.session().active() || hardware::vendor_running() {
-                json!({"supported":true,"rateHz":null,"message":"请先停止会话并退出北通智控，再读取手柄回报率。"})
             } else if let Some(_poll) = app.poll_device() {
-                hardware::report_rate(&d)?
+                if app.session().active() || hardware::vendor_running() {
+                    json!({"supported":true,"rateHz":null,"message":"请先停止会话并退出北通智控，再读取手柄回报率。"})
+                } else {
+                    hardware::report_rate(&d)?
+                }
             } else {
                 json!({"supported":true,"rateHz":null,"message":"正在进行其他设备操作，请稍后重试。"})
             }
         }
         ("PUT", ["devices", key, "report-rate"]) => {
+            let Some(id) = id.filter(|s| !s.trim().is_empty()) else {
+                return Ok(invalid());
+            };
             let Some(rate) = body["rateHz"]
                 .as_u64()
                 .and_then(|value| u16::try_from(value).ok())
@@ -680,7 +688,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let _device_io = app.claim_device();
             let mut studio = app.lock();
             studio.scan(app, false)?;
-            let d = studio.device(key, id)?;
+            let d = studio.device(key, Some(id))?;
             drop(studio);
             hardware::set_report_rate(&d, rate)?
         }
@@ -854,6 +862,44 @@ mod tests {
                 None
             ),
             404
+        );
+    }
+    #[test]
+    fn report_rate_requires_explicit_exact_device_id() {
+        let app = test_app(&env::temp_dir());
+        for id in ["a", "b"] {
+            app.lock().devices.push(json!({
+                "pid":"5126","id":id,"path":"fixture","access":"ready","nativeButtons":false
+            }));
+        }
+        for query in ["", "?deviceId=", "?deviceId=%20%09"] {
+            let path = format!("/api/devices/5126/report-rate{query}");
+            assert_eq!(call(&app, "GET", &path, "", None), 400, "{path}");
+            assert_eq!(
+                call(&app, "PUT", &path, r#"{"rateHz":500}"#, None),
+                400,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            call(
+                &app,
+                "GET",
+                "/api/devices/5126/report-rate?deviceId=c",
+                "",
+                None
+            ),
+            404
+        );
+        assert_eq!(
+            call(
+                &app,
+                "GET",
+                "/api/devices/5126/report-rate?deviceId=a",
+                "",
+                None
+            ),
+            200
         );
     }
     #[test]
