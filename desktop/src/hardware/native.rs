@@ -460,6 +460,14 @@ impl Permit {
         Ok(Self(key))
     }
 }
+pub(crate) fn ensure_idle(id: &str) -> Result<()> {
+    let busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    ensure!(
+        !busy.keys().any(|(other, _)| other == id),
+        "手柄正在执行其他操作，请稍后重试。"
+    );
+    Ok(())
+}
 impl Lease for Permit {
     fn draining(&self) {
         BUSY.lock()
@@ -472,6 +480,15 @@ impl Drop for Permit {
         BUSY.lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.0);
+    }
+}
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) struct TestHold(Permit);
+#[cfg(test)]
+impl TestHold {
+    pub(crate) fn new(id: &str) -> Self {
+        Self(Permit::reserve_exclusive(id, Instant::now() + Duration::from_secs(60)).unwrap())
     }
 }
 fn query(device: &Value, command: u8) -> Result<Value> {
@@ -1078,6 +1095,37 @@ mod tests {
         assert!(Permit::reserve_exclusive("rate-pad", end).is_err());
         drop(battery);
         assert!(Permit::reserve_exclusive("rate-pad", end).is_ok());
+    }
+
+    #[test]
+    fn pending_rate_permit_blocks_same_device_until_released() {
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _permit =
+                Permit::reserve_exclusive("rate-drain", Instant::now() + Duration::from_secs(60))
+                    .unwrap();
+            ready_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        ready_rx.recv().unwrap();
+        assert!(ensure_idle("rate-drain").is_err());
+        assert!(ensure_idle("other-drain").is_ok());
+        assert!(
+            Permit::reserve_exclusive("rate-drain", Instant::now() + Duration::from_secs(60))
+                .is_err()
+        );
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(ensure_idle("rate-drain").is_ok());
+
+        // A timed-out request keeps its expired permit until the background
+        // kernel I/O has actually drained.
+        let stalled = Permit::reserve_exclusive("rate-stalled", Instant::now()).unwrap();
+        assert!(ensure_idle("rate-stalled").is_err());
+        assert!(ensure_idle("other-drain").is_ok());
+        drop(stalled);
+        assert!(ensure_idle("rate-stalled").is_ok());
     }
 
     #[test]

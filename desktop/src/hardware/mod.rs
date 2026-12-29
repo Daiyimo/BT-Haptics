@@ -18,7 +18,12 @@ pub(crate) use catalog::mark_session_attached;
 pub use discovery::{scan, scan_display, serial, supported, vendor_running};
 pub(crate) use keep_awake::KeepAwake;
 pub use monitor::{observe, rates};
+pub(crate) use native::ensure_idle as ensure_device_idle;
 pub use native::{buttons, report_rate, report_rate_supported, set_report_rate};
+#[cfg(test)]
+pub(crate) fn hold_device_for_test(id: &str) -> native::TestHold {
+    native::TestHold::new(id)
+}
 pub use system::{drivers, fresh_drivers, login, preview_drivers, recover, set_login, usbip};
 pub use xinput::{can_grip, input};
 

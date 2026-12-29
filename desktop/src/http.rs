@@ -550,6 +550,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let request = start_request.context("启动请求未校验。")?;
             ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
             let _device_io = app.claim_device();
+            hardware::ensure_device_idle(request.device_id.as_deref().unwrap_or_default())?;
             let mut studio = app.lock();
             studio.scan(app, false)?;
             let pid = request.pid.as_deref().unwrap_or_default();
@@ -629,6 +630,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 return Ok(invalid());
             };
             let _device_io = app.claim_device();
+            hardware::ensure_device_idle(field(&body, "deviceId"))?;
             let mut studio = app.lock();
             studio.scan(app, false)?;
             let d = studio.device(field(&body, "pid"), Some(field(&body, "deviceId")))?;
@@ -844,6 +846,67 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn pending_device_io_blocks_same_device_and_releases_after_timeout() -> Result<()> {
+        let app = test_app(&env::temp_dir());
+        app.lock().devices.push(json!({
+            "pid":"5173","id":"a","path":"fixture","shoulders":true,"direct":true,
+            "nativeRhythm":true,"forceTriggers":true,"nativeButtons":true,"access":"ready"
+        }));
+        let query = Query::from([("deviceId".to_owned(), "a".to_owned())]);
+        let profile = api(
+            &app,
+            "GET",
+            "/api/devices/5173/profile",
+            &query,
+            "",
+            Value::Null,
+        )?;
+        let tag = header(profile.headers(), "etag");
+        let hold = hardware::hold_device_for_test("a");
+        for (method, path, body, tag) in [
+            (
+                "POST",
+                "/api/session/start",
+                r#"{"pid":"5173","mode":"audio","deviceId":"a"}"#,
+                Some(tag),
+            ),
+            (
+                "POST",
+                "/api/test/motor",
+                r#"{"pid":"5173","deviceId":"a","channel":0}"#,
+                None,
+            ),
+        ] {
+            let response = call_response(&app, method, path, body, tag);
+            assert_eq!(response.status(), 409, "{method} {path}");
+            assert!(
+                error_message(response).contains("手柄正在执行其他操作"),
+                "{method} {path}"
+            );
+            assert!(app.device_io.try_lock().is_ok(), "{method} {path}");
+        }
+        // Another device is unaffected by the pending I/O on "a".
+        let other = call_response(
+            &app,
+            "POST",
+            "/api/test/motor",
+            r#"{"pid":"0000","deviceId":"b","channel":0}"#,
+            None,
+        );
+        assert_eq!(other.status(), 404);
+        drop(hold);
+        // After the background I/O releases its permit, "a" reaches normal validation.
+        let released = call_response(
+            &app,
+            "POST",
+            "/api/test/motor",
+            r#"{"pid":"0000","deviceId":"a","channel":0}"#,
+            None,
+        );
+        assert_eq!(released.status(), 404);
+        Ok(())
+    }
+    #[test]
     fn profile_round_trip_and_revision_guard() -> Result<()> {
         let root = env::temp_dir().join(Uuid::new_v4().to_string());
         fs::create_dir(&root)?;
@@ -1047,6 +1110,18 @@ mod tests {
         call_response(app, method, path, body, tag)
             .status()
             .as_u16()
+    }
+    fn error_message(response: Response) -> String {
+        let bytes = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(axum::body::to_bytes(response.into_body(), usize::MAX))
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
     }
     #[test]
     fn backup_errors_and_request_types_map_to_expected_status() -> Result<()> {
