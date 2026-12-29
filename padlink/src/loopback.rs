@@ -55,6 +55,14 @@ fn valid_map(name: &str, native: bool) -> bool {
 fn live(lease: u32, now: u32) -> bool {
     now.wrapping_sub(lease) < 1500
 }
+fn stop_feedback<T>(
+    primary: Result<T>,
+    mut output: impl FnMut() -> Result<()>,
+    mut motion: impl FnMut() -> Result<()>,
+) -> Result<T> {
+    let result = cleanup(primary, output());
+    cleanup(result, motion())
+}
 
 struct Host {
     parent: Handle,
@@ -426,8 +434,11 @@ fn stream(
         }
         Ok(())
     })();
-    let result = cleanup(result, motion.map_or(Ok(()), |mut m| m.close()));
-    let result = cleanup(result, output.map_or(Ok(()), |mut o| o.close()));
+    let result = stop_feedback(
+        result,
+        || output.as_mut().map_or(Ok(()), |o| o.close()),
+        || motion.as_mut().map_or(Ok(()), |m| m.close()),
+    );
     cleanup(result, bridge.send_gated(&neutral, false))
 }
 
@@ -441,6 +452,39 @@ fn lease_and_map() {
     assert!(valid_map(name, true));
     assert!(!valid_map(name, false));
     assert!(!valid_map(&name[1..], true));
+}
+#[test]
+fn feedback_stops_before_motion_and_keeps_both_cleanup_errors() {
+    use std::cell::RefCell;
+    let order = RefCell::new(Vec::new());
+    let result: Result<()> = stop_feedback(
+        Ok(()),
+        || {
+            order.borrow_mut().push("output");
+            Err("output cleanup failed".into())
+        },
+        || {
+            order.borrow_mut().push("motion");
+            Err("motion cleanup failed".into())
+        },
+    );
+    assert_eq!(*order.borrow(), ["output", "motion"]);
+    assert_eq!(result.unwrap_err().to_string(), "output cleanup failed");
+
+    let order = RefCell::new(Vec::new());
+    let result: Result<()> = stop_feedback(
+        Err("primary failed".into()),
+        || {
+            order.borrow_mut().push("output");
+            Ok(())
+        },
+        || {
+            order.borrow_mut().push("motion");
+            Err("motion cleanup failed".into())
+        },
+    );
+    assert_eq!(*order.borrow(), ["output", "motion"]);
+    assert_eq!(result.unwrap_err().to_string(), "primary failed");
 }
 
 #[test]

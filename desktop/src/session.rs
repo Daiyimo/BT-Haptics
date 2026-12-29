@@ -1441,8 +1441,12 @@ fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
             exited = Instant::now()
         }
         if let Some(code) = exit {
-            if drained || exited.elapsed().as_secs() >= 1 {
+            if drained {
                 r.finish(code.success(), &root);
+                return;
+            }
+            if exited.elapsed().as_secs() >= 1 {
+                r.finish(false, &root);
                 return;
             }
         } else if let Some(reason) = r.tick(start) {
@@ -1564,6 +1568,42 @@ mod tests {
         r.line("AUDIO_RECONNECT");
         assert!(r.tick(now).unwrap().contains("重连"));
     }
+    #[test]
+    fn monitor_requires_drained_pipes_for_success_and_keeps_real_error() {
+        use std::process::Command;
+        let root = sandbox();
+        let id = Uuid::new_v4();
+        let (_, shared) = fake_session(&id.to_string());
+        {
+            let mut r = shared.lock().unwrap();
+            r.closed = true;
+            r.stop_at = Some(Instant::now());
+        }
+        // The shell exits immediately, but its background child keeps the
+        // inherited stdout/stderr handles open past the one-second grace period.
+        let child = Command::new("cmd")
+            .args([
+                "/C",
+                "echo AUDIO_PROCESS_EXITED 1>&2 & start /B powershell -NoProfile -Command Start-Sleep -Milliseconds 2500",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        monitor(child, shared.clone(), root.clone(), id);
+        let r = shared.lock().unwrap();
+        assert_eq!(r.status["state"], "error");
+        assert!(
+            r.status["message"]
+                .as_str()
+                .unwrap()
+                .contains("所选游戏进程已退出"),
+            "{}",
+            r.status["message"]
+        );
+        drop(r);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn test_app(root: &Path) -> App {
         App {
@@ -1640,12 +1680,7 @@ mod tests {
         }
         let app = test_app(&root);
         let error = pending
-            .start(
-                &app,
-                &json!({"mode": "audio"}),
-                Value::Null,
-                Value::Null,
-            )
+            .start(&app, &json!({"mode": "audio"}), Value::Null, Value::Null)
             .unwrap_err();
         assert!(error.to_string().contains("隔离恢复尚未确认"), "{error}");
         assert!(pending_shared.lock().unwrap().held_control.is_some());
