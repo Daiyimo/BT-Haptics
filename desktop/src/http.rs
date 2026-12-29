@@ -295,6 +295,27 @@ impl std::fmt::Display for NotConnected {
 fn uuid(v: &Value) -> Option<Uuid> {
     Uuid::parse_str(v.as_str()?).ok().filter(|v| !v.is_nil())
 }
+
+// A blocked button poll must still describe why it is blocked. Without the
+// state/backoff fields the page mistakes it for "no report" and retries too
+// fast. Keep the same shape as hardware::buttons so old clients still parse it.
+fn button_poll_blocked(id: &str, state: &str, message: &str, retry_after_ms: u64) -> Value {
+    json!({
+        "deviceId": id,
+        "state": state,
+        "available": false,
+        "mask": 0,
+        "message": message,
+        "buttons": null,
+        "axes": null,
+        "triggers": null,
+        "extraButtons": null,
+        "lastValidAt": null,
+        "lastValidAgeMs": null,
+        "retryAfterMs": retry_after_ms
+    })
+}
+
 fn options(root: &Path) -> Result<Value> {
     let mut opts = config::read(root, &Value::Null, "options")?;
     opts["startAtLogin"] = json!(hardware::login());
@@ -469,6 +490,15 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
     let result = match route {
         ("GET", ["devices"]) => {
             let scan = app.lock().scan(app, true)?;
+            if q.get("activity").is_some_and(|s| s == "1") {
+                let ids: Vec<String> = scan["devices"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|device| device["id"].as_str().map(str::to_owned))
+                    .collect();
+                hardware::note_activity(&ids);
+            }
             if q.get("details").is_some_and(|s| s == "true") {
                 scan
             } else {
@@ -566,6 +596,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
             let _device_io = app.claim_device();
             hardware::ensure_device_idle(request.device_id.as_deref().unwrap_or_default())?;
+            hardware::forget_buttons(request.device_id.as_deref().unwrap_or_default());
             let mut studio = app.lock();
             studio.scan(app, false)?;
             let pid = request.pid.as_deref().unwrap_or_default();
@@ -672,12 +703,18 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 }
             } else if let Some(_poll) = app.poll_device() {
                 if app.session().active() || hardware::vendor_running() {
-                    json!({"deviceId":id,"available":false,"mask":0,"buttons":null,"axes":null,"triggers":null,"extraButtons":null,"message":"请先停止会话并退出北通智控。"})
+                    // The cache may hold a sample from before the session or
+                    // vendor tool took the device. Drop it so the next poll
+                    // cannot surface it as fresh; an in-flight worker is
+                    // allowed to finish and its result is simply discarded.
+                    hardware::forget_buttons(id);
+                    button_poll_blocked(id, "waiting", "请先停止会话并退出北通智控。", 1000)
                 } else {
                     hardware::buttons(&d)?
                 }
             } else {
-                json!({"deviceId":id,"available":false,"mask":0,"message":"正在进行其他设备操作。"})
+                hardware::forget_buttons(id);
+                button_poll_blocked(id, "busy", "正在进行其他设备操作。", 250)
             }
         }
         ("GET", ["devices", key, "report-rate"]) => {
@@ -1099,6 +1136,39 @@ mod tests {
             None,
         );
         assert_eq!(released.status(), 404);
+        Ok(())
+    }
+    #[test]
+    fn blocked_button_poll_reports_state_and_backoff() -> Result<()> {
+        let app = test_app(&env::temp_dir());
+        app.lock().devices.push(json!({
+            "pid":"5173","id":"a","path":"fixture","shoulders":true,"direct":true,
+            "nativeRhythm":true,"forceTriggers":true,"nativeButtons":true,"access":"ready"
+        }));
+        let hold = app.device_io.lock().unwrap_or_else(|e| e.into_inner());
+        let response = call_response(&app, "GET", "/api/test/buttons/5173?deviceId=a", "", None);
+        assert_eq!(response.status(), 200);
+        let body = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(axum::body::to_bytes(response.into_body(), usize::MAX))
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["deviceId"], "a");
+        assert_eq!(body["state"], "busy");
+        assert_eq!(body["available"], false);
+        assert_eq!(body["retryAfterMs"], 250);
+        assert!(body["lastValidAgeMs"].is_null());
+        assert!(body["buttons"].is_null());
+        assert!(body["message"].as_str().unwrap().contains("其他设备操作"));
+        drop(hold);
+
+        let waiting = button_poll_blocked("a", "waiting", "请先停止会话并退出北通智控。", 1000);
+        assert_eq!(waiting["state"], "waiting");
+        assert_eq!(waiting["available"], false);
+        assert_eq!(waiting["retryAfterMs"], 1000);
+        assert!(waiting["lastValidAgeMs"].is_null());
         Ok(())
     }
     #[test]

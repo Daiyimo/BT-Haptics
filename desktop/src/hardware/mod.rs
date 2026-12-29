@@ -17,8 +17,9 @@ pub use catalog::compatible_pids;
 pub(crate) use catalog::mark_session_attached;
 pub use discovery::{scan, scan_display, serial, supported, vendor_running};
 pub(crate) use keep_awake::KeepAwake;
-pub use monitor::{observe, rates};
+pub use monitor::{note_activity, observe, rates};
 pub(crate) use native::ensure_idle as ensure_device_idle;
+pub(crate) use native::forget_buttons;
 pub use native::{buttons, report_rate, report_rate_supported, set_report_rate};
 #[cfg(test)]
 pub(crate) fn hold_device_for_test(id: &str) -> native::TestHold {

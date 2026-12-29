@@ -147,6 +147,10 @@ const RATE_FLAG_INDEX: usize = RATE_FLAG_OFFSET - RATE_CHUNK_OFFSET;
 const RATE_UNSUPPORTED: &str = "仅鲲鹏 70 6D 系列支持切换回报率。";
 
 const DRAINING: &str = "正在等待手柄取消上次按键查询，请稍后重试。";
+const BUTTON_FRESH_MS: u64 = 250;
+const BUTTON_MIN_INTERVAL_MS: u64 = 100;
+const BUTTON_RETRY_BASE_MS: u64 = 250;
+const BUTTON_RETRY_MAX_MS: u64 = 2_000;
 
 fn request_bytes(command: u8) -> [u8; 64] {
     let mut report = [0; 64];
@@ -482,6 +486,202 @@ impl Drop for Permit {
             .remove(&self.0);
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum ButtonPhase {
+    #[default]
+    Valid,
+    NoReport,
+    Busy,
+}
+
+enum SampleOutcome {
+    Valid(Value),
+    NoReport(String),
+    Busy(String),
+}
+
+#[derive(Default)]
+struct ButtonSlot {
+    in_flight: bool,
+    generation: u64,
+    last_valid: Option<(Value, Instant, u64)>,
+    phase: ButtonPhase,
+    message: String,
+    failures: u32,
+    next_sample_at: Option<Instant>,
+}
+
+#[derive(Default)]
+struct ButtonCache {
+    next_generation: u64,
+    slots: HashMap<String, ButtonSlot>,
+}
+
+static BUTTONS: LazyLock<Mutex<ButtonCache>> = LazyLock::new(Default::default);
+
+fn button_retry_delay(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(3);
+    let millis = BUTTON_RETRY_BASE_MS
+        .saturating_mul(1u64 << shift)
+        .min(BUTTON_RETRY_MAX_MS);
+    Duration::from_millis(millis)
+}
+
+impl ButtonSlot {
+    fn view(&self, id: &str, now: Instant) -> Value {
+        let fresh = self.last_valid.as_ref().filter(|(_, at, _)| {
+            now.saturating_duration_since(*at) <= Duration::from_millis(BUTTON_FRESH_MS)
+        });
+        let state = if fresh.is_some() {
+            "valid"
+        } else if self.in_flight {
+            "busy"
+        } else {
+            match self.phase {
+                ButtonPhase::NoReport => "noReport",
+                ButtonPhase::Busy => "busy",
+                ButtonPhase::Valid if self.last_valid.is_some() => "stale",
+                ButtonPhase::Valid => "waiting",
+            }
+        };
+        let value = (state == "valid")
+            .then(|| fresh.map(|(value, _, _)| value))
+            .flatten();
+        let message = if let Some(value) = value {
+            value["message"]
+                .as_str()
+                .unwrap_or("映射前物理输入已连接。")
+                .to_owned()
+        } else if self.in_flight {
+            "正在读取物理按键…".to_owned()
+        } else if state == "noReport" {
+            if self.message.is_empty() {
+                "未收到映射前的物理按键报告。".to_owned()
+            } else {
+                self.message.clone()
+            }
+        } else if state == "stale" {
+            "物理按键数据已过期，等待重新读取。".to_owned()
+        } else if state == "busy" {
+            if self.message.is_empty() {
+                "正在进行其他设备操作。".to_owned()
+            } else {
+                self.message.clone()
+            }
+        } else {
+            "正在等待物理按键采样。".to_owned()
+        };
+        let last = self.last_valid.as_ref().map(|(_, at, epoch)| {
+            (
+                now.saturating_duration_since(*at).as_millis() as u64,
+                *epoch,
+            )
+        });
+        let retry_after_ms = if self.in_flight {
+            25
+        } else {
+            self.next_sample_at
+                .map(|at| at.saturating_duration_since(now).as_millis() as u64)
+                .unwrap_or(0)
+        };
+        json!({
+            "deviceId": id,
+            "state": state,
+            "available": state == "valid",
+            "mask": value.map_or(0, |value| value["mask"].as_u64().unwrap_or(0)),
+            "message": message,
+            "buttons": value.and_then(|value| value.get("buttons")).cloned().unwrap_or(Value::Null),
+            "axes": value.and_then(|value| value.get("axes")).cloned().unwrap_or(Value::Null),
+            "triggers": value.and_then(|value| value.get("triggers")).cloned().unwrap_or(Value::Null),
+            "extraButtons": value.and_then(|value| value.get("extraButtons")).cloned().unwrap_or(Value::Null),
+            "lastValidAt": last.map(|(_, epoch)| epoch),
+            "lastValidAgeMs": last.map(|(age, _)| age),
+            "retryAfterMs": retry_after_ms,
+        })
+    }
+}
+
+impl ButtonCache {
+    fn view(&self, id: &str, now: Instant) -> Value {
+        self.slots.get(id).map_or_else(
+            || ButtonSlot::default().view(id, now),
+            |slot| slot.view(id, now),
+        )
+    }
+
+    fn begin(&mut self, id: &str, now: Instant) -> (Value, Option<u64>) {
+        let next = self.next_generation.wrapping_add(1).max(1);
+        let slot = self.slots.entry(id.to_owned()).or_default();
+        let mut started = None;
+        if !slot.in_flight && slot.next_sample_at.is_none_or(|at| now >= at) {
+            self.next_generation = next;
+            slot.in_flight = true;
+            slot.generation = next;
+            started = Some(next);
+        }
+        let view = slot.view(id, now);
+        (view, started)
+    }
+
+    fn finish(
+        &mut self,
+        id: &str,
+        generation: u64,
+        now: Instant,
+        epoch_ms: u64,
+        outcome: SampleOutcome,
+    ) {
+        let Some(slot) = self.slots.get_mut(id) else {
+            return;
+        };
+        if !slot.in_flight || slot.generation != generation {
+            return;
+        }
+        slot.in_flight = false;
+        match outcome {
+            SampleOutcome::Valid(value) => {
+                slot.last_valid = Some((value, now, epoch_ms));
+                slot.phase = ButtonPhase::Valid;
+                slot.message.clear();
+                slot.failures = 0;
+                slot.next_sample_at = Some(now + Duration::from_millis(BUTTON_MIN_INTERVAL_MS));
+            }
+            SampleOutcome::NoReport(message) => {
+                slot.failures = slot.failures.saturating_add(1).min(8);
+                slot.phase = ButtonPhase::NoReport;
+                slot.message = message;
+                slot.next_sample_at = Some(now + button_retry_delay(slot.failures));
+            }
+            SampleOutcome::Busy(message) => {
+                slot.failures = slot.failures.saturating_add(1).min(8);
+                slot.phase = ButtonPhase::Busy;
+                slot.message = message;
+                slot.next_sample_at = Some(now + button_retry_delay(slot.failures));
+            }
+        }
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.slots.remove(id);
+    }
+
+    fn retain(&mut self, ids: &[String]) {
+        self.slots
+            .retain(|id, _| ids.iter().any(|other| other == id));
+    }
+}
+
+pub(crate) fn forget_buttons(id: &str) {
+    BUTTONS.lock().unwrap_or_else(|e| e.into_inner()).forget(id);
+}
+
+pub(crate) fn retain_buttons(ids: &[String]) {
+    BUTTONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(ids);
+}
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) struct TestHold(Permit);
@@ -518,6 +718,52 @@ fn query(device: &Value, command: u8) -> Result<Value> {
         })?;
     rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .context(DRAINING)?
+}
+
+fn keys_allowed(device: &Value) -> Result<()> {
+    ensure!(
+        device["nativeButtons"] == true,
+        "当前型号尚未验证独立多功能键协议。"
+    );
+    ensure!(
+        device["access"] == "ready" && device["sessionAttached"] != true,
+        "请先停止音频触觉或 DS 兼容，读取映射前的物理多功能键。"
+    );
+    ensure!(
+        !discovery::vendor_running(),
+        "北通智控正在运行，请从托盘退出后读取原生物理按键。"
+    );
+    Ok(())
+}
+
+fn sample_keys(device: &Value, deadline: Instant, permit: &Arc<Permit>) -> SampleOutcome {
+    if let Err(error) = keys_allowed(device) {
+        return SampleOutcome::Busy(error.to_string());
+    }
+    match read(device, KEYS, deadline, permit) {
+        Ok(value) if value["available"] == true => SampleOutcome::Valid(value),
+        Ok(value) => SampleOutcome::NoReport(
+            value["message"]
+                .as_str()
+                .unwrap_or("未收到映射前的物理按键报告。")
+                .to_owned(),
+        ),
+        Err(error) => {
+            let message = error.to_string();
+            if message.contains("其他设备操作") || message.contains("等待手柄取消") {
+                SampleOutcome::Busy(message)
+            } else {
+                SampleOutcome::NoReport(message)
+            }
+        }
+    }
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 pub fn report_rate_supported(device: &Value) -> bool {
@@ -816,7 +1062,69 @@ pub fn set_report_rate(device: &Value, rate_hz: u16) -> Result<Value> {
 }
 
 pub fn buttons(device: &Value) -> Result<Value> {
-    Ok(query(device, KEYS).unwrap_or_else(|e| unavailable(field(device, "id"), &e.to_string())))
+    let id = field(device, "id");
+    let blocked = if device["nativeButtons"] != true {
+        Some("当前型号尚未验证独立多功能键协议。")
+    } else if discovery::vendor_running() {
+        Some("北通智控正在运行，请从托盘退出后读取原生物理按键。")
+    } else if device["access"] != "ready" || device["sessionAttached"] == true {
+        Some("请先停止音频触觉或 DS 兼容，读取映射前的物理多功能键。")
+    } else {
+        None
+    };
+    if let Some(message) = blocked {
+        forget_buttons(id);
+        return Ok(button_unavailable(id, "busy", message));
+    }
+    let now = Instant::now();
+    let (mut view, generation) = {
+        let mut cache = BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
+        cache.begin(id, now)
+    };
+    if let Some(generation) = generation {
+        // Reserve before spawning. A session start checks the same permit
+        // table, so it cannot slip in between the cache bookkeeping and the
+        // worker's first HID request.
+        let deadline = now + Duration::from_millis(650);
+        match Permit::reserve(id, KEYS, deadline) {
+            Ok(permit) => {
+                let permit = Arc::new(permit);
+                let device = device.clone();
+                let worker_id = id.to_owned();
+                let spawned = std::thread::Builder::new()
+                    .name("hid-buttons".into())
+                    .spawn(move || {
+                        let outcome = sample_keys(&device, deadline, &permit);
+                        drop(permit);
+                        let mut cache = BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
+                        cache.finish(&worker_id, generation, Instant::now(), epoch_ms(), outcome);
+                    });
+                if spawned.is_err() {
+                    let mut cache = BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
+                    cache.finish(
+                        id,
+                        generation,
+                        Instant::now(),
+                        epoch_ms(),
+                        SampleOutcome::Busy("无法启动物理按键采样线程。".to_owned()),
+                    );
+                    view = cache.view(id, Instant::now());
+                }
+            }
+            Err(error) => {
+                let mut cache = BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
+                cache.finish(
+                    id,
+                    generation,
+                    Instant::now(),
+                    epoch_ms(),
+                    SampleOutcome::Busy(error.to_string()),
+                );
+                view = cache.view(id, Instant::now());
+            }
+        }
+    }
+    Ok(view)
 }
 pub(super) fn battery(device: &Value) -> Value {
     query(device, BATTERY).unwrap_or_default()
@@ -830,7 +1138,23 @@ fn decode_battery(data: &[u8]) -> Value {
     }
 }
 fn unavailable(id: &str, why: &str) -> Value {
-    json!({"deviceId":id,"available":false,"mask":0,"message":why,"buttons":null,"axes":null,"triggers":null,"extraButtons":null})
+    button_unavailable(id, "noReport", why)
+}
+fn button_unavailable(id: &str, state: &str, why: &str) -> Value {
+    json!({
+        "deviceId":id,
+        "state":state,
+        "available":false,
+        "mask":0,
+        "message":why,
+        "buttons":null,
+        "axes":null,
+        "triggers":null,
+        "extraButtons":null,
+        "lastValidAt":null,
+        "lastValidAgeMs":null,
+        "retryAfterMs":0
+    })
 }
 fn decode(id: &str, data: &[u8]) -> Value {
     if !data.starts_with(&[2, KEYS]) || data.len() < 12 {
@@ -848,7 +1172,7 @@ fn decode(id: &str, data: &[u8]) -> Value {
         | (u16::from(data[6] >= 10) << 6)
         | (u16::from(data[7] >= 10) << 7);
     let extra = ((data[9] & 12) >> 2) | ((data[10] & 192) >> 4) | ((data[11] & 12) << 2);
-    json!({"deviceId":id,"available":true,"message":"映射前物理输入已连接。","mask":data[10]&63,
+    json!({"deviceId":id,"state":"valid","available":true,"message":"映射前物理输入已连接。","mask":data[10]&63,
         "buttons":standard,"extraButtons":extra,
         "axes":[x(data[2]),axis(data[3].into()),x(data[4]),axis(data[5].into())],
         "triggers":[data[6],data[7]]})
@@ -1233,5 +1557,186 @@ mod tests {
         let error = verify_saved(&slow, &updated, 1000).unwrap_err().to_string();
         assert!(error.contains("回读为 500Hz"));
         assert!(error.contains("与目标 1000Hz 不一致"));
+    }
+
+    fn valid_buttons(device_id: &str, mask: u64) -> Value {
+        json!({
+            "deviceId": device_id,
+            "state": "valid",
+            "available": true,
+            "message": "映射前物理输入已连接。",
+            "mask": mask,
+            "buttons": 0x21,
+            "axes": [0.0, 0.0, 0.0, 0.0],
+            "triggers": [0, 0],
+            "extraButtons": 0
+        })
+    }
+
+    #[test]
+    fn button_cache_is_single_flight_and_expires_stale_values() {
+        let mut cache = ButtonCache::default();
+        let t0 = Instant::now();
+        let (first, generation) = cache.begin("pad", t0);
+        assert_eq!(first["state"], "busy");
+        assert_eq!(first["retryAfterMs"], 25);
+        let generation = generation.expect("first request starts one sample");
+        let (second, again) = cache.begin("pad", t0);
+        assert!(again.is_none());
+        assert_eq!(second["state"], "busy");
+
+        cache.finish(
+            "pad",
+            generation,
+            t0,
+            1_000,
+            SampleOutcome::Valid(valid_buttons("pad", 3)),
+        );
+        let fresh = cache.view("pad", t0);
+        assert_eq!(fresh["state"], "valid");
+        assert_eq!(fresh["available"], true);
+        assert_eq!(fresh["mask"], 3);
+        assert_eq!(fresh["lastValidAt"], 1_000);
+        assert_eq!(fresh["lastValidAgeMs"], 0);
+        assert_eq!(fresh["retryAfterMs"], BUTTON_MIN_INTERVAL_MS);
+
+        let throttled = cache.view("pad", t0 + Duration::from_millis(50));
+        assert_eq!(throttled["state"], "valid");
+        assert_eq!(throttled["retryAfterMs"], 50);
+        let stale_at = t0 + Duration::from_millis(BUTTON_FRESH_MS + 1);
+        let stale = cache.view("pad", stale_at);
+        assert_eq!(stale["state"], "stale");
+        assert_eq!(stale["available"], false);
+        assert_eq!(stale["buttons"], Value::Null);
+        assert_eq!(stale["lastValidAgeMs"], BUTTON_FRESH_MS + 1);
+
+        let (restarted, next) = cache.begin("pad", stale_at);
+        assert_eq!(restarted["state"], "busy");
+        assert!(next.is_some());
+    }
+
+    #[test]
+    fn button_cache_backs_off_no_report_and_keeps_last_valid_time() {
+        let mut cache = ButtonCache::default();
+        let t0 = Instant::now();
+        let (_, generation) = cache.begin("pad", t0);
+        cache.finish(
+            "pad",
+            generation.unwrap(),
+            t0,
+            1_000,
+            SampleOutcome::Valid(valid_buttons("pad", 1)),
+        );
+        let t1 = t0 + Duration::from_millis(300);
+        let (_, generation) = cache.begin("pad", t1);
+        cache.finish(
+            "pad",
+            generation.unwrap(),
+            t1,
+            1_300,
+            SampleOutcome::NoReport("未收到映射前的物理按键报告。".to_owned()),
+        );
+        let no_report = cache.view("pad", t1);
+        assert_eq!(no_report["state"], "noReport");
+        assert_eq!(no_report["available"], false);
+        assert_eq!(no_report["lastValidAt"], 1_000);
+        assert_eq!(no_report["lastValidAgeMs"], 300);
+        assert_eq!(no_report["retryAfterMs"], BUTTON_RETRY_BASE_MS);
+
+        let (_, too_soon) = cache.begin("pad", t1 + Duration::from_millis(249));
+        assert!(too_soon.is_none());
+        let retry_at = t1 + Duration::from_millis(BUTTON_RETRY_BASE_MS);
+        let (_, retry) = cache.begin("pad", retry_at);
+        let retry = retry.expect("bounded retry starts after the backoff");
+        cache.finish(
+            "pad",
+            retry,
+            retry_at,
+            1_550,
+            SampleOutcome::NoReport("仍未收到报告。".to_owned()),
+        );
+        assert_eq!(
+            cache.view("pad", retry_at)["retryAfterMs"],
+            BUTTON_RETRY_BASE_MS * 2
+        );
+    }
+
+    #[test]
+    fn button_cache_ignores_late_and_other_device_results() {
+        let mut cache = ButtonCache::default();
+        let t0 = Instant::now();
+        let (_, old) = cache.begin("pad-a", t0);
+        let old = old.unwrap();
+        cache.forget("pad-a");
+        let (_, new) = cache.begin("pad-a", t0);
+        let new = new.unwrap();
+        cache.finish(
+            "pad-a",
+            old,
+            t0,
+            1_000,
+            SampleOutcome::Valid(valid_buttons("pad-a", 0x0f)),
+        );
+        assert_eq!(cache.view("pad-a", t0)["state"], "busy");
+        cache.finish(
+            "pad-b",
+            new,
+            t0,
+            1_000,
+            SampleOutcome::Valid(valid_buttons("pad-b", 0x0f)),
+        );
+        assert_eq!(cache.view("pad-a", t0)["state"], "busy");
+        cache.finish(
+            "pad-a",
+            new,
+            t0,
+            1_001,
+            SampleOutcome::Valid(valid_buttons("pad-a", 1)),
+        );
+        assert_eq!(cache.view("pad-a", t0)["state"], "valid");
+        assert_eq!(cache.view("pad-a", t0)["mask"], 1);
+        assert_eq!(cache.view("pad-b", t0)["state"], "waiting");
+        assert_eq!(cache.view("pad-b", t0)["available"], false);
+    }
+
+    #[test]
+    fn button_cache_forgets_removed_and_session_devices() {
+        let mut cache = ButtonCache::default();
+        let t0 = Instant::now();
+        for id in ["pad-a", "pad-b"] {
+            let (_, generation) = cache.begin(id, t0);
+            cache.finish(
+                id,
+                generation.unwrap(),
+                t0,
+                1_000,
+                SampleOutcome::Valid(valid_buttons(id, 1)),
+            );
+        }
+        cache.retain(&["pad-b".to_owned()]);
+        assert_eq!(cache.view("pad-a", t0)["state"], "waiting");
+        assert_eq!(cache.view("pad-b", t0)["state"], "valid");
+        cache.forget("pad-b");
+        assert_eq!(cache.view("pad-b", t0)["state"], "waiting");
+    }
+
+    #[test]
+    fn buttons_rejects_unsupported_and_session_devices_without_sampling() {
+        let unsupported = buttons(&json!({
+            "id": "unsupported", "pid": "5126", "nativeButtons": false
+        }))
+        .unwrap();
+        assert_eq!(unsupported["state"], "busy");
+        assert_eq!(unsupported["available"], false);
+        assert_eq!(unsupported["lastValidAt"], Value::Null);
+
+        let attached = buttons(&json!({
+            "id": "attached", "pid": "5174", "access": "ready",
+            "sessionAttached": true, "nativeButtons": true
+        }))
+        .unwrap();
+        assert_eq!(attached["state"], "busy");
+        assert_eq!(attached["available"], false);
+        assert!(attached["buttons"].is_null());
     }
 }

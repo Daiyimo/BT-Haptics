@@ -91,12 +91,17 @@ pub(crate) struct KeepAwake(Mutex<State>);
 
 impl KeepAwake {
     pub fn set(&self, enabled: bool) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if !enabled {
-            *state = State::Off;
-        } else if *state == State::Off {
-            *state = State::Waiting;
+        {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !enabled {
+                *state = State::Off;
+            } else if *state == State::Off {
+                *state = State::Waiting;
+            }
         }
+        // The HID monitor's battery query is independent of the tray STATUS
+        // heartbeat. Keep its opt-out in lockstep with the saved option.
+        super::monitor::set_keep_awake(enabled);
     }
 
     fn enabled(&self) -> bool {
