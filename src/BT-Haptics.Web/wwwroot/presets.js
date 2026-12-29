@@ -9,6 +9,13 @@ import { $, activeSession, state } from "./state.js";
 import { refreshTriggerPresets } from "./trigger-tuning.js";
 import { confirmDiscardUnsaved, markDirty, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
 
+export function presetApplyIssue(preset) {
+  if (!state.profile) return "手柄配置尚未加载，请重新读取后再应用预设。";
+  if (!state.profileTags?.audio) return "配置版本尚未加载，请重新读取后再应用预设。";
+  if (!preset?.settings) return "预设数据不完整，请重新读取后再应用预设。";
+  return "";
+}
+
 export function renderPresets() {
   updateGameAvailability();
   refreshTriggerPresets();
@@ -36,8 +43,10 @@ export function renderPresets() {
     apply.className = "secondary-button";
     apply.textContent = "应用";
     apply.dataset.applyMix = "";
-    apply.disabled = savedMixLocked();
+    apply.disabled = savedMixLocked() || !preset.settings;
     apply.addEventListener("click", () => {
+      const issue = presetApplyIssue(preset);
+      if (issue) return toast(issue, true);
       if (savedMixLocked() || !state.presets.includes(preset)) return;
       const response = preset.settings.audioResponse || "continuous";
       if (response !== "continuous" && !device.nativeRhythm)

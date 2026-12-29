@@ -19,7 +19,8 @@ export function liveMixIssue() {
 
 export function savedMixLocked() {
   return !!(state.presetsBusy || state.busy || state.saving || state.motorTesting || state.resetting ||
-    state.serviceDisconnected || (activeSession() && (state.mode !== "audio" ||
+    state.serviceDisconnected || !state.profile || !state.profileTags?.audio ||
+    (activeSession() && (state.mode !== "audio" ||
       (state.session.engine !== "Rust · XInput" && liveMixIssue()))));
 }
 

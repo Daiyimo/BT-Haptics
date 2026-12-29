@@ -68,6 +68,8 @@ test("presetNameError rejects empty, long and case-insensitive duplicate names",
 });
 
 test("savedMixLocked prevents applying presets during active operations", () => {
+  const previousTags = state.profileTags;
+  state.profileTags = { audio: '"audio"' };
   state.presetsBusy = false;
   state.busy = false;
   state.saving = false;
@@ -96,6 +98,48 @@ test("savedMixLocked prevents applying presets during active operations", () => 
   state.selectedId = "";
   state.activeDevice = state.session = null;
   state.profile = null;
+  state.profileTags = previousTags;
+});
+
+test("savedMixLocked requires a loaded profile and audio revision tag", () => {
+  const previous = {
+    profile: state.profile,
+    profileTags: state.profileTags,
+    session: state.session,
+    selectedId: state.selectedId,
+    activeDevice: state.activeDevice,
+    presetsBusy: state.presetsBusy,
+    busy: state.busy,
+    saving: state.saving,
+    motorTesting: state.motorTesting,
+    resetting: state.resetting,
+    serviceDisconnected: state.serviceDisconnected,
+    mode: state.mode
+  };
+  try {
+    Object.assign(state, {
+      profile: null,
+      profileTags: { audio: '"audio"' },
+      session: null,
+      selectedId: "",
+      activeDevice: null,
+      presetsBusy: false,
+      busy: false,
+      saving: false,
+      motorTesting: false,
+      resetting: false,
+      serviceDisconnected: false,
+      mode: "audio"
+    });
+    assert.equal(savedMixLocked(), true);
+    state.profile = { audioResponse: "rhythm" };
+    state.profileTags = {};
+    assert.equal(savedMixLocked(), true);
+    state.profileTags = { audio: '"audio"' };
+    assert.equal(savedMixLocked(), false);
+  } finally {
+    Object.assign(state, previous);
+  }
 });
 
 test("preset mutations stay disabled until a revision tag is loaded", () => {
