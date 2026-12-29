@@ -95,7 +95,9 @@ async function retryMissingData(device) {
   const retry = async (section, label, apply) => {
     try {
       const result = await loadVersioned(`/api/devices/${device.settingsKey ?? device.pid}/${section}`, label);
-      if (current() && !state.dirty.size) apply(result);
+      const blocked = section === "profile" ? state.dirty.has("audio")
+        : section === "dualsense" ? state.dirty.has("dualsense") : state.presetsBusy;
+      if (current() && !blocked) apply(result);
     } catch (error) {
       if (current()) toast(error.message, true);
     }
