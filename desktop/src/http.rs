@@ -386,7 +386,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 action @ ("default-playback" | "render-formats" | "processes"),
             ],
         ) => {
-            let _probe = app.begin_probe()?;
+            let _audio_list = app.begin_audio_list()?;
             return Ok(Json(probe::list(action)?).into_response());
         }
         ("POST", ["session", "start"]) => {
@@ -809,9 +809,10 @@ mod tests {
         );
         assert_eq!(audio.status(), 409);
         assert!(error_message(audio).contains("音频探针"));
-        let list = call_response(&app, "GET", "/api/audio/processes", "", None);
-        assert_eq!(list.status(), 409);
-        assert!(error_message(list).contains("音频探针"));
+        // A read-only enumeration uses a separate queue and is not rejected
+        // while preview/start is busy.
+        let list = app.begin_audio_list()?;
+        drop(list);
         let stop = call_response(
             &app,
             "POST",
@@ -823,6 +824,59 @@ mod tests {
         assert_eq!(error_message(stop), "会话已结束。");
         drop(held);
         assert!(app.begin_probe().is_ok());
+        Ok(())
+    }
+    #[test]
+    fn audio_list_queue_is_independent_of_preview_and_start() -> Result<()> {
+        let app = test_app(&env::temp_dir());
+        let probe = app.begin_probe()?;
+        let first = app.begin_audio_list()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiting = app.clone();
+        let worker = std::thread::spawn(move || {
+            let _second = waiting.begin_audio_list().unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(first);
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+        // The preview/start gate is still exclusive.
+        assert!(app.begin_probe().is_err());
+        drop(probe);
+        assert!(app.begin_probe().is_ok());
+        Ok(())
+    }
+    #[test]
+    fn concurrent_audio_enumeration_requests_both_complete() -> Result<()> {
+        struct ListStub;
+        impl ListStub {
+            fn new() -> Self {
+                probe::set_test_list(Some((json!([]), Duration::from_millis(100))));
+                Self
+            }
+        }
+        impl Drop for ListStub {
+            fn drop(&mut self) {
+                probe::set_test_list(None);
+            }
+        }
+        let _stub = ListStub::new();
+        let app = test_app(&env::temp_dir());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let mut workers = Vec::new();
+        for path in ["/api/audio/processes", "/api/audio/default-playback"] {
+            let app = app.clone();
+            let barrier = barrier.clone();
+            workers.push(std::thread::spawn(move || {
+                barrier.wait();
+                call(&app, "GET", path, "", None)
+            }));
+        }
+        barrier.wait();
+        for worker in workers {
+            assert_eq!(worker.join().unwrap(), 200);
+        }
         Ok(())
     }
     #[test]
@@ -873,6 +927,26 @@ mod tests {
         let waiting = app.clone();
         let worker = std::thread::spawn(move || {
             let _probe = waiting.wait_probe();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+        Ok(())
+    }
+    #[test]
+    fn closing_waits_for_inflight_audio_list_and_rejects_new_ones() -> Result<()> {
+        let app = test_app(&env::temp_dir());
+        let held = app.begin_audio_list()?;
+        app.closing.store(true, Ordering::Release);
+        let audio = call_response(&app, "GET", "/api/audio/processes", "", None);
+        assert_eq!(audio.status(), 409);
+        assert_eq!(error_message(audio), "程序正在退出。");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiting = app.clone();
+        let worker = std::thread::spawn(move || {
+            let _list = waiting.wait_audio_list();
             tx.send(()).unwrap();
         });
         assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
@@ -1041,6 +1115,7 @@ mod tests {
             studio: Mutex::default(),
             operation: Mutex::default(),
             probe: Mutex::default(),
+            audio_list: Mutex::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),
@@ -1194,6 +1269,7 @@ mod tests {
             studio: Mutex::default(),
             operation: Mutex::default(),
             probe: Mutex::default(),
+            audio_list: Mutex::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),

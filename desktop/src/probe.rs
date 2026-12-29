@@ -121,6 +121,11 @@ pub fn audio(action: &str, request: &Value) -> Result<Value> {
     }
 }
 pub fn list(action: &str) -> Result<Value> {
+    #[cfg(test)]
+    if let Some((value, delay)) = TEST_LIST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        thread::sleep(delay);
+        return Ok(value);
+    }
     if action == "default-playback" {
         return Ok(json!({"name":execute(engine(),&["--default-playback"],vec![],2)?.trim()}));
     }
@@ -161,6 +166,14 @@ pub fn list(action: &str) -> Result<Value> {
         }
     }
     Ok(json!(data))
+}
+
+#[cfg(test)]
+static TEST_LIST: Mutex<Option<(Value, Duration)>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_test_list(value: Option<(Value, Duration)>) {
+    *TEST_LIST.lock().unwrap_or_else(|e| e.into_inner()) = value;
 }
 
 #[test]

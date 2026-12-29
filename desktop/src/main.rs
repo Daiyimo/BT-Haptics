@@ -217,6 +217,7 @@ struct App {
     studio: Mutex<Studio>,
     operation: Mutex<()>,
     probe: Mutex<()>,
+    audio_list: Mutex<()>,
     device_io: Mutex<()>,
     keep_awake: hardware::KeepAwake,
     closing: std::sync::atomic::AtomicBool,
@@ -257,6 +258,23 @@ impl App {
     }
     fn wait_probe(&self) -> std::sync::MutexGuard<'_, ()> {
         self.probe.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    // Read-only audio enumerations queue on their own gate so they never take
+    // the preview/start gate. Exit waits for both gates.
+    fn begin_audio_list(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        ensure!(
+            !self.closing.load(std::sync::atomic::Ordering::Acquire),
+            "程序正在退出。"
+        );
+        let guard = self.audio_list.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(
+            !self.closing.load(std::sync::atomic::Ordering::Acquire),
+            "程序正在退出。"
+        );
+        Ok(guard)
+    }
+    fn wait_audio_list(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.audio_list.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn poll_device(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
         let guard = match self.device_io.try_lock() {
@@ -353,6 +371,7 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         studio: Mutex::default(),
         operation: Mutex::default(),
         probe: Mutex::default(),
+        audio_list: Mutex::default(),
         device_io: Mutex::default(),
         keep_awake: Default::default(),
         closing: Default::default(),
