@@ -21,6 +21,15 @@ let statusPolling = false;
 let reportRateRequest = 0;
 let reportRateBusy = false;
 
+function requireRevision(result, label) {
+  if (!result?.tag) throw new Error(`${label}响应缺少版本标识（ETag），请刷新设备后重试。`);
+  return result;
+}
+
+function loadVersioned(path, label) {
+  return request(path, {}, true).then(result => requireRevision(result, label));
+}
+
 export async function refreshDevices(event, background = false) {
   const buttons = [$("refreshDevices"), $("setupRefresh")];
   if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting || reportRateBusy) return;
@@ -44,11 +53,13 @@ export async function refreshDevices(event, background = false) {
            JSON.stringify(d.dsBridge) === JSON.stringify(previousDevices[i].dsBridge))))) return;
     state.devices = scan.devices;
     state.scanIssue = scan.issue;
-    if (previous && selectedDevice() && (state.profile || state.dualSense || state.presetTag)) {
+    if (previous && selectedDevice() && (state.profile || state.profileTags.audio || state.dualSense ||
+        state.profileTags.dualsense || state.presetTag)) {
       renderDevicePresentation(selectedDevice());
       renderDevices();
       renderSession(state.session);
-      if (!state.loading && (!state.profile || !state.dualSense || !state.presetTag)) await retryMissingData(selectedDevice());
+      if (!state.loading && (!state.profile || !state.profileTags.audio || !state.dualSense ||
+          !state.profileTags.dualsense || !state.presetTag)) await retryMissingData(selectedDevice());
       if (event && !$("drivers").hidden && !reportRateBusy) loadReportRate(selectedDevice());
       return;
     }
@@ -80,27 +91,28 @@ export async function refreshDevices(event, background = false) {
 // Retry only missing sections. A full reload would discard unsaved tuning.
 async function retryMissingData(device) {
   const revision = state.loadRevision;
-  const retry = async (section, apply) => {
+  const current = () => revision === state.loadRevision && device.id === state.selectedId;
+  const retry = async (section, label, apply) => {
     try {
-      const result = await request(`/api/devices/${device.settingsKey ?? device.pid}/${section}`, {}, true);
-      if (revision === state.loadRevision && device.id === state.selectedId) apply(result);
+      const result = await loadVersioned(`/api/devices/${device.settingsKey ?? device.pid}/${section}`, label);
+      if (current() && !state.dirty.size) apply(result);
     } catch (error) {
-      if (revision === state.loadRevision && device.id === state.selectedId) toast(error.message, true);
+      if (current()) toast(error.message, true);
     }
   };
   await Promise.all([
-    !state.profile && retry("profile", ({data, tag}) => {
+    !state.profileTags.audio && retry("profile", "配置", ({data, tag}) => {
       state.profile = data;
       state.profileTags.audio = tag;
       applyProfileToForm();
       if (usesGameAudio()) refreshAudioProcesses();
     }),
-    !state.dualSense && retry("dualsense", ({data, tag}) => {
+    !state.profileTags.dualsense && retry("dualsense", "DualSense 配置", ({data, tag}) => {
       state.dualSense = cloneDualSense(data);
       state.profileTags.dualsense = tag;
       applyDualSenseToForm();
     }),
-    !state.presetTag && !state.presetsBusy && retry("presets", ({data, tag}) => {
+    !state.presetTag && !state.presetsBusy && retry("presets", "预设列表", ({data, tag}) => {
       state.presets = data ?? [];
       state.presetTag = tag;
       renderPresets();
@@ -323,9 +335,9 @@ async function loadDeviceData(device) {
   else renderReportRate(null, device ? "打开「环境与设置」后读取手柄回报率。" : "请先选择手柄。");
   try {
     const results = device ? await Promise.allSettled([
-      request(`/api/devices/${device.settingsKey ?? device.pid}/profile`, {}, true),
-      request(`/api/devices/${device.settingsKey ?? device.pid}/presets`, {}, true),
-      request(`/api/devices/${device.settingsKey ?? device.pid}/dualsense`, {}, true)
+      loadVersioned(`/api/devices/${device.settingsKey ?? device.pid}/profile`, "配置"),
+      loadVersioned(`/api/devices/${device.settingsKey ?? device.pid}/presets`, "预设列表"),
+      loadVersioned(`/api/devices/${device.settingsKey ?? device.pid}/dualsense`, "DualSense 配置")
     ]) : [
       { status: "fulfilled", value: { data: cloneProfile(demoProfile), tag: null } },
       { status: "fulfilled", value: { data: [], tag: null } },

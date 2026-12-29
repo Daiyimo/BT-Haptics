@@ -164,3 +164,160 @@ test("report rate write results are discarded after switching devices", async ()
   assert.deepEqual(state.reportRate, { supported: true, rateHz: 500, message: "B 当前值。" });
   assert.equal(elements.get("reportRate").disabled, false);
 });
+
+function configurationHarness() {
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id, textContent: "", title: "", hidden: false, disabled: false, value: "",
+        className: "", dataset: {}, children: [], options: [], type: "", src: "", alt: "",
+        checked: false, classList: { toggle() {}, add() {}, remove() {} },
+        setAttribute() {}, getAttribute() { return ""; }, removeAttribute() {},
+        append(...nodes) { this.children.push(...nodes); },
+        prepend(...nodes) { this.children.unshift(...nodes); },
+        add(option) { this.options.push(option); },
+        replaceChildren() { this.children = []; this.options = []; },
+        addEventListener() {}, querySelectorAll() { return []; },
+        querySelector() { return element(id + "-child"); },
+        cloneNode() { return element(id + "-clone"); }
+      });
+    }
+    return elements.get(id);
+  };
+  element("drivers").hidden = true;
+  const state = {
+    devices: [], scanIssue: null, selectedId: "", demo: false, loading: false, saving: false,
+    resetting: false, loadRevision: 0, editRevision: 0, profile: null, profileTags: {},
+    presets: [], presetTag: null, presetsBusy: false, gainSaving: false, gainEditRevision: null,
+    dualSense: null, options: null, optionsTag: '"options"', session: null,
+    serviceDisconnected: false, activeDevice: null, inputRates: [], reportRate: null,
+    drivers: null, defaultPlayback: undefined, audioProcessId: "", suggestGame: false,
+    audioProcessesLoading: false, audioProcessHint: "", mode: "audio", dirty: new Set(),
+    channelIndex: 0, busy: false, motorTesting: false
+  };
+  const calls = [];
+  const toasts = [];
+  const applied = { profile: 0, dualsense: 0 };
+  let created = 0;
+  const request = (path, options = {}, includeETag = false) =>
+    new Promise((resolve, reject) => calls.push({ path, options, includeETag, resolve, reject }));
+  const document = {
+    getElementById: element,
+    createElement: tag => element(`created-${tag}-${created++}`),
+    querySelectorAll: () => [],
+    querySelector: () => element("queried"),
+    addEventListener() {},
+    dispatchEvent() {},
+    documentElement: { classList: { toggle() {} } }
+  };
+  const sandbox = {
+    state, $: element, document, request,
+    CustomEvent: class {},
+    Option: class Option { constructor(text, value) { this.textContent = text; this.value = value; } },
+    setTimeout, clearTimeout,
+    activeSession: () => false,
+    selectedDevice: () => state.devices.find(device => device.id === state.selectedId) || null,
+    demoProfile: {},
+    toast: (...args) => toasts.push(args),
+    cloneProfile: value => JSON.parse(JSON.stringify(value)),
+    cloneDualSense: value => JSON.parse(JSON.stringify(value)),
+    applyProfileToForm: () => { applied.profile++; },
+    applyDualSenseToForm: () => { applied.dualsense++; },
+    renderPresets() {}, renderSaveState() {}, renderSession() {}, updateModeAvailability() {},
+    refreshAudioProcesses() {}, refreshSetupAudio() {}, renderDsChecks() {}, resetFormatScan() {},
+    usesGameAudio: () => false,
+    loadOptions: async () => {},
+    productImage: () => ""
+  };
+  const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
+  const workspace = runInContext(
+    source + "\n({ refreshDevices, loadDeviceData, retryMissingData })",
+    createContext(sandbox), { filename: "workspace.js" });
+  return { state, calls, toasts, applied, elements, workspace };
+}
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const configDevice = {
+  id: "pad", pid: "5173", name: "Pad", art: "pad/test",
+  shoulders: true, direct: true, nativeRhythm: true
+};
+
+test("profile without ETag is a load failure and a later revision restores it", async () => {
+  const { state, calls, toasts, applied, workspace } = configurationHarness();
+  state.devices = [configDevice];
+  state.selectedId = configDevice.id;
+  const loading = workspace.loadDeviceData(configDevice);
+  const profile = calls.find(call => call.path.endsWith("/profile"));
+  const presets = calls.find(call => call.path.endsWith("/presets"));
+  const dualsense = calls.find(call => call.path.endsWith("/dualsense"));
+  assert.ok(profile && presets && dualsense);
+  assert.equal(profile.includeETag, true);
+  profile.resolve({ data: { audioResponse: "rhythm", kick: 5 }, tag: null });
+  presets.resolve({ data: [{ name: "P", settings: {} }], tag: '"presets"' });
+  dualsense.resolve({ data: { gains: [1, 1, 1, 1], enabled: [true, true, true, true] }, tag: '"ds"' });
+  await loading;
+  assert.equal(state.profile, null);
+  assert.equal(state.profileTags.audio, undefined);
+  assert.equal(state.presetTag, '"presets"');
+  assert.match(toasts.at(-1)[0], /配置响应缺少版本标识/);
+  assert.equal(applied.profile, 0);
+
+  calls.length = 0;
+  const refreshing = workspace.refreshDevices(true);
+  const status = calls.find(call => call.path === "/api/status");
+  assert.ok(status);
+  status.resolve({
+    session: { state: "stopped" }, activeDevice: null, inputRates: [], drivers: {},
+    keepAwake: {}, version: "test", port: 18821, profileDirectory: "", logDirectory: ""
+  });
+  await tick();
+  const scan = calls.find(call => call.path === "/api/devices?details=true");
+  assert.ok(scan);
+  scan.resolve({ devices: [configDevice], issue: null });
+  await tick();
+  const retry = calls.find(call => call.path.endsWith("/profile"));
+  assert.ok(retry, "refresh must retry the missing profile");
+  retry.resolve({ data: { audioResponse: "rhythm", kick: 9 }, tag: '"audio"' });
+  await refreshing;
+  assert.equal(state.profile.kick, 9);
+  assert.equal(state.profileTags.audio, '"audio"');
+  assert.equal(applied.profile, 1);
+});
+
+test("retry results do not overwrite a switched device or unsaved edits", async () => {
+  const { state, calls, workspace } = configurationHarness();
+  const other = { ...configDevice, id: "other" };
+  state.devices = [configDevice, other];
+  state.selectedId = configDevice.id;
+  state.loadRevision = 5;
+  state.dualSense = { gains: [1, 1, 1, 1], enabled: [true, true, true, true] };
+  state.profileTags.dualsense = '"ds"';
+  state.presetTag = '"presets"';
+  let retry = workspace.retryMissingData(configDevice);
+  let profile = calls.find(call => call.path.endsWith("/profile"));
+  state.selectedId = other.id;
+  profile.resolve({ data: { kick: 1 }, tag: '"audio"' });
+  await retry;
+  assert.equal(state.profile, null);
+  assert.equal(state.profileTags.audio, undefined);
+
+  state.selectedId = configDevice.id;
+  calls.length = 0;
+  retry = workspace.retryMissingData(configDevice);
+  profile = calls.find(call => call.path.endsWith("/profile"));
+  state.dirty.add("audio");
+  profile.resolve({ data: { kick: 2 }, tag: '"audio"' });
+  await retry;
+  assert.equal(state.profile, null);
+  assert.equal(state.profileTags.audio, undefined);
+
+  state.dirty.clear();
+  calls.length = 0;
+  retry = workspace.retryMissingData(configDevice);
+  profile = calls.find(call => call.path.endsWith("/profile"));
+  profile.resolve({ data: { kick: 3 }, tag: '"audio"' });
+  await retry;
+  assert.equal(state.profile.kick, 3);
+  assert.equal(state.profileTags.audio, '"audio"');
+});
