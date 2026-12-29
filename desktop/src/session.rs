@@ -68,6 +68,7 @@ struct Run {
     mix_gain: Option<(i32, i32)>,
     mode: Mode,
     link: Option<Link>,
+    held_control: Option<Arc<Object>>,
     device: Value,
     profile: Value,
     profile_version: u64,
@@ -423,6 +424,11 @@ impl Session {
         profile: Value,
     ) -> Result<()> {
         ensure!(!self.active(), "请先停止当前会话。");
+        ensure!(
+            !crate::isolation_pending(&app.root),
+            "{}",
+            crate::ISOLATION_RECOVERY_BLOCKED
+        );
         // A finished run keeps its terminal diagnostics readable, but starting
         // a new session must not inherit results from another device/session.
         let finished = self
@@ -599,6 +605,7 @@ impl Session {
             mix_audio,
             mode,
             link: Some(link),
+            held_control: None,
             device,
             profile,
             profile_version: 0,
@@ -1284,7 +1291,16 @@ impl Run {
         };
         self.status["message"] = json!(message);
         self.mix = None;
-        self.link = None;
+        if pending && ds {
+            // Keep the bridge control mutex alive until isolation recovery is
+            // confirmed. `active()` stays false so the tray can still exit.
+            if let Some(link) = self.link.take() {
+                self.held_control = Some(link.lock);
+            }
+        } else {
+            self.link = None;
+            self.held_control = None;
+        }
     }
     fn record_error(&mut self, line: &str) {
         let text = sanitize_error(line);
@@ -1496,6 +1512,7 @@ mod tests {
                 lock,
                 stop: None,
             }),
+            held_control: None,
             device,
             profile,
             profile_version: 0,
@@ -1546,6 +1563,105 @@ mod tests {
         r.pulse = now - Duration::from_secs(16);
         r.line("AUDIO_RECONNECT");
         assert!(r.tick(now).unwrap().contains("重连"));
+    }
+
+    fn test_app(root: &Path) -> App {
+        App {
+            root: root.to_path_buf(),
+            opt: Launch::default(),
+            build: String::new(),
+            secret: String::new(),
+            warning: None,
+            visits: AtomicUsize::new(0),
+            studio: Mutex::default(),
+            operation: Mutex::default(),
+            device_io: Mutex::default(),
+            keep_awake: Default::default(),
+            closing: Default::default(),
+            session: Default::default(),
+        }
+    }
+
+    #[test]
+    fn pending_isolation_retains_control_lock_but_not_active_session() {
+        for name in ["isolation.json", "isolation.json.bak"] {
+            let root = sandbox();
+            fs::write(root.join(name), b"{}").unwrap();
+            let (session, shared) = fake_session(&Uuid::new_v4().to_string());
+            {
+                let mut r = shared.lock().unwrap();
+                r.status["dualSenseIsolation"] = json!(true);
+                r.stop_at = Some(Instant::now());
+                r.closed = true;
+                r.finish(true, &root);
+            }
+            let r = shared.lock().unwrap();
+            assert!(r.link.is_none(), "{name}");
+            assert!(r.held_control.is_some(), "{name}");
+            assert_eq!(r.status["state"], "error", "{name}");
+            assert!(
+                r.status["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("隔离恢复尚未确认"),
+                "{name}"
+            );
+            drop(r);
+            assert!(!session.active(), "{name}");
+            // The tray exit path must not wait forever for an inactive session.
+            session.stop(None).unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn confirmed_isolation_releases_control_and_pending_blocks_restart() {
+        let root = sandbox();
+        let (mut session, shared) = fake_session(&Uuid::new_v4().to_string());
+        {
+            let mut r = shared.lock().unwrap();
+            r.status["dualSenseIsolation"] = json!(true);
+            r.stop_at = Some(Instant::now());
+            r.closed = true;
+            r.finish(true, &root);
+            assert!(r.held_control.is_none());
+        }
+        assert_eq!(session.status()["state"], "stopped");
+        assert!(!session.active());
+
+        fs::write(root.join("isolation.json"), b"{}").unwrap();
+        let (mut pending, pending_shared) = fake_session(&Uuid::new_v4().to_string());
+        {
+            let mut r = pending_shared.lock().unwrap();
+            r.status["dualSenseIsolation"] = json!(true);
+            r.stop_at = Some(Instant::now());
+            r.closed = true;
+            r.finish(true, &root);
+        }
+        let app = test_app(&root);
+        let error = pending
+            .start(
+                &app,
+                &json!({"mode": "audio"}),
+                Value::Null,
+                Value::Null,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("隔离恢复尚未确认"), "{error}");
+        assert!(pending_shared.lock().unwrap().held_control.is_some());
+        assert!(pending.run.is_some());
+
+        fs::remove_file(root.join("isolation.json")).unwrap();
+        let error = session
+            .start(
+                &app,
+                &json!({"mode": "dualsense"}),
+                Value::Null,
+                Value::Null,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("未启用桥接"), "{error}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

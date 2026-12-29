@@ -262,7 +262,9 @@ impl App {
         self.studio.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
-fn isolation_pending(root: &Path) -> bool {
+pub(crate) const ISOLATION_RECOVERY_BLOCKED: &str =
+    "上次的手柄隔离恢复尚未确认，请先运行恢复工具并重启完整版。";
+pub(crate) fn isolation_pending(root: &Path) -> bool {
     root.join("isolation.json").exists() || root.join("isolation.json.bak").exists()
 }
 fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {

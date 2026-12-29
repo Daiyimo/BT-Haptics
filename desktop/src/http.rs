@@ -541,8 +541,13 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             app.session().status()
         }
         ("POST", ["session", "start"]) => {
-            let request = start_request.context("启动请求未校验。")?;
             ensure!(!app.session().active(), "请先停止当前会话。");
+            ensure!(
+                !crate::isolation_pending(root),
+                "{}",
+                crate::ISOLATION_RECOVERY_BLOCKED
+            );
+            let request = start_request.context("启动请求未校验。")?;
             ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
             let _device_io = app.claim_device();
             let mut studio = app.lock();
@@ -615,6 +620,11 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
         }
         ("POST", ["test", "motor"]) => {
             ensure!(!app.session().active(), "请先停止当前会话。");
+            ensure!(
+                !crate::isolation_pending(root),
+                "{}",
+                crate::ISOLATION_RECOVERY_BLOCKED
+            );
             let Some(channel @ 0..=5) = body["channel"].as_i64() else {
                 return Ok(invalid());
             };
@@ -685,6 +695,11 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             }
             ensure!(!app.session().active(), "请先停止当前会话。");
             ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
+            ensure!(
+                !crate::isolation_pending(root),
+                "{}",
+                crate::ISOLATION_RECOVERY_BLOCKED
+            );
             let _device_io = app.claim_device();
             let mut studio = app.lock();
             studio.scan(app, false)?;
@@ -759,6 +774,74 @@ mod tests {
                 "程序正在退出。"
             );
         }
+    }
+    #[test]
+    fn pending_isolation_blocks_restart_motor_and_report_rate_writes() -> Result<()> {
+        let root = env::temp_dir().join(format!("bt-http-iso-{}", Uuid::new_v4().simple()));
+        fs::create_dir(&root)?;
+        fs::write(root.join("isolation.json.bak"), b"{}")?;
+        let app = test_app(&root);
+        app.lock().devices.push(json!({
+            "pid":"5126","id":"a","path":"fixture","access":"ready","nativeButtons":false
+        }));
+        for (method, path, body, tag) in [
+            (
+                "POST",
+                "/api/session/start",
+                r#"{"pid":"5126","mode":"audio","deviceId":"a"}"#,
+                Some("\"tag\""),
+            ),
+            (
+                "POST",
+                "/api/test/motor",
+                r#"{"pid":"5126","deviceId":"a","channel":0}"#,
+                None,
+            ),
+            (
+                "PUT",
+                "/api/devices/5126/report-rate?deviceId=a",
+                r#"{"rateHz":500}"#,
+                None,
+            ),
+        ] {
+            let response = call_response(&app, method, path, body, tag);
+            assert_eq!(response.status(), 409, "{method} {path}");
+            let bytes = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(axum::body::to_bytes(response.into_body(), usize::MAX))
+                .unwrap();
+            let error: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(
+                error["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("隔离恢复尚未确认"),
+                "{method} {path}: {error}"
+            );
+        }
+        // Status reads and exit/stop paths stay available while recovery is pending.
+        assert_eq!(call(&app, "GET", "/api/session", "", None), 200);
+        let stop = call_response(
+            &app,
+            "POST",
+            "/api/session/stop",
+            r#"{"sessionId":"550e8400-e29b-41d4-a716-446655440000"}"#,
+            None,
+        );
+        assert_eq!(stop.status(), 409);
+        let bytes = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(axum::body::to_bytes(stop.into_body(), usize::MAX))
+            .unwrap();
+        let error: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(error["error"], "会话已结束。");
+        fs::remove_file(root.join("isolation.json.bak"))?;
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
     #[test]
     fn profile_round_trip_and_revision_guard() -> Result<()> {
