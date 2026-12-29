@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BT-Haptics real-browser E2E smoke (no hardware)."""
 from __future__ import annotations
-import argparse, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request
+import argparse, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +16,14 @@ def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
+
+def is_device_scan(url):
+    """Match the fixture scan regardless of query order or the optional activity flag."""
+    parsed = urllib.parse.urlsplit(url)
+    query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+    return (parsed.path == '/api/devices' and query.get('details') == ['true']
+            and query.get('activity', ['1']) == ['1']
+            and set(query) <= {'details', 'activity'})
 
 def wait_health(base, proc, timeout=30):
     end = time.time() + timeout
@@ -77,7 +85,7 @@ def accept_dialog(dialog):
 def attach(page, issues):
     if os.environ.get("BT_HAPTICS_E2E_DEMO") == "1":
         # Page-level device fixtures still take priority over this empty scan.
-        page.context.route("**/api/devices?details=true", lambda route: route.fulfill(json=dict(devices=[], issue=None)))
+        page.context.route(is_device_scan, lambda route: route.fulfill(json=dict(devices=[], issue=None)))
         page.add_init_script("navigator.getGamepads = () => []")
     page.on('console', lambda m: issues.append(f'console.{m.type}: {m.text[:300]}') if m.type == 'error' else None)
     page.on('pageerror', lambda e: issues.append(f'pageerror: {str(e)[:300]}'))
@@ -102,7 +110,7 @@ def wait_until(page, expression, timeout=10000):
 def check_browser_rumble(browser, base, token, check, issues):
     page = browser.new_page()
     attach(page, issues)
-    page.route("**/api/devices?details=true", lambda route: route.fulfill(json=dict(devices=[], issue=None)))
+    page.route(is_device_scan, lambda route: route.fulfill(json=dict(devices=[], issue=None)))
     page.add_init_script("""
         window.pulses = [];
         const pad = {index: 0, id: '20bc-5174-BEITONG', connected: true, mapping: 'standard',
@@ -139,7 +147,7 @@ def check_706d_ui(page, base, check, out, native):
                    grip=True, audioGrip=True, gripGain=50, gripThreshold=5, trigger=True,
                    base=9, kick=30, start=12, frequency=20, sensitivity=100, triggerThreshold=20)
     scan = dict(devices=[], issue='已发现 706D，但控制接口被占用或拒绝访问。')
-    data = {'devices?details=true': scan, 'devices/5173/profile': profile, 'devices/5173/presets': [],
+    data = {'devices/5173/profile': profile, 'devices/5173/presets': [],
             'devices/5173/dualsense': dict(gains=[65]*4, enabled=[True]*4)}
     data['devices/5173/report-rate?deviceId=fixture'] = dict(
         supported=True, rateHz=1000, message='当前基础配置：1000Hz。')
@@ -150,11 +158,19 @@ def check_706d_ui(page, base, check, out, native):
     writes = []
     ds_writes = []
     live_writes = []
+    scan_requests = []
+    leaked_scans = []
     live_id = '11111111-1111-1111-1111-111111111111'
     fail_audio = False
     session_calls = []
     idle_session = None
     def handle(route):
+        if route.request.method == 'GET' and is_device_scan(route.request.url):
+            scan_requests.append(route.request.url)
+            return route.fulfill(json=scan, content_type='application/json', headers={'ETag':'"fixture"'})
+        if urllib.parse.urlsplit(route.request.url).path == '/api/devices':
+            leaked_scans.append(route.request.url)
+            return route.abort()
         path = route.request.url.split('/api/')[1]
         if idle_session is not None and route.request.method == 'POST' and path in ('session/start', 'session/stop'):
             payload = route.request.post_data_json
@@ -389,8 +405,13 @@ def check_706d_ui(page, base, check, out, native):
         check('missing XInput blocks DS launch', page.locator('#sessionButton').is_disabled())
         device['input'] = True
         device['dsBridge'] = dict(device['dsBridge'], eligible=True, reason=None)
+        scan_hits = len(scan_requests)
         page.locator('#setupRefresh').click()
         wait_until(page, "!document.querySelector('#setupRefresh').disabled")
+        wait_until(page, "async () => { const {state} = await import('/state.js'); return !state.loading && !state.busy && state.devices.length === 1 && state.devices[0].id === 'fixture' && state.selectedId === 'fixture'; }")
+        check('manual refresh hits the 706D fixture scan without leaking to the real server',
+              any('activity=1' in url for url in scan_requests[scan_hits:])
+              and not leaked_scans and page.locator('#deviceCount').inner_text().strip() == '1 台')
         page.evaluate("""() => {
             window.probePads = [0,1].map(index => ({index, id:"Fixture " + index, connected:true,
                 mapping:"standard", buttons:[], axes:index ? [.5,0,0,-.75] : [0,0,0,0]}));
@@ -424,6 +445,16 @@ def check_706d_ui(page, base, check, out, native):
         wait_until(page, "document.querySelector('#probePad').disabled")
         check('unplug clears stick readings', page.locator('#probePair b').all_text_contents() == ['—']*4)
         page.evaluate("delete navigator.getGamepads")
+        scan_hits = len(scan_requests)
+        page.locator('#setupRefresh').click()
+        wait_until(page, "!document.querySelector('#setupRefresh').disabled")
+        wait_until(page, "async () => { const {state} = await import('/state.js'); return !state.loading && !state.busy && state.devices.length === 1 && state.devices[0].id === 'fixture' && state.selectedId === 'fixture'; }")
+        check('manual refresh keeps the fixture stick tuning enabled and its draft intact',
+              any('activity=1' in url for url in scan_requests[scan_hits:])
+              and not leaked_scans and page.locator('#stickEnabled').is_checked()
+              and page.locator('#stick-limit').input_value() == '80'
+              and page.locator('#stickReset').is_enabled()
+              and page.locator('#saveProfile').is_enabled())
         page.locator('#stickReset').click()
         page.locator('#stick-inner').fill('12')
         page.locator('#stickLinked').uncheck()
