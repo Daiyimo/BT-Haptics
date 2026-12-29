@@ -81,10 +81,42 @@ fn rack(r: &Rack, mut write: impl FnMut(usize, i32)) {
     }
 }
 
+fn equivalent_bands(points: &[Vec<f64>]) -> Option<[i32; BAND_COUNT]> {
+    if !(3..=CURVE_LIMIT).contains(&points.len()) {
+        return None;
+    }
+    let mut scaled = [(0, 0); CURVE_LIMIT];
+    for (slot, point) in scaled.iter_mut().zip(points) {
+        let [x, y] = point.as_slice() else {
+            return None;
+        };
+        *slot = (
+            (x * 10_000.).round_ties_even() as i32,
+            (y * 10_000.).round_ties_even() as i32,
+        );
+    }
+    let points = &scaled[..points.len()];
+    if !points
+        .iter()
+        .all(|&(x, y)| (0..=10_000).contains(&x) && (0..=10_000).contains(&y))
+        || !points.windows(2).all(|p| p[1].0 - p[0].0 >= 100)
+    {
+        return None;
+    }
+    Some(std::array::from_fn(|band| {
+        let x = (10_000 * band) as f32 / (BAND_COUNT - 1) as f32;
+        (interpolate_curve(points, x) * 100.)
+            .round()
+            .clamp(0., 100.) as i32
+    }))
+}
+
 pub(super) fn encode(d: Device, p: &Profile, generation: i32, gain: i32) -> Vec<u8> {
     let mut bytes = vec![0; SETTINGS_SIZE];
     let mut write =
         |offset: usize, word: i32| bytes[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+    let rack_enabled = (p.audio_response == "adaptive" || p.blending())
+        && p.rack.as_ref().is_some_and(|r| r.enabled);
     write(SHOULDER, i32::from(d.shoulders && p.shoulder));
     write(GRIP, i32::from(p.grip && p.audio_grip));
     write(TRIGGER, i32::from(d.direct && p.active_trigger()));
@@ -97,7 +129,17 @@ pub(super) fn encode(d: Device, p: &Profile, generation: i32, gain: i32) -> Vec<
     write(DIALOGUE, p.dialogue_level());
     write(SOUND_FLAGS, sound(p));
     for i in 0..CHANNEL_COUNT {
-        let c = p.output(d, i);
+        let mut c = p.output(d, i);
+        if i == 0
+            && rack_enabled
+            && c.curve.is_some()
+            && let Some(bands) = c.points.as_deref().and_then(equivalent_bands)
+        {
+            // CURVE_BASE belongs to the rack when it is present, so keep the
+            // channel's curve as the seven bands the engine would derive.
+            c.curve = Some(bands.to_vec());
+            c.points = None;
+        }
         let channel = CHANNEL_BASE + i * CHANNEL_STRIDE;
         write(channel + GAIN, c.gain);
         write(channel + SENSITIVITY, c.sensitivity);
@@ -108,10 +150,12 @@ pub(super) fn encode(d: Device, p: &Profile, generation: i32, gain: i32) -> Vec<
                 write(channel + BANDS + 4 * j, v);
             }
             if let Some(points) = c.points {
-                let block = CURVE_BASE + i * CURVE_STRIDE;
-                write(block, points.len() as i32);
-                for (j, coord) in points.into_iter().flatten().enumerate() {
-                    write(block + 4 + 4 * j, (coord * 10000.).round_ties_even() as i32);
+                if !(i == 0 && rack_enabled) {
+                    let block = CURVE_BASE + i * CURVE_STRIDE;
+                    write(block, points.len() as i32);
+                    for (j, coord) in points.into_iter().flatten().enumerate() {
+                        write(block + 4 + 4 * j, (coord * 10000.).round_ties_even() as i32);
+                    }
                 }
             }
         }
@@ -139,9 +183,7 @@ pub(super) fn encode(d: Device, p: &Profile, generation: i32, gain: i32) -> Vec<
             );
         }
     }
-    if (p.audio_response == "adaptive" || p.blending())
-        && let Some(r) = p.rack.as_ref().filter(|r| r.enabled)
-    {
+    if rack_enabled && let Some(r) = p.rack.as_ref().filter(|r| r.enabled) {
         rack(r, &mut write);
     }
     write(PLAYBACK_GENERATION, generation);

@@ -32,3 +32,16 @@ pub const XBOX_SHORTCUT: usize = 1540;
 pub const PLAYBACK_GENERATION: usize = 1544;
 pub const PLAYBACK_GAIN: usize = 1548;
 pub const SETTINGS_SIZE: usize = 1552;
+
+// Shared by the desktop encoder and the engine decoder so custom curve points
+// and their seven-band fallback use the same piecewise-linear interpolation.
+pub fn interpolate_curve(points: &[(i32, i32)], x: f32) -> f32 {
+    for pair in points.windows(2) {
+        let [(left, a), (right, b)] = [pair[0], pair[1]];
+        if x <= right as f32 {
+            let ratio = ((x - left as f32) / (right - left) as f32).clamp(0.0, 1.0);
+            return (a as f32 + ratio * (b - a) as f32) / 10_000.0;
+        }
+    }
+    points.last().map_or(0.0, |point| point.1 as f32 / 10_000.0)
+}

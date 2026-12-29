@@ -129,7 +129,7 @@ impl Settings {
                     {
                         bands = std::array::from_fn(|band| {
                             let x = (10_000 * band) as f32 / (BAND_COUNT - 1) as f32;
-                            interpolate(points, x)
+                            interpolate_curve(points, x)
                         });
                     }
                 }
@@ -208,17 +208,6 @@ impl Settings {
             0.0
         }
     }
-}
-
-fn interpolate(points: &[(i32, i32)], x: f32) -> f32 {
-    for pair in points.windows(2) {
-        let [(left, a), (right, b)] = [pair[0], pair[1]];
-        if x <= right as f32 {
-            let ratio = ((x - left as f32) / (right - left) as f32).clamp(0.0, 1.0);
-            return (a as f32 + ratio * (b - a) as f32) / 10_000.0;
-        }
-    }
-    points[points.len() - 1].1 as f32 / 10_000.0
 }
 
 #[cfg(test)]
@@ -334,5 +323,36 @@ mod tests {
         assert_eq!(settings.channels[0].bands[0], 0.0);
         assert_eq!(settings.channels[0].bands[3], 0.5);
         assert_eq!(settings.channels[0].bands[6], 1.0);
+    }
+
+    #[test]
+    fn rack_marker_and_channel_zero_bands_decode_together() {
+        let mut bytes = [0u8; SETTINGS_SIZE];
+        put(&mut bytes, 48, 1);
+        let bands = [0, 33, 67, 100, 67, 33, 0];
+        for (band, value) in bands.into_iter().enumerate() {
+            put(&mut bytes, CHANNEL_BASE + BANDS + 4 * band, value);
+        }
+        put(&mut bytes, CURVE_BASE, -70701);
+        put(
+            &mut bytes,
+            CURVE_BASE + 4,
+            1 | 45 << 8 | 80 << 16 | 25 << 24,
+        );
+        put(&mut bytes, CURVE_BASE + 8, 240);
+        let settings = Settings::decode(&bytes);
+        assert_eq!(
+            settings.channels[0].bands,
+            [0.0, 0.33, 0.67, 1.0, 0.67, 0.33, 0.0]
+        );
+        assert!(settings.rack.is_some());
+        let points = [(0, 0), (5000, 10_000), (10_000, 0)];
+        for (band, value) in bands.into_iter().enumerate() {
+            let x = (10_000 * band) as f32 / (BAND_COUNT - 1) as f32;
+            assert_eq!(
+                (interpolate_curve(&points, x) * 100.).round() as i32,
+                value
+            );
+        }
     }
 }

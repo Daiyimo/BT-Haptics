@@ -407,6 +407,51 @@ fn wire_layout_preserves_flags_rack_and_generation() {
 }
 
 #[test]
+fn rack_and_channel_zero_points_share_curve_base_without_losing_the_peak() {
+    let d = device();
+    let points = json!([[0, 0], [0.5, 1], [1, 0]]);
+    let rack = json!({"enabled":true,"mixer":{"duck":45,"recovery":240,"knee":80,"fatigue":25},
+        "nodes":[{"enabled":true,"target":0,"priority":90,"gain":80,"sensitivity":100,
+            "threshold":0,"attack":0,"hold":0,"release":0,"cooldown":0}]});
+    for profile in [
+        json!({"audioResponse":"adaptive","channels":[{"curve":[0,0,0,0,0,0,0],"points":points.clone()},null,null,null,null,null],"rack":rack.clone()}),
+        json!({"audioResponse":"rhythm","blendEnabled":true,"adaptiveShare":50,
+            "channels":[{"curve":[0,0,0,0,0,0,0],"points":points.clone()},null,null,null,null,null],"rack":rack}),
+    ] {
+        let bytes = settings(&d, &profile, 0, 0).unwrap();
+        assert_eq!(word(&bytes, CURVE_BASE), -70701);
+        assert_eq!(word(&bytes, CURVE_BASE + 16) & 0xff, 1);
+        assert_eq!(word(&bytes, CHANNEL_BASE + CUSTOM), 1);
+        for (band, expected) in [0, 33, 67, 100, 67, 33, 0].into_iter().enumerate() {
+            assert_eq!(
+                word(&bytes, CHANNEL_BASE + BANDS + 4 * band),
+                expected,
+                "band {band}"
+            );
+        }
+        let saved = normalize(&d, profile.clone());
+        assert_eq!(
+            saved["channels"][0]["points"],
+            json!([[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]])
+        );
+        assert_eq!(saved["channels"][0]["curve"], json!([0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(saved["rack"]["enabled"], true);
+    }
+    // Without the rack the original point block remains on the wire.
+    let plain = json!({"audioResponse":"adaptive",
+        "channels":[{"curve":[0,0,0,0,0,0,0],"points":points},null,null,null,null,null]});
+    let bytes = settings(&d, &plain, 0, 0).unwrap();
+    assert_eq!(word(&bytes, CURVE_BASE), 3);
+    assert_eq!(word(&bytes, CURVE_BASE + 4), 0);
+    assert_eq!(word(&bytes, CURVE_BASE + 8), 0);
+    assert_eq!(word(&bytes, CURVE_BASE + 12), 5000);
+    assert_eq!(word(&bytes, CURVE_BASE + 16), 10000);
+    assert_eq!(word(&bytes, CURVE_BASE + 20), 10000);
+    assert_eq!(word(&bytes, CURVE_BASE + 24), 0);
+    assert_eq!(word(&bytes, CHANNEL_BASE + BANDS), 0);
+}
+
+#[test]
 fn routing_preserves_silence_and_separate_trigger_strength() {
     let d = device();
     let p = json!({"audioResponse":"rhythm","trigger":true,"grip":true,"audioGrip":false,"kick":72,
