@@ -351,6 +351,137 @@ fn imports_accept_legacy_and_versioned_files_and_never_grant_adapter_input() -> 
 }
 
 #[test]
+fn preset_backup_keeps_usable_legacy_entries_without_rewriting_the_backup() -> Result<()> {
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let d = device();
+    let long = "长".repeat(41);
+    let path = root.join("5173.presets.json.bak");
+    let raw = json!([
+        null,
+        {"name":"usable","settings":{}},
+        {"name":"missing-settings"},
+        {"name":long.clone(),"settings":{"audioResponse":"rhythm","dialogueStrength":60}},
+        {"settings":{}}
+    ]);
+    let bytes = serde_json::to_vec(&raw)?;
+    fs::write(&path, &bytes)?;
+    let list = backup(root, &d, "presets")?;
+    let entries = list.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["name"], "usable");
+    assert_eq!(entries[1]["name"], long);
+    assert_eq!(entries[1]["settings"]["dialogueStrength"], 60);
+    assert_eq!(fs::read(&path)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn invalid_new_or_imported_presets_fail_without_touching_files() -> Result<()> {
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let d = device();
+    let main = root.join("5173.presets.json");
+    let bak = root.join("5173.presets.json.bak");
+    let before_main = serde_json::to_vec(&json!([
+        {"name":"existing","settings":{}},
+        {"name":"second","settings":{}}
+    ]))?;
+    let before_bak = b"legacy backup sentinel".to_vec();
+    fs::write(&main, &before_main)?;
+    fs::write(&bak, &before_bak)?;
+    let invalid = json!({"audioResponse":"rhythm","dialogueStrength":60});
+    let error = write(
+        root,
+        &d,
+        "presets",
+        json!([
+            {"name":"existing","settings":{}},
+            {"name":"second","settings":{}},
+            {"name":"bad","settings":invalid.clone()}
+        ]),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("对白频段和背景声抑制仅适用于连续模式"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&main)?, before_main);
+    assert_eq!(fs::read(&bak)?, before_bak);
+    let error = import(
+        root,
+        &d,
+        json!([{"name":"bad-import","settings":invalid}]),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("对白频段和背景声抑制仅适用于连续模式"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&main)?, before_main);
+    assert_eq!(fs::read(&bak)?, before_bak);
+    let valid_dir = Sandbox::new();
+    let imported = import(
+        &valid_dir.0,
+        &d,
+        json!([{"name":"good","settings":{"audioResponse":"rhythm","dialogueStrength":0,"grip":true,"audioGrip":true}}]),
+    )?;
+    let good = imported["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "good")
+        .unwrap();
+    let saved = write(&valid_dir.0, &d, "profile", good["settings"].clone())?;
+    assert_eq!(saved["audioResponse"], "rhythm");
+    let write_dir = Sandbox::new();
+    let written = write(
+        &write_dir.0,
+        &d,
+        "presets",
+        json!([{"name":"new-valid","settings":{"audioResponse":"rhythm","dialogueStrength":0}}]),
+    )?;
+    assert_eq!(written[0]["name"], "new-valid");
+    Ok(())
+}
+
+#[test]
+fn legacy_invalid_presets_stay_readable_and_unchanged_entries_can_be_kept() -> Result<()> {
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let d = device();
+    let long = "旧".repeat(41);
+    let legacy = json!([
+        {"name":long.clone(),"settings":{"audioResponse":"rhythm","dialogueStrength":60}},
+        {"name":"normal","settings":{}}
+    ]);
+    fs::write(
+        root.join("5173.presets.json"),
+        serde_json::to_vec(&legacy)?,
+    )?;
+    let loaded = read(root, &d, "presets")?;
+    assert_eq!(loaded.as_array().unwrap().len(), 2);
+    assert_eq!(loaded[0]["name"], long);
+    assert_eq!(loaded[0]["settings"]["dialogueStrength"], 60);
+    let current: Presets = serde_json::from_value(loaded.clone())?;
+    let mut kept = current.clone();
+    kept.push(serde_json::from_value(
+        json!({"name":"new","settings":{}}),
+    )?);
+    normalize_presets((&d).into(), &mut kept, &current)?;
+    assert_eq!(kept.len(), 3);
+    let mut changed_json = loaded;
+    changed_json[0]["settings"]["dialogueStrength"] = json!(61);
+    let mut changed: Presets = serde_json::from_value(changed_json)?;
+    let error = normalize_presets((&d).into(), &mut changed, &kept).unwrap_err();
+    assert!(
+        error.to_string().contains("对白频段和背景声抑制仅适用于连续模式"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
 fn split_sticks_and_gains_are_bounded_and_backed_up() -> Result<()> {
     let dir = Sandbox::new();
     let root = &dir.0;

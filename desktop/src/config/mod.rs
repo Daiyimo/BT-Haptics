@@ -483,6 +483,15 @@ fn normalize_presets(d: Device, presets: &mut Presets, current: &Presets) -> Res
         .flatten()
         .filter_map(|p| p.name.as_deref())
         .collect();
+    let old_settings: HashMap<String, Value> = current
+        .iter()
+        .flatten()
+        .filter_map(|p| {
+            let name = p.name.as_deref()?.trim();
+            let settings = p.settings.as_ref()?;
+            Some((ordinal_key(name), serde_json::to_value(settings).ok()?))
+        })
+        .collect();
     let mut names = HashSet::new();
     for (i, item) in presets.iter_mut().enumerate() {
         let invalid = || invalid_data(format!("第 {} 个预设名称无效。", i + 1));
@@ -491,28 +500,45 @@ fn normalize_presets(d: Device, presets: &mut Presets, current: &Presets) -> Res
         let settings = p.settings.as_mut().ok_or_else(invalid)?;
         ensure!(!name.trim().is_empty(), invalid());
         ensure!(
-            name.trim().encode_utf16().count() <= 40 || old_names.contains(name.as_str()),
+            name.trim().encode_utf16().count() <= 40
+                || old_names.contains(name.as_str())
+                || old_names.contains(name.trim()),
             invalid_data(format!("第 {} 个预设名称不能超过 40 个字符。", i + 1))
         );
         *name = name.trim().into();
+        let key = ordinal_key(name);
         ensure!(
-            names.insert(ordinal_key(name)),
+            names.insert(key.clone()),
             invalid_data("预设名称不能重复。")
         );
         settings.restore(d);
+        let unchanged = old_settings
+            .get(&key)
+            .is_some_and(|old| serde_json::to_value(&*settings).ok().as_ref() == Some(old));
+        if !unchanged {
+            settings.validate()?;
+        }
     }
     Ok(())
 }
 
-fn load_presets(path: &Path, d: Device) -> Result<Presets> {
-    let mut list: Presets = store::read(path)?.unwrap_or_default();
+fn usable_presets(list: &mut Presets, d: Device) {
     list.retain_mut(|entry| {
-        let Some(p) = entry.as_mut().and_then(|e| e.settings.as_mut()) else {
+        let Some(p) = entry.as_mut() else { return false };
+        if p.name.as_deref().is_none_or(|name| name.trim().is_empty()) {
+            return false;
+        }
+        let Some(settings) = p.settings.as_mut() else {
             return false;
         };
-        p.restore(d);
+        settings.restore(d);
         true
     });
+}
+
+fn load_presets(path: &Path, d: Device) -> Result<Presets> {
+    let mut list: Presets = store::read(path)?.unwrap_or_default();
+    usable_presets(&mut list, d);
     Ok(list)
 }
 
@@ -649,7 +675,7 @@ pub fn backup(root: &Path, device: &Value, mode: &str) -> Result<Value> {
         Kind::DualSense => json!(store::backup::<DualSense>(&path)?.normalized()),
         Kind::Presets => {
             let mut list = store::backup(&path)?;
-            normalize_presets(d, &mut list, &vec![])?;
+            usable_presets(&mut list, d);
             json!(list)
         }
         Kind::Options => unreachable!(),
