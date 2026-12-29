@@ -149,13 +149,13 @@ pub(super) fn encode(d: Device, p: &Profile, generation: i32, gain: i32) -> Vec<
             for (j, v) in bands.into_iter().enumerate() {
                 write(channel + BANDS + 4 * j, v);
             }
-            if let Some(points) = c.points {
-                if !(i == 0 && rack_enabled) {
-                    let block = CURVE_BASE + i * CURVE_STRIDE;
-                    write(block, points.len() as i32);
-                    for (j, coord) in points.into_iter().flatten().enumerate() {
-                        write(block + 4 + 4 * j, (coord * 10000.).round_ties_even() as i32);
-                    }
+            if let Some(points) = c.points
+                && !(i == 0 && rack_enabled)
+            {
+                let block = CURVE_BASE + i * CURVE_STRIDE;
+                write(block, points.len() as i32);
+                for (j, coord) in points.into_iter().flatten().enumerate() {
+                    write(block + 4 + 4 * j, (coord * 10000.).round_ties_even() as i32);
                 }
             }
         }

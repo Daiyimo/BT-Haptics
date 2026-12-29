@@ -349,10 +349,7 @@ mod tests {
         let points = [(0, 0), (5000, 10_000), (10_000, 0)];
         for (band, value) in bands.into_iter().enumerate() {
             let x = (10_000 * band) as f32 / (BAND_COUNT - 1) as f32;
-            assert_eq!(
-                (interpolate_curve(&points, x) * 100.).round() as i32,
-                value
-            );
+            assert_eq!((interpolate_curve(&points, x) * 100.).round() as i32, value);
         }
     }
 }
