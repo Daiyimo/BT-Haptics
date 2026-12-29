@@ -30,7 +30,7 @@ function loadVersioned(path, label) {
   return request(path, {}, true).then(result => requireRevision(result, label));
 }
 
-export async function refreshDevices(event, background = false) {
+export async function refreshDevices(event, background = false, activity = false) {
   const buttons = [$("refreshDevices"), $("setupRefresh")];
   if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting || reportRateBusy) return;
   for (const button of buttons) button.disabled = true;
@@ -43,7 +43,9 @@ export async function refreshDevices(event, background = false) {
     const previousDevices = state.devices;
     const previous = state.selectedId;
     const revision = state.loadRevision;
-    const scan = await request("/api/devices?details=true");
+    // Only an explicit refresh or a real user interaction grants one throttled
+    // battery refresh; background rescans must not wake the receiver by themselves.
+    const scan = await request(`/api/devices?details=true${event || activity ? "&activity=1" : ""}`);
     if (revision !== state.loadRevision || state.motorTesting || state.resetting || state.saving || reportRateBusy) return;
     if (background && (activeSession() || state.dirty.size || state.loading || state.busy ||
         (scan.issue === state.scanIssue && scan.devices.length === previousDevices.length &&
@@ -179,17 +181,21 @@ function renderDevices() {
     battery.className = "device-battery";
     battery.innerHTML = `<span>手柄电量</span><span class="battery-state"></span>
       <span class="battery-icon" aria-hidden="true"><i></i></span><strong class="battery-value"></strong>`;
+    const profileRate = document.createElement("div");
+    profileRate.className = "device-report-rate";
+    profileRate.textContent = "配置档位 · 未读取";
     const rate = document.createElement("div");
     rate.className = "device-input-rate";
     const label = document.createElement("span");
-    label.textContent = "输入回报率";
+    label.textContent = "Windows HID 收包率";
     const value = document.createElement("strong");
     value.className = "input-rate-value";
-    value.textContent = "测量中…";
+    value.textContent = "— 份/秒";
     const note = document.createElement("small");
     note.className = "input-rate-note";
+    note.textContent = "等待状态数据";
     rate.append(label, value, note);
-    item.append(button, battery, rate, serialRow(device, name.textContent));
+    item.append(button, battery, profileRate, rate, serialRow(device, name.textContent));
     list.append(item);
   }
   if (!selectedDevice()) select.prepend(new Option("请选择手柄", ""));
@@ -201,16 +207,57 @@ function renderBattery(row, reading, disconnected) {
   const battery = disconnected ? null : reading?.battery;
   const percent = battery?.percent;
   const valid = Number.isInteger(percent) && percent >= 0 && percent <= 100;
-  const state = !valid ? "unknown" : battery.charging ? "charging" : percent <= 20 ? "low" : "normal";
+  const stale = !disconnected && reading?.batteryStale === true;
+  const auto = reading?.batteryAuto !== false;
+  const age = Number.isFinite(reading?.batteryAgeMs) ? formatDuration(reading.batteryAgeMs) : "";
+  const state = stale ? "stale" : !valid ? "unknown" : !auto ? "cached"
+    : battery.charging ? "charging" : percent <= 20 ? "low" : "normal";
   const value = valid ? `${percent}%` : disconnected ? "—" : reading ? "暂不可读" : "读取中…";
+  const title = disconnected ? "服务连接中断"
+    : stale ? `电量已超过 45 秒未确认，当前未知${age ? `；最近确认 ${age}前` : ""}。${auto ? "" : "防休眠已关闭，空闲时不自动查询。"}`
+    : valid ? (auto ? "手柄上报电量，约每 15 秒自动更新" : `防休眠已关闭，空闲时不自动查询${age ? `；最近确认 ${age}前` : ""}。`)
+    : reading ? `未收到有效电量，手柄可能休眠或接口被占用${auto ? "" : "；防休眠已关闭，空闲时不自动查询"}`
+    : "正在读取手柄电量";
   const number = row.querySelector(".battery-value");
-  if (row.dataset.state === state && number.textContent === value) return;
+  if (row.dataset.state === state && number.textContent === value && row.title === title) return;
   row.dataset.state = state;
   number.textContent = value;
-  row.querySelector(".battery-state").textContent = state === "charging" ? "充电中" : state === "low" ? "低电量" : "";
+  row.querySelector(".battery-state").textContent = stale ? "已过期"
+    : !valid ? ""
+    : !auto ? (age ? `已确认 ${age}前` : "已确认")
+    : state === "charging" ? "充电中" : state === "low" ? "低电量" : "";
   row.querySelector(".battery-icon i").style.width = valid ? value : "0%";
-  row.title = disconnected ? "服务连接中断" : valid ? "手柄上报电量，约每 15 秒更新"
-    : reading ? "未收到有效电量，手柄可能休眠或接口被占用" : "正在读取手柄电量";
+  row.title = title;
+}
+
+function formatDuration(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时`;
+  return `${Math.floor(hours / 24)} 天`;
+}
+
+function inputRateView(reading, disconnected) {
+  if (disconnected) return { state: "disconnected", value: "— 份/秒", note: "服务连接中断" };
+  if (!reading) return { state: "waiting", value: "— 份/秒", note: "等待设备状态" };
+  if (reading.stale) {
+    const age = Number.isFinite(reading.sampleAgeMs)
+      ? `，最近更新 ${formatDuration(reading.sampleAgeMs)}前` : "";
+    return { state: "stale", value: "已过期", note: `超过 5 秒未更新${age}` };
+  }
+  if (Number.isFinite(reading.hertz)) {
+    return {
+      state: "valid",
+      value: `${Math.round(reading.hertz).toLocaleString("en-US")} 份/秒`,
+      note: "Windows HID 实测"
+    };
+  }
+  if (reading.state === "unavailable") return { state: "unavailable", value: "暂不可测", note: "输入接口不可用" };
+  if (reading.state === "starting") return { state: "starting", value: "测量中…", note: "" };
+  return { state: "waiting", value: "— 份/秒", note: "等待状态数据" };
 }
 
 function renderDeviceReadings(disconnected = false) {
@@ -218,16 +265,14 @@ function renderDeviceReadings(disconnected = false) {
     const reading = state.inputRates.find(rate => rate.deviceId === item.dataset.deviceId);
     renderBattery(item.querySelector(".device-battery"), reading, disconnected);
     const element = item.querySelector(".device-input-rate");
-    const measured = !disconnected && Number.isFinite(reading?.hertz);
-    element.querySelector(".input-rate-value").textContent = disconnected ? "— Hz"
-      : measured ? `${Math.round(reading.hertz).toLocaleString("en-US")} Hz`
-      : reading?.state === "unavailable" ? "暂不可测" : "测量中…";
-    const note = disconnected ? "服务连接中断" : measured ? "HID 实测 · 约 1 秒"
-      : reading?.state === "unavailable" ? "输入接口不可用" : "等待原生输入接口";
-    element.querySelector(".input-rate-note").textContent = note;
-    element.title = disconnected ? note : reading?.message
-      ?? "Windows HID 实收输入报告率，约 1 秒更新；静止时可能减少上报。";
+    const view = inputRateView(reading, disconnected);
+    element.dataset.state = view.state;
+    element.querySelector(".input-rate-value").textContent = view.value;
+    element.querySelector(".input-rate-note").textContent = view.note;
+    element.title = disconnected ? view.note : reading?.message
+      ?? "Windows HID 收包率：约 1 秒窗口内实收非空报告数 ÷ 真实经过时间；静止时可能下降或为 0；不是配置档位，也不等于无线链路真实频率。";
   }
+  renderDeviceReportRates();
 }
 
 export async function selectDevice(device) {
@@ -328,13 +373,18 @@ async function loadDeviceData(device) {
   state.presetTag = null;
   state.dualSense = null;
   state.reportRate = null;
+  state.reportRateUnknown = false;
+  state.reportRateLoading = false;
+  state.reportRateError = "";
+  state.reportRateWriteError = "";
+  reportRateRequest++;
   renderDevices();
   renderPresets();
   renderDevicePresentation(device);
   renderSaveState();
   renderSession(state.session);
   if (!$("drivers").hidden) loadReportRate(device);
-  else renderReportRate(null, device ? "打开「环境与设置」后读取手柄回报率。" : "请先选择手柄。");
+  else renderReportRate(null, device ? "打开「环境与设置」后读取配置档位。" : "请先选择手柄。");
   try {
     const results = device ? await Promise.allSettled([
       loadVersioned(`/api/devices/${device.settingsKey ?? device.pid}/profile`, "配置"),
@@ -437,18 +487,131 @@ function reportRatePath(device) {
   return `/api/devices/${device.settingsKey ?? device.pid}/report-rate?deviceId=${encodeURIComponent(device.id)}`;
 }
 
+function reportRateCacheFor(device) {
+  if (!device) return null;
+  const cache = state.reportRateCache ?? (state.reportRateCache = {});
+  const entry = cache[device.id];
+  return entry && Number.isInteger(entry.rateHz) ? entry : null;
+}
+
+function rememberReportRate(device, result) {
+  if (!device || result?.supported !== true || !Number.isInteger(result.rateHz)) return;
+  const cache = state.reportRateCache ?? (state.reportRateCache = {});
+  cache[device.id] = {
+    rateHz: result.rateHz,
+    message: result.message || "",
+    verifiedAt: Date.now()
+  };
+  renderDeviceReportRates();
+}
+
+function forgetReportRate(device) {
+  if (!device) return;
+  const cache = state.reportRateCache ?? (state.reportRateCache = {});
+  delete cache[device.id];
+  renderDeviceReportRates();
+}
+
+function reportRateAge(since) {
+  if (typeof since !== "number" || !Number.isFinite(since)) return "时间未知";
+  return `${formatDuration(Date.now() - since)}前`;
+}
+
+function reportRateClock(since) {
+  if (typeof since !== "number" || !Number.isFinite(since)) return "时间未知";
+  const date = new Date(since);
+  const pad = value => String(value).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function reportRateConfirmedText(entry) {
+  if (typeof entry.verifiedAt !== "number" || !Number.isFinite(entry.verifiedAt)) {
+    return `最近确认 ${entry.rateHz}Hz，时间未知`;
+  }
+  return `最近确认 ${entry.rateHz}Hz，${reportRateClock(entry.verifiedAt)}（${reportRateAge(entry.verifiedAt)}）`;
+}
+
+function reportRateCardView(device) {
+  if (!device) return { state: "unread", text: "配置档位 · 未读取", title: "尚未确认此设备的配置档位。" };
+  const cache = reportRateCacheFor(device);
+  const selected = device.id === state.selectedId;
+  const current = selected && !state.serviceDisconnected && state.reportRate?.supported === true
+    && Number.isInteger(state.reportRate.rateHz) && !state.reportRateUnknown && !state.reportRateLoading;
+  if (current) {
+    return {
+      state: "confirmed",
+      text: `配置档位 · ${state.reportRate.rateHz} Hz`,
+      title: `已确认当前配置档位为 ${state.reportRate.rateHz} Hz。`
+    };
+  }
+  if (cache) {
+    return {
+      state: "cached",
+      text: `配置档位 · 最近确认 ${cache.rateHz} Hz，当前未知`,
+      title: `${reportRateConfirmedText(cache)}；${selected && state.serviceDisconnected ? "服务连接中断。" : "当前档位未确认。"}`
+    };
+  }
+  if (selected && state.serviceDisconnected) {
+    return { state: "disconnected", text: "配置档位 · 当前未知（服务连接中断）", title: "服务连接中断，当前配置档位未知。" };
+  }
+  if (selected && state.reportRate?.supported === false) {
+    return { state: "unsupported", text: "配置档位 · 不支持", title: state.reportRate.message || "此设备不支持配置档位。" };
+  }
+  if (selected && state.reportRateUnknown) {
+    return { state: "unknown", text: "配置档位 · 当前未知", title: state.reportRateError || "当前配置档位未知。" };
+  }
+  if (selected && state.reportRateLoading) {
+    return { state: "loading", text: "配置档位 · 读取中…", title: "正在读取配置档位。" };
+  }
+  return { state: "unread", text: "配置档位 · 未读取", title: "尚未确认此设备的配置档位。" };
+}
+
+function renderDeviceReportRates() {
+  for (const item of document.querySelectorAll(".device-item")) {
+    const device = (state.devices ?? []).find(entry => entry.id === item.dataset.deviceId);
+    const element = item.querySelector(".device-report-rate");
+    if (!element) continue;
+    const view = reportRateCardView(device);
+    if (element.dataset.state === view.state && element.textContent === view.text && element.title === view.title) continue;
+    element.dataset.state = view.state;
+    element.textContent = view.text;
+    element.title = view.title;
+  }
+}
+
 function renderReportRate(result = state.reportRate, message = "", tone = "") {
   const select = $("reportRate");
   const status = $("reportRateStatus");
   if (!select || !status) return;
   const device = selectedDevice();
+  const cache = reportRateCacheFor(device);
+  const unknown = state.reportRateUnknown === true;
+  const loading = state.reportRateLoading === true;
   const supported = !!device && result?.supported === true;
   const rate = Number.isInteger(result?.rateHz) ? result.rateHz : null;
-  const text = message || result?.message || (!device ? "请先选择手柄。" : "正在读取手柄回报率…");
+  const currentKnown = !!device && !unknown && !loading && supported && rate !== null;
+  let text = message || (!unknown && !loading ? result?.message || "" : "");
+  if (!text) {
+    if (!device) text = "请先选择手柄。";
+    else if (state.serviceDisconnected) text = "服务连接中断，当前配置档位未知。";
+    else if (loading) text = "正在读取配置档位…";
+    else if (unknown) text = state.reportRateError || "当前配置档位未知。";
+    else if (result && !supported) text = "此设备不支持配置档位。";
+    else if (currentKnown) text = `当前已确认 ${rate}Hz。`;
+    else text = "正在读取配置档位…";
+  }
+  if (device && cache && !currentKnown && (unknown || loading)) {
+    text += `（${reportRateConfirmedText(cache)}）`;
+  }
+  if (device && state.reportRateWriteError) {
+    text += ` 上次写入失败：${state.reportRateWriteError}`;
+  }
   if (status.textContent !== text) status.textContent = text;
-  status.dataset.tone = tone || (result ? (supported && rate ? "ok" : "warn") : "");
-  select.disabled = reportRateBusy || !supported || !rate || activeSession() || state.serviceDisconnected;
-  if (!reportRateBusy) select.value = supported && rate ? String(rate) : "";
+  status.dataset.tone = tone || (currentKnown ? "ok" : device && (unknown || state.serviceDisconnected) ? "warn" : "");
+  status.title = cache ? reportRateConfirmedText(cache) : "";
+  select.disabled = reportRateBusy || !currentKnown || activeSession() || state.serviceDisconnected;
+  if (!reportRateBusy) select.value = currentKnown ? String(rate) : "";
+  renderDeviceReportRates();
 }
 
 export async function loadReportRate(device = selectedDevice()) {
@@ -456,20 +619,51 @@ export async function loadReportRate(device = selectedDevice()) {
   const revision = ++reportRateRequest;
   if (!device || state.demo) {
     state.reportRate = null;
-    renderReportRate(null, !device ? "请先选择手柄。" : "演示模式不读取真实手柄回报率。");
+    state.reportRateUnknown = false;
+    state.reportRateLoading = false;
+    state.reportRateError = "";
+    renderReportRate(null, !device ? "请先选择手柄。" : "演示模式不读取真实手柄配置档位。");
+    return;
+  }
+  if (state.serviceDisconnected) {
+    state.reportRate = null;
+    state.reportRateUnknown = true;
+    state.reportRateLoading = false;
+    state.reportRateError = "服务连接中断。";
+    renderReportRate(null, "服务连接中断，无法读取配置档位。", "warn");
     return;
   }
   state.reportRate = null;
-  renderReportRate(null, "正在读取手柄回报率…");
+  state.reportRateUnknown = false;
+  state.reportRateLoading = true;
+  state.reportRateError = "";
+  renderReportRate(null, "正在读取配置档位…");
   try {
     const result = await request(reportRatePath(device), { cache: "no-store", timeoutMs: 8000 });
-    if (revision !== reportRateRequest || device.id !== state.selectedId) return;
+    if (revision !== reportRateRequest || device.id !== state.selectedId || state.serviceDisconnected) return;
+    state.reportRateLoading = false;
     state.reportRate = result;
+    if (result?.supported === true && Number.isInteger(result.rateHz)) {
+      state.reportRateUnknown = false;
+      state.reportRateError = "";
+      rememberReportRate(device, result);
+    } else if (result?.supported === true) {
+      state.reportRate = null;
+      state.reportRateUnknown = true;
+      state.reportRateError = result.message || "未收到有效配置档位。";
+    } else {
+      state.reportRateUnknown = false;
+      state.reportRateError = "";
+      forgetReportRate(device);
+    }
     renderReportRate(result);
   } catch (error) {
-    if (revision !== reportRateRequest || device.id !== state.selectedId) return;
+    if (revision !== reportRateRequest || device.id !== state.selectedId || state.serviceDisconnected) return;
     state.reportRate = null;
-    renderReportRate(null, error.message || "读取回报率失败。", "warn");
+    state.reportRateLoading = false;
+    state.reportRateUnknown = true;
+    state.reportRateError = error.message || "读取配置档位失败。";
+    renderReportRate(null, state.reportRateError, "warn");
   }
 }
 
@@ -479,27 +673,52 @@ export function bindReportRate() {
     const select = $("reportRate");
     const rate = Number(select.value);
     if (!device || !state.reportRate?.supported || ![500, 1000].includes(rate) ||
+        !Number.isInteger(state.reportRate?.rateHz) || state.reportRateUnknown || state.reportRateLoading ||
         reportRateBusy || activeSession() || state.serviceDisconnected) return;
-    reportRateRequest++;
+    const revision = ++reportRateRequest;
     reportRateBusy = true;
+    state.reportRateUnknown = false;
+    state.reportRateLoading = false;
+    state.reportRateError = "";
+    state.reportRateWriteError = "";
     renderReportRate(state.reportRate, `正在写入手柄并保存为 ${rate}Hz…`);
     let saved = false;
     try {
       const result = await request(reportRatePath(device), {
         method: "PUT", body: JSON.stringify({ rateHz: rate }), timeoutMs: 10000
       });
-      if (device.id === state.selectedId) {
-        state.reportRate = result;
-        saved = true;
+      if (revision === reportRateRequest && device.id === state.selectedId && !state.serviceDisconnected) {
+        if (result?.supported === true && result.rateHz === rate) {
+          state.reportRate = result;
+          state.reportRateUnknown = false;
+          state.reportRateError = "";
+          state.reportRateWriteError = "";
+          rememberReportRate(device, result);
+          saved = true;
+        } else {
+          const message = result?.message || `回读值 ${result?.rateHz ?? "未知"} 与目标 ${rate}Hz 不一致。`;
+          state.reportRate = null;
+          state.reportRateUnknown = true;
+          state.reportRateError = message;
+          state.reportRateWriteError = message;
+          toast(message, true);
+        }
       }
     } catch (error) {
-      if (device.id === state.selectedId) toast(error.message, true);
+      if (revision === reportRateRequest && device.id === state.selectedId && !state.serviceDisconnected) {
+        const message = error.message || "写入配置档位失败。";
+        state.reportRate = null;
+        state.reportRateUnknown = true;
+        state.reportRateError = message;
+        state.reportRateWriteError = message;
+        toast(message, true);
+      }
     } finally {
       reportRateBusy = false;
     }
     if (!saved) return loadReportRate();
     renderReportRate(state.reportRate);
-    toast(state.reportRate.message || `回报率已保存为 ${rate}Hz。`);
+    toast(state.reportRate.message || `配置档位已保存为 ${rate}Hz。`);
   });
   document.addEventListener("bth:route", event => {
     if (event.detail === "drivers" && !reportRateBusy) loadReportRate();
@@ -543,7 +762,7 @@ export async function pollStatus() {
     state.session = status.session;
     const nowActive = activeSession();
     if ((wasDisconnected || wasActive !== nowActive) && !$("drivers").hidden) {
-      if (nowActive) renderReportRate(state.reportRate, "请先停止会话并退出北通智控，再修改手柄回报率。", "warn");
+      if (nowActive) renderReportRate(state.reportRate, "请先停止会话并退出北通智控，再修改配置档位。", "warn");
       else loadReportRate();
     }
     if (wasActive && !nowActive) {
@@ -581,6 +800,10 @@ export async function pollStatus() {
     statusApplied = revision;
     if (!state.serviceDisconnected) resetFormatScan();
     state.serviceDisconnected = true;
+    reportRateRequest++;
+    state.reportRateUnknown = true;
+    state.reportRateLoading = false;
+    state.reportRateError = "服务连接中断。";
     $("keepAwakeStatus").textContent = "服务连接中断，无法确认心跳状态";
     $("keepAwakeStatus").dataset.tone = "warn";
     $("serviceState").textContent = "连接中断";
@@ -589,12 +812,10 @@ export async function pollStatus() {
     renderSession(state.session);
     renderDsChecks(null, null);
     renderDeviceReadings(true);
-    $("outputRefreshRate").textContent = "— Hz";
-    $("outputRefreshRate").title = "服务连接中断";
     $("topbarServiceState").textContent = "连接中断";
     $("serviceDot").className = "status-dot error";
     $("serviceCardDot").className = "status-dot error";
-    if (!$("drivers").hidden) renderReportRate(state.reportRate, "服务连接中断，无法读取手柄回报率。", "warn");
+    if (!$("drivers").hidden) renderReportRate(state.reportRate, "服务连接中断，无法读取配置档位。", "warn");
   } finally {
     statusPolling = false;
   }

@@ -17,21 +17,39 @@ export function bindGamepadMonitor() {
   let rumbleMessage = "";
   let pressedSignature = null;
   let nativeTarget = null, nativeSessionActive = false, nativeMotorBusy = false;
-  let keyRequest = null, physicalInput = null, physicalInputAt = 0, nativeKeyRetryAt = 0;
+  let keyRequest = null, physicalInput = null, physicalInputAt = 0, nativeKeyRetryAt = 0, physicalKeyState = "waiting";
   let gameRequest = null, gameInput = null, gameInputAt = 0, gameRetryAt = 0;
   let nativeSeen = 0, diagramSeen = 0, extraSeen = 0;
   const extras = el("testExtraButtons");
   let nativeKeyMessage = "正在读取物理按键。";
+  const PHYSICAL_FRESH_MS = 250;
+  const KEY_RETRY_MIN_MS = 25;
+  const KEY_RETRY_DEFAULT_MS = 120;
+
+  // The server reports the sample age at response time, so the request start
+  // is the latest instant that sample can be anchored to. Anchoring to the
+  // response instead would silently extend a late reply's freshness by the
+  // whole round trip. Servers that predate lastValidAgeMs keep the old anchor.
+  function physicalButtonTiming(input, requestStartedAt, receivedAt) {
+    const age = Number.isFinite(input?.lastValidAgeMs) ? Math.max(0, input.lastValidAgeMs) : null;
+    const sampleAt = age === null ? receivedAt : requestStartedAt - age;
+    const fresh = receivedAt - sampleAt < PHYSICAL_FRESH_MS;
+    const retryAfter = Number.isFinite(input?.retryAfterMs)
+      ? Math.max(KEY_RETRY_MIN_MS, input.retryAfterMs) : KEY_RETRY_DEFAULT_MS;
+    return { sampleAt, fresh, retryAt: receivedAt + retryAfter };
+  }
 
   const physicalDiagram = () => mode === "native" && !!nativeTarget?.nativeButtons;
   const canReadNativeKeys = () => physicalDiagram() && !page.hidden && !document.hidden && !nativeSessionActive && !nativeMotorBusy;
-  const currentPhysicalInput = () => canReadNativeKeys() && performance.now() - physicalInputAt < 250 ? physicalInput : null;
+  const currentPhysicalInput = () => canReadNativeKeys() && performance.now() - physicalInputAt < PHYSICAL_FRESH_MS &&
+    physicalInput?.available && (physicalInput.state === undefined || physicalInput.state === "valid") ? physicalInput : null;
   // Preserve face buttons already held before M. A face bit first seen with
   // M can be ambiguous on some firmware. Raw inspection is display-only.
   let heldFaces = 0, mappedFromM = 0, heldBeforeM = 0;
   const rawCombo = el("testRawCombo");
-  const nativeDiagramButtons = input => (input?.buttons ?? 0) &
-    (input?.mask && !rawCombo.checked ? ~0x0f | heldFaces : -1);
+  const nativeDiagramButtons = input => M.physicalDiagramButtons(input, {
+    rawCombo: rawCombo.checked, heldFaces, fresh: true
+  });
 
   function clearPhysicalInput() {
     keyRequest?.abort();
@@ -40,6 +58,7 @@ export function bindGamepadMonitor() {
     gameRetryAt = 0;
     physicalInput = null;
     physicalInputAt = 0;
+    physicalKeyState = "waiting";
     heldFaces = mappedFromM = heldBeforeM = 0;
     nativeKeyRetryAt = 0;
     nativeKeyMessage = "正在读取物理按键。";
@@ -49,6 +68,8 @@ export function bindGamepadMonitor() {
     const panel = el("testMultiKeys");
     panel.hidden = mode !== "native" || nativeTarget?.nativeButtons === false;
     const input = currentPhysicalInput();
+    const state = input ? "valid" : physicalKeyState === "valid" ? "stale" : physicalKeyState;
+    panel.dataset.state = state;
     rawCombo.parentElement.hidden = !input;
     panel.classList.toggle("unavailable", !input);
     extras.hidden = !Number.isInteger(input?.extraButtons);
@@ -71,9 +92,10 @@ export function bindGamepadMonitor() {
       node.classList.toggle("pressed", !!(input?.mask & bit));
       node.classList.toggle("tested", !!(nativeSeen & bit));
     });
+    const stateMessage = !input && state === "stale" ? "物理按键数据已过期，等待重新读取。" : nativeKeyMessage;
     el("testMultiKeyHint").textContent = !nativeTarget ? "在侧栏选择要读取物理按键的北通手柄。"
       : !nativeTarget.nativeButtons ? "所选型号尚未支持独立 M1–M6 物理输入。"
-      : `${nativeTarget.name} · ${nativeTarget.details}。${nativeSessionActive ? "停止触觉或 DS 会话后可读取物理按键。" : nativeKeyMessage}`;
+      : `${nativeTarget.name} · ${nativeTarget.details}。${nativeSessionActive ? "停止触觉或 DS 会话后可读取物理按键。" : stateMessage}`;
   }
   async function pollGameInput() {
     if (mode !== "native" || !nativeTarget || selected || page.hidden || document.hidden ||
@@ -106,25 +128,36 @@ export function bindGamepadMonitor() {
     if (keyRequest || performance.now() < nativeKeyRetryAt || !canReadNativeKeys()) return;
     const target = nativeTarget;
     const controller = new AbortController();
+    const requestStartedAt = performance.now();
     keyRequest = controller;
     try {
       const input = await request(`/api/test/buttons/${target.pid}?deviceId=${encodeURIComponent(target.id)}`,
         { cache: "no-store", signal: controller.signal, timeoutMs: 3000 });
       if (controller.signal.aborted) return;
+      const receivedAt = performance.now();
+      const timing = physicalButtonTiming(input, requestStartedAt, receivedAt);
+      const same = input.deviceId === target.id;
+      const reported = same && input.available && (input.state === undefined || input.state === "valid") &&
+        Number.isInteger(input.buttons);
       if (!currentPhysicalInput()) heldFaces = 0;
-      physicalInput = input.available && input.deviceId === target.id && Number.isInteger(input.buttons) ? input : null;
+      physicalKeyState = reported && !timing.fresh ? "stale"
+        : same ? (input.state || (input.available ? "valid" : "noReport")) : "waiting";
+      physicalInput = reported && timing.fresh ? input : null;
       const faces = (physicalInput?.buttons ?? 0) & 0x0f;
       heldFaces = physicalInput?.mask ? heldFaces & faces : faces;
-      physicalInputAt = performance.now();
-      nativeKeyMessage = input.deviceId !== target.id ? "未收到当前手柄的物理按键。"
+      physicalInputAt = physicalInput ? timing.sampleAt : 0;
+      nativeKeyMessage = !same ? "未收到当前手柄的物理按键。"
         : input.message || input.error || "物理按键接口不可用。";
-      nativeKeyRetryAt = physicalInput ? 0 : physicalInputAt + 120;
+      // A valid reply is still throttled: without retryAfterMs the 25ms timer
+      // would issue 40 requests per second.
+      nativeKeyRetryAt = timing.retryAt;
       nativeSeen |= physicalInput?.mask ?? 0;
       diagramSeen |= nativeDiagramButtons(physicalInput);
       extraSeen |= physicalInput?.extraButtons ?? 0;
     } catch (error) {
       if (controller.signal.aborted) return;
       physicalInput = null;
+      physicalKeyState = "busy";
       nativeKeyRetryAt = performance.now() + 250;
       nativeKeyMessage = error?.status ? (error.message || "物理按键接口不可用。")
         : (error?.message?.includes("请求超时") || error?.message?.includes("访问令牌")) ? error.message
@@ -260,6 +293,9 @@ export function bindGamepadMonitor() {
     renderNativeMotors();
     renderMultiKeys();
     const input = currentPhysicalInput();
+    const physicalOnly = physicalDiagram();
+    const keyState = input ? "valid" : physicalKeyState === "valid" ? "stale" : physicalKeyState;
+    const keyStateText = input ? "" : keyState === "stale" ? "物理按键数据已过期，等待重新读取。" : nativeKeyMessage;
     const local = !pad && !selected && mode === "native" && nativeTarget && !nativeSessionActive;
     const xinput = local && !nativeMotorBusy && performance.now() - gameInputAt < 200 && gameInput;
     if (local) pad = xinput || M.reportPad(input, nativeTarget.name, nativeDiagramButtons(input));
@@ -272,6 +308,7 @@ export function bindGamepadMonitor() {
       : input ? (rawCombo.checked
       ? "显示原始组合键。与 M 同时出现的 ABXY 位可能来自固件联动。"
       : "图中显示普通按键和物理 M1–M6。M 键产生的映射结果可在下方「按键检查」查看。")
+      : physicalOnly ? `${keyStateText} XInput 或映射后的游戏输入在下方「按键检查」单独显示，不会点亮物理图。`
       : mode === "dualsense" && standard ? "按下时对应位置亮起，绿色边框表示已测试。"
       : !pad ? "按一下手柄，或从「测试设备」选择手柄。" : mapped ? "图中显示所选手柄映射后的游戏输入，绿色边框表示已测试。M1–M6 需读取物理输入。"
       : standard ? "正在读取物理按键…"
@@ -319,7 +356,7 @@ export function bindGamepadMonitor() {
     } else if (input) heldBeforeM = gameButtons & ~mappedFromM;
     else heldBeforeM = 0;
     const blocked = input && !rawCombo.checked ? mappedFromM : 0;
-    const lit = physicalButtons | (mapped ? gameButtons & ~blocked : 0);
+    const lit = physicalOnly ? physicalButtons : physicalButtons | (mapped ? gameButtons & ~blocked : 0);
     diagrams.get(mode).querySelectorAll("[data-test-button], [data-callout]").forEach(node => {
       const i = Number(node.dataset.testButton ?? node.dataset.callout), bit = 1 << i;
       const down = !!(lit & bit);

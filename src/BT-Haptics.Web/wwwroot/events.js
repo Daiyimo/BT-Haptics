@@ -393,7 +393,10 @@ export function bindEvents() {
   });
   const refreshIdleDevices = () => {
     if ($("offlinePreview").open) return;
-    if (!activeSession() && !state.busy && !state.loading && !state.saving && !state.dirty.size) refreshDevices();
+    // A focus change may rescan the list, but it is not user activity: only an
+    // explicit refresh click or a real same-device change may wake a device
+    // whose keep-awake polling is off.
+    if (!activeSession() && !state.busy && !state.loading && !state.saving && !state.dirty.size) refreshDevices(null, false, false);
   };
   window.addEventListener("focus", refreshIdleDevices);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollStatus(); });

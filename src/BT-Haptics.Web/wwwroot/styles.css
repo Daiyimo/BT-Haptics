@@ -122,11 +122,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .battery-icon::after { content: ""; position: absolute; right: -4px; top: 3px; width: 2px; height: 4px; border-radius: 0 1px 1px 0; background: currentColor; }
 .battery-icon i { display: block; height: 100%; border-radius: 1px; background: currentColor; }
 .device-battery[data-state="low"] :is(.battery-state,.battery-value,.battery-icon) { color: var(--red-ink); }
+.device-battery[data-state="stale"] :is(.battery-state,.battery-value,.battery-icon) { color: var(--muted); }
+.device-battery[data-state="cached"] :is(.battery-state,.battery-value,.battery-icon) { color: var(--muted); }
 .device-battery[data-state="unknown"] .battery-icon { display: none; }
 .device-battery[data-state="unknown"] .battery-value { color: var(--muted); font: inherit; }
 .device-input-rate { display: grid; grid-template-columns: 1fr auto; gap: 5px 8px; margin: 8px 10px 0; font-size: 11px; color: var(--muted); }
 .input-rate-value { color: var(--ink); font: 12px/1.4 var(--mono); white-space: nowrap; }
 .input-rate-note { grid-column: 1 / -1; font-size: 10px; line-height: 1.4; }
+.device-report-rate { display: flex; justify-content: space-between; gap: 8px; margin: 8px 10px 0; font-size: 11px; color: var(--muted); }
+.device-report-rate[data-state="confirmed"] { color: var(--ink); }
+.device-report-rate[data-state="cached"], .device-report-rate[data-state="unknown"], .device-report-rate[data-state="disconnected"] { color: var(--muted); }
 .runtime-diagnostics { margin-top: 20px; }
 .runtime-diagnostics > summary { padding: 18px 20px; cursor: pointer; color: var(--muted); font-size: 13px; }
 .runtime-diagnostics .service-card { display: block; margin: 0 20px 20px; max-width: 520px; }

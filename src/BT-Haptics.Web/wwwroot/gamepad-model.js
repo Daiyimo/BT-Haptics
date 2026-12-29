@@ -66,6 +66,15 @@ export function reportPad(report, name, bits = report?.buttons) {
   return { id: name, mapping: "standard", buttons, axes: report.axes?.map(axis) ?? [] };
 }
 
+// Only a fresh, verified native report may light the physical diagram.
+// M can be reported together with mapped face bits on some firmware; keep
+// ordinary non-face bits, and keep face bits only when they were already held
+// before M. Raw combination mode is the explicit user override.
+export function physicalDiagramButtons(input, { rawCombo = false, heldFaces = 0, fresh = false } = {}) {
+  if (!fresh || !input?.available || (input.state && input.state !== "valid") || !Number.isInteger(input.buttons)) return 0;
+  return input.buttons & (input.mask && !rawCombo ? ~0x0f | heldFaces : -1);
+}
+
 // A Windows XInput alias alone cannot identify which physical pad was picked.
 export function matchesProduct(pad, device) {
   const pair = pad.id.match(/(?:^|[^0-9a-f])20bc(?:\s*[:-]\s*|[,\s&]+(?:product|pid)\s*[:_]\s*)([0-9a-f]{4})(?![0-9a-f])/i);

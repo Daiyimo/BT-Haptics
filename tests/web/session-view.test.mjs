@@ -3,7 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setApiToken } from "../../src/BT-Haptics.Web/wwwroot/api.js";
-import { diagnosticsV1Summary, lightbarLabel, refreshAudioProcesses } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
+import { diagnosticsV1Summary, lightbarLabel, refreshAudioProcesses, sessionRateStatus } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
+import { dsInputStatus } from "../../src/BT-Haptics.Web/wwwroot/dualsense.js";
 import { outputIssue, refreshOutputIssue } from "../../src/BT-Haptics.Web/wwwroot/audio-controls.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 
@@ -128,4 +129,77 @@ test("terminal diagnostics keep the export panel available after a session stops
   const panel = source.slice(start, end);
   assert.match(panel, /panel\.hidden = !data \|\| state\.serviceDisconnected;/);
   assert.doesNotMatch(panel, /activeSession|session\.running|session\.state/);
+});
+
+test("session rates use the right label and unit for each engine", () => {
+  const audio = sessionRateStatus({
+    engine: "Rust · 六通道节奏", state: "running", running: true, outputRefreshRateHz: 22.9
+  }, false);
+  assert.equal(audio.label, "音频原生触觉指令发送率");
+  assert.equal(audio.unit, "条/秒");
+  assert.equal(audio.state, "valid");
+  assert.equal(audio.text, "22.9 条/秒");
+
+  const adaptive = sessionRateStatus({
+    engine: "Rust · 自适应游戏触觉", state: "running", running: true, outputRefreshRateHz: 0
+  }, false);
+  assert.equal(adaptive.text, "0.0 条/秒");
+  assert.equal(adaptive.state, "valid");
+
+  for (const engine of ["Rust · FH5 遥测", "Rust · XInput"]) {
+    const other = sessionRateStatus({
+      engine, state: "running", running: true, outputRefreshRateHz: 8
+    }, false);
+    assert.equal(other.label, "触觉输出刷新率", engine);
+    assert.equal(other.unit, "Hz", engine);
+    assert.equal(other.text, "8.0 Hz", engine);
+  }
+
+  const virtual = sessionRateStatus({
+    engine: "DualSense 桥接", state: "running", running: true,
+    dualSenseStage: "native-ready", virtualReportRateHz: 250
+  }, true);
+  assert.equal(virtual.label, "虚拟 DS 报告刷新率");
+  assert.equal(virtual.unit, "Hz");
+  assert.equal(virtual.text, "250.0 Hz");
+
+  const virtualZero = sessionRateStatus({
+    engine: "DualSense 桥接", state: "running", running: true,
+    dualSenseStage: "native-ready", virtualReportRateHz: 0
+  }, true);
+  assert.equal(virtualZero.state, "valid");
+  assert.equal(virtualZero.text, "0.0 Hz");
+});
+
+test("session rate states distinguish idle, starting, waiting and disconnected", () => {
+  const base = { engine: "Rust · 四通道节奏", state: "running", running: true };
+  assert.equal(sessionRateStatus({ ...base, state: "stopped", running: false, outputRefreshRateHz: 12 }, false).state, "idle");
+  assert.equal(sessionRateStatus({ ...base, state: "starting", running: false, outputRefreshRateHz: 12 }, false).text, "测量中…");
+  assert.equal(sessionRateStatus({ ...base, outputRefreshRateHz: null }, false).text, "等待数据");
+  assert.equal(sessionRateStatus({ ...base, outputRefreshRateHz: undefined }, false).state, "waiting");
+  assert.equal(sessionRateStatus({ ...base, outputRefreshRateHz: 12 }, false, true).text, "连接中断");
+  assert.equal(sessionRateStatus({
+    engine: "DualSense 桥接", state: "running", running: true,
+    dualSenseStage: "native-starting", virtualReportRateHz: 250
+  }, true).state, "waiting");
+});
+
+test("DS input check treats a measured zero as a valid report rate", () => {
+  const saved = state.serviceDisconnected;
+  const ready = {
+    engine: "DualSense 桥接", state: "running", running: true, dualSenseStage: "native-ready"
+  };
+  try {
+    state.serviceDisconnected = false;
+    assert.equal(dsInputStatus({ ...ready, virtualReportRateHz: 0 }), "桥接写入 0.0 Hz，未验证游戏是否收到");
+    assert.equal(dsInputStatus({ ...ready, virtualReportRateHz: 250 }), "桥接写入 250.0 Hz，未验证游戏是否收到");
+    assert.equal(dsInputStatus({ ...ready, virtualReportRateHz: null }), "等待报告刷新率");
+    assert.equal(dsInputStatus({ ...ready, state: "starting", running: false }), "测量中…");
+    assert.equal(dsInputStatus({ ...ready, state: "stopped", running: false }), "尚未启动 DS 桥接");
+    assert.equal(dsInputStatus({ ...ready, dualSenseStage: "native-starting" }), "等待报告刷新率");
+    state.serviceDisconnected = true;
+    assert.equal(dsInputStatus({ ...ready, virtualReportRateHz: 250 }), "服务连接中断");
+  } finally {
+    state.serviceDisconnected = saved;
+  }
 });

@@ -76,3 +76,32 @@ test("product art and calibrated controls follow the selected controller", async
   assert.deepEqual(points[10], [240,269.75]);
   assert.deepEqual(points[12], [355.5,339.75]);
 });
+
+test("physical diagram uses only fresh native bits and isolates M mappings", async () => {
+  const { physicalDiagramButtons, reportPad } = await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
+  const input = { available:true, state:"valid", buttons:0, mask:1 };
+  // An M-only sample must not light mapped ABXY bits in the physical diagram.
+  assert.equal(physicalDiagramButtons(input, { fresh:true }), 0);
+  assert.equal(physicalDiagramButtons(input, { fresh:true, heldFaces:0 }), 0);
+  // A face button genuinely held before M stays visible; M plus a non-face bit keeps that bit.
+  assert.equal(physicalDiagramButtons({ ...input, buttons:1 }, { fresh:true, heldFaces:1 }), 1);
+  assert.equal(physicalDiagramButtons({ ...input, buttons:0x10 }, { fresh:true }), 0x10);
+  assert.equal(physicalDiagramButtons({ ...input, buttons:0x11 }, { fresh:true, heldFaces:1 }), 0x11);
+  // Raw combination mode is the explicit user override for ambiguous firmware samples.
+  assert.equal(physicalDiagramButtons({ ...input, buttons:1 }, { fresh:true, rawCombo:true }), 1);
+  // Busy, no-report, stale and unavailable reports never light the diagram.
+  for (const bad of [
+    null,
+    { ...input, available:false, state:"noReport", buttons:1 },
+    { ...input, state:"busy", buttons:1 },
+    { ...input, state:"stale", buttons:1 }
+  ]) {
+    assert.equal(physicalDiagramButtons(bad, { fresh:true }), 0);
+    assert.equal(physicalDiagramButtons(bad, { fresh:false }), 0);
+  }
+  assert.equal(physicalDiagramButtons({ ...input, buttons:1 }, { fresh:false }), 0);
+  // XInput/mapped game input remains independently visible in the button list.
+  const game = reportPad({ available:true, buttons:0x0f }, "本机 XInput");
+  assert.deepEqual(game.buttons.slice(0, 4).map(button => button.pressed), [true, true, true, true]);
+  assert.equal(physicalDiagramButtons(null, { fresh:true }), 0);
+});

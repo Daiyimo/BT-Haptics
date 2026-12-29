@@ -190,6 +190,44 @@ export function dsAudioStatus(session) {
   }
 }
 
+// Only the audio-driven native engines are described as audio native haptics.
+// The FH5 telemetry engine and the XInput/continuous engine keep the generic
+// output-rate label because they are not driven by the audio capture path.
+const AUDIO_NATIVE_ENGINES = [
+  "Rust · 四通道节奏",
+  "Rust · 六通道节奏",
+  "Rust · 自适应游戏触觉",
+];
+
+export function sessionRateStatus(session, virtual, disconnected = false) {
+  const audioNative = !virtual && AUDIO_NATIVE_ENGINES.includes(session?.engine);
+  const label = virtual ? "虚拟 DS 报告刷新率"
+    : audioNative ? "音频原生触觉指令发送率" : "触觉输出刷新率";
+  const unit = audioNative ? "条/秒" : "Hz";
+  const value = virtual ? session?.virtualReportRateHz : session?.outputRefreshRateHz;
+  const running = session?.running === true;
+  const ready = virtual
+    ? session?.state === "running" && running && session?.dualSenseStage === "native-ready"
+    : running;
+  const fresh = Number.isFinite(value);
+  let status = "idle";
+  let text = "—";
+  if (disconnected) {
+    status = "disconnected";
+    text = "连接中断";
+  } else if (ready && fresh) {
+    status = "valid";
+    text = `${value.toFixed(1)} ${unit}`;
+  } else if (session?.state === "starting") {
+    status = "starting";
+    text = "测量中…";
+  } else if (running) {
+    status = "waiting";
+    text = "等待数据";
+  }
+  return { label, unit, state: status, text, value: fresh ? value : null, audioNative };
+}
+
 export function renderSession(session) {
   if (!session) return;
   const otherTarget = activeSession() && state.activeDevice && state.activeDevice.id !== state.selectedId;
@@ -213,17 +251,18 @@ export function renderSession(session) {
     renderSaveState();
   }
   const virtual = sessionActive ? runningMode === "dualsense" : state.mode === "dualsense";
-  const nativeRhythm = ["Rust · 四通道节奏", "Rust · 六通道节奏", "Rust · 自适应游戏触觉", "Rust · FH5 遥测"].includes(session.engine);
-  $("refreshRateLabel").textContent = virtual ? "虚拟手柄刷新率" : nativeRhythm ? "触觉指令发送率" : "触觉输出刷新率";
-  const hz = virtual ? session.virtualReportRateHz : session.outputRefreshRateHz;
   const dsReady = virtual && bridgeReady(session);
-  const reporting = !state.serviceDisconnected && (virtual ? dsReady : session.running) && Number.isFinite(hz);
-  rate.textContent = reporting ? hz.toFixed(1) + " Hz"
-    : session.running ? "等待数据" : session.state === "starting" ? "测量中…" : "— Hz";
-  rate.title = reporting ? virtual ? "由桥接报告的 ds_writes 与实际测量时长计算，表示虚拟 DualSense 输入报告的写入频率。"
-    : nativeRhythm ? "约一秒内各原生通道成功发送的指令总数；同一轮可能发送多条，不代表马达或输入刷新率。"
-    : "最近一秒成功提交到手柄的触觉输出次数；输出不变时会减少发送，不代表 USB 硬件回报率。"
-    : session.running ? "等待引擎上报刷新率；过期数据不继续显示。" : "启动触觉会话后测量。";
+  const rateStatus = sessionRateStatus(session, virtual, state.serviceDisconnected);
+  $("refreshRateLabel").textContent = rateStatus.label;
+  rate.textContent = rateStatus.text;
+  rate.title = rateStatus.state === "valid"
+    ? virtual ? "由桥接报告的 ds_writes 与实际测量时长计算，表示虚拟 DualSense 输入报告的写入频率，不代表游戏已收到。"
+      : rateStatus.audioNative ? "约一秒内音频原生触觉通道成功发送的指令条数；同一轮可能发送多条，不代表马达或输入刷新率。"
+      : "最近一秒成功提交到手柄的触觉输出次数；输出不变时会减少发送，不代表 USB 硬件回报率。"
+    : rateStatus.state === "waiting" ? "等待引擎上报新的刷新率；超过约 3 秒未更新的旧值不再显示。"
+    : rateStatus.state === "starting" ? "会话正在启动，等待第一份有效测量。"
+    : rateStatus.state === "disconnected" ? "服务连接中断，无法确认当前会话状态。"
+    : "启动触觉会话后测量。";
   const chip = $("sessionChip");
   const label = chip.querySelector("span:last-child");
   const dot = chip.querySelector(".status-dot");
@@ -250,7 +289,7 @@ export function renderSession(session) {
   $("dsAudioStatus").textContent = virtual && sessionActive && !state.serviceDisconnected
     ? dsAudioStatus(session) : "Sony DualSense · USB/IP";
   renderDsChecks(session, state.drivers);
-  $("dsLiveRate").textContent = virtual && reporting ? `${hz.toFixed(1)} Hz` : "— Hz";
+  $("dsLiveRate").textContent = virtual ? rateStatus.text : "— Hz";
   $("liveMessage").textContent = state.serviceDisconnected ? "服务连接中断，无法确认当前会话状态。" : session.message || (virtual
     ? dsReady ? "桥接报告已就绪。请在手柄测试确认游戏输入，并在游戏内分别测试触觉和扳机。" : "启动兼容后可检查虚拟手柄连接和报告刷新率。"
     : session.running ? "音频触觉输出正在运行。" : "启动后可查看音频输入与各通道输出。");

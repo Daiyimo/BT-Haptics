@@ -280,7 +280,7 @@
           </div>
           <div id="liveDualSense" class="ds-session-overview" hidden>
             <div><span>虚拟手柄</span><strong id="dsLiveState">未启动</strong><small id="dsAudioStatus">Sony DualSense · USB/IP</small></div>
-            <div><span>虚拟手柄刷新率</span><strong id="dsLiveRate">— Hz</strong><small>桥接上报的输入报告频率</small></div>
+            <div><span>虚拟 DS 报告刷新率</span><strong id="dsLiveRate">— Hz</strong><small>桥接写入虚拟输入报告的频率（Hz），不代表游戏已收到</small></div>
             <div id="dsLightbar" hidden>
               <span>灯效预览 · 仅屏幕</span>
               <strong id="dsLightbarSwatch" class="lightbar-swatch" aria-hidden="true"><i></i><i></i><i></i></strong>
@@ -755,7 +755,7 @@
           </section>
           <section class="panel"><header class="panel-head"><div><h3>摇杆轨迹</h3><span>松手查看回中，缓慢推满一圈查看圆度</span></div></header>
             <div class="test-sticks"><div><h4>左摇杆</h4><canvas id="testLeftStick" width="280" height="280" aria-label="左摇杆位置与轨迹"></canvas><output id="testLeftAxes">X — · Y —</output><p id="testLeftCenter">当前位置偏移 —</p><p id="testLeftCircle">圆周覆盖 0 / 24</p></div><div><h4>右摇杆</h4><canvas id="testRightStick" width="280" height="280" aria-label="右摇杆位置与轨迹"></canvas><output id="testRightAxes">X — · Y —</output><p id="testRightCenter">当前位置偏移 —</p><p id="testRightCircle">圆周覆盖 0 / 24</p></div></div>
-            <p class="panel-hint">保留原始轴值，不添加死区或自动校准。圆度按各方向的最大半径与单位圆偏差计算；页面采样率按浏览器帧数统计，手柄实际输入回报率见左侧「设备接入」。</p>
+            <p class="panel-hint">保留原始轴值，不添加死区或自动校准。圆度按各方向的最大半径与单位圆偏差计算；页面采样率按浏览器帧数统计，Windows HID 收包率见左侧「设备接入」。</p>
           </section>
         </div>
         <section class="panel"><header class="panel-head"><div><h3>按键检查 · 映射后输入</h3><span>绿色边框表示已按过，红色表示正在按下</span></div></header><div id="testButtons" class="test-buttons"></div></section>
@@ -782,12 +782,12 @@
             <div class="setting-block"><div class="setting-title"><span>随 Windows 启动</span><label class="switch"><input type="checkbox" id="startAtLogin" disabled aria-label="随 Windows 启动"><span class="track"></span></label></div><p>登录后驻留托盘，不自动打开浏览器。</p></div>
             <div class="setting-block">
               <div class="setting-title"><span>手柄防休眠（实验）</span><label class="switch"><input type="checkbox" id="keepAwake" disabled aria-label="手柄防休眠" aria-describedby="keepAwakeHelp keepAwakeStatus"><span class="track"></span></label></div>
-              <p id="keepAwakeHelp">适用于鲲鹏 70 6D 升级款的 2.4G 接收器。驻留托盘时定期发送心跳，可能增加耗电。关闭开关或退出程序后恢复原休眠策略。</p>
+              <p id="keepAwakeHelp">适用于鲲鹏 70 6D 升级款的 2.4G 接收器。驻留托盘时定期发送心跳，可能增加耗电。关闭后仅停止本程序的后台心跳和空闲电量请求，不保证手柄固件立即休眠；退出程序也会停止这些请求。</p>
               <div class="driver-status" id="keepAwakeStatus" role="status">正在检测手柄…</div>
             </div>
             <div class="setting-block">
-              <div class="setting-title"><span>手柄回报率</span><select id="reportRate" disabled aria-label="手柄回报率" aria-describedby="reportRateHelp reportRateStatus"><option value="" disabled>当前不可用</option><option value="500">500Hz 标准</option><option value="1000">1000Hz 超频</option></select></div>
-              <p id="reportRateHelp">适用于鲲鹏 70 6D 系列。会修改手柄当前基础配置并保存到设备；切换前请先停止会话并退出北通智控。</p>
+              <div class="setting-title"><span>配置档位 500/1000 Hz</span><select id="reportRate" disabled aria-label="配置档位 500/1000 Hz" aria-describedby="reportRateHelp reportRateStatus"><option value="" disabled>当前不可用</option><option value="500">500Hz 标准</option><option value="1000">1000Hz 超频</option></select></div>
+              <p id="reportRateHelp">适用于鲲鹏 70 6D 系列。会修改手柄当前基础配置并保存到设备，写入后回读校验；切换前请先停止会话并退出北通智控。此档位是设备配置，不是设备卡片的 Windows HID 收包率。</p>
               <div class="driver-status" id="reportRateStatus" role="status">请先选择手柄…</div>
             </div>
             <div class="setting-block path-block"><div class="setting-title"><span>本机数据</span></div><p id="profilePath">—</p><p id="logPath">—</p></div>
@@ -828,7 +828,7 @@
           <div class="service-card-head"><span>本地服务</span><span class="chip" id="versionChip">—</span></div>
           <div class="service-card-row"><span class="status-dot on" id="serviceCardDot"></span><div><strong id="serviceState">正在连接</strong><span id="serviceAddress">127.0.0.1:18821</span></div></div>
           <div class="service-refresh"><span id="refreshRateLabel">触觉输出刷新率</span><span id="outputRefreshRate" title="启动触觉会话后测量。">— Hz</span></div>
-          <p class="panel-hint">输入回报率显示在设备卡片下方。这里统计触觉指令发送，不代表马达机械响应速度。</p>
+          <p class="panel-hint">Windows HID 收包率显示在设备卡片下方（份/秒，约 1 秒窗口；静止时可下降或为 0）。这里统计触觉指令发送，不代表马达机械响应速度。</p>
         </section></details>
       </section>
 

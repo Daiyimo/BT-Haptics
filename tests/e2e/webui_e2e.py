@@ -615,18 +615,20 @@ def check_706d_ui(page, base, check, out, native):
     data['test/buttons/5173?deviceId=fixture'].update(mask=0, buttons=0)
     page.goto(base + '/release/?test=direct#gamepad-test')
     wait_until(page, "document.querySelector('#testMapping').textContent === '本机 XInput'")
+    wait_until(page, "document.querySelector('#testButtons .pressed strong')?.textContent === 'B'")
     check('test immediately uses local input before browser activation and audio startup',
           page.locator('#testConnectionState').inner_text() == '手柄已连接'
           and page.locator('#testRtValue').inner_text() == '50.2%'
           and '0.500' in page.locator('#testLeftAxes').inner_text()
           and page.locator('#testButtons .pressed strong').first.inner_text() == 'B')
-    page.locator('.test-native-art [data-test-button="1"].pressed').wait_for()
-    check('idle XInput B and RT light the native diagram even with a blank HID button report',
-          page.locator('.test-native-art [data-test-button="7"].pressed').count() == 1)
+    check('idle XInput B and RT stay in the button list without lighting the physical diagram',
+          page.locator('#testRtValue').inner_text() == '50.2%'
+          and not page.locator('.test-native-art .pressed').count())
     data['test/input/5173?deviceId=fixture'].update(buttons=0, triggers=[0,0])
-    page.locator('.test-native-art [data-test-button="1"].tested:not(.pressed)').wait_for()
+    wait_until(page, "!document.querySelector('#testButtons .pressed')")
     check('idle XInput release retains history without stuck highlights',
-          not page.locator('.test-native-art .pressed').count())
+          not page.locator('.test-native-art .pressed').count()
+          and not page.locator('#testButtons .pressed').count())
     data['test/input/5173?deviceId=fixture'] = dict(available=False)
     data['test/buttons/5173?deviceId=fixture'].update(axes=[0,0,0,-1], triggers=[255,0])
     wait_until(page, "document.querySelector('#testMapping').textContent === '物理输入'")
@@ -667,9 +669,14 @@ def check_706d_ui(page, base, check, out, native):
     check('reset clears physical marks even with mapped A held',
           not page.locator('.test-native-art .tested').count())
     wait_until(page, "document.querySelector('#testSampleRate').textContent.match(/[0-9] FPS/)")
-    report.update(available=False)
+    report.update(available=False, mask=0, buttons=1)
+    wait_until(page, "document.querySelector('#testMultiKeys').dataset.state === 'noReport'")
+    check('native physical diagram does not substitute mapped XInput when HID reports fail',
+          not page.locator('.test-native-art [data-test-button="0"].pressed').count()
+          and page.locator('#testButtons .pressed strong').inner_text() == 'A')
+    report.update(available=True, mask=0, buttons=1)
     page.locator('.test-native-art [data-test-button="0"].pressed').wait_for()
-    report.update(available=True)
+    report.update(buttons=0)
     page.locator('.test-native-art [data-test-button="0"].tested:not(.pressed)').wait_for()
     check('HID recovery restores physical input without losing mapped test history',
           page.locator('#testButtons .pressed strong').inner_text() == 'A')
@@ -678,18 +685,22 @@ def check_706d_ui(page, base, check, out, native):
         pads[0].buttons.forEach((b,i) => { b.pressed = [1,4,13].includes(i); b.value = +b.pressed; });
         navigator.getGamepads = () => pads;
     }''')
+    wait_until(page, "document.querySelectorAll('#testButtons .pressed').length === 3")
+    check('mapped XInput stays in the button list without lighting the physical diagram',
+          page.locator('#testButtons .pressed strong').all_text_contents()[:2] == ['B','LB']
+          and not page.locator('.test-native-art [data-test-button].pressed').count())
+    report.update(buttons=(1 << 0) | (1 << 1) | (1 << 4))
     wait_until(page, "document.querySelectorAll('.test-native-art [data-test-button].pressed').length === 3")
-    check('idle browser buttons and diagram agree while physical reports are blank',
-          page.locator('#testButtons .pressed strong').all_text_contents()[:2] == ['B','LB'])
     report.update(mask=2)
     page.locator('[data-mkey-overlay="1"].pressed').wait_for()
-    check('adding M2 does not hide ordinary buttons that were already down',
+    check('adding M2 does not hide ordinary physical buttons that were already down',
           page.locator('.test-native-art [data-test-button].pressed').count() == 3)
-    report.update(mask=0)
+    report.update(mask=0, buttons=0)
     page.evaluate('navigator.getGamepads()[0].buttons.forEach(b => {b.pressed=false; b.value=0})')
-    wait_until(page, "!document.querySelector('.test-native-art .pressed')")
-    check('HID readings match device IDs and stay separate from browser FPS',
-          page.locator('.input-rate-value').all_text_contents() == ['1,000 Hz', '500 Hz'])
+    wait_until(page, "!document.querySelector('.test-native-art .pressed') && !document.querySelector('#testButtons .pressed')")
+    check('Windows HID received-report rates match device IDs and stay separate from browser FPS',
+          page.locator('.device-input-rate > span').all_text_contents() == ['Windows HID 收包率', 'Windows HID 收包率']
+          and page.locator('.input-rate-value').all_text_contents() == ['1,000 份/秒', '500 份/秒'])
     check('each controller shows its own charge state, including a real zero',
           page.locator('.battery-value').all_text_contents() == ['73%', '0%']
           and page.locator('.battery-state').all_text_contents() == ['充电中', '低电量'])
@@ -700,7 +711,7 @@ def check_706d_ui(page, base, check, out, native):
     check('missing battery clears the old level without losing the input rate',
           page.locator('.battery-value').all_text_contents() == ['90%', '暂不可读']
           and page.locator('.battery-state').all_text_contents() == ['', '']
-          and page.locator('.input-rate-value').last.inner_text() == '500 Hz')
+          and page.locator('.input-rate-value').last.inner_text() == '500 份/秒')
     page.locator('#deviceList .device-row').nth(1).click()
     wait_until(page, "document.querySelectorAll('[data-mkey-overlay]')[4]?.classList.contains('pressed')")
     check('switching targets clears M2 and selects the second mapped gamepad',
@@ -760,12 +771,13 @@ def check_706d_ui(page, base, check, out, native):
         mapping:'standard',connected:true,axes:[0.5,0,0,0],
         buttons:Array.from({length:17}, (_,i) => ({pressed: down.includes(i), value: +down.includes(i)}))}];""")
     page.goto(base + '/release/?test=busy#gamepad-test')
-    wait_until(page, "document.querySelectorAll('.test-native-art [data-test-button].pressed').length === 3")
+    wait_until(page, "document.querySelectorAll('#testButtons .pressed').length === 3")
     check('generic Xbox name resolves to selected Kunpeng', page.locator('#testDeviceName').inner_text() == device['name'])
     page.evaluate("window.down = []")
-    wait_until(page, "!document.querySelector('.test-native-art .pressed')")
-    check('running session shows mapped A, LB and Down history and live stick movement',
-          page.locator('.test-native-art [data-test-button].tested').count() == 3
+    wait_until(page, "!document.querySelector('#testButtons .pressed')")
+    check('running session keeps mapped A, LB and Down in the button list without faking physical marks',
+          page.locator('#testButtons .tested').count() == 3
+          and not page.locator('.test-native-art .pressed').count()
           and page.locator('.test-native-art [data-stick="0"].moved').count() == 1)
     page.locator('#testController').screenshot(path=str(out / 'native-mapped.png'))
     page.locator('[data-nav][data-route=presets]:visible').first.click()

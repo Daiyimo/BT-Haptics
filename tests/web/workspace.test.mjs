@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
+import { sessionRateStatus } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
 
 const code = readFileSync(new URL("../../src/BT-Haptics.Web/wwwroot/workspace.js", import.meta.url), "utf8");
 
@@ -50,11 +51,17 @@ test("report rate settings target the selected device and refresh on the drivers
   assert.match(html, /value="1000"/);
 });
 
-function reportRateHarness() {
+function reportRateHarness({ now = 1_000_000 } = {}) {
   const calls = [];
   const toasts = [];
   const listeners = {};
   const elements = new Map();
+  const clock = { value: now };
+  const RealDate = Date;
+  class FakeDate extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [clock.value])); }
+    static now() { return clock.value; }
+  }
   const element = id => {
     if (!elements.has(id)) {
       elements.set(id, {
@@ -68,12 +75,15 @@ function reportRateHarness() {
   element("drivers").hidden = false;
   const state = {
     selectedId: "dev-a", serviceDisconnected: false,
-    reportRate: { supported: true, rateHz: 500 }
+    reportRate: { supported: true, rateHz: 500 },
+    reportRateCache: {}, reportRateUnknown: false, reportRateLoading: false,
+    reportRateError: "", reportRateWriteError: ""
   };
   const sandbox = {
     state, $: element, activeSession: () => false,
     selectedDevice: () => ({ id: state.selectedId, pid: "5173" }),
     CustomEvent: class {},
+    Date: FakeDate,
     document: { addEventListener() {}, dispatchEvent() {}, querySelectorAll: () => [] },
     resetFormatScan() {}, renderSession() {}, renderDsChecks() {},
     request(path, options = {}) {
@@ -85,7 +95,7 @@ function reportRateHarness() {
   const workspace = runInContext(source + "\n({ bindReportRate, loadReportRate, pollStatus })",
     createContext(sandbox), { filename: "workspace.js" });
   workspace.bindReportRate();
-  return { state, calls, toasts, elements, listeners, workspace };
+  return { state, calls, toasts, elements, listeners, workspace, clock };
 }
 
 test("report rate reads yield to writes and writes guard device switching", () => {
@@ -136,6 +146,11 @@ test("report rate write failure reloads the current device and recovers", async 
   const writing = listeners.change();
   calls[0].reject(new Error("写入失败"));
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.reportRateLoading, true, "the failure starts a fresh read instead of reusing the old value");
+  assert.equal(state.reportRateWriteError, "写入失败");
+  assert.equal(elements.get("reportRate").disabled, true,
+    "a failed write must not leave the previous value writable");
+  assert.match(elements.get("reportRateStatus").textContent, /上次写入失败：写入失败/);
   const get = calls.find(call => call.path.includes("/report-rate") && call.options.method === undefined);
   assert.ok(get, "a failed write must reload the current device after unlocking");
   assert.match(get.path, /deviceId=dev-a$/);
@@ -143,6 +158,8 @@ test("report rate write failure reloads the current device and recovers", async 
   get.resolve({ supported: true, rateHz: 500, message: "已恢复 500Hz。" });
   await writing;
   assert.deepEqual(state.reportRate, { supported: true, rateHz: 500, message: "已恢复 500Hz。" });
+  assert.equal(state.reportRateWriteError, "写入失败", "the real write error is retained until the next write");
+  assert.match(elements.get("reportRateStatus").textContent, /上次写入失败：写入失败/);
   assert.equal(elements.get("reportRate").disabled, false);
 });
 
@@ -163,6 +180,432 @@ test("report rate write results are discarded after switching devices", async ()
   await writing;
   assert.deepEqual(state.reportRate, { supported: true, rateHz: 500, message: "B 当前值。" });
   assert.equal(elements.get("reportRate").disabled, false);
+});
+
+test("report rate cache is per device, ages with the clock, and a null read keeps the last confirmed value", async () => {
+  const { state, calls, elements, listeners, workspace, clock } = reportRateHarness({ now: 1_000_000 });
+  let loading = workspace.loadReportRate();
+  let get = calls.find(call => call.path.includes("/report-rate"));
+  get.resolve({ supported: true, rateHz: 500, message: "A 已确认。" });
+  await loading;
+  assert.equal(state.reportRateCache["dev-a"].rateHz, 500);
+  assert.equal(state.reportRateCache["dev-a"].message, "A 已确认。");
+  assert.equal(state.reportRateCache["dev-a"].verifiedAt, 1_000_000);
+
+  clock.value += 65_000;
+  calls.length = 0;
+  loading = workspace.loadReportRate();
+  get = calls.find(call => call.path.includes("/report-rate"));
+  get.resolve({ supported: true, rateHz: null, message: "暂时读不到。" });
+  await loading;
+  assert.equal(state.reportRate, null);
+  assert.equal(state.reportRateUnknown, true);
+  assert.equal(state.reportRateCache["dev-a"].rateHz, 500);
+  assert.equal(state.reportRateCache["dev-a"].verifiedAt, 1_000_000);
+  assert.equal(elements.get("reportRate").disabled, true);
+  assert.equal(elements.get("reportRate").value, "");
+  assert.match(elements.get("reportRateStatus").textContent, /暂时读不到/);
+  assert.match(elements.get("reportRateStatus").textContent, /最近确认 500Hz/);
+  assert.match(elements.get("reportRateStatus").textContent, /1 分钟前/);
+  assert.equal(calls.filter(call => call.options.method === "PUT").length, 0,
+    "a null read must never be followed by an automatic write");
+
+  elements.get("reportRate").value = "1000";
+  await listeners.change();
+  assert.equal(calls.filter(call => call.options.method === "PUT").length, 0,
+    "an old confirmed value must not enable writing while the current value is unknown");
+
+  state.selectedId = "dev-b";
+  calls.length = 0;
+  loading = workspace.loadReportRate();
+  get = calls.find(call => call.path.includes("/report-rate"));
+  assert.match(get.path, /deviceId=dev-b$/);
+  get.resolve({ supported: true, rateHz: 1000, message: "B 已确认。" });
+  await loading;
+  assert.equal(state.reportRate.rateHz, 1000);
+  assert.equal(state.reportRateCache["dev-a"].rateHz, 500);
+  assert.equal(state.reportRateCache["dev-b"].rateHz, 1000);
+
+  state.selectedId = "dev-a";
+  calls.length = 0;
+  loading = workspace.loadReportRate();
+  get = calls.find(call => call.path.includes("/report-rate"));
+  assert.match(get.path, /deviceId=dev-a$/);
+  get.resolve({ supported: true, rateHz: null, message: "A 仍读不到。" });
+  await loading;
+  assert.equal(state.reportRateCache["dev-a"].rateHz, 500);
+  assert.match(elements.get("reportRateStatus").textContent, /最近确认 500Hz/);
+  assert.doesNotMatch(elements.get("reportRateStatus").textContent, /1000Hz/);
+});
+
+test("late report rate responses do not leak into another device or its cache", async () => {
+  const { state, calls, workspace } = reportRateHarness();
+  state.reportRateCache = { "dev-b": { rateHz: 1000, message: "B", verifiedAt: 5 } };
+  const loading = workspace.loadReportRate();
+  const get = calls.find(call => call.path.includes("/report-rate"));
+  state.selectedId = "dev-b";
+  get.resolve({ supported: true, rateHz: 500, message: "A 迟到结果。" });
+  await loading;
+  assert.equal(state.reportRate, null);
+  assert.equal(state.reportRateCache["dev-a"], undefined);
+  assert.equal(state.reportRateCache["dev-b"].rateHz, 1000);
+
+  calls.length = 0;
+  const current = workspace.loadReportRate();
+  const next = calls.find(call => call.path.includes("/report-rate"));
+  assert.match(next.path, /deviceId=dev-b$/);
+  next.resolve({ supported: true, rateHz: 1000 });
+  await current;
+  assert.equal(state.reportRate.rateHz, 1000);
+});
+
+test("late report rate responses are discarded after the service disconnects", async () => {
+  const { state, calls, elements, workspace } = reportRateHarness();
+  state.reportRateCache = { "dev-a": { rateHz: 500, message: "A", verifiedAt: 900_000 } };
+  const loading = workspace.loadReportRate();
+  const get = calls.find(call => call.path.includes("/report-rate"));
+  const polling = workspace.pollStatus();
+  const status = calls.find(call => call.path === "/api/status");
+  status.reject(new Error("服务不可用"));
+  await polling;
+  assert.equal(state.serviceDisconnected, true);
+  assert.equal(state.reportRateUnknown, true);
+  assert.equal(elements.get("reportRate").disabled, true);
+  get.resolve({ supported: true, rateHz: 1000, message: "断线前迟到结果。" });
+  await loading;
+  assert.equal(state.reportRate, null, "a late read must not overwrite the disconnected state");
+  assert.equal(state.reportRateCache["dev-a"].rateHz, 500);
+  assert.match(elements.get("reportRateStatus").textContent, /服务连接中断/);
+  assert.match(elements.get("reportRateStatus").textContent, /最近确认 500Hz/);
+});
+
+function deviceCardHarness({ request = () => { throw new Error("device card tests must not issue requests"); } } = {}) {
+  const elements = new Map();
+  const listeners = {};
+  const childCache = new WeakMap();
+  const makeNode = (tag, id = "") => {
+    const node = {
+      tagName: tag.toUpperCase(), id, textContent: "", title: "", hidden: false,
+      disabled: false, value: "", className: "", dataset: {}, children: [],
+      options: [], type: "", src: "", alt: "", checked: false, style: {},
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute() {}, getAttribute() { return ""; }, removeAttribute() {},
+      append(...nodes) { this.children.push(...nodes); },
+      prepend(...nodes) { this.children.unshift(...nodes); },
+      add(option) { this.options.push(option); },
+      replaceChildren() { this.children = []; this.options = []; },
+      addEventListener() {},
+      querySelector(selector) { return findChild(this, selector) || cachedChild(this, selector); },
+      querySelectorAll() { return []; },
+      cloneNode() { return makeNode(tag); }
+    };
+    return node;
+  };
+  const findChild = (node, selector) => {
+    if (selector.includes(" ")) return null;
+    if (selector.startsWith(".")) {
+      const name = selector.slice(1);
+      return node.children.find(child => String(child.className).split(/\s+/).includes(name)) || null;
+    }
+    return node.children.find(child => child.tagName === selector.toUpperCase()) || null;
+  };
+  const cachedChild = (node, selector) => {
+    let cache = childCache.get(node);
+    if (!cache) {
+      cache = new Map();
+      childCache.set(node, cache);
+    }
+    if (!cache.has(selector)) cache.set(selector, makeNode("stub"));
+    return cache.get(selector);
+  };
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, makeNode("div", id));
+    return elements.get(id);
+  };
+  element("reportRate").addEventListener = (type, handler) => { listeners[type] = handler; };
+  const list = element("deviceList");
+  const document = {
+    getElementById: element,
+    createElement: tag => makeNode(tag),
+    querySelectorAll: selector => selector === ".device-item"
+      ? list.children.filter(child => String(child.className).split(/\s+/).includes("device-item"))
+      : [],
+    querySelector: () => null,
+    addEventListener() {}, dispatchEvent() {},
+    documentElement: { classList: { toggle() {} } }
+  };
+  const state = {
+    devices: [], scanIssue: null, selectedId: "", demo: false,
+    serviceDisconnected: false, inputRates: [], reportRate: null,
+    reportRateCache: {}, reportRateUnknown: false, reportRateLoading: false,
+    reportRateError: "", reportRateWriteError: ""
+  };
+  const sandbox = {
+    state, $: element, document,
+    Option: class Option { constructor(text, value) { this.textContent = text; this.value = value; } },
+    productImage: () => "",
+    activeSession: () => false,
+    selectedDevice: () => state.devices.find(device => device.id === state.selectedId) || null,
+    resetFormatScan() {}, renderSession() {}, renderDsChecks() {},
+    setTimeout, clearTimeout,
+    request,
+    toast() {}
+  };
+  const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
+  const workspace = runInContext(
+    source + "\n({ renderDevices, renderDeviceReadings, loadReportRate, bindReportRate })",
+    createContext(sandbox), { filename: "workspace.js" });
+  return { state, elements, workspace, listeners };
+}
+
+test("device card labels Windows HID receive rate and separates zero, starting, unavailable, stale, disconnected, and waiting", () => {
+  const { state, elements, workspace } = deviceCardHarness();
+  const device = {
+    id: "dev-a", pid: "5174", name: "北通鲲鹏", art: "pad/test",
+    input: true, access: "ready"
+  };
+  state.devices = [device];
+  state.selectedId = device.id;
+  state.inputRates = [{ deviceId: device.id, hertz: 0, state: "measuring", battery: { percent: 50 } }];
+  workspace.renderDevices();
+  const item = elements.get("deviceList").children.find(child => child.className === "device-item");
+  const rate = item.querySelector(".device-input-rate");
+  assert.equal(rate.children[0].textContent, "Windows HID 收包率");
+  assert.equal(rate.querySelector(".input-rate-value").textContent, "0 份/秒");
+  assert.equal(rate.querySelector(".input-rate-note").textContent, "Windows HID 实测");
+  assert.doesNotMatch(rate.querySelector(".input-rate-note").textContent, /约 1 秒/);
+  assert.equal(rate.dataset.state, "valid");
+  assert.match(rate.title, /约 1 秒窗口/);
+  assert.match(rate.title, /不是配置档位/);
+
+  state.inputRates = [{ deviceId: device.id, hertz: 2196.6, state: "measuring" }];
+  workspace.renderDeviceReadings();
+  assert.equal(rate.querySelector(".input-rate-value").textContent, "2,197 份/秒",
+    "rates above 2000 must be shown without a cap");
+
+  state.inputRates = [{ deviceId: device.id, hertz: null, state: "starting" }];
+  workspace.renderDeviceReadings();
+  assert.equal(rate.querySelector(".input-rate-value").textContent, "测量中…");
+  assert.equal(rate.querySelector(".input-rate-note").textContent, "");
+  assert.match(rate.title, /约 1 秒窗口/);
+  assert.equal(rate.dataset.state, "starting");
+
+  state.inputRates = [{ deviceId: device.id, hertz: null, state: "unavailable" }];
+  workspace.renderDeviceReadings();
+  assert.equal(rate.querySelector(".input-rate-value").textContent, "暂不可测");
+  assert.equal(rate.querySelector(".input-rate-note").textContent, "输入接口不可用");
+  assert.equal(rate.dataset.state, "unavailable");
+
+  state.inputRates = [{
+    deviceId: device.id, hertz: 500, state: "measuring", stale: true, sampleAgeMs: 7000
+  }];
+  workspace.renderDeviceReadings();
+  assert.equal(rate.querySelector(".input-rate-value").textContent, "已过期");
+  assert.match(rate.querySelector(".input-rate-note").textContent, /超过 5 秒未更新/);
+  assert.match(rate.querySelector(".input-rate-note").textContent, /最近更新 7 秒前/);
+  assert.equal(rate.dataset.state, "stale");
+
+  workspace.renderDeviceReadings(true);
+  assert.equal(rate.querySelector(".input-rate-value").textContent, "— 份/秒");
+  assert.equal(rate.querySelector(".input-rate-note").textContent, "服务连接中断");
+  assert.equal(rate.dataset.state, "disconnected");
+
+  state.inputRates = [];
+  workspace.renderDeviceReadings();
+  assert.equal(rate.querySelector(".input-rate-value").textContent, "— 份/秒");
+  assert.equal(rate.querySelector(".input-rate-note").textContent, "等待设备状态");
+  assert.equal(rate.dataset.state, "waiting");
+
+  const battery = item.querySelector(".device-battery");
+  state.inputRates = [{
+    deviceId: device.id, hertz: 500, state: "measuring",
+    battery: { percent: 73 }, batteryAuto: false, batteryAgeMs: 65_000
+  }];
+  workspace.renderDeviceReadings();
+  assert.equal(battery.dataset.state, "cached");
+  assert.equal(battery.querySelector(".battery-value").textContent, "73%");
+  assert.equal(battery.querySelector(".battery-state").textContent, "已确认 1 分钟前");
+  assert.match(battery.title, /空闲时不自动查询/);
+  assert.match(battery.title, /最近确认 1 分钟前/);
+
+  state.inputRates = [{
+    deviceId: device.id, hertz: 500, state: "measuring",
+    battery: { percent: 73 }, batteryAuto: false, batteryAgeMs: 50_000, batteryStale: true
+  }];
+  workspace.renderDeviceReadings();
+  assert.equal(battery.dataset.state, "stale");
+  assert.equal(battery.querySelector(".battery-value").textContent, "73%");
+  assert.equal(battery.querySelector(".battery-state").textContent, "已过期");
+  assert.match(battery.title, /最近确认 50 秒前/);
+});
+
+test("device cards show verified profile rates from each device's cache without waking sleeping devices", () => {
+  const { state, elements, workspace } = deviceCardHarness();
+  const first = {
+    id: "dev-a", pid: "5174", name: "北通鲲鹏", art: "pad/test",
+    input: true, access: "ready"
+  };
+  const second = { ...first, id: "dev-b", name: "北通鲲鹏 2" };
+  state.devices = [first, second];
+  state.selectedId = first.id;
+  state.reportRate = { supported: true, rateHz: 500, message: "A 已确认。" };
+  state.reportRateCache = { "dev-b": { rateHz: 1000, message: "B 已确认。", verifiedAt: 900_000 } };
+  workspace.renderDevices();
+  const items = elements.get("deviceList").children.filter(child => child.className === "device-item");
+  const cardA = items.find(item => item.dataset.deviceId === "dev-a").querySelector(".device-report-rate");
+  const cardB = items.find(item => item.dataset.deviceId === "dev-b").querySelector(".device-report-rate");
+  assert.equal(cardA.textContent, "配置档位 · 500 Hz");
+  assert.equal(cardA.dataset.state, "confirmed");
+  assert.equal(cardB.textContent, "配置档位 · 最近确认 1000 Hz，当前未知");
+  assert.equal(cardB.dataset.state, "cached");
+
+  state.reportRateCache["dev-a"] = { rateHz: 500, message: "A 已确认。", verifiedAt: 900_000 };
+  state.reportRate = { supported: true, rateHz: null, message: "暂时读不到。" };
+  state.reportRateUnknown = true;
+  workspace.renderDeviceReadings();
+  assert.equal(cardA.textContent, "配置档位 · 最近确认 500 Hz，当前未知");
+  assert.equal(cardA.dataset.state, "cached");
+
+  delete state.reportRateCache["dev-a"];
+  state.reportRateUnknown = false;
+  state.reportRate = { supported: false, message: "此设备不支持配置档位。" };
+  workspace.renderDeviceReadings();
+  assert.equal(cardA.textContent, "配置档位 · 不支持");
+  assert.equal(cardA.dataset.state, "unsupported");
+
+  state.reportRate = null;
+  workspace.renderDeviceReadings();
+  assert.equal(cardA.textContent, "配置档位 · 未读取");
+  assert.equal(cardA.dataset.state, "unread");
+
+  state.inputRates = [{
+    deviceId: first.id, hertz: 1000, state: "measuring",
+    message: "Windows HID 实收输入报告数／真实经过时间（约 1 秒窗口，最少 0.5 秒）。静止时可下降或为 0；此值不是配置档位，也不等于无线链路真实频率。"
+  }];
+  workspace.renderDeviceReadings();
+  const rate = items[0].querySelector(".device-input-rate");
+  assert.equal(rate.querySelector(".input-rate-note").textContent, "Windows HID 实测");
+  assert.doesNotMatch(rate.querySelector(".input-rate-note").textContent, /约 1 秒/);
+  assert.match(rate.title, /约 1 秒窗口/);
+  assert.match(rate.title, /不是配置档位/);
+});
+
+test("device card report rates refresh after confirmed GET/PUT and old cached values never enable writing", async () => {
+  const calls = [];
+  const request = (path, options = {}) => new Promise((resolve, reject) => {
+    calls.push({ path, options, resolve, reject });
+  });
+  const { state, elements, workspace, listeners } = deviceCardHarness({ request });
+  workspace.bindReportRate();
+  const first = {
+    id: "dev-a", pid: "5174", name: "北通鲲鹏", art: "pad/test",
+    input: true, access: "ready"
+  };
+  const second = { ...first, id: "dev-b", name: "北通鲲鹏 2" };
+  state.devices = [first, second];
+  state.selectedId = first.id;
+  workspace.renderDevices();
+  const items = elements.get("deviceList").children.filter(child => child.className === "device-item");
+  const cardA = items.find(item => item.dataset.deviceId === "dev-a").querySelector(".device-report-rate");
+  const cardB = items.find(item => item.dataset.deviceId === "dev-b").querySelector(".device-report-rate");
+  assert.equal(cardA.textContent, "配置档位 · 未读取");
+
+  const loading = workspace.loadReportRate();
+  const get = calls.find(call => call.path.includes("/report-rate"));
+  assert.match(get.path, /deviceId=dev-a$/);
+  get.resolve({ supported: true, rateHz: 1000, message: "A 已确认。" });
+  await loading;
+  assert.equal(cardA.textContent, "配置档位 · 1000 Hz");
+  assert.equal(cardA.dataset.state, "confirmed");
+  assert.equal(elements.get("reportRate").disabled, false);
+
+  elements.get("reportRate").value = "500";
+  const writing = listeners.change();
+  const put = calls.find(call => call.options.method === "PUT");
+  assert.ok(put, "the confirmed rate must allow a write");
+  put.resolve({ supported: true, rateHz: 500, message: "已保存 500Hz。" });
+  await writing;
+  assert.equal(cardA.textContent, "配置档位 · 500 Hz");
+
+  calls.length = 0;
+  const unknown = workspace.loadReportRate();
+  const reread = calls.find(call => call.path.includes("/report-rate"));
+  reread.resolve({ supported: true, rateHz: null, message: "暂时读不到。" });
+  await unknown;
+  assert.equal(cardA.textContent, "配置档位 · 最近确认 500 Hz，当前未知");
+  assert.equal(elements.get("reportRate").disabled, true);
+  const putsBefore = calls.filter(call => call.options.method === "PUT").length;
+  elements.get("reportRate").value = "1000";
+  await listeners.change();
+  assert.equal(calls.filter(call => call.options.method === "PUT").length, putsBefore,
+    "a cached value must not re-enable writing while the current rate is unknown");
+
+  state.selectedId = second.id;
+  state.reportRate = null;
+  state.reportRateUnknown = false;
+  state.reportRateLoading = false;
+  workspace.renderDevices();
+  assert.equal(cardB.textContent, "配置档位 · 未读取");
+  assert.equal(cardA.textContent, "配置档位 · 最近确认 500 Hz，当前未知");
+  assert.equal(elements.get("reportRate").disabled, true,
+    "switching devices must not unlock writing from the previous device's confirmed value");
+});
+
+test("switching devices resets the report rate view but keeps each device's confirmed cache", async () => {
+  const { state, calls, elements, workspace } = configurationHarness();
+  elements.get("drivers").hidden = false;
+  const first = { ...configDevice, id: "dev-a", pid: "5173" };
+  const second = { ...configDevice, id: "dev-b", pid: "5174" };
+  state.devices = [first, second];
+  state.selectedId = first.id;
+  const loadFirst = workspace.loadDeviceData(first);
+  let rate = calls.find(call => call.path.includes("/report-rate"));
+  assert.match(rate.path, /deviceId=dev-a$/);
+  rate.resolve({ supported: true, rateHz: 500, message: "A 已确认。" });
+  calls.find(call => call.path.endsWith("/profile")).resolve({ data: {}, tag: '"a-profile"' });
+  calls.find(call => call.path.endsWith("/presets")).resolve({ data: [], tag: '"a-presets"' });
+  calls.find(call => call.path.endsWith("/dualsense")).resolve({
+    data: { gains: [1, 1, 1, 1], enabled: [true, true, true, true] }, tag: '"a-ds"'
+  });
+  await loadFirst;
+  await tick();
+  assert.equal(state.reportRate.rateHz, 500);
+  assert.equal(state.reportRateCache["dev-a"].rateHz, 500);
+
+  calls.length = 0;
+  const loadSecond = workspace.loadDeviceData(second);
+  rate = calls.find(call => call.path.includes("/report-rate"));
+  assert.match(rate.path, /deviceId=dev-b$/);
+  assert.equal(state.reportRate, null);
+  assert.equal(state.reportRateUnknown, false);
+  rate.resolve({ supported: true, rateHz: 1000, message: "B 已确认。" });
+  calls.find(call => call.path.endsWith("/profile")).resolve({ data: {}, tag: '"b-profile"' });
+  calls.find(call => call.path.endsWith("/presets")).resolve({ data: [], tag: '"b-presets"' });
+  calls.find(call => call.path.endsWith("/dualsense")).resolve({
+    data: { gains: [1, 1, 1, 1], enabled: [true, true, true, true] }, tag: '"b-ds"'
+  });
+  await loadSecond;
+  await tick();
+  assert.equal(state.reportRate.rateHz, 1000);
+  assert.equal(state.reportRateCache["dev-a"].rateHz, 500);
+  assert.equal(state.reportRateCache["dev-b"].rateHz, 1000);
+
+  calls.length = 0;
+  const loadFirstAgain = workspace.loadDeviceData(first);
+  rate = calls.find(call => call.path.includes("/report-rate"));
+  rate.resolve({ supported: true, rateHz: null, message: "A 暂时读不到。" });
+  calls.find(call => call.path.endsWith("/profile")).resolve({ data: {}, tag: '"a2-profile"' });
+  calls.find(call => call.path.endsWith("/presets")).resolve({ data: [], tag: '"a2-presets"' });
+  calls.find(call => call.path.endsWith("/dualsense")).resolve({
+    data: { gains: [1, 1, 1, 1], enabled: [true, true, true, true] }, tag: '"a2-ds"'
+  });
+  await loadFirstAgain;
+  await tick();
+  assert.equal(state.reportRate, null);
+  assert.equal(state.reportRateUnknown, true);
+  assert.equal(state.reportRateCache["dev-a"].rateHz, 500);
+  assert.match(elements.get("reportRateStatus").textContent, /最近确认 500Hz/);
+  assert.doesNotMatch(elements.get("reportRateStatus").textContent, /1000Hz/);
 });
 
 function configurationHarness() {
@@ -272,7 +715,7 @@ test("profile without ETag is a load failure and a later revision restores it", 
     keepAwake: {}, version: "test", port: 18821, profileDirectory: "", logDirectory: ""
   });
   await tick();
-  const scan = calls.find(call => call.path === "/api/devices?details=true");
+  const scan = calls.find(call => call.path === "/api/devices?details=true&activity=1");
   assert.ok(scan);
   scan.resolve({ devices: [configDevice], issue: null });
   await tick();
@@ -376,4 +819,92 @@ test("DualSense edits do not block audio or preset recovery", async () => {
   assert.deepEqual(state.presets, [{ name: "恢复", settings: {} }]);
   assert.equal(state.presetTag, '"presets-new"');
   assert.equal(state.dirty.has("dualsense"), true);
+});
+
+function statusCatchHarness(session, mode) {
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id, textContent: "", title: "", hidden: false, disabled: false, value: "",
+        className: "", dataset: {}, children: [], options: [], type: "", src: "", alt: "",
+        checked: false, style: {}, classList: { toggle() {}, add() {}, remove() {} },
+        setAttribute() {}, getAttribute() { return ""; }, removeAttribute() {},
+        append() {}, prepend() {}, add() {}, replaceChildren() {},
+        addEventListener() {}, querySelectorAll() { return []; }, querySelector() { return null; },
+        cloneNode() { return element(id + "-clone"); }
+      });
+    }
+    return elements.get(id);
+  };
+  element("drivers").hidden = true;
+  const calls = [];
+  const state = {
+    session, mode, serviceDisconnected: false, activeDevice: null, inputRates: [],
+    devices: [], dirty: new Set(), loading: false, saving: false, busy: false,
+    resetting: false, presetsBusy: false, motorTesting: false, reportRate: null,
+    reportRateUnknown: false, reportRateLoading: false, reportRateError: "",
+    reportRateWriteError: ""
+  };
+  const request = (path, options = {}) => new Promise((resolve, reject) => {
+    calls.push({ path, options, resolve, reject });
+  });
+  const sandbox = {
+    state, $: element, request,
+    document: {
+      addEventListener() {}, dispatchEvent() {}, querySelectorAll() { return []; },
+      querySelector() { return null; }, getElementById: element,
+      createElement: tag => element("created-" + tag),
+      documentElement: { classList: { toggle() {} } }
+    },
+    activeSession: () => false,
+    selectedDevice: () => null,
+    resetFormatScan() {}, renderDsChecks() {}, renderDeviceReadings() {}, renderReportRate() {},
+    renderSession(sessionValue) {
+      const virtual = state.mode === "dualsense";
+      const rateStatus = sessionRateStatus(sessionValue, virtual, state.serviceDisconnected);
+      element("refreshRateLabel").textContent = rateStatus.label;
+      element("outputRefreshRate").textContent = rateStatus.text;
+      element("outputRefreshRate").title = rateStatus.state === "disconnected"
+        ? "服务连接中断，无法确认当前会话状态。" : "";
+    }
+  };
+  const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
+  const workspace = runInContext(
+    source + "\n({ pollStatus })",
+    createContext(sandbox), { filename: "workspace.js" });
+  return { state, elements, workspace, calls };
+}
+
+test("pollStatus catch keeps the session rate label and unit from renderSession", async () => {
+  const scenarios = [
+    {
+      mode: "audio", label: "音频原生触觉指令发送率", unit: "条/秒",
+      session: { engine: "Rust · 六通道节奏", state: "running", running: true, outputRefreshRateHz: 22.9 }
+    },
+    {
+      mode: "dualsense", label: "虚拟 DS 报告刷新率", unit: "Hz",
+      session: {
+        engine: "DualSense 桥接", state: "running", running: true,
+        dualSenseStage: "native-ready", virtualReportRateHz: 250
+      }
+    }
+  ];
+  for (const scenario of scenarios) {
+    const { state, elements, workspace, calls } = statusCatchHarness(scenario.session, scenario.mode);
+    const polling = workspace.pollStatus();
+    const status = calls.find(call => call.path === "/api/status");
+    assert.ok(status, "status poll must issue a request");
+    status.reject(new Error("服务不可用"));
+    await polling;
+    assert.equal(state.serviceDisconnected, true);
+    const rate = elements.get("outputRefreshRate");
+    assert.equal(rate.textContent, "连接中断");
+    assert.notEqual(rate.textContent, "— Hz");
+    assert.match(rate.title, /服务连接中断/);
+    assert.equal(elements.get("refreshRateLabel").textContent, scenario.label);
+    assert.equal(sessionRateStatus(scenario.session, scenario.mode === "dualsense", true).unit, scenario.unit);
+    assert.equal(elements.get("serviceState").textContent, "连接中断");
+    assert.equal(elements.get("topbarServiceState").textContent, "连接中断");
+  }
 });

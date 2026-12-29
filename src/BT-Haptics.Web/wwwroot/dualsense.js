@@ -50,6 +50,20 @@ export function bridgeReady(session) {
     session.dualSenseStage === "native-ready";
 }
 
+export function dsInputStatus(session) {
+  if (state.serviceDisconnected) return "服务连接中断";
+  if (bridgeReady(session)) {
+    const hz = session.virtualReportRateHz;
+    // A measured zero is a valid bridge report rate, not missing data.
+    return Number.isFinite(hz)
+      ? `桥接写入 ${hz.toFixed(1)} Hz，未验证游戏是否收到`
+      : "等待报告刷新率";
+  }
+  if (session?.state === "starting") return "测量中…";
+  if (session?.running) return "等待报告刷新率";
+  return "尚未启动 DS 桥接";
+}
+
 // Remember only a deliberate choice for this device. Never activate HidHide on detection.
 const isolationChoices = new Map();
 const isolationKey = id => "bth-isolation:" + id;
@@ -246,9 +260,7 @@ export function renderDsChecks(session, drivers) {
     "native-stopped":"已停止", starting:"正在启动", "start-failed":"启动失败"
   };
   $("dsBridgeCheck").textContent = stages[session?.dualSenseStage] || "未启动";
-  const hz = session?.virtualReportRateHz;
-  $("dsInputCheck").textContent = bridgeReady(session) && Number.isFinite(hz) && hz > 0
-    ? `桥接写入 ${hz.toFixed(1)} Hz，未验证游戏是否收到` : "尚无可确认的报告";
+  $("dsInputCheck").textContent = dsInputStatus(session);
   const channels = decision.visibleControls.shoulders
     ? [["肩部","shoulder"],["握把","grip"],["扳机","trigger"]]
     : [["握把","grip"],["扳机","trigger"]];
