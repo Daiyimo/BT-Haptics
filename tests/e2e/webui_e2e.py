@@ -107,6 +107,60 @@ def wait_until(page, expression, timeout=10000):
             raise TimeoutError(expression + " | " + page.locator("body").inner_text()[:350])
         page.wait_for_timeout(50)
 
+def tester_snapshot(page):
+    """Read related tester fields in one evaluate so a render cannot tear the snapshot."""
+    return page.evaluate("""() => {
+        const text = id => document.getElementById(id)?.textContent ?? null;
+        const panel = document.getElementById('testMultiKeys');
+        return {
+            mapping: text('testMapping'),
+            physicalState: panel?.dataset.state ?? null,
+            leftAxes: text('testLeftAxes'),
+            rightAxes: text('testRightAxes'),
+            lt: text('testLtValue'),
+            rt: text('testRtValue'),
+            pressed: Array.from(document.querySelectorAll('#testButtons .pressed strong'),
+                node => node.textContent),
+            nativePressed: Array.from(
+                document.querySelectorAll('.test-native-art [data-test-button].pressed'),
+                node => node.dataset.testButton)
+        };
+    }""")
+
+def wait_for_tester(page, ready, description, timeout=10000):
+    """Wait on atomic snapshots with the same default budget as wait_until."""
+    deadline = time.monotonic() + timeout / 1000
+    while True:
+        snapshot = tester_snapshot(page)
+        if ready(snapshot):
+            return snapshot
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                description + '; last snapshot: ' + json.dumps(snapshot, ensure_ascii=False))
+        page.wait_for_timeout(50)
+
+def buttons_fixture(device_id, *, state='valid', mask=0, buttons=0, axes=None, triggers=None,
+                    extra_buttons=0, last_valid_age_ms=0, retry_after_ms=100):
+    """Build a /api/test/buttons payload with the server's state/age/backoff contract."""
+    if state == 'valid':
+        return {
+            'deviceId': device_id, 'state': 'valid', 'available': True,
+            'message': '映射前物理输入已连接。', 'mask': mask, 'buttons': buttons,
+            'axes': list(axes) if axes is not None else [0, 0, 0, 0],
+            'triggers': list(triggers) if triggers is not None else [0, 0],
+            'extraButtons': extra_buttons, 'lastValidAgeMs': last_valid_age_ms,
+            'retryAfterMs': retry_after_ms,
+        }
+    if state not in ('noReport', 'stale'):
+        raise ValueError(f'unsupported physical report state: {state}')
+    return {
+        'deviceId': device_id, 'state': state, 'available': False,
+        'message': '未收到映射前的物理按键报告。' if state == 'noReport'
+        else '物理按键数据已过期，等待重新读取。',
+        'mask': 0, 'buttons': None, 'axes': None, 'triggers': None, 'extraButtons': None,
+        'lastValidAgeMs': last_valid_age_ms, 'retryAfterMs': retry_after_ms,
+    }
+
 def check_browser_rumble(browser, base, token, check, issues):
     page = browser.new_page()
     attach(page, issues)
@@ -632,7 +686,9 @@ def check_706d_ui(page, base, check, out, native):
         dict(deviceId='fixture', hertz=1000, battery=dict(percent=73, charging=True))]
     for target, mask in [(device, 2), (second, 16)]:
         pid, key = target['pid'], target['id']
-        data[f'test/buttons/{pid}?deviceId={key}'] = dict(deviceId=key, available=True, mask=mask, buttons=1)
+        data[f'test/buttons/{pid}?deviceId={key}'] = buttons_fixture(
+            key, mask=mask, buttons=1, axes=[0, 0, 0, 0], triggers=[0, 0],
+            last_valid_age_ms=0, retry_after_ms=100)
         for name in ('profile', 'dualsense', 'presets'):
             data[f'devices/{pid}/{name}'] = data[f'devices/5173/{name}']
         data[f'devices/{pid}/report-rate?deviceId={key}'] = dict(
@@ -661,18 +717,39 @@ def check_706d_ui(page, base, check, out, native):
           not page.locator('.test-native-art .pressed').count()
           and not page.locator('#testButtons .pressed').count())
     data['test/input/5173?deviceId=fixture'] = dict(available=False)
-    data['test/buttons/5173?deviceId=fixture'].update(axes=[0,0,0,-1], triggers=[255,0])
-    wait_until(page, "document.querySelector('#testMapping').textContent === '物理输入'")
+    # The XInput and physical reports are independent requests. Stage the race that
+    # used to fail: XInput disappears while the previous physical report is still valid.
+    phase_snapshot = wait_for_tester(
+        page,
+        lambda s: s['mapping'] == '物理输入' and s['physicalState'] == 'valid',
+        'XInput loss before the next physical report')
+    check('XInput loss is observed before the independent physical report refreshes',
+          phase_snapshot['lt'] != '100.0%' and '-1.000' not in phase_snapshot['rightAxes'],
+          json.dumps(phase_snapshot, ensure_ascii=False))
+    report = data['test/buttons/5173?deviceId=fixture'] = buttons_fixture(
+        'fixture', mask=0, buttons=0, axes=[0, 0, 0, -1], triggers=[255, 0],
+        last_valid_age_ms=0, retry_after_ms=100)
+    physical_snapshot = wait_for_tester(
+        page,
+        lambda s: (s['mapping'] == '物理输入' and s['physicalState'] == 'valid'
+                   and s['lt'] == '100.0%' and '-1.000' in s['rightAxes']),
+        'fresh physical report with LT 100.0% and right axis -1.000')
     check('physical reports drive the tester when XInput is not ready',
           page.locator('#testLtValue').inner_text() == '100.0%'
-          and '-1.000' in page.locator('#testRightAxes').inner_text())
+          and '-1.000' in page.locator('#testRightAxes').inner_text(),
+          json.dumps(physical_snapshot, ensure_ascii=False))
     serials = page.locator('#deviceList .device-serial')
     check('both SNs are hidden by default and no SN remains in tuning',
           serials.count() == 2 and 'SIM-' not in page.locator('#deviceList').inner_text()
           and not page.locator('#deviceSerial').count())
     serials.nth(1).locator('button').click()
     serials.first.locator('button').click()
-    wait_until(page, "document.querySelector('#deviceList').textContent.includes('SIM-ONE')")
+    wait_until(page, """() => {
+        const rows = document.querySelectorAll('#deviceList .device-serial');
+        return rows.length === 2
+            && rows[0].textContent.includes('SIM-ONE')
+            && rows[1].textContent.includes('SIM-TWO');
+    }""")
     check('SN requests are per device and leave the first controller selected',
           'SIM-ONE' in serials.first.inner_text() and 'SIM-TWO' in serials.nth(1).inner_text()
           and page.locator('.device-row').first.get_attribute('aria-current') == 'true')
@@ -700,12 +777,21 @@ def check_706d_ui(page, base, check, out, native):
     check('reset clears physical marks even with mapped A held',
           not page.locator('.test-native-art .tested').count())
     wait_until(page, "document.querySelector('#testSampleRate').textContent.match(/[0-9] FPS/)")
-    report.update(available=False, mask=0, buttons=1)
+    report = data['test/buttons/5173?deviceId=fixture'] = buttons_fixture(
+        'fixture', state='noReport', last_valid_age_ms=300, retry_after_ms=250)
     wait_until(page, "document.querySelector('#testMultiKeys').dataset.state === 'noReport'")
     check('native physical diagram does not substitute mapped XInput when HID reports fail',
           not page.locator('.test-native-art [data-test-button="0"].pressed').count()
           and page.locator('#testButtons .pressed strong').inner_text() == 'A')
-    report.update(available=True, mask=0, buttons=1)
+    report = data['test/buttons/5173?deviceId=fixture'] = buttons_fixture(
+        'fixture', state='stale', last_valid_age_ms=251, retry_after_ms=0)
+    wait_until(page, "document.querySelector('#testMultiKeys').dataset.state === 'stale'")
+    check('stale HID reports also keep physical highlights clear while mapped XInput stays visible',
+          not page.locator('.test-native-art [data-test-button="0"].pressed').count()
+          and page.locator('#testButtons .pressed strong').inner_text() == 'A')
+    report = data['test/buttons/5173?deviceId=fixture'] = buttons_fixture(
+        'fixture', mask=0, buttons=1, axes=[0, 0, 0, -1], triggers=[255, 0],
+        last_valid_age_ms=0, retry_after_ms=100)
     page.locator('.test-native-art [data-test-button="0"].pressed').wait_for()
     report.update(buttons=0)
     page.locator('.test-native-art [data-test-button="0"].tested:not(.pressed)').wait_for()
@@ -729,6 +815,14 @@ def check_706d_ui(page, base, check, out, native):
     report.update(mask=0, buttons=0)
     page.evaluate('navigator.getGamepads()[0].buttons.forEach(b => {b.pressed=false; b.value=0})')
     wait_until(page, "!document.querySelector('.test-native-art .pressed') && !document.querySelector('#testButtons .pressed')")
+    wait_until(page, """() => {
+        const rates = Array.from(document.querySelectorAll('.input-rate-value'), node => node.textContent);
+        const batteries = Array.from(document.querySelectorAll('.battery-value'), node => node.textContent);
+        const states = Array.from(document.querySelectorAll('.battery-state'), node => node.textContent);
+        return rates.length === 2 && rates[0] === '1,000 份/秒' && rates[1] === '500 份/秒'
+            && batteries.length === 2 && batteries[0] === '73%' && batteries[1] === '0%'
+            && states.length === 2 && states[0] === '充电中' && states[1] === '低电量';
+    }""")
     check('Windows HID received-report rates match device IDs and stay separate from browser FPS',
           page.locator('.device-input-rate > span').all_text_contents() == ['Windows HID 收包率', 'Windows HID 收包率']
           and page.locator('.input-rate-value').all_text_contents() == ['1,000 份/秒', '500 份/秒'])
