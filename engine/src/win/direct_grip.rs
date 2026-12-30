@@ -13,9 +13,7 @@
 //! reporting. It never creates an owner for pure/no-grip/stopped sessions and
 //! never reconnects another path.
 
-use super::direct_vendor::{
-    DeviceInfo, DirectHidOwner, GripLevel, MAX_SESSION_LEVEL, ProbeError, grip_dsp_to_levels,
-};
+use super::direct_vendor::{DeviceInfo, DirectHidOwner, GripLevel, MAX_SESSION_LEVEL, ProbeError};
 use std::time::{Duration, Instant};
 
 const MAX_RATE_HZ: u32 = 20;
@@ -131,6 +129,43 @@ impl GripSessionConfig {
     fn effective_gap(self) -> Duration {
         self.min_write_gap.max(MIN_SESSION_GAP)
     }
+}
+
+/// Quantize the full 16-bit GripDsp output only after a monotone soft knee.
+/// The eight knots are the old 8-bit high-byte points scaled by 257, with
+/// outputs chosen so low amplitudes keep their old resolution and the top
+/// approaches the 64/255 cap gradually. `cap` scales the curve proportionally.
+pub(super) fn soft_knee_level(value: u16, cap: u8) -> u8 {
+    if cap == 0 {
+        return 0;
+    }
+    const X: [u32; 8] = [
+        0,
+        16 * 257,
+        32 * 257,
+        64 * 257,
+        96 * 257,
+        128 * 257,
+        192 * 257,
+        255 * 257,
+    ];
+    const Y: [u32; 8] = [0, 16, 28, 44, 54, 59, 62, 64];
+    let cap = u32::from(cap.min(MAX_SESSION_LEVEL));
+    let x = u32::from(value);
+    if x >= X[7] {
+        return cap as u8;
+    }
+    let mut i = 0;
+    while i + 1 < X.len() && x > X[i + 1] {
+        i += 1;
+    }
+    let dx = X[i + 1] - X[i];
+    let dy = Y[i + 1] - Y[i];
+    // One rounding after interpolation and cap scaling. Never quantize
+    // to the 64-step curve and then quantize a second time for lower caps.
+    let numerator = (Y[i] * dx + dy * (x - X[i])) * cap;
+    let denominator = dx * 64;
+    ((numerator + denominator / 2) / denominator).min(cap) as u8
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,9 +336,11 @@ impl<O: OutputTransport> DirectGripSession<O> {
             return;
         }
         self.last_audio_at = Some(now);
-        let raw = grip_dsp_to_levels(left, right);
         let max = self.config.effective_max_level();
-        self.desired = Some(GripLevel::new(raw.left.min(max), raw.right.min(max)));
+        self.desired = Some(GripLevel::new(
+            soft_knee_level(left, max),
+            soft_knee_level(right, max),
+        ));
         self.tick(now);
     }
 
@@ -736,8 +773,8 @@ mod tests {
         session.on_audio(now, 0xffff, 0x8000, true);
         assert_eq!(
             session.owner().writes,
-            vec![GripLevel::new(64, 64)],
-            "high-byte conversion then 64/255 hard cap"
+            vec![GripLevel::new(64, 59)],
+            "soft-knee mapping within 64/255 hard cap"
         );
         // Two newer values inside the 50ms window are not queued.
         session.on_audio(now + Duration::from_millis(10), 0x4000, 0, true);
@@ -748,15 +785,15 @@ mod tests {
         session.tick(now + Duration::from_millis(50));
         assert_eq!(
             session.owner().writes,
-            vec![GripLevel::new(64, 64), GripLevel::new(0, 64)],
-            "only the latest value is emitted, not the intermediate 64,0"
+            vec![GripLevel::new(64, 59), GripLevel::new(0, 44)],
+            "only the latest value is emitted, not the intermediate nonzero left"
         );
         // Duplicate latest value is merged, not resent.
         session.on_audio(now + Duration::from_millis(60), 0, 0x4000, true);
         session.tick(now + Duration::from_millis(100));
         session.tick(now + Duration::from_millis(200));
         assert_eq!(session.owner().writes.len(), 2);
-        assert!(session.last_confirmed_output() == GripLevel::new(0, 64));
+        assert!(session.last_confirmed_output() == GripLevel::new(0, 44));
     }
 
     #[test]
@@ -772,14 +809,14 @@ mod tests {
         assert_eq!(session.state(), SessionState::Running);
         assert_eq!(
             session.owner().writes,
-            vec![GripLevel::new(64, 0)],
+            vec![GripLevel::new(44, 0)],
             "stable duplicate audio must not produce periodic zeros"
         );
         session.tick(now + Duration::from_millis(700));
         assert_eq!(session.state(), SessionState::Running);
         assert_eq!(
             session.owner().writes,
-            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+            vec![GripLevel::new(44, 0), GripLevel::ZERO]
         );
         assert!(!session.possible_dirty());
         assert!(session.zero_write_success());
@@ -792,7 +829,7 @@ mod tests {
             !session.zero_write_success(),
             "new nonzero invalidates past zero status"
         );
-        assert_eq!(session.owner().writes.last(), Some(&GripLevel::new(64, 0)));
+        assert_eq!(session.owner().writes.last(), Some(&GripLevel::new(44, 0)));
     }
 
     #[test]
@@ -803,7 +840,7 @@ mod tests {
         session.stop(now + Duration::from_millis(10));
         assert_eq!(
             session.owner().writes,
-            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+            vec![GripLevel::new(44, 0), GripLevel::ZERO]
         );
         assert_eq!(session.state(), SessionState::Stopped);
         assert!(session.zero_write_success());
@@ -829,7 +866,7 @@ mod tests {
         assert_eq!(session.owner().emergency_calls, 1);
         assert_eq!(
             session.owner().writes,
-            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+            vec![GripLevel::new(44, 0), GripLevel::ZERO]
         );
         assert!(!session.possible_dirty());
         assert!(session.zero_write_success());
@@ -872,13 +909,13 @@ mod tests {
         let (mut session, factory) = start(owner, gate(), GripSessionConfig::default(), now);
         session.host_heartbeat(now);
         session.on_audio(now, 0x4000, 0, true);
-        assert_eq!(session.owner().writes, vec![GripLevel::new(64, 0)]);
+        assert_eq!(session.owner().writes, vec![GripLevel::new(44, 0)]);
         session.on_audio(now + Duration::from_millis(60), 0, 0x4000, true);
         assert_eq!(session.state(), SessionState::Faulted);
         assert_eq!(session.owner().emergency_calls, 1);
         assert_eq!(
             session.owner().writes,
-            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+            vec![GripLevel::new(44, 0), GripLevel::ZERO]
         );
         assert_eq!(session.fault().unwrap().code(), "MOCK_IDENTITY");
         assert_eq!(factory.calls, 1, "core never opens a replacement owner");
@@ -938,7 +975,7 @@ mod tests {
             assert_eq!(session.state(), SessionState::Stopped);
             assert_eq!(
                 session.owner().writes,
-                vec![GripLevel::new(64, 0), GripLevel::ZERO]
+                vec![GripLevel::new(44, 0), GripLevel::ZERO]
             );
         }
         // A single missing capture packet is normal; sustained gap clears once.
@@ -951,7 +988,7 @@ mod tests {
         assert_eq!(session.state(), SessionState::Running);
         assert_eq!(
             session.owner().writes,
-            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+            vec![GripLevel::new(44, 0), GripLevel::ZERO]
         );
         // Host freshness watchdog also stops and zeroes.
         let (mut session, _) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
@@ -961,7 +998,7 @@ mod tests {
         assert_eq!(session.state(), SessionState::Stopped);
         assert_eq!(
             session.owner().writes,
-            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+            vec![GripLevel::new(44, 0), GripLevel::ZERO]
         );
     }
     #[test]
@@ -991,5 +1028,108 @@ mod tests {
         assert_eq!(session.owner().writes.len(), 2);
         drop(session);
         assert_eq!(emergency.get(), 1);
+    }
+
+    #[test]
+    fn real_grip_dsp_iir_maintains_frequency_weighted_envelopes_at_zero_db() {
+        use crate::{dsp::GripDsp, protocol::GripChannel};
+        use std::f32::consts::TAU;
+        let tuning = [GripChannel::default(); 2];
+        let measure = |hz: f32, db: f32| {
+            let mut dsp = GripDsp::new(48_000);
+            let gain = 10f32.powf(db / 20.);
+            let mut old = Vec::new();
+            let mut mapped = Vec::new();
+            for n in 0..96_000 {
+                let x = 0.5 * (TAU * hz * n as f32 / 48_000.).sin();
+                dsp.push([x, 0.], gain);
+                if n >= 24_000 && n % 2400 == 0 {
+                    let [left, right] = dsp.output(tuning);
+                    assert_eq!(right, 0, "silent right must not receive left envelope");
+                    old.push((left >> 8).min(64) as u8);
+                    mapped.push(soft_knee_level(left, 64));
+                }
+            }
+            let mean = |x: &[u8]| x.iter().map(|v| f32::from(*v)).sum::<f32>() / x.len() as f32;
+            let clips = |x: &[u8]| x.iter().filter(|v| **v == 64).count() as f32 / x.len() as f32;
+            let res = (mean(&old), mean(&mapped), clips(&old), clips(&mapped));
+            println!(
+                "IIR {hz}Hz {db}dB old_mean={:.2} new_mean={:.2} old_clip={:.3} new_clip={:.3} new_range={:?}..{:?}",
+                res.0,
+                res.1,
+                res.2,
+                res.3,
+                mapped.iter().min(),
+                mapped.iter().max()
+            );
+            for _ in 0..5760 {
+                dsp.push([0., 0.], gain);
+            }
+            assert_eq!(dsp.output(tuning), [0, 0]);
+            res
+        };
+        let zero = [40., 100., 250.].map(|hz| measure(hz, 0.));
+        let lower = [40., 100., 250.].map(|hz| measure(hz, -6.));
+        assert!(zero.iter().all(|v| v.2 > 0.8 && v.3 == 0. && v.1 > 20.));
+        assert!(zero[1].1 > zero[0].1 && zero[1].1 > zero[2].1);
+        assert!(zero[0].1 > zero[2].1);
+        assert!(
+            lower
+                .iter()
+                .zip(zero)
+                .all(|(low, high)| low.1 < high.1 && low.3 == 0.)
+        );
+        // Reversing stereo must remain independent and exact zero at idle.
+        let mut dsp = GripDsp::new(48_000);
+        for n in 0..24_000 {
+            dsp.push([0., 0.5 * (TAU * 100. * n as f32 / 48_000.).sin()], 1.);
+        }
+        let [left, right] = dsp.output(tuning);
+        assert_eq!(soft_knee_level(left, 64), 0);
+        assert!(soft_knee_level(right, 64) > 20);
+    }
+
+    #[test]
+    fn soft_knee_is_monotone_full_range_and_preserves_low_level_differences() {
+        let knots = [
+            (0, 0),
+            (16 * 257, 16),
+            (32 * 257, 28),
+            (64 * 257, 44),
+            (96 * 257, 54),
+            (128 * 257, 59),
+            (192 * 257, 62),
+            (255 * 257, 64),
+        ];
+        for (input, expected) in knots {
+            assert_eq!(soft_knee_level(input, 64), expected, "knot {input}");
+        }
+        let mut previous = 0u8;
+        let mut at_cap = 0usize;
+        for value in 0..=u16::MAX {
+            let output = soft_knee_level(value, 64);
+            assert!(output >= previous && output <= 64);
+            previous = output;
+            if output == 64 {
+                at_cap += 1;
+            }
+        }
+        assert_eq!(
+            at_cap, 4048,
+            "soft knee saturates only the top ~6.2% of u16 inputs"
+        );
+        let zero_db =
+            [70.2f32, 78.0, 66.0].map(|mean| soft_knee_level((mean * 257.0).round() as u16, 64));
+        let minus_six =
+            [46.8f32, 55.0, 43.0].map(|mean| soft_knee_level((mean * 257.0).round() as u16, 64));
+        assert!(zero_db.iter().any(|v| *v != zero_db[0]));
+        assert!(minus_six.iter().all(|v| *v < 64));
+        assert!(minus_six.iter().any(|v| *v != minus_six[0]));
+        for cap in [0u8, 1, 8, 32, 63, 64] {
+            assert_eq!(soft_knee_level(u16::MAX, cap), cap);
+            for value in [0u16, 100, 4112, 16448, 65535] {
+                assert!(soft_knee_level(value, cap) <= cap);
+            }
+        }
     }
 }
