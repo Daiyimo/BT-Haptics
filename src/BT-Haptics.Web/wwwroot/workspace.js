@@ -109,6 +109,10 @@ export async function refreshDevices(event, background = false, activity = false
         return;
       }
       state.selectedSnapshot = null;
+      if (!state.demo || (!state.profile && !state.dualSense)) {
+        // Initialize the local demo exactly once, not on every empty rescan.
+        await loadDeviceData(null);
+      }
       state.demo = true;
       renderDevices();
       renderDevicePresentation(null);

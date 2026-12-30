@@ -219,6 +219,23 @@ test("initial selection follows capability priority and an active session prefer
   assert.ok(active.calls.some(call => call.path === `/api/devices/${owner.pid}/profile`));
 });
 
+test("initial empty scan loads offline demo once and preserves local tuning", async () => {
+  const h = harness();
+  await driveRefresh(h, h.workspace.refreshDevices(null, true), []);
+  assert.equal(h.state.demo, true);
+  assert.equal(h.state.selectedId, "");
+  assert.equal(h.state.profile.sourceMode, "custom");
+  assert.equal(h.state.dualSense.gains.length, 4);
+  const revision = h.state.loadRevision;
+  const localProfile = h.state.profile;
+  h.state.profile.gripGain = 23;
+  await driveRefresh(h, h.workspace.refreshDevices(null, true), []);
+  assert.equal(h.state.loadRevision, revision);
+  assert.equal(h.state.profile, localProfile);
+  assert.equal(h.state.profile.gripGain, 23);
+  assert.ok(!h.calls.some(call => /\/api\/devices\/[^/]+\/(profile|dualsense|presets)/.test(call.path)));
+});
+
 test("background scans update the physical list without waking activity or discarding a dirty draft", async () => {
   const h = harness();
   const selected = device("selected", "5174");
