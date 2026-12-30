@@ -46,6 +46,49 @@ struct Link {
     lock: Arc<Object>,
     stop: Option<Object>,
 }
+struct FlydigiLease {
+    map: Map,
+}
+impl FlydigiLease {
+    fn new(name: &str, token: u64, parent_birth: u64) -> Result<Self> {
+        use crate::flydigi_lease as schema;
+        ensure!(
+            schema::valid_name(name) && token != 0 && parent_birth != 0,
+            "飞智直接握把 lease 标识无效。"
+        );
+        let lease = Self {
+            map: Map::new(name, schema::SIZE)?,
+        };
+        // Immutable identity and generation, published exactly once before spawn.
+        // Only the atomic tick is refreshed thereafter; INVALID is terminal.
+        lease.map.put(schema::MAGIC_OFFSET, schema::MAGIC as i32);
+        lease
+            .map
+            .put(schema::VERSION_OFFSET, schema::VERSION as i32);
+        lease.put_u64(schema::TOKEN_OFFSET, token);
+        lease.put_u64(schema::PARENT_BIRTH_OFFSET, parent_birth);
+        lease.map.put(schema::ENDPOINT_GENERATION_OFFSET, 1);
+        lease.refresh(unsafe { GetTickCount() });
+        lease
+            .map
+            .put(schema::STATE_OFFSET, schema::STATE_ACTIVE as i32);
+        Ok(lease)
+    }
+    fn put_u64(&self, offset: usize, value: u64) {
+        self.map.put(offset, value as i32);
+        self.map.put(offset + 4, (value >> 32) as i32);
+    }
+    fn refresh(&self, tick: u32) {
+        self.map
+            .put(crate::flydigi_lease::HOST_TICK_OFFSET, tick as i32);
+    }
+    fn invalidate(&self, _tick: u32) {
+        self.map.put(
+            crate::flydigi_lease::STATE_OFFSET,
+            crate::flydigi_lease::STATE_INVALID as i32,
+        );
+    }
+}
 impl Link {
     fn audio(name: &str) -> Result<Self> {
         Ok(Self {
@@ -63,6 +106,7 @@ impl Link {
     }
 }
 struct Run {
+    direct_lease: Option<FlydigiLease>,
     mix: Option<Link>,
     mix_audio: Option<Value>,
     mix_gain: Option<(i32, i32)>,
@@ -102,21 +146,27 @@ fn label(device: &Value, p: &Value) -> &'static str {
 
 // The Flydigi worker is a separate engine entry: it carries the physical
 // container explicitly and never receives the Betong native/rhythm flags.
+#[allow(clippy::too_many_arguments)]
 fn flydigi_worker_args(
     name: &str,
     host: &str,
     pid: &str,
     path: &str,
     container: &str,
+    lease_name: &str,
+    token: &str,
+    parent_birth: &str,
 ) -> Vec<String> {
     vec![
-        "--studio-calibration".into(),
+        "--flydigi-direct-grip-v1".into(),
         name.into(),
         host.into(),
         pid.into(),
         path.into(),
-        "--flydigi-grip".into(),
         container.into(),
+        lease_name.into(),
+        token.into(),
+        parent_birth.into(),
     ]
 }
 
@@ -367,6 +417,9 @@ impl Session {
                 )
             }
             let Some(link) = &r.link else { return Ok(()) };
+            if let Some(lease) = &r.direct_lease {
+                lease.invalidate(unsafe { GetTickCount() });
+            }
             if let Some(event) = r.mix.as_ref().and_then(|mix| mix.stop.as_ref()) {
                 event.signal();
             }
@@ -495,6 +548,7 @@ impl Session {
         let host = std::process::id().to_string();
         let mut mix = None;
         let mut mix_audio = None;
+        let mut direct_lease = None;
         let (mut command, link, gains) = if mode == Mode::Audio {
             config::validate(&profile)?;
             let response = field(&profile, "audioResponse");
@@ -525,10 +579,17 @@ impl Session {
                     pid.eq_ignore_ascii_case("2501")
                         && device["provider"] == "flydigi"
                         && device["gripContinuous"] == true
-                        && device["access"] == "grip"
-                        && device["input"] == true,
-                    config::invalid("飞智 APEX 5 身份或能力声明无效，请重新检测手柄。")
+                        && device["directGripCandidate"] == true
+                        && hardware::direct_grip_ready(&device),
+                    config::invalid(
+                        "飞智 APEX 5 有线直接 HID 候选未通过重新扫描；请重新检测手柄。"
+                    )
                 );
+                status["directGripRuntime"] = json!("starting");
+                status["directGripOwnerVerified"] = json!(false);
+                status["directGripContinuousVerified"] = json!(false);
+                status["directGripMaxLevel"] = json!(64);
+                status["directGripClear"] = json!("pending");
                 let container = device["containerId"]
                     .as_str()
                     .filter(|value| {
@@ -539,7 +600,23 @@ impl Session {
                     request["audioProcessId"].is_null(),
                     config::conflict("飞智 APEX 5 双握把会话不支持游戏进程原生音频源。")
                 );
-                cmd.args(flydigi_worker_args(&name, &host, pid, path, container));
+                let lease_name = format!("{}{}", crate::flydigi_lease::PREFIX, id.simple());
+                let mut token = id.as_u128() as u64;
+                if token == 0 {
+                    token = 1;
+                }
+                let parent_birth = platform::start_time()?;
+                direct_lease = Some(FlydigiLease::new(&lease_name, token, parent_birth)?);
+                cmd.args(flydigi_worker_args(
+                    &name,
+                    &host,
+                    pid,
+                    path,
+                    container,
+                    &lease_name,
+                    &format!("{token:016x}"),
+                    &parent_birth.to_string(),
+                ));
             } else {
                 cmd.args(["--studio-calibration", &name, &host, pid, path]);
             }
@@ -664,6 +741,7 @@ impl Session {
             Default::default()
         };
         let run = Run {
+            direct_lease,
             mix_gain: None,
             mix,
             mix_audio,
@@ -924,6 +1002,22 @@ impl Run {
             self.closed = true;
             return;
         }
+        if self.device["directGripCandidate"] == true {
+            match line {
+                "FLYDIGI_GRIP_CLEAR_OK" => {
+                    self.status["directGripClear"] = json!("written");
+                    return;
+                }
+                "FLYDIGI_GRIP_NO_OUTPUT" => {
+                    self.status["directGripClear"] = json!("no-output");
+                    return;
+                }
+                "FLYDIGI_GRIP_CLEAR_UNCONFIRMED" => {
+                    self.status["directGripClear"] = json!("unconfirmed");
+                }
+                _ => {}
+            }
+        }
         if line.contains("CLEAR_UNCONFIRMED") {
             self.failure = if self.device["brand"] == "flydigi" {
                 "未确认飞智手柄马达已停止，请重新连接。".into()
@@ -949,6 +1043,19 @@ impl Run {
                 } else {
                     "原生输出已就绪，实体手柄仍可见，游戏可能收到重复输入。"
                 });
+            }
+            "READY" if self.device["directGripCandidate"] == true => {
+                self.status["state"] = json!("running");
+                self.status["running"] = json!(true);
+                self.pulse = Instant::now();
+                self.status["padBound"] = json!(true);
+                self.status["directGripRuntime"] = json!("ready");
+                self.status["directGripOwnerVerified"] = json!(true);
+                self.status["directGripContinuousVerified"] = json!(false);
+                self.status["directGripMaxLevel"] = json!(64);
+                self.status["message"] = json!(
+                    "飞智 APEX 5 双握把连续音频已就绪（仅握把 2 位置；机械扳机/DS/全感仍锁定；25% 兼容硬上限；持续音频物理验收待确认）。"
+                );
             }
             "BTH_DS_ATTACH_RETRY" => {
                 self.status["message"] = json!("正在重新连接 USB/IP 虚拟控制器…")
@@ -1268,6 +1375,34 @@ impl Run {
     }
     fn tick(&mut self, start: Instant) -> Option<&'static str> {
         let link = self.link.as_ref()?;
+        if let Some(lease) = &self.direct_lease {
+            let route_ok = self.mode == Mode::Audio
+                && self.device["brand"] == "flydigi"
+                && self.device["directGripCandidate"] == true
+                && self.device["gripContinuous"] == true
+                && matches!(config::source_mode(&self.profile), "custom" | "deep")
+                && self.profile["audioResponse"] == "continuous"
+                && self.profile["grip"] == true
+                && self.profile["audioGrip"] == true
+                && self.profile["shoulder"] != true
+                && self.profile["trigger"] != true
+                && self.profile["adaptiveTriggers"] != true
+                && self.profile["adapterInput"] != true;
+            let active = route_ok
+                && self.stop_at.is_none()
+                && self.failure.is_empty()
+                && self.error.is_empty()
+                && !matches!(
+                    self.status["state"].as_str(),
+                    Some("error" | "reconnecting")
+                );
+            let tick = unsafe { GetTickCount() };
+            if active {
+                lease.refresh(tick);
+            } else {
+                lease.invalidate(tick);
+            }
+        }
         let isolated = self.status["dualSenseIsolation"] == true;
         if let Some(at) = self.stop_at {
             if at.elapsed().as_secs()
@@ -1319,12 +1454,30 @@ impl Run {
         None
     }
     fn finish(&mut self, success: bool, root: &Path) {
+        if let Some(lease) = &self.direct_lease {
+            lease.invalidate(unsafe { GetTickCount() });
+        }
+        self.direct_lease = None;
         self.metrics.reset_levels(&mut self.status);
         self.diag.reset();
         self.diag_rises = [0; 6];
         self.diag_feedback = [(0, "none", false); 2];
+        let direct = self.device["directGripCandidate"] == true;
         let pending = self.status["dualSenseIsolation"] == true && crate::isolation_pending(root);
         let ds = self.mode != Mode::Audio;
+        let direct_clear = self.status["directGripClear"]
+            .as_str()
+            .unwrap_or("pending")
+            .to_owned();
+        let direct_ready = self.status["directGripOwnerVerified"] == true;
+        if direct
+            && direct_ready
+            && !matches!(direct_clear.as_str(), "written" | "no-output")
+            && self.failure.is_empty()
+        {
+            self.failure =
+                "飞智握把工作线程退出但未确认归零；请确认手柄已停止，必要时断开连接。".into();
+        }
         let ok = success
             && !pending
             && self.failure.is_empty()
@@ -1332,6 +1485,13 @@ impl Run {
         let old = std::mem::replace(&mut self.status, idle());
         self.status["engine"] = old["engine"].clone();
         self.status["state"] = json!(if ok { "stopped" } else { "error" });
+        if direct {
+            self.status["directGripRuntime"] = json!(if ok { "stopped" } else { "error" });
+            self.status["directGripOwnerVerified"] = json!(false);
+            self.status["directGripContinuousVerified"] = json!(false);
+            self.status["directGripMaxLevel"] = json!(64);
+            self.status["directGripClear"] = json!(direct_clear);
+        }
         if ds {
             self.status["dualSenseStage"] = json!(format!(
                 "{}-{}",
@@ -1344,6 +1504,16 @@ impl Run {
         } else if ok {
             match self.mode {
                 Mode::Software => "已确认软件回环退出。未操作任何手柄。".to_owned(),
+                Mode::Audio if direct => match direct_clear.as_str() {
+                    "written" => {
+                        "已停止飞智 APEX 5 双握把音频；归零指令成功写入（非物理实感确认）。"
+                            .to_owned()
+                    }
+                    "no-output" => {
+                        "已停止飞智 APEX 5 双握把音频；本会话未留下非零输出。".to_owned()
+                    }
+                    _ => "已取消飞智 APEX 5 双握把启动；未建立输出会话。".to_owned(),
+                },
                 Mode::Audio => "已停止音频触觉。".to_owned(),
                 Mode::Native => "桥接已关闭，输出进程已确认清零。".to_owned(),
             }
@@ -1527,8 +1697,20 @@ fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
             r.status["state"] = json!("error");
             r.status["message"] = json!(reason);
             r.status["running"] = json!(false);
+            let direct_grace = r.direct_lease.is_some() && r.stop_at.is_none();
             r.stop_at.get_or_insert_with(Instant::now);
-            let _ = child.kill();
+            if direct_grace {
+                if let Some(lease) = &r.direct_lease {
+                    lease.invalidate(unsafe { GetTickCount() });
+                }
+                if let Some(event) = r.link.as_ref().and_then(|link| link.stop.as_ref()) {
+                    event.signal();
+                }
+                // Let the exact owner clear the original handle. The normal
+                // stop timeout still bounds a genuinely hung worker.
+            } else {
+                let _ = child.kill();
+            }
         }
         drop(r);
         if drained {
@@ -1591,6 +1773,7 @@ mod tests {
         status["running"] = json!(true);
         status["padBound"] = json!(true);
         let run = Run {
+            direct_lease: None,
             mix_gain: None,
             mix: None,
             mix_audio: None,
@@ -2096,10 +2279,16 @@ mod tests {
             "2501",
             r"\\?\hid#vid_37d7&pid_2501&mi_00#x",
             "11111111111111111111111111111111",
+            r"Local\BTHaptics.FlydigiDirectGripLease.test",
+            "0000000000000001",
+            "123456789",
         );
-        assert_eq!(args[0], "--studio-calibration");
-        assert_eq!(args[5], "--flydigi-grip");
-        assert_eq!(args[6], "11111111111111111111111111111111");
+        assert_eq!(args[0], "--flydigi-direct-grip-v1");
+        assert_eq!(args[5], "11111111111111111111111111111111");
+        assert_eq!(args[6], r"Local\BTHaptics.FlydigiDirectGripLease.test");
+        assert_eq!(args[7], "0000000000000001");
+        assert_eq!(args[8], "123456789");
+        assert!(!args.iter().any(|arg| arg == "--flydigi-grip"));
         for forbidden in ["--native-rhythm", "--adaptive-process", "--forza-horizon-5"] {
             assert!(!args.iter().any(|arg| arg == forbidden), "{forbidden}");
         }
@@ -2151,7 +2340,7 @@ mod tests {
                 profile,
             )
             .unwrap_err();
-        assert!(error.to_string().contains("XInput"), "{error}");
+        assert!(error.to_string().contains("直接 HID"), "{error}");
         assert!(!session.active());
         assert_eq!(session.status()["workerActive"], false);
         fs::remove_dir_all(root).unwrap();
@@ -3162,5 +3351,67 @@ mod tests {
         let flydigi = flydigi_device();
         assert_eq!(ds_policy(&flydigi), None);
         assert!(ds_device_error(&flydigi, false).is_some());
+    }
+
+    #[test]
+    fn direct_grip_stop_evidence_is_not_inferred_from_process_exit() {
+        for (marker, expected) in [
+            ("FLYDIGI_GRIP_CLEAR_OK", "written"),
+            ("FLYDIGI_GRIP_NO_OUTPUT", "no-output"),
+            ("", "pending"),
+        ] {
+            let (_, shared) = fake_session("direct-grip-stop-evidence");
+            let mut run = shared.lock().unwrap();
+            run.mode = Mode::Audio;
+            run.device = flydigi_device();
+            run.device["directGripCandidate"] = json!(true);
+            run.status["directGripClear"] = json!("pending");
+            run.line("READY");
+            run.stop_at = Some(Instant::now());
+            if !marker.is_empty() {
+                run.line(marker);
+            }
+            run.finish(true, Path::new("nonexistent-root"));
+            assert_eq!(run.status["directGripClear"], expected);
+            assert_eq!(
+                run.status["state"],
+                if marker.is_empty() {
+                    "error"
+                } else {
+                    "stopped"
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn flydigi_direct_lease_refreshes_and_invalidates_with_exact_identity() {
+        let name = format!(
+            "{}{}",
+            crate::flydigi_lease::PREFIX,
+            Uuid::new_v4().simple()
+        );
+        let token = 0x1234_5678_9abc_def0u64;
+        let birth = 0x1122_3344_5566_7788u64;
+        let lease = FlydigiLease::new(&name, token, birth).unwrap();
+        let snapshot = || {
+            let mut bytes = [0u8; crate::flydigi_lease::SIZE];
+            for i in 0..bytes.len() / 4 {
+                bytes[i * 4..i * 4 + 4].copy_from_slice(&lease.map.get(i * 4).to_le_bytes());
+            }
+            crate::flydigi_lease::LeaseSnapshot::decode(&bytes).unwrap()
+        };
+        let now = unsafe { GetTickCount() };
+        let initial = snapshot();
+        assert!(initial.fresh(now));
+        assert_eq!(initial.token, token);
+        assert_eq!(initial.parent_birth, birth);
+        lease.refresh(now.wrapping_sub(500));
+        let refreshed = snapshot();
+        assert!(refreshed.fresh(now));
+        assert_eq!(refreshed.endpoint_generation, 1);
+        lease.invalidate(now);
+        lease.refresh(now); // heartbeat must never resurrect a revoked owner
+        assert!(!snapshot().fresh(now));
     }
 }

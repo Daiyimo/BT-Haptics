@@ -1787,7 +1787,7 @@ fn flydigi_apex5_deep_is_continuous_grip_only_and_full_native_are_rejected() -> 
         start_guard(&d, &normalized)
             .unwrap_err()
             .to_string()
-            .contains("XInput")
+            .contains("直接 HID")
     );
     let bytes = settings(&d, &normalized, 0, 0)?;
     assert_eq!(word(&bytes, GRIP), 1);
@@ -2148,5 +2148,45 @@ fn flydigi_profiles_are_per_physical_device_and_do_not_touch_betong_keys() -> Re
             .is_file()
     );
     assert!(!dir.0.join("5173.json").exists());
+    Ok(())
+}
+
+#[test]
+fn flydigi_direct_candidate_allows_only_custom_deep_grip_only_audio() -> Result<()> {
+    let mut d = flydigi_device(&"A".repeat(64));
+    d["directGripCandidate"] = json!(true);
+    d["access"] = json!("readonly");
+    d["path"] = json!(r"\\?\hid#vid_37d7&pid_2501&mi_02&col01#fixture");
+    let good = normalize(
+        &d,
+        json!({"sourceMode":"deep","audioResponse":"continuous","grip":true,
+            "audioGrip":true,"shoulder":false,"trigger":false}),
+    );
+    start_guard(&d, &good)?;
+    let custom = normalize(
+        &d,
+        json!({"sourceMode":"custom","audioResponse":"continuous","grip":true,
+            "audioGrip":true,"shoulder":false,"trigger":false}),
+    );
+    start_guard(&d, &custom)?;
+    let accent = normalize(
+        &d,
+        json!({"sourceMode":"deep","audioResponse":"continuous","grip":true,
+            "audioGrip":true,"shoulder":true,"trigger":true}),
+    );
+    assert_eq!(accent["shoulder"], false);
+    assert_eq!(accent["trigger"], false);
+    for bad in [
+        json!({"sourceMode":"full","audioResponse":"continuous","grip":true,
+            "audioGrip":true,"shoulder":false,"trigger":false}),
+        json!({"sourceMode":"pure","audioResponse":"continuous","grip":true,
+            "audioGrip":true,"shoulder":false,"trigger":false}),
+    ] {
+        let normalized = normalize(&d, bad);
+        assert!(start_guard(&d, &normalized).is_err());
+    }
+    let mut legacy = d.clone();
+    legacy["directGripCandidate"] = json!(false);
+    assert!(start_guard(&legacy, &good).is_err());
     Ok(())
 }

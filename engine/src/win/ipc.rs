@@ -4,7 +4,8 @@ use std::io;
 
 use windows::Win32::{
     Foundation::{
-        CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_ABANDONED_0, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        CloseHandle, FILETIME, HANDLE, WAIT_ABANDONED, WAIT_ABANDONED_0, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     },
     System::{
         Memory::{
@@ -12,8 +13,9 @@ use windows::Win32::{
             OpenFileMappingW, UnmapViewOfFile,
         },
         Threading::{
-            MUTEX_MODIFY_STATE, OpenEventW, OpenMutexW, OpenProcess, PROCESS_SYNCHRONIZE,
-            ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, WaitForMultipleObjects, WaitForSingleObject,
+            GetProcessTimes, MUTEX_MODIFY_STATE, OpenEventW, OpenMutexW, OpenProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ReleaseMutex,
+            SYNCHRONIZATION_SYNCHRONIZE, WaitForMultipleObjects, WaitForSingleObject,
         },
     },
 };
@@ -73,14 +75,41 @@ fn writable_u64_offset(offset: usize) -> bool {
 
 impl Session {
     pub fn open(name: &str, parent: u32) -> Result<Self> {
-        Self::open_with_access(name, parent, false)
+        Self::open_with_access(name, parent, false, false)
     }
 
     pub fn open_for_feedback(name: &str, parent: u32) -> Result<Self> {
-        Self::open_with_access(name, parent, true)
+        Self::open_with_access(name, parent, true, false)
     }
 
-    fn open_with_access(name: &str, parent: u32, writable: bool) -> Result<Self> {
+    pub fn open_for_direct(name: &str, parent: u32, parent_birth: u64) -> Result<Self> {
+        let session = Self::open_with_access(name, parent, false, true)?;
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        unsafe {
+            GetProcessTimes(
+                session.parent.0,
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )?;
+        }
+        let actual = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+        if actual != parent_birth {
+            return Err("PARENT_BIRTH_MISMATCH".into());
+        }
+        Ok(session)
+    }
+
+    fn open_with_access(
+        name: &str,
+        parent: u32,
+        writable: bool,
+        parent_query: bool,
+    ) -> Result<Self> {
         let map_name = wide(name);
         let lock_name = wide(&format!("{name}_lock"));
         let stop_name = wide(&format!("{name}_stop"));
@@ -97,7 +126,12 @@ impl Session {
                 false,
                 PCWSTR(stop_name.as_ptr()),
             )?);
-            let parent = Handle(OpenProcess(PROCESS_SYNCHRONIZE, false, parent)?);
+            let access = if parent_query {
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+            } else {
+                PROCESS_SYNCHRONIZE
+            };
+            let parent = Handle(OpenProcess(access, false, parent)?);
             let mapping = Handle(OpenFileMappingW(
                 if writable {
                     FILE_MAP_WRITE.0
@@ -325,6 +359,29 @@ mod tests {
             unsafe { ReleaseMutex(lock).unwrap() };
         });
         (release_tx, acquired_rx, host)
+    }
+
+    #[test]
+    fn direct_parent_birth_uses_real_query_access_and_rejects_wrong_birth() {
+        let name = unique_name();
+        let objects = create_host_objects(&name, &[0; SETTINGS_SIZE]);
+        let mut times = [FILETIME::default(); 4];
+        // Separate output variables avoid overlapping mutable borrows.
+        let [creation, exit, kernel, user] = &mut times;
+        unsafe {
+            GetProcessTimes(
+                windows::Win32::System::Threading::GetCurrentProcess(),
+                creation,
+                exit,
+                kernel,
+                user,
+            )
+            .unwrap();
+        }
+        let birth = (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime);
+        assert!(Session::open_for_direct(&name, std::process::id(), birth).is_ok());
+        assert!(Session::open_for_direct(&name, std::process::id(), birth ^ 1).is_err());
+        drop(objects);
     }
 
     #[test]

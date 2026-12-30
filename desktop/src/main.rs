@@ -5,6 +5,8 @@
 #[path = "../../engine/src/capability.rs"]
 mod capability;
 mod config;
+#[path = "../../engine/src/flydigi_lease.rs"]
+mod flydigi_lease;
 mod hardware;
 mod http;
 mod platform;

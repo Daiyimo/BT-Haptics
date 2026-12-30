@@ -12,6 +12,7 @@ mod direct_grip;
 mod direct_vendor;
 mod ds_usb;
 mod flydigi;
+mod flydigi_direct;
 mod forza;
 mod hid_output;
 mod ipc;
@@ -52,6 +53,31 @@ fn product(text: &str) -> Result<u16> {
 
 fn dispatch() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--flydigi-direct-grip-v1")
+    {
+        return match args.as_slice() {
+            [_, name, parent, product, path, container, lease_name, token, parent_birth] => {
+                let token = u64::from_str_radix(token, 16)?;
+                let parent_birth = parent_birth.parse::<u64>()?;
+                flydigi_direct::run(
+                    name,
+                    parent.parse()?,
+                    self::product(product)?,
+                    path,
+                    container,
+                    lease_name,
+                    token,
+                    parent_birth,
+                )
+            }
+            _ => Err(
+                "Usage: bt-haptics-engine --flydigi-direct-grip-v1 NAME PARENT_PID PRODUCT_ID PATH CONTAINER LEASE_NAME TOKEN_HEX PARENT_BIRTH"
+                    .into(),
+            ),
+        };
+    }
     if args
         .first()
         .is_some_and(|arg| arg == "--flydigi-grip-preflight-v1")

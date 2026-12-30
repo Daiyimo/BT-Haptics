@@ -92,6 +92,41 @@ fn is_usb_mi00(id: &str) -> bool {
         .is_some_and(valid_instance_tail)
 }
 
+fn is_usb_mi02(id: &str) -> bool {
+    let upper = id.to_ascii_uppercase();
+    upper
+        .strip_prefix(USB_PREFIX)
+        .and_then(|rest| rest.strip_prefix("&MI_02\\"))
+        .is_some_and(valid_instance_tail)
+}
+
+fn direct_ffa0_instance(path: &str) -> Option<&str> {
+    const PREFIX: &str = r"\\?\hid#vid_37d7&pid_2501&mi_02&col01#";
+    let lower = path.to_ascii_lowercase();
+    let rest = lower.strip_prefix(PREFIX)?;
+    let tail = if let Some(stripped) = rest.strip_suffix(HID_CLASS_GUID) {
+        stripped
+    } else if rest.contains('#') {
+        return None;
+    } else {
+        rest
+    };
+    if !valid_instance_tail(tail) {
+        return None;
+    }
+    let instance = path.get(PREFIX.len()..PREFIX.len() + tail.len())?;
+    valid_instance_tail(instance).then_some(instance)
+}
+
+fn is_direct_ffa0_path(path: &str) -> bool {
+    direct_ffa0_instance(path).is_some()
+}
+
+fn direct_hid_pnp_id(path: &str) -> Option<String> {
+    let instance = direct_ffa0_instance(path)?;
+    Some(format!(r"HID\VID_37D7&PID_2501&MI_02&COL01\{instance}"))
+}
+
 fn usb_ig_group(id: &str) -> Option<IgGroup> {
     let upper = id.to_ascii_uppercase();
     let rest = upper.strip_prefix(USB_PREFIX)?.strip_prefix('&')?;
@@ -242,6 +277,160 @@ fn caps(handle: &OwnedHandle) -> Option<HidCaps> {
         output: caps.OutputReportByteLength,
         feature: caps.FeatureReportByteLength,
     })
+}
+
+fn direct_value_cap_ok(cap: &HIDP_VALUE_CAPS, report_id: u8) -> bool {
+    !cap.IsRange
+        && !cap.IsAlias
+        && cap.ReportID == report_id
+        && cap.UsagePage == 0xffa0
+        && cap.BitField == 2
+        && cap.BitSize == 8
+        && cap.ReportCount == 31
+        && cap.LogicalMin == -128
+        && cap.LogicalMax == 127
+}
+
+// Metadata-only direct wired FFA0:0001 evidence. No INFO request, input read,
+// queue flush or output write is performed during scan/start verification.
+fn direct_ffa0_caps(handle: &OwnedHandle) -> bool {
+    let mut preparsed = 0;
+    let mut caps = HIDP_CAPS::default();
+    unsafe {
+        if !HidD_GetPreparsedData(handle.as_raw_handle(), &mut preparsed) {
+            return false;
+        }
+        let status = HidP_GetCaps(preparsed, &mut caps);
+        if status != HIDP_STATUS_SUCCESS {
+            HidD_FreePreparsedData(preparsed);
+            return false;
+        }
+        let valid_top = caps.UsagePage == 0xffa0
+            && caps.Usage == 1
+            && caps.InputReportByteLength == 32
+            && caps.OutputReportByteLength == 32
+            && caps.FeatureReportByteLength == 0
+            && caps.NumberInputButtonCaps == 0
+            && caps.NumberInputValueCaps == 1
+            && caps.NumberOutputButtonCaps == 0
+            && caps.NumberOutputValueCaps == 1
+            && caps.NumberFeatureButtonCaps == 0
+            && caps.NumberFeatureValueCaps == 0;
+        let mut input = [HIDP_VALUE_CAPS::default(); 1];
+        let mut output = [HIDP_VALUE_CAPS::default(); 1];
+        let mut input_len = 1u16;
+        let mut output_len = 1u16;
+        let input_ok = HidP_GetValueCaps(HidP_Input, input.as_mut_ptr(), &mut input_len, preparsed)
+            == HIDP_STATUS_SUCCESS
+            && input_len == 1
+            && direct_value_cap_ok(&input[0], 4);
+        let output_ok =
+            HidP_GetValueCaps(HidP_Output, output.as_mut_ptr(), &mut output_len, preparsed)
+                == HIDP_STATUS_SUCCESS
+                && output_len == 1
+                && direct_value_cap_ok(&output[0], 3);
+        HidD_FreePreparsedData(preparsed);
+        valid_top && input_ok && output_ok
+    }
+}
+
+fn direct_chain_ok(
+    hid: &discovery::PnpNode,
+    mi02: &discovery::PnpNode,
+    usb: &discovery::PnpNode,
+    container: Container,
+    hid_id: &str,
+    mi02_id: &str,
+    usb_id: &str,
+) -> bool {
+    hid.id.eq_ignore_ascii_case(hid_id)
+        && mi02.id.eq_ignore_ascii_case(mi02_id)
+        && usb.id.eq_ignore_ascii_case(usb_id)
+        && hid
+            .parent
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(mi02_id))
+        && mi02
+            .parent
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(usb_id))
+        && [hid, mi02, usb]
+            .iter()
+            .all(|node| node.container == Some(container) && node.present && node.started)
+        && usb.bus_description.as_deref().map(str::trim) == Some(WIRED_BUS_DESCRIPTION)
+}
+
+fn direct_chain_valid(path: &str, container: Container, nodes: &UsbNodes) -> bool {
+    let Some(hid_id) = direct_hid_pnp_id(path) else {
+        return false;
+    };
+    let Some(hid) = discovery::pnp_node(&hid_id) else {
+        return false;
+    };
+    let Some(mi02_id) = hid.parent.as_deref() else {
+        return false;
+    };
+    if !is_usb_mi02(mi02_id) {
+        return false;
+    }
+    let Some(mi02) = discovery::pnp_node(mi02_id) else {
+        return false;
+    };
+    let Some(usb_id) = mi02.parent.as_deref() else {
+        return false;
+    };
+    if !is_usb_parent(usb_id) {
+        return false;
+    }
+    let Some(usb) = discovery::pnp_node(usb_id) else {
+        return false;
+    };
+    nodes.complete
+        && nodes.parents.len() == 1
+        && nodes.parents[0].0 == container
+        && nodes.parents[0].1.eq_ignore_ascii_case(usb_id)
+        && nodes
+            .wired_parents
+            .iter()
+            .filter(|(c, _)| *c == container)
+            .count()
+            == 1
+        && direct_chain_ok(&hid, &mi02, &usb, container, &hid_id, mi02_id, usb_id)
+}
+
+pub(crate) fn direct_grip_ready(device: &Value) -> bool {
+    if device["brand"] != "flydigi" || device["provider"] != "flydigi" {
+        return false;
+    }
+    let Some(path) = device["path"].as_str() else {
+        return false;
+    };
+    let Some(container) = device["containerId"].as_str().and_then(parse_container) else {
+        return false;
+    };
+    if !is_direct_ffa0_path(path) {
+        return false;
+    }
+    let Some(nodes) = usb_nodes() else {
+        return false;
+    };
+    if !direct_chain_valid(path, container, &nodes) {
+        return false;
+    }
+    let Ok(paths) = discovery::hid_paths() else {
+        return false;
+    };
+    let direct: Vec<_> = paths
+        .iter()
+        .filter(|candidate| is_direct_ffa0_path(candidate))
+        .collect();
+    if direct.len() != 1 || !direct[0].eq_ignore_ascii_case(path) {
+        return false;
+    }
+    let Ok(handle) = discovery::open(path, 0, false) else {
+        return false;
+    };
+    attributes(&handle) == Some((VENDOR, PRODUCT)) && direct_ffa0_caps(&handle)
 }
 
 #[derive(Clone, Default)]
@@ -488,6 +677,7 @@ pub(super) fn verify_ig00_light(path: &str) -> Option<VerifiedIg> {
 // This build has no direct physical-slot mapping, even if a caller supplies
 // forged JSON or a fitting candidate is present. Do not enable output until
 // a separately verified physical binding exists.
+#[allow(dead_code)]
 pub(super) fn output_verified(_device: &Value) -> bool {
     false
 }
@@ -530,6 +720,7 @@ struct Interface {
     container: Option<Container>,
     attributes: Option<(u16, u16)>,
     caps: Option<HidCaps>,
+    direct_ffa0: bool,
     // Historical field name; now holds verified typed IG_00..IG_0F evidence.
     ig00: Option<VerifiedIg>,
 }
@@ -675,6 +866,22 @@ fn decide(
                 })
                 && mapped_input::valid_descriptor(&ig00_verified[0].descriptor)
         });
+        let direct_interfaces: Vec<_> = interfaces
+            .iter()
+            .filter(|interface| is_direct_ffa0_path(&interface.path))
+            .collect();
+        let direct_ok = direct_interfaces.len() == 1
+            && direct_interfaces[0].container == Some(*container)
+            && direct_interfaces[0].attributes == Some((VENDOR, PRODUCT))
+            && direct_interfaces[0]
+                .caps
+                .is_some_and(HidCaps::vendor_identity)
+            && direct_interfaces[0].direct_ffa0
+            && bus == capabilities::FlydigiBus::Wired
+            && parent_count == 1
+            && nodes.is_some_and(|nodes| {
+                direct_chain_valid(&direct_interfaces[0].path, *container, nodes)
+            });
         // Only a unique online XInput slot is legacy `input/inputObserved`.
         // Verified IG_0x evidence is deliberately separate and never implies
         // that a wireless controller is awake or that a slot is bound.
@@ -685,7 +892,11 @@ fn decide(
             descriptor: mapped.then(|| ig00_verified[0].descriptor.clone()),
             interface_group: mapped.then(|| ig00_verified[0].identity.interface_group.as_str()),
         };
-        let path = vendor.first().map(|i| i.path.as_str()).unwrap_or("");
+        let path = if direct_ok {
+            direct_interfaces[0].path.as_str()
+        } else {
+            vendor.first().map(|i| i.path.as_str()).unwrap_or("")
+        };
         let usb_identity = nodes.is_some_and(|nodes| {
             nodes.parents.iter().any(|(c, _)| c == container)
                 || nodes.mi00.iter().any(|(c, _)| c == container)
@@ -707,6 +918,25 @@ fn decide(
             bus,
         );
         device["mappedPath"] = json!(if mapped { ig00_path } else { "" });
+        device["directGripCandidate"] = json!(direct_ok);
+        device["directGrip"] = json!({
+            "version": 1,
+            "route": "wiredHidGripV1",
+            "candidate": direct_ok,
+            "transport": if direct_ok { "wired" } else { "unknown" },
+            "collection": "FFA0:0001",
+            "reportInputId": 4,
+            "reportOutputId": 3,
+            "reportBytes": 32,
+            "maxLevel": 64,
+            "requiresRuntimeInfo": true,
+            "continuousVerified": false
+        });
+        if direct_ok {
+            device["status"] = json!(
+                "有线直接 HID 双握把候选；短脉冲左右已真机验收，连续音频需主动启动校验固件。"
+            );
+        }
         let ffa0_count = vendor.len();
         let ffee_count = group.iter().filter(|i| i.ffee_diagnostic()).count();
         let group_label = interface_group
@@ -764,6 +994,7 @@ pub(super) fn scan() -> Result<(Vec<Value>, Option<String>)> {
                 container,
                 attributes,
                 caps,
+                direct_ffa0: false,
                 ig00,
             });
             continue;
@@ -778,12 +1009,15 @@ pub(super) fn scan() -> Result<(Vec<Value>, Option<String>)> {
         };
         let attributes = handle.as_ref().and_then(attributes);
         let caps = handle.as_ref().and_then(caps);
+        let direct_ffa0 =
+            is_direct_ffa0_path(&path) && handle.as_ref().is_some_and(direct_ffa0_caps);
         interfaces.push(Interface {
             path,
             mi,
             container,
             attributes,
             caps,
+            direct_ffa0,
             ig00: None,
         });
     }
@@ -817,6 +1051,7 @@ mod tests {
                 output: 32,
                 feature: 0,
             }),
+            direct_ffa0: false,
             ig00: None,
         }
     }
@@ -1104,6 +1339,7 @@ mod tests {
                 output: 0,
                 feature: 0,
             }),
+            direct_ffa0: false,
             ig00: Some(VerifiedIg {
                 identity,
                 descriptor,
@@ -1124,6 +1360,87 @@ mod tests {
     fn wired(mut nodes: UsbNodes) -> UsbNodes {
         nodes.wired_parents = nodes.parents.clone();
         nodes
+    }
+
+    #[test]
+    fn direct_grip_path_and_chain_require_exact_wired_unique_collection() {
+        let container = c(9);
+        let hid_id = r"HID\VID_37D7&PID_2501&MI_02&COL01\abc";
+        let mi_id = r"USB\VID_37D7&PID_2501&MI_02\abc";
+        let usb_id = r"USB\VID_37D7&PID_2501\abc";
+        let node =
+            |id: &str, parent: Option<&str>, bus: Option<&str>, started: bool| discovery::PnpNode {
+                id: id.to_owned(),
+                container: Some(container),
+                present: true,
+                started,
+                parent: parent.map(str::to_owned),
+                bus_description: bus.map(str::to_owned),
+                arrival: Some(1),
+            };
+        let hid = node(hid_id, Some(mi_id), None, true);
+        let mi = node(mi_id, Some(usb_id), None, true);
+        let usb = node(
+            usb_id,
+            Some(r"USB\ROOT_HUB30\hub"),
+            Some(" Flydigi APEX5 "),
+            true,
+        );
+        assert!(direct_chain_ok(
+            &hid, &mi, &usb, container, hid_id, mi_id, usb_id
+        ));
+        let mut bad_bus = usb.clone();
+        bad_bus.bus_description = Some("Flydigi APEX5 Wireless".into());
+        assert!(!direct_chain_ok(
+            &hid, &mi, &bad_bus, container, hid_id, mi_id, usb_id
+        ));
+        let mut bad_container = mi.clone();
+        bad_container.container = Some(c(10));
+        assert!(!direct_chain_ok(
+            &hid,
+            &bad_container,
+            &usb,
+            container,
+            hid_id,
+            mi_id,
+            usb_id
+        ));
+        let not_started = node(mi_id, Some(usb_id), None, false);
+        assert!(!direct_chain_ok(
+            &hid,
+            &not_started,
+            &usb,
+            container,
+            hid_id,
+            mi_id,
+            usb_id
+        ));
+        let mut wrong_parent = hid.clone();
+        wrong_parent.parent = Some(r"USB\VID_37D7&PID_2501&MI_02\other".into());
+        assert!(!direct_chain_ok(
+            &wrong_parent,
+            &mi,
+            &usb,
+            container,
+            hid_id,
+            mi_id,
+            usb_id
+        ));
+        for path in [
+            r"\\?\hid#vid_37d7&pid_2501&mi_02&col02#abc",
+            r"\\?\hid#vid_37d7&pid_2501&ig_00#abc",
+            r"\\?\hid#vid_20bc&pid_2501&mi_02&col01#abc",
+            r"\\?\hid#vid_37d7&pid_2501&mi_02&col01#abc#extra",
+        ] {
+            assert!(!is_direct_ffa0_path(path), "{path}");
+        }
+        let path =
+            r"\\?\hid#vid_37d7&pid_2501&mi_02&col01#abc#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert!(is_direct_ffa0_path(path));
+        assert_eq!(
+            direct_hid_pnp_id(path).as_deref(),
+            Some(r"HID\VID_37D7&PID_2501&MI_02&COL01\abc")
+        );
     }
 
     fn pnp(

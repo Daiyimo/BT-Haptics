@@ -135,25 +135,25 @@ pub(super) fn count(pid: &str) -> usize {
     count_with(pid, read_state, identify)
 }
 
+#[allow(dead_code)]
 pub(super) fn unique_for(vendor: u16, pid: &str) -> bool {
     single_match_for(vendor, pid, read_state, identify).is_some()
 }
 
 pub fn can_grip(device: &Value, profile: &Value) -> bool {
     if device["brand"] == "flydigi" {
-        // This build does not establish which physical container owns an XInput
-        // slot. The unique tuple and unique container only prove coexistence.
-        // Keep the real output path closed even if a JSON field is forged.
-        return super::flydigi::output_verified(device)
-            && device["input"] == true
+        // Direct wired HID grip does not use an XInput slot. The fresh metadata
+        // scanner must still prove the exact wired FFA0 collection/chain; no
+        // client JSON capability flag can bypass that check.
+        return device["directGripCandidate"] == true
+            && super::flydigi::direct_grip_ready(device)
             && device["gripContinuous"] == true
             && profile["audioResponse"] == "continuous"
             && profile["grip"] == true
             && profile["audioGrip"] == true
             && profile["shoulder"] == false
             && profile["trigger"] == false
-            && super::flydigi::identity_matches(device)
-            && unique_for(super::flydigi::VENDOR, super::flydigi::PID);
+            && matches!(device["access"].as_str(), Some("readonly" | "grip"));
     }
     device["input"] == true
         && profile["grip"] == true

@@ -443,7 +443,26 @@ pub fn start_guard(device: &Value, profile: &Value) -> Result<()> {
         );
     }
     if device["brand"] == "flydigi" || device["provider"] == "flydigi" {
-        bail!("飞智 APEX 5 XInput 槽位和物理容器绑定未验证：仅只读诊断，禁止应用马达输出。");
+        ensure!(
+            device["brand"] == "flydigi"
+                && device["provider"] == "flydigi"
+                && device["directGripCandidate"] == true,
+            "飞智 APEX 5 有线直接 HID 候选未通过严格扫描：仅保留只读诊断，禁止应用马达输出。"
+        );
+        ensure!(
+            matches!(p.source_mode.as_str(), "custom" | "deep"),
+            "飞智 APEX 5 仅支持自定义/深感双握把连续音频；纯通、全感、适配器输入及其他来源模式不会启动输出。"
+        );
+        ensure!(
+            p.audio_response == "continuous"
+                && p.grip
+                && p.audio_grip
+                && !p.shoulder
+                && !p.trigger
+                && !p.shoulder_press
+                && !p.trigger_press,
+            "飞智 APEX 5 仅允许双握把连续音频；肩键、扳机、阻力、适配器输入和全感模式均被禁止。"
+        );
     }
     if p.source_mode == "full"
         && let Some(issue) = full_device_issue(device)

@@ -150,6 +150,7 @@ pub(super) struct DirectGripSession<O: OutputTransport> {
     last_write_at: Option<Instant>,
     last_validation_at: Instant,
     last_confirmed_output: GripLevel,
+    successful_writes: u64,
     possible_dirty: bool,
     last_audio_at: Option<Instant>,
     last_host_at: Option<Instant>,
@@ -211,6 +212,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
             last_write_at: None,
             last_validation_at: now,
             last_confirmed_output: GripLevel::ZERO,
+            successful_writes: 0,
             possible_dirty: false,
             last_audio_at: None,
             last_host_at: Some(now),
@@ -235,6 +237,9 @@ impl<O: OutputTransport> DirectGripSession<O> {
 
     pub(super) fn last_confirmed_output(&self) -> GripLevel {
         self.last_confirmed_output
+    }
+    pub(super) fn take_successful_writes(&mut self) -> u64 {
+        std::mem::take(&mut self.successful_writes)
     }
 
     pub(super) fn possible_dirty(&self) -> bool {
@@ -368,6 +373,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
         }
         match self.owner.write_grip(desired, now) {
             Ok(completed) => {
+                self.successful_writes = self.successful_writes.saturating_add(1);
                 self.last_write_at = Some(completed.max(now));
                 self.last_confirmed_output = desired;
                 if desired.is_zero() {
@@ -410,6 +416,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
         };
         match result {
             Ok(completed) => {
+                self.successful_writes = self.successful_writes.saturating_add(1);
                 self.last_write_at = Some(completed.max(now));
                 self.last_confirmed_output = GripLevel::ZERO;
                 self.possible_dirty = false;
