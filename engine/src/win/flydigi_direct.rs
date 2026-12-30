@@ -168,6 +168,28 @@ fn gate(
     }
 }
 
+fn final_authority(
+    session: &mut Session,
+    lease: &LeaseView,
+    lease_name: &str,
+    token: u64,
+    parent_birth: u64,
+    expected_generation: u32,
+    expected_settings: crate::protocol::Settings,
+) -> bool {
+    // Called after potentially blocking physical/source identity validation.
+    // Cache-on-timeout is appropriate for capture, not for a write permit.
+    if session.fresh_settings().ok().flatten() != Some(expected_settings) {
+        return false;
+    }
+    if lease_valid(lease, lease_name, token, parent_birth)
+        .is_none_or(|s| s.endpoint_generation != expected_generation)
+    {
+        return false;
+    }
+    !session.wait_for_stop(0).unwrap_or(true)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     name: &str,
@@ -372,7 +394,26 @@ pub(super) fn run(
                             .round()
                             .min(64.) as u8
                     });
-                    grip.on_quantized(now, levels[0], levels[1], reading.fresh);
+                    let expected_generation = snapshot.endpoint_generation;
+                    let expected_settings = after;
+                    let mut authorize = || {
+                        final_authority(
+                            &mut session,
+                            &lease,
+                            lease_name,
+                            token,
+                            parent_birth,
+                            expected_generation,
+                            expected_settings,
+                        )
+                    };
+                    grip.on_quantized_authorized(
+                        now,
+                        levels[0],
+                        levels[1],
+                        reading.fresh,
+                        &mut authorize,
+                    );
                 }
                 if grip.state() != SessionState::Running {
                     break;
@@ -563,7 +604,31 @@ pub(super) fn run(
                     now.saturating_duration_since(at)
                 }),
             );
-            if grip.on_quantized(now, levels[0], levels[1], fresh) {
+            let expected_generation = snapshot.endpoint_generation;
+            let expected_settings = after_settings;
+            let mut authorize = || {
+                if process_target
+                    .as_ref()
+                    .is_some_and(|target| target.exited())
+                {
+                    return false;
+                }
+                if let ActiveCapture::Ring(ring) = &active
+                    && ring.check_identity().is_err()
+                {
+                    return false;
+                }
+                final_authority(
+                    &mut session,
+                    &lease,
+                    lease_name,
+                    token,
+                    parent_birth,
+                    expected_generation,
+                    expected_settings,
+                )
+            };
+            if grip.on_quantized_authorized(now, levels[0], levels[1], fresh, &mut authorize) {
                 layers.consume_peaks();
             }
             if grip.state() != SessionState::Running {

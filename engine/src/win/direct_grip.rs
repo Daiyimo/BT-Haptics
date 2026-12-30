@@ -31,6 +31,22 @@ pub(super) trait OutputTransport {
         level: GripLevel,
         now: Instant,
     ) -> std::result::Result<Instant, ProbeError>;
+    /// Same final authorization interface for every owner. Implementations
+    /// that perform a blocking identity check must invoke `authorize` after it.
+    fn write_grip_authorized(
+        &mut self,
+        level: GripLevel,
+        now: Instant,
+        authorize: &mut dyn FnMut() -> bool,
+    ) -> std::result::Result<Instant, ProbeError> {
+        if !level.is_zero() && !authorize() {
+            return Err(error(
+                "FLYDIGI_GRIP_AUTHORIZATION_REVOKED",
+                "final owner/host authorization was revoked before non-zero write",
+            ));
+        }
+        self.write_grip(level, now)
+    }
     fn emergency_zero(&mut self) -> std::result::Result<(), ProbeError>;
 }
 
@@ -50,6 +66,16 @@ impl OutputTransport for DirectHidOwner {
     ) -> std::result::Result<Instant, ProbeError> {
         DirectHidOwner::write_grip(self, level)?;
         Ok(Instant::now().max(now)) // Pace from actual transfer completion, not scheduled start.
+    }
+
+    fn write_grip_authorized(
+        &mut self,
+        level: GripLevel,
+        now: Instant,
+        authorize: &mut dyn FnMut() -> bool,
+    ) -> std::result::Result<Instant, ProbeError> {
+        DirectHidOwner::write_grip_authorized(self, level, authorize)?;
+        Ok(Instant::now().max(now))
     }
 
     fn emergency_zero(&mut self) -> std::result::Result<(), ProbeError> {
@@ -332,6 +358,20 @@ impl<O: OutputTransport> DirectGripSession<O> {
     /// 50ms gate. True means consume/discard the software peak exactly once
     /// (including when the desired value is already confirmed).
     pub(super) fn on_quantized(&mut self, now: Instant, left: u8, right: u8, fresh: bool) -> bool {
+        let mut authorize = || true;
+        self.on_quantized_authorized(now, left, right, fresh, &mut authorize)
+    }
+
+    /// Quantized input with a final authorization callback invoked by the
+    /// owner after its last blocking revalidation and before a non-zero write.
+    pub(super) fn on_quantized_authorized(
+        &mut self,
+        now: Instant,
+        left: u8,
+        right: u8,
+        fresh: bool,
+        authorize: &mut dyn FnMut() -> bool,
+    ) -> bool {
         if self.state != SessionState::Running {
             return false;
         }
@@ -355,7 +395,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
         // One already-pending fresh window may be completed; no newest
         // sample means no replacement, no replay, and no lease renewal.
         let pending = self.desired.is_some();
-        self.tick(now);
+        self.tick_authorized(now, authorize);
         barrier || pending && self.desired.is_none()
     }
 
@@ -363,6 +403,11 @@ impl<O: OutputTransport> DirectGripSession<O> {
     /// `last_audio_at`/`last_host_at`; last-sent age never by itself turns off
     /// a healthy continuous session. A missing fresh audio/host heartbeat does.
     pub(super) fn tick(&mut self, now: Instant) {
+        let mut authorize = || true;
+        self.tick_authorized(now, &mut authorize);
+    }
+
+    pub(super) fn tick_authorized(&mut self, now: Instant, authorize: &mut dyn FnMut() -> bool) {
         if self.state != SessionState::Running {
             return;
         }
@@ -430,13 +475,15 @@ impl<O: OutputTransport> DirectGripSession<O> {
         }
         self.last_validation_at = now;
         let nonzero = !desired.is_zero();
+        let previously_dirty = self.possible_dirty;
+        let previous_zero_success = self.zero_write_success;
         if nonzero {
             self.zero_write_success = false;
             // Set before the write attempt: a timeout/error may already have
             // reached the device and must remain visible to stop/fault logic.
             self.possible_dirty = true;
         }
-        match self.owner.write_grip(desired, now) {
+        match self.owner.write_grip_authorized(desired, now, authorize) {
             Ok(completed) => {
                 self.successful_writes = self.successful_writes.saturating_add(1);
                 self.last_write_at = Some(completed.max(now));
@@ -452,6 +499,17 @@ impl<O: OutputTransport> DirectGripSession<O> {
                 if desired.is_zero() {
                     self.quantized_waiting_zero = false;
                 }
+            }
+            Err(failure) if failure.code() == "FLYDIGI_GRIP_AUTHORIZATION_REVOKED" => {
+                // A revoked authorization guarantees no attempted new write.
+                // Only clear previously-owned output. A concurrent settings
+                // write is not a hardware fault; discard the old pending
+                // value and let the worker re-evaluate all gates next loop.
+                self.possible_dirty = previously_dirty;
+                self.zero_write_success = previous_zero_success;
+                self.desired = None;
+                self.last_audio_at = None;
+                self.neutralize(Instant::now().max(now));
             }
             Err(failure) => self.fault_and_zero(failure),
         }
@@ -596,6 +654,8 @@ mod tests {
         fail_emergency: bool,
         transfer_time: Duration,
         emergency_seen: std::rc::Rc<std::cell::Cell<usize>>,
+        revoke_after_revalidate: bool,
+        revoked: std::rc::Rc<std::cell::Cell<bool>>,
     }
 
     impl FakeOwner {
@@ -611,6 +671,8 @@ mod tests {
                 fail_emergency: false,
                 transfer_time: Duration::ZERO,
                 emergency_seen: Default::default(),
+                revoke_after_revalidate: false,
+                revoked: Default::default(),
             }
         }
     }
@@ -626,6 +688,9 @@ mod tests {
             if self.fail_revalidate_at == Some(self.revalidate_calls) {
                 Err(session_error("MOCK_IDENTITY", "owner identity changed"))
             } else {
+                if self.revoke_after_revalidate {
+                    self.revoked.set(true);
+                }
                 Ok(())
             }
         }
@@ -1215,5 +1280,49 @@ mod tests {
                 assert!(soft_knee_level(value, cap) <= cap);
             }
         }
+    }
+
+    #[test]
+    fn final_authorization_revoked_after_owner_revalidate_prevents_nonzero_write() {
+        let now = Instant::now();
+        let mut owner = FakeOwner::new();
+        owner.revoke_after_revalidate = true;
+        let revoked = owner.revoked.clone();
+        let (mut session, _) = start(owner, gate(), GripSessionConfig::default(), now);
+        session.host_heartbeat(now);
+        let mut authorize = || !revoked.get();
+        let _ = session.on_quantized_authorized(now, 40, 0, true, &mut authorize);
+        assert_eq!(session.state(), SessionState::Running);
+        assert_eq!(session.owner().emergency_calls, 0);
+        assert!(
+            session.owner().writes.is_empty(),
+            "never write zero over game-owned idle hardware"
+        );
+        assert!(!session.possible_dirty());
+        assert!(!session.zero_uncertain());
+        assert!(!session.user_feel_verified());
+        assert_eq!(session.owner().revalidate_calls, 1);
+    }
+
+    #[test]
+    fn revoked_new_output_only_clears_previous_dirty_on_original_owner() {
+        let now = Instant::now();
+        let (mut session, _) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+        session.host_heartbeat(now);
+        session.on_quantized(now, 20, 0, true);
+        assert!(session.possible_dirty());
+        let at = now + Duration::from_millis(60);
+        let mut deny = || false;
+        session.on_quantized_authorized(at, 40, 0, true, &mut deny);
+        assert_eq!(session.state(), SessionState::Running);
+        assert_eq!(
+            session.owner().writes,
+            [GripLevel::new(20, 0), GripLevel::ZERO]
+        );
+        assert!(!session.possible_dirty());
+        assert!(session.zero_write_success());
+        assert!(!session.zero_uncertain());
+        session.stop(at);
+        assert_eq!(session.owner().writes.len(), 2);
     }
 }

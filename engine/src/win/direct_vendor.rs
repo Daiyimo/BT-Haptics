@@ -1309,18 +1309,40 @@ impl DirectHidOwner {
 
     /// Typed 0x12 grip write only, with the formal-session 64/255 hard cap.
     pub(super) fn write_grip(&mut self, level: GripLevel) -> std::result::Result<(), ProbeError> {
+        if !level.is_zero() {
+            return Err(error(
+                "FLYDIGI_GRIP_AUTHORIZATION_REVOKED",
+                "non-zero requires final authorized owner write",
+            ));
+        }
+        self.write_grip_authorized(level, &mut || true)
+    }
+
+    /// Final non-zero authorization hook. The callback is invoked only after
+    /// this owner's last identity revalidation and immediately before the
+    /// potentially blocking 0x12 WriteFile. Zero recovery never depends on it.
+    pub(super) fn write_grip_authorized(
+        &mut self,
+        level: GripLevel,
+        authorize: &mut dyn FnMut() -> bool,
+    ) -> std::result::Result<(), ProbeError> {
         if !self.info_verified {
             return Err(error(
                 "FLYDIGI_GRIP_SESSION_INFO",
                 "strict INFO not verified on this owner",
             ));
         }
-        // The owner itself fails closed, even if a future caller skips its session-level check.
         self.revalidate()?;
         if level.left > MAX_SESSION_LEVEL || level.right > MAX_SESSION_LEVEL {
             return Err(error(
                 "FLYDIGI_GRIP_SESSION_LEVEL",
                 "formal session grip level exceeds the 64/255 hard cap",
+            ));
+        }
+        if !level.is_zero() && !authorize() {
+            return Err(error(
+                "FLYDIGI_GRIP_AUTHORIZATION_REVOKED",
+                "final owner/host authorization was revoked before non-zero write",
             ));
         }
         self.io.write(

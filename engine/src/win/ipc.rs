@@ -172,6 +172,30 @@ impl Session {
         resolve_settings(&mut self.previous, bytes)
     }
 
+    /// A final nonzero-output permit must observe complete current settings,
+    /// not a cached snapshot while the host still holds the settings lock.
+    pub(super) fn fresh_settings(&mut self) -> Result<Option<Settings>> {
+        match unsafe { WaitForSingleObject(self.lock.0, 0) } {
+            WAIT_OBJECT_0 => {
+                let _guard = MutexGuard(self.lock.0);
+                let bytes = unsafe {
+                    self.view
+                        .0
+                        .Value
+                        .cast::<[u8; SETTINGS_SIZE]>()
+                        .read_unaligned()
+                };
+                resolve_settings(&mut self.previous, Some(bytes)).map(Some)
+            }
+            WAIT_ABANDONED => {
+                let _guard = MutexGuard(self.lock.0);
+                Ok(None)
+            }
+            WAIT_TIMEOUT => Ok(None),
+            _ => Err(io::Error::last_os_error().into()),
+        }
+    }
+
     // Stop and parent exit are first in the wait set so shutdown wins over a
     // concurrent settings write. WAIT_TIMEOUT keeps settings()' cache-or-error
     // fallback, and the wait is bounded by STARTUP_SETTINGS_TIMEOUT_MS.
@@ -417,6 +441,23 @@ mod tests {
         );
         assert_eq!(resolve_settings(&mut previous, None).unwrap(), decoded);
         assert_eq!(previous.map(|(cached, _)| cached), Some(bytes));
+    }
+
+    #[test]
+    fn final_authority_never_uses_cached_settings_during_host_write() {
+        let name = unique_name();
+        let mut bytes = [0u8; SETTINGS_SIZE];
+        bytes[4..8].copy_from_slice(&1_i32.to_le_bytes());
+        let objects = create_host_objects(&name, &bytes);
+        let mut session = Session::open(&name, std::process::id()).unwrap();
+        let previous = session.settings(0).unwrap();
+        let (release, acquired, host) = hold_lock(&objects.lock);
+        acquired.recv().unwrap();
+        assert_eq!(session.settings(0).unwrap(), previous);
+        assert!(session.fresh_settings().unwrap().is_none());
+        release.send(()).unwrap();
+        host.join().unwrap();
+        assert_eq!(session.fresh_settings().unwrap(), Some(previous));
     }
 
     #[test]
