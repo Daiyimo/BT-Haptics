@@ -632,17 +632,29 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
           page.locator('#testController .test-native-art image').get_attribute('href') == artwork
           and page.locator('#deviceImage').get_attribute('src') == artwork
           and page.locator('.device-icon img').first.get_attribute('src') == artwork)
-    data['mapped'] = mapped_input_fixture('apex-fixture', state='waiting')
-    wait_until(page, "document.querySelector('#testConnectionState')?.textContent === "
-                     "'IG00 等待控制器样本'")
-    check('APEX5 mapped waiting state clears diagram and Z',
-          page.locator('#testZTrigger').is_hidden()
-          and page.locator('#testController .test-native-art [data-test-button].pressed').count() == 0)
-    data['mapped'] = mapped_input_fixture('apex-fixture', state='disconnected')
-    wait_until(page, "document.querySelector('#testConnectionState')?.textContent === 'IG00 已断开'")
-    check('APEX5 mapped disconnect state clears diagram and Z',
-          page.locator('#testZTrigger').is_hidden()
-          and page.locator('#testController .test-native-art [data-test-button].pressed').count() == 0)
+    # Reconnect first consumes a fresh valid report; waiting can otherwise
+    # match the initial placeholder before the newly requested status arrives.
+    wait_until(page, "document.querySelector('#testConnectionState')?.textContent === 'IG00 样本新鲜' "
+                     "&& !document.querySelector('#testZTrigger')?.hidden "
+                     "&& document.querySelector('#testController .test-native-art [data-test-button=\"0\"].pressed')")
+    for report_state, label, marker in [
+        ('waiting', 'IG00 等待控制器样本', 'E2E waiting transition'),
+        ('disconnected', 'IG00 已断开', 'E2E disconnected transition'),
+    ]:
+        data['mapped'] = mapped_input_fixture('apex-fixture', state=report_state)
+        data['mapped']['message'] = marker
+        # The unique report message proves that the status response (and not a
+        # prior generation's waiting placeholder) has reached the renderer.
+        wait_until(page, f"document.querySelector('#testConnectionState')?.textContent === {json.dumps(label)} "
+                         f"&& document.querySelector('#testDeviceName')?.textContent.includes({json.dumps(marker)}) "
+                         "&& document.querySelector('#testZTrigger')?.hidden "
+                         "&& !document.querySelector('#testController .test-native-art .pressed, "
+                         "#testController .test-native-art .tested')")
+        check(f'APEX5 mapped {report_state} state clears diagram and Z',
+              page.locator('#testZTrigger').is_hidden()
+              and marker in page.locator('#testDeviceName').inner_text()
+              and page.locator('#testController .test-native-art .pressed, '
+                               '#testController .test-native-art .tested').count() == 0)
     page.close()
 
 def check_706d_ui(page, base, check, out, native):
