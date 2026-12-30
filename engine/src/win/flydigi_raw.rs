@@ -123,6 +123,256 @@ impl RawTransport for DirectHidOwner {
     }
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RawPoll {
+    Frame {
+        decoded: DsDecoded,
+        seq: u64,
+        arrived: Instant,
+    },
+    NoFrame,
+    Stale,
+}
+
+/// Future continuous raw-input session. No real product/CLI entry: the
+/// authorized bounded observation probe remains separately available. This
+/// owner moves its original handle; no rebind or second restore attempt.
+#[allow(dead_code)]
+pub(super) struct RawSession<T: RawTransport> {
+    transport: T,
+    initial: RawTransportState,
+    possibly_changed: bool,
+    terminal: bool,
+    restore_attempted: bool,
+    restore_uncertain: bool,
+    seq: u64,
+    started: Instant,
+    last_frame: Option<Instant>,
+    next_identity_check: Instant,
+}
+#[allow(dead_code)]
+impl<T: RawTransport> RawSession<T> {
+    fn same_other_flags(a: &RawTransportState, b: &RawTransportState) -> bool {
+        a.controller_data == b.controller_data
+            && a.keyboard == b.keyboard
+            && a.mouse == b.mouse
+            && !a.third_party
+            && a.holder.is_empty()
+    }
+    fn uncertainty() -> ProbeError {
+        error(
+            "FLYDIGI_RAW_RESTORE_UNCERTAIN",
+            "original raw owner or restore could not be confirmed; never issue a second restore",
+        )
+    }
+    pub(super) fn start(mut transport: T) -> std::result::Result<Self, ProbeError> {
+        if transport.cancelled() {
+            return Err(error("FLYDIGI_RAW_CANCELLED", "cancelled before INFO"));
+        }
+        let info = transport.verify_info()?;
+        if info.device_type != 128 || info.firmware != [7, 0, 4, 5] {
+            return Err(error(
+                "FLYDIGI_RAW_INFO_MODEL",
+                "raw session requires type 128 firmware 7.0.4.5",
+            ));
+        }
+        let initial = query_transport(&mut transport, Instant::now() + RAW_QUERY_DEADLINE, false)?;
+        if !initial.controller_data || initial.third_party || !initial.holder.is_empty() {
+            return Err(error(
+                "FLYDIGI_RAW_TRANSPORT_UNSAFE",
+                "controller_data and no competing holder required",
+            ));
+        }
+        let now = Instant::now();
+        let mut s = Self {
+            transport,
+            initial: initial.clone(),
+            possibly_changed: false,
+            terminal: false,
+            restore_attempted: false,
+            restore_uncertain: false,
+            seq: 0,
+            started: now,
+            last_frame: None,
+            next_identity_check: now + Duration::from_millis(250),
+        };
+        if !initial.raw_data {
+            s.transport.revalidate()?;
+            if s.transport.cancelled() {
+                return Err(error("FLYDIGI_RAW_CANCELLED", "cancelled before enable"));
+            }
+            // A timeout may still write the flag. Record possible effect
+            // before attempting the one write.
+            s.possibly_changed = true;
+            let set = s.transport.write_set_raw(true);
+            if let Err(failure) = set {
+                return Err(s.fail(failure));
+            }
+            match query_transport(&mut s.transport, Instant::now() + RAW_QUERY_DEADLINE, false) {
+                Ok(state) if state.raw_data && Self::same_other_flags(&state, &initial) => {}
+                Ok(state) if state.third_party || !state.holder.is_empty() => {
+                    // Explicit competing owner. Do not query/set it again.
+                    s.terminal = true;
+                    s.restore_attempted = true;
+                    s.restore_uncertain = true;
+                    return Err(Self::uncertainty());
+                }
+                Ok(_) => {
+                    return Err(s.fail(error(
+                        "FLYDIGI_RAW_READBACK_MISMATCH",
+                        "raw enable changed other flags",
+                    )));
+                }
+                Err(failure) => return Err(s.fail(failure)),
+            }
+        }
+        s.transport.observation_ready();
+        Ok(s)
+    }
+    fn fail(&mut self, e: ProbeError) -> ProbeError {
+        self.terminal = true;
+        if self.restore_once().is_err() {
+            Self::uncertainty()
+        } else {
+            e
+        }
+    }
+    pub(super) fn restore_uncertain(&self) -> bool {
+        self.restore_uncertain
+    }
+    fn restore_once(&mut self) -> std::result::Result<(), ProbeError> {
+        if !self.possibly_changed {
+            return if self.restore_uncertain {
+                Err(Self::uncertainty())
+            } else {
+                Ok(())
+            };
+        }
+        if self.restore_attempted {
+            return if self.restore_uncertain {
+                Err(Self::uncertainty())
+            } else {
+                Ok(())
+            };
+        }
+        self.restore_attempted = true;
+        // Before altering anything, confirm the same handle and still safe
+        // holder/non-raw flags via bounded query. Unknown/other owner is
+        // explicitly uncertain rather than blindly changing its state.
+        let current = self.transport.revalidate().and_then(|_| {
+            query_transport(
+                &mut self.transport,
+                Instant::now() + RAW_QUERY_DEADLINE,
+                true,
+            )
+        });
+        match current {
+            Ok(ref state)
+                if Self::same_other_flags(state, &self.initial)
+                    && state.raw_data == self.initial.raw_data =>
+            {
+                self.possibly_changed = false;
+                return Ok(());
+            }
+            Ok(ref state) if Self::same_other_flags(state, &self.initial) && state.raw_data => {}
+            _ => {
+                self.restore_uncertain = true;
+                return Err(Self::uncertainty());
+            }
+        }
+        let mut report = RawProbeReport::default();
+        restore_original(&mut self.transport, &self.initial, &mut report);
+        self.restore_uncertain = report.restore_uncertain;
+        if self.restore_uncertain {
+            Err(Self::uncertainty())
+        } else {
+            self.possibly_changed = false;
+            Ok(())
+        }
+    }
+    pub(super) fn poll(
+        &mut self,
+        now: Instant,
+        wait: Duration,
+    ) -> std::result::Result<RawPoll, ProbeError> {
+        if self.terminal {
+            return Err(error("FLYDIGI_RAW_TERMINAL", "raw session is terminal"));
+        }
+        if self.transport.cancelled() {
+            return Err(self.fail(error("FLYDIGI_RAW_CANCELLED", "cancelled")));
+        }
+        if now >= self.next_identity_check {
+            let result = self.transport.revalidate().and_then(|_| {
+                query_transport(
+                    &mut self.transport,
+                    Instant::now() + RAW_QUERY_DEADLINE,
+                    false,
+                )
+            });
+            match result {
+                Ok(state) if state.raw_data && Self::same_other_flags(&state, &self.initial) => {}
+                Ok(state) if state.third_party || !state.holder.is_empty() => {
+                    self.terminal = true;
+                    self.restore_attempted = true;
+                    self.restore_uncertain = self.possibly_changed;
+                    return Err(error(
+                        "FLYDIGI_RAW_TRANSPORT_UNSAFE",
+                        "competing holder; no raw write",
+                    ));
+                }
+                Ok(_) => {
+                    return Err(
+                        self.fail(error("FLYDIGI_RAW_READBACK_MISMATCH", "transport changed"))
+                    );
+                }
+                Err(failure) => return Err(self.fail(failure)),
+            }
+            self.next_identity_check = now + Duration::from_millis(250);
+        }
+        let result = self.transport.read_report(wait.min(RAW_OBSERVE_READ_SLICE));
+        let arrived = Instant::now().max(now);
+        match result {
+            Ok(frame) if frame[..4] == [0x04, 0x5a, 0xa5, 0xef] => {
+                let Some(decoded) = decode_v2(&frame) else {
+                    return Err(self.fail(error("FLYDIGI_RAW_DECODE", "invalid EF frame")));
+                };
+                let Some(seq) = self.seq.checked_add(1) else {
+                    return Err(self.fail(error("FLYDIGI_RAW_TERMINAL", "sequence exhaustion")));
+                };
+                self.seq = seq;
+                self.last_frame = Some(arrived);
+                Ok(RawPoll::Frame {
+                    decoded,
+                    seq,
+                    arrived,
+                })
+            }
+            Ok(_) => Ok(self.age(arrived)),
+            Err(failure) if failure.code() == "FLYDIGI_GRIP_IO_TIMEOUT" => Ok(self.age(arrived)),
+            Err(failure) => Err(self.fail(failure)),
+        }
+    }
+    fn age(&self, now: Instant) -> RawPoll {
+        if now.saturating_duration_since(self.last_frame.unwrap_or(self.started))
+            >= Duration::from_millis(120)
+        {
+            RawPoll::Stale
+        } else {
+            RawPoll::NoFrame
+        }
+    }
+    pub(super) fn stop(&mut self) -> std::result::Result<(), ProbeError> {
+        self.terminal = true;
+        self.restore_once()
+    }
+}
+impl<T: RawTransport> Drop for RawSession<T> {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
 /// Strict 32-byte command-16 reply. ACK success bytes are intentionally not
 /// inferred; only the report header, five 0/1 flags and bounded holder tag are
 /// accepted. The holder is printable ASCII, NUL-padded with no hidden suffix.
@@ -792,6 +1042,108 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reusable_raw_session_stales_on_non_state_and_restores_only_once() {
+        let fake = FakeTransport::new(RawTransportState {
+            controller_data: true,
+            raw_data: false,
+            keyboard: false,
+            mouse: false,
+            third_party: false,
+            holder: String::new(),
+        });
+        let mut session = RawSession::start(fake).unwrap();
+        let t = Instant::now();
+        let mut frame = [0u8; 32];
+        frame[..4].copy_from_slice(&[4, 0x5a, 0xa5, 0xef]);
+        frame[16] = 110;
+        session.transport.observation.push_back(frame);
+        assert!(
+            matches!(session.poll(t,Duration::ZERO).unwrap(),RawPoll::Frame{seq:1,decoded,..} if decoded.left_trigger==110)
+        );
+        session.transport.observation.push_back([0; 32]);
+        assert_eq!(
+            session
+                .poll(t + Duration::from_millis(130), Duration::ZERO)
+                .unwrap(),
+            RawPoll::Stale
+        );
+        session.stop().unwrap();
+        let count = session
+            .transport
+            .writes
+            .iter()
+            .filter(|f| f[3] == 0x11 && f[6] == 0)
+            .count();
+        assert_eq!(count, 1);
+        session.stop().unwrap();
+        assert_eq!(
+            session
+                .transport
+                .writes
+                .iter()
+                .filter(|f| f[3] == 0x11 && f[6] == 0)
+                .count(),
+            1
+        );
+        assert!(session.poll(t, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn reusable_raw_session_competing_owner_and_uncertain_restore_never_retry() {
+        let fake = || {
+            FakeTransport::new(RawTransportState {
+                controller_data: true,
+                raw_data: false,
+                keyboard: false,
+                mouse: false,
+                third_party: false,
+                holder: String::new(),
+            })
+        };
+        let mut changed = RawSession::start(fake()).unwrap();
+        changed.transport.state.third_party = true;
+        changed.transport.state.holder = "other".into();
+        assert!(changed.stop().is_err() && changed.restore_uncertain());
+        assert!(changed.stop().is_err());
+        assert_eq!(
+            changed
+                .transport
+                .writes
+                .iter()
+                .filter(|f| f[3] == 0x11 && f[6] == 0)
+                .count(),
+            0
+        );
+        let mut failed = RawSession::start(fake()).unwrap();
+        failed.transport.fail_restore = true;
+        assert!(failed.stop().is_err() && failed.restore_uncertain());
+        assert!(failed.stop().is_err());
+        assert_eq!(
+            failed
+                .transport
+                .writes
+                .iter()
+                .filter(|f| f[3] == 0x11 && f[6] == 0)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn reusable_raw_already_enabled_does_not_change_flag() {
+        let fake = FakeTransport::new(RawTransportState {
+            controller_data: true,
+            raw_data: true,
+            keyboard: false,
+            mouse: false,
+            third_party: false,
+            holder: String::new(),
+        });
+        let mut s = RawSession::start(fake).unwrap();
+        s.stop().unwrap();
+        assert!(!s.transport.writes.iter().any(|f| f[3] == 0x11));
+    }
     #[test]
     fn raw_transport_frames_and_reply_boundaries_are_exact() {
         let query = build_raw_transport_query();
