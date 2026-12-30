@@ -937,6 +937,39 @@ mod tests {
     }
 
     #[test]
+    fn full_mode_split_never_writes_grip_report_for_s6_or_f4() {
+        let started = Instant::now();
+        for (pid, shoulders) in [(0x5174, true), (0x515f, false)] {
+            let mut motors = NativeMotors::test_motors(pid, false);
+            let split = [true, true, false, false, true, true];
+            // start: game owns 0x16, audio owns only the independent accents.
+            motors.route_audio(split).unwrap();
+            motors
+                .drive([90, 80, 0, 0, 200, 210], [[3, 20, 20]; 2], [false; 2])
+                .unwrap();
+            // update: a repeated ownership update must not clear or claim the grip.
+            motors.route_audio(split).unwrap();
+            motors
+                .drive([40, 50, 0, 0, 120, 140], [[3, 18, 22]; 2], [false; 2])
+                .unwrap();
+            // stop: finish clears only reports this worker owns.
+            motors.finish_at(started + Duration::from_secs(1)).unwrap();
+            let packets = motors.recorded();
+            assert!(!packets.is_empty(), "{pid:04X}");
+            assert!(
+                packets.iter().all(|packet| packet[1] != 0x16),
+                "{pid:04X} wrote the game-owned grip report: {packets:?}"
+            );
+            assert!(packets.iter().any(|packet| packet[1] == 0x56));
+            assert_eq!(
+                packets.iter().any(|packet| packet[1] == 0x76),
+                shoulders,
+                "{pid:04X}"
+            );
+        }
+    }
+
+    #[test]
     fn idle_retries_wait_for_deadline_but_shutdown_flushes_immediately() {
         let mut s = Schedule::default();
         let now = Instant::now();

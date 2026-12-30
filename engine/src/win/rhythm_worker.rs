@@ -1285,6 +1285,79 @@ mod tests {
         assert!(!include_str!("../win.rs").contains("D6 "));
     }
 
+    #[test]
+    fn deep_mode_synthetic_pcm_keeps_six_positions_stereo_and_silence() {
+        let settings = Settings {
+            enabled: [true; 6],
+            trigger: [[4, 20, 24]; 2],
+            ..Default::default()
+        };
+        // No microphone and no music: raw synthetic PCM enters the same rhythm
+        // pipeline used by the deep source mode.
+        let render = |scene: &str| {
+            let mut pipeline = Pipeline::new(48_000, false, false);
+            pipeline.configure(&settings);
+            let mut peaks = [0u8; 6];
+            let mut seed = 0x1234_5678u32;
+            for n in 0..24_000 {
+                let t = n as f32 / 48_000.;
+                let mut noise = || {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((seed >> 8) as f32 / 8_388_608. - 1.) * 0.8
+                };
+                let frame = match scene {
+                    "pulse" => {
+                        let left = if n < 1_920 { noise() } else { 0. };
+                        [left, 0.]
+                    }
+                    "low" => {
+                        let right = if n < 19_200 {
+                            0.7 * (std::f32::consts::TAU * 55. * t).sin()
+                        } else {
+                            0.
+                        };
+                        [0., right]
+                    }
+                    _ => {
+                        if n < 2_880 {
+                            let left = noise();
+                            [left, -left]
+                        } else {
+                            [0.; 2]
+                        }
+                    }
+                };
+                pipeline.push(frame, 1.);
+                let out = pipeline.output(&settings);
+                for (peak, level) in peaks.iter_mut().zip(out) {
+                    *peak = (*peak).max(level);
+                }
+            }
+            peaks
+        };
+        let pulse = render("pulse");
+        assert!(pulse[0] > 0 && pulse[2] > 0 && pulse[4] > 0, "{pulse:?}");
+        assert_eq!((pulse[1], pulse[3], pulse[5]), (0, 0, 0));
+        let low = render("low");
+        assert!(low[1] > 0 && low[3] > 0 && low[5] > 0, "{low:?}");
+        assert_eq!((low[0], low[2], low[4]), (0, 0, 0));
+        let noise = render("noise");
+        assert!(noise.iter().all(|level| *level > 0), "{noise:?}");
+
+        // Once the synthetic input is silent, the same pipeline releases every
+        // position back to zero rather than leaving a hold or keep-alive value.
+        let mut pipeline = Pipeline::new(48_000, false, false);
+        pipeline.configure(&settings);
+        for _ in 0..2_880 {
+            pipeline.push([0.8, -0.8], 1.);
+            pipeline.output(&settings);
+        }
+        for _ in 0..24_000 {
+            pipeline.push([0.; 2], 1.);
+        }
+        assert_eq!(pipeline.output(&settings), [0; 6]);
+    }
+
     fn kp40e_settings(focus: bool, harmonic: bool) -> Settings {
         let mut s = Settings {
             enabled: [false, false, true, true, true, true],

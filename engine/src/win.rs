@@ -9,6 +9,7 @@ mod adapter;
 mod audio;
 mod bridge;
 mod ds_usb;
+mod flydigi;
 mod forza;
 mod hid_output;
 mod ipc;
@@ -132,6 +133,21 @@ fn dispatch() -> Result<()> {
             dry_run,
             source,
             None,
+        );
+    }
+    if command == "--studio-calibration" && extra.first().is_some_and(|x| x == "--flydigi-grip") {
+        let (container, dry_run) = match &extra[1..] {
+            [container] => (container.as_str(), false),
+            [container, flag] if flag == "--dry-run" => (container.as_str(), true),
+            _ => return Err("Unknown Flydigi worker arguments".into()),
+        };
+        return flydigi::run(
+            name,
+            parent.parse()?,
+            self::product(product)?,
+            path,
+            container,
+            dry_run,
         );
     }
     let dry_run = match extra {
