@@ -66,7 +66,7 @@ python -m py_compile tests/e2e/webui_e2e.py
 
 这些用例只使用 fake/fixture，不调用真实 `XInputSetState`、不连接手柄、不运行驱动或 HidHide。覆盖 `37D7:2501` 的 USB/接收器同父 MI00/01/02、`045E:02E0`/`37D7:2502`/`37D7:2401`/`20BC:2501` 负例、缺失/重复容器与 slot、虚拟/键鼠集合、睡眠/迁移/slot 复用身份竞态、左右 16 位输出与静音、停止/失联不误归零、浏览器目标 fail-closed、独立配置键与旧北通配置兼容。桌面全量测试在当前 DSH 沙箱可能因 `ReplaceFileW` 拒绝访问出现既有配置覆盖失败，需区分沙箱限制与逻辑失败。详细说明与明日真机验收步骤见[飞智 APEX 5 Phase 2 离线适配记录](flydigi-apex5-phase2.md)。
 
-### Phase 4 IG00 只读映射回归
+### Phase 4 IG_0x 只读映射回归
 
 ```powershell
 cargo fmt --manifest-path desktop/Cargo.toml -- --check
@@ -76,7 +76,7 @@ node --test --test-isolation=none "tests/web/*.test.mjs"
 python -m py_compile tests/e2e/webui_e2e.py
 ```
 
-这些用例仍全部使用 fake/fixture，不运行真实探针、HID、XInput、浏览器或输出。覆盖实测 descriptor（按钮 ReportCount=1/BitField=0x0002、XY link=1、Rx/Ry link=2、Z link=3、Hat link=0/BitField=0x0042）、中立 Hat 0..15、15 字节/Report ID 0、采样完成时刻与 50ms 预取、超时 TTL、descriptor/arrival/路径代际、同 PID 多容器且 XInput slot 为 0、`inputObserved` 仅 slot 观察、Web 旧高亮清除、北通 M-only 与 DS 独立。显式 ignored 探针只编译不运行；真机手工清单见 [APEX 5 Phase 4](flydigi-apex5-phase4.md#手工验收清单尚未由本轮真机执行)。
+这些用例仍全部使用 fake/fixture，不运行真实探针、HID、XInput、浏览器或输出。覆盖实测 descriptor（按钮 ReportCount=1/BitField=0x0002、XY link=1、Rx/Ry link=2、Z link=3、Hat link=0/BitField=0x0042）、中立 Hat 0..15、15 字节/Report ID 0、采样完成时刻与 50ms 预取、超时 TTL、descriptor/arrival/组号/路径代际、同 PID 多容器且 XInput slot 为 0、IG_00..IG_0F 严格同组链、IG_02 有线与 IG_00 无线、未知/跨组/两组同容器负例、`inputObserved` 仅 slot 观察、四物理反馈位置与零音频输出、Web 动态 IG_0x 标签/组校验/旧高亮清除、显式 APEX5 标准浏览器观察层、北通 M-only 与 DS 独立。显式 ignored 探针只编译不运行；真机手工清单见 [APEX 5 Phase 4](flydigi-apex5-phase4.md#手工验收清单尚未由本轮真机执行)。
 
 ### Phase 2 热插拔与共享型号图离线回归
 
@@ -85,7 +85,7 @@ node --test --test-isolation=none "tests/web/*.test.mjs"
 python -m py_compile tests/e2e/webui_e2e.py
 ```
 
-Node fake DOM 用例覆盖初始选择优先级（含真实 `readonly+inputObserved` 飞智观察候选）与活动会话 owner、手动选择及确认、脏稿/活动会话下的后台扫描且不触发 `activity=1`、断线独立快照与同 ID 重连保留草稿、干净自动选择断开后跟随在线候选、手动/脏稿/会话 owner 保留快照、过期 `loadRevision`/请求竞态，以及保存、重置、预设、会话启动/停止、马达、序列号、档位和浏览器输出的真实 handler 守卫；同时检查快照提示的可访问性属性。型号图用例检查通用 APEX 5 矢量图与基线布局同源、A/Y 与 X/B 方向、右摇杆一致、未知型号中性图、无物理目标 706D 未连接预览与原 View 中心、北通缺失可信图的中性回退、显式 KP70C/706D 保留、演示 706D、北通真图/M 叠层及 DS 独立布局，以及飞智未绑定观察不点亮物理图。新增本地 sidecar 纯模型断言：显式 flag 下精确 APEX5 的首页/侧栏/测试共用 `/apex5-local.png`、独立 492×340 缩放几何、隐藏 LT/RT/Home/M、切换回通用/北通时恢复基线热点位置和尺寸；无 flag、无目标、未知和其他型号不启用本地图。监测页回归还覆盖空设备默认 706D 且无亮键/马达、未知浏览器输入中性图与数字观察、KP70C→APEX5→其他北通→断开的真实图切换、未绑定浏览器输入不伪造物理高亮、选中飞智后切 DualSense 仍点亮 DS 按键/摇杆、generic XInput 自动回退的严格条件，以及不同 PID、同 PID 多实体、显式厂商冲突和飞智强制点击均不调用浏览器震动。
+Node fake DOM 用例覆盖初始选择优先级（含真实 `readonly+inputObserved` 飞智观察候选）与活动会话 owner、手动选择及确认、脏稿/活动会话下的后台扫描且不触发 `activity=1`、断线独立快照与同 ID 重连保留草稿、干净自动选择断开后跟随在线候选、手动/脏稿/会话 owner 保留快照、过期 `loadRevision`/请求竞态，以及保存、重置、预设、会话启动/停止、马达、序列号、档位和浏览器输出的真实 handler 守卫；同时检查快照提示的可访问性属性。型号图用例检查通用 APEX 5 矢量图与基线布局同源、A/Y 与 X/B 方向、右摇杆一致、未知型号中性图、无物理目标 706D 未连接预览与原 View 中心、北通缺失可信图的中性回退、显式 KP70C/706D 保留、演示 706D、北通真图/M 叠层及 DS 独立布局；未绑定或非标准输入不伪造物理图，精确 APEX5 目标上显式选择标准浏览器 Gamepad 时按“XInput 观察（非物理绑定）”使用模型布局/照片。新增本地 sidecar 纯模型断言：显式 flag 下精确 APEX5 的首页/侧栏/测试共用 `/apex5-local.png`、独立 492×340 缩放几何、隐藏 LT/RT/Home/M、切换回通用/北通时恢复基线热点位置和尺寸；无 flag、无目标、未知和其他型号不启用本地图。监测页回归还覆盖空设备默认 706D 且无亮键/马达、未知浏览器输入中性图与数字观察、KP70C→APEX5→其他北通→断开的真实图切换、显式浏览器观察、来源/模型/DS 切换清理、IG_02 动态标签与直接样本覆盖、选中飞智后切 DualSense 仍点亮 DS 按键/摇杆、generic XInput 自动回退的严格条件，以及不同 PID、同 PID 多实体、显式厂商冲突和飞智强制点击均不调用浏览器震动。
 
 E2E mock 已同步无设备 706D 预览、未知浏览器输入中性观察、APEX5 首页/侧栏/测试同 URL 解码与资产 SHA、APEX5 断开恢复 706D 及重连恢复、北通 50 图与既有 DS 路径，并保留显式 706D 夹具和截图输出。默认断言 `local-apex5-art` class 与 `/apex5-local.png` 均不存在；显式 `--local-apex5-art` 时仅通过运行中的候选 HTTP 资源检查 492×340、146667 字节和固定 SHA-256，以及三处 URL、实际解码、照片热点中心与隐藏的 LT/RT/Home/M，不读取或复制任何私有图片。上述命令仅做 Python 语法检查，不运行浏览器、真实设备或驱动。
 

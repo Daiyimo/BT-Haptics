@@ -24,7 +24,7 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 - `routing.js`：hash 路由
 - `workspace.js`：权威物理设备清单、选择状态机（含断线展示快照与草稿）、音频源、会话状态与页面刷新
 - `hardware-capabilities.js`：设备能力 DTO v1 的归一化、一致性校验与旧版回退；导出 `capabilityControls` 和 `audioRoute`，WebUI 用它决定可用位置、触发类型、共享报告所有权、预览与马达通道，未验证 DTO 只安全降级为双握把
-- `gamepad-model.js`：首页、侧栏与原生测试共享的型号/图形选择、无目标 706D 未连接预览、未知/未绑定浏览器输入中性观察、APEX 5 基线布局与可选本地 sidecar 独立几何、只读物理绑定判定边界
+- `gamepad-model.js`：首页、侧栏与原生测试共享的型号/图形选择、无目标 706D 未连接预览、未知/未绑定浏览器输入中性观察、APEX 5 基线布局与可选本地 sidecar 独立几何、显式浏览器观察的非绑定显示边界与只读物理绑定判定
 - `profile.js`：参数表单与配置持久化
 - `presets.js`：预设管理
 - `dualsense.js`：桥接状态与播放格式检查
@@ -37,7 +37,7 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 
 ### 设备和会话
 
-- `hardware/` 枚举 HID 接口，匹配 XInput，监测输入和驱动状态。HTTP 响应会移除设备路径。`mapped_input.rs` 只对严格验证的 APEX 5 IG00 实体提供按需、单飞、可取消的只读固件映射输入；`discovery.rs` 的 Configuration Manager 图负责 present/started、直接父链、Container 与到达代际。
+- `hardware/` 枚举 HID 接口，匹配 XInput，监测输入和驱动状态。HTTP 响应会移除设备路径。`mapped_input.rs` 只对严格验证的 APEX 5 IG_00..IG_0F 同组实体提供按需、单飞、可取消的只读固件映射输入；实际 `interfaceGroup` 与精确有线/无线 bus 进入证据和缓存身份，`discovery.rs` 的 Configuration Manager 图负责 present/started、直接父链、Container 与到达代际。
 - `hardware/capabilities.rs` 从精确型号身份、共享能力表和当次枚举证据生成 `hardwareCapabilities` v1；`config/profile.rs` 的 `Device` 从精确 `20BC:PID` 与实际内部 HID 路径解析同一策略，不信任外部品牌字符串或跨厂商 PID。DTO 与旧顶层字段并存，不单独授权硬件写入。
 - `http.rs` 在同一把锁内验证配置版本并提交。设备启动前重新扫描，避免把旧选择用于不同的手柄。
 - `config/` 负责旧格式解析、预设合并、原子替换及备份。它与引擎共用 `engine/src/settings.rs` 中的偏移量；工厂默认、归一化、线协议、启动守卫和 `audio_flags` 均按策略能力过滤。`channels[6]` 与 `triggers` 左右旧值保留，但 G4/F4/R4 不支持的顶层开关和 wire 字不会生效。未知型号或跨厂商路径保守回退，不发送原生写入。
