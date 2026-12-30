@@ -358,7 +358,7 @@ mod tests {
     }
     #[test]
     fn accept_drives_state_from_effective_flags() {
-        let device = json!({"shoulders":true,"direct":true,"nativeRhythm":true});
+        let device = json!({"pid":"5173","path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","shoulders":true,"direct":true,"nativeRhythm":true});
         let profile = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,
             "kick":0,"base":0,"grip":true,"audioGrip":true,"shoulder":false,"dialogue":false});
         let flags = config::audio_flags(&device, &profile).unwrap();
@@ -400,7 +400,7 @@ mod tests {
     }
     #[test]
     fn dialogue_and_blend_messages_use_effective_flags() {
-        let device = json!({"shoulders":true,"direct":true,"nativeRhythm":true});
+        let device = json!({"pid":"5173","path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","shoulders":true,"direct":true,"nativeRhythm":true});
         let mut profile = json!({"audioResponse":"rhythm","dialogue":true,"blendEnabled":true,"adaptiveShare":30});
         let flags = config::audio_flags(&device, &profile).unwrap();
         assert_eq!(flags, (false, true, true));
@@ -424,7 +424,7 @@ mod tests {
     }
     #[test]
     fn refresh_after_hot_update_recomputes_display() {
-        let device = json!({"shoulders":true,"direct":true,"nativeRhythm":true});
+        let device = json!({"pid":"5173","path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","shoulders":true,"direct":true,"nativeRhythm":true});
         let before = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,
             "kick":0,"base":0,"grip":true,"audioGrip":true});
         let after = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,

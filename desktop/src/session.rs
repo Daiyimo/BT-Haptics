@@ -136,7 +136,7 @@ pub(crate) struct DsRoute {
 
 pub(crate) fn ds_policy(device: &Value) -> Option<crate::capability::Policy> {
     let pid = crate::capability::parse_pid(field(device, "pid"))?;
-    crate::capability::lookup(pid).map(|entry| entry.policy)
+    crate::capability::lookup_identity(pid, field(device, "path")).map(|entry| entry.policy)
 }
 
 pub(crate) fn ds_route_with_pulse(
@@ -189,7 +189,7 @@ pub(crate) fn ds_route_with_pulse(
 
 pub(crate) fn ds_route(device: &Value, profile: &Value, audio: Option<&Value>) -> DsRoute {
     let pulse = crate::capability::parse_pid(field(device, "pid"))
-        .and_then(crate::capability::lookup)
+        .and_then(|pid| crate::capability::lookup_identity(pid, field(device, "path")))
         .is_some_and(|entry| {
             entry.policy == crate::capability::Policy::R4
                 && crate::capability::pulse_emulation_enabled(entry.pid)
@@ -211,7 +211,9 @@ fn ds_reason_message(reason: &str) -> &'static str {
 
 pub(crate) fn ds_device_error(device: &Value, isolate: bool) -> Option<String> {
     let pid = field(device, "pid");
-    let Some(entry) = crate::capability::parse_pid(pid).and_then(crate::capability::lookup) else {
+    let Some(entry) = crate::capability::parse_pid(pid)
+        .and_then(|pid| crate::capability::lookup_identity(pid, field(device, "path")))
+    else {
         return Some(ds_reason_message("unsupported_product").into());
     };
     let ds = &device["dsBridge"];
@@ -1559,7 +1561,7 @@ mod tests {
         }
     }
     fn device() -> Value {
-        json!({"pid":"5173","id":"a".repeat(64),"path":"fixture","shoulders":true,"direct":true})
+        json!({"pid":"5173","id":"a".repeat(64),"path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","shoulders":true,"direct":true,"nativeRhythm":true})
     }
     fn flydigi_device() -> Value {
         let id = "f".repeat(64);
@@ -1939,7 +1941,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(first["gains"][0], 11);
-        let path = root.join("5173.dualsense.json");
+        let path = root.join(format!("5173-{requested}.dualsense.json"));
         let locked = fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
@@ -2038,7 +2040,7 @@ mod tests {
             closing: Default::default(),
             session: Default::default(),
         };
-        let device = json!({"pid":"5173","id":"a".repeat(64),"path":"fixture",
+        let device = json!({"pid":"5173","id":"a".repeat(64),"path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture",
             "shoulders":true,"direct":true,"nativeRhythm":true});
         let profile = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,
             "grip":true,"audioGrip":true});
@@ -2072,7 +2074,7 @@ mod tests {
             session: Default::default(),
         };
         let id = "a".repeat(64);
-        let device = json!({"pid":"5173","id":id,"path":"fixture","input":true,
+        let device = json!({"pid":"5173","id":id,"path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","input":true,
             "shoulders":true,"direct":true,"nativeRhythm":true,"forceTriggers":true});
         let profile = json!({"sourceMode":"pure","audioResponse":"rhythm",
             "grip":true,"audioGrip":true});
@@ -2490,7 +2492,7 @@ mod tests {
     fn save_with_session_requires_matching_running_audio_session() {
         let root = sandbox();
         let id = "a".repeat(64);
-        let device = json!({"pid":"5173","id":id,"path":"fixture","shoulders":true,"direct":true});
+        let device = json!({"pid":"5173","id":id,"path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","shoulders":true,"direct":true});
         let session_id = Uuid::new_v4().to_string();
         let body = json!({"audioResponse":"rhythm","grip":true,"audioGrip":true,"gripGain":33});
         let offline = Session::default();
@@ -3138,5 +3140,27 @@ mod tests {
         assert!(session.diagnostics().is_null());
         assert!(session.status()["diagnosticsV1"].is_null());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ds_policy_and_route_require_matching_20bc_internal_path() {
+        let s6 = ds_device("5174", "S6", true, "force", true, true);
+        assert_eq!(ds_policy(&s6), Some(crate::capability::Policy::S6));
+        assert!(ds_device_error(&s6, true).is_none());
+
+        let mut cross_vendor = s6.clone();
+        cross_vendor["path"] = json!(r"\\?\hid#vid_20dd&pid_5174&mi_02#fixture");
+        assert_eq!(ds_policy(&cross_vendor), None);
+        assert_eq!(ds_route(&cross_vendor, &json!({}), None).policy, None);
+        assert!(ds_device_error(&cross_vendor, false).is_some());
+
+        let mut missing_path = s6;
+        missing_path.as_object_mut().unwrap().remove("path");
+        assert_eq!(ds_policy(&missing_path), None);
+        assert!(ds_device_error(&missing_path, false).is_some());
+
+        let flydigi = flydigi_device();
+        assert_eq!(ds_policy(&flydigi), None);
+        assert!(ds_device_error(&flydigi, false).is_some());
     }
 }

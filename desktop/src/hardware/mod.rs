@@ -62,17 +62,23 @@ fn motor_target(device: &Value, channel: i32) -> Result<(&str, &str)> {
         device["access"] == "ready" && device["sessionAttached"] != true,
         "控制接口尚未就绪，请重新检测手柄后再测试。"
     );
-    if channel < 2 && device["shoulders"] != true {
+    let (path, pid) = (field(device, "path"), field(device, "pid"));
+    let capability = crate::capability::parse_pid(pid)
+        .and_then(|pid| crate::capability::lookup_identity(pid, path))
+        .ok_or_else(|| crate::config::invalid("控制接口与所选手柄不匹配。"))?;
+    if !capability.supports_channel(channel as usize) {
         return Err(crate::config::invalid(format!(
-            "当前设备的{}肩键通道不可用，请重新检测手柄。",
-            if channel == 0 { "左" } else { "右" }
+            "当前设备的{}通道不可用，请重新检测手柄。",
+            match channel {
+                0 => "左肩键",
+                1 => "右肩键",
+                2 => "左握把",
+                3 => "右握把",
+                4 => "左扳机",
+                _ => "右扳机",
+            }
         )));
     }
-    let (path, pid) = (field(device, "path"), field(device, "pid"));
-    ensure!(
-        discovery::supported(path) == Some(pid),
-        "控制接口与所选手柄不匹配。"
-    );
     Ok((path, pid))
 }
 
@@ -153,7 +159,7 @@ mod tests {
             "shoulders": false, "sessionAttached": false,
             "path":r"\\?\hid#vid_20bc&pid_5126&mi_02#test","pid":"5126"
         });
-        for channel in [-1, 0, 1, 6] {
+        for channel in [-1, 0, 1, 4, 5, 6] {
             assert!(motor_target(&device, channel).is_err());
         }
         assert!(motor_target(&device, 2).is_ok());
@@ -162,6 +168,25 @@ mod tests {
         device["sessionAttached"] = json!(false);
         device["pid"] = json!("5174");
         assert!(motor_target(&device, 2).is_err());
+        for (pid, channels, allowed) in [("515f", [0, 1], [2, 4, 5]), ("5191", [0, 1], [2, 4, 5])] {
+            let device = json!({
+                "access": "ready", "nativeRhythm": true,
+                "sessionAttached": false,
+                "path": format!(r"\\?\hid#vid_20bc&pid_{pid}&mi_02#test"),
+                "pid": pid
+            });
+            for channel in channels {
+                assert!(motor_target(&device, channel).is_err(), "{pid}/{channel}");
+            }
+            for channel in allowed {
+                assert!(motor_target(&device, channel).is_ok(), "{pid}/{channel}");
+            }
+        }
+        let cross_vendor = json!({
+            "access": "ready", "nativeRhythm": true, "sessionAttached": false,
+            "path": r"\\?\hid#vid_20dd&pid_5191&mi_02#test", "pid": "5191"
+        });
+        assert!(motor_target(&cross_vendor, 2).is_err());
     }
 
     #[test]

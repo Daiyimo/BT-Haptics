@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::layout::*;
+use crate::capability::{self, EffectiveRoute, Policy};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
@@ -180,16 +181,66 @@ pub(super) struct Device {
     pub linear: bool,
     pub linear_effects: bool,
     pub grip_continuous: bool,
+    capability: Option<capability::Capability>,
 }
 impl From<&Value> for Device {
     fn from(d: &Value) -> Self {
+        let capability = d["pid"]
+            .as_str()
+            .and_then(capability::parse_pid)
+            .zip(d["path"].as_str())
+            .and_then(|(pid, path)| capability::lookup_identity(pid, path));
+        let native_flag = d["nativeRhythm"] == true;
+        let native = native_flag && capability.is_some();
+        let direct = d["direct"].as_bool().unwrap_or(d["access"] != "grip");
         Self {
-            direct: d["direct"].as_bool().unwrap_or(d["access"] != "grip"),
-            native: d["nativeRhythm"] == true,
-            shoulders: d["shoulders"] == true,
+            direct,
+            native,
+            shoulders: direct && native && capability.is_some_and(|entry| entry.policy.shoulders()),
             linear: d["linear"] == true,
             linear_effects: d["linearEffects"] == true,
             grip_continuous: d["brand"] == "flydigi" && d["gripContinuous"] == true,
+            capability,
+        }
+    }
+}
+
+impl Device {
+    pub(super) fn policy(&self) -> Option<Policy> {
+        self.capability.map(|entry| entry.policy)
+    }
+
+    pub(super) fn supports_triggers(&self) -> bool {
+        self.direct
+            && self.native
+            && self
+                .capability
+                .is_some_and(|entry| entry.policy.audio_triggers())
+    }
+
+    /// Force-trigger positions (S6/F4). R4's shared vibration and G4's absent
+    /// triggers never qualify, and legacy shared-linear devices keep their old
+    /// vibration-only encoding.
+    pub(super) fn supports_force(&self) -> bool {
+        self.supports_triggers()
+            && self
+                .capability
+                .is_some_and(|entry| entry.policy.game_force())
+            && !self.linear
+    }
+
+    pub(super) fn linear_effects_allowed(&self) -> bool {
+        self.linear_effects && self.supports_triggers()
+    }
+
+    pub(super) fn route(&self, p: &Profile) -> EffectiveRoute {
+        let audio_grip = p.grip && p.audio_grip;
+        let game_owns_grip = p.grip && !p.audio_grip;
+        match self.capability {
+            Some(entry) => {
+                entry.effective_route(self.direct && self.native, audio_grip, game_owns_grip)
+            }
+            None => capability::grip_only_route(audio_grip, game_owns_grip),
         }
     }
 }
@@ -224,16 +275,19 @@ impl Profile {
             ..Default::default()
         };
         if d.native {
+            let triggers = d.supports_triggers();
+            let force = d.supports_force();
             profile = Self {
-                shoulder: true,
+                shoulder: d.shoulders,
                 shoulder_gain: 42,
                 grip_gain: 52,
-                trigger: true,
+                trigger: triggers,
                 base: 0,
-                start: 3,
-                kick: 16,
-                trigger_threshold: 14,
-                adaptive_triggers: true,
+                start: if force { 3 } else { 0 },
+                kick: if triggers { 16 } else { 0 },
+                frequency: if force { 20 } else { 0 },
+                trigger_threshold: if triggers { 14 } else { 0 },
+                adaptive_triggers: triggers,
                 audio_response: "rhythm".into(),
                 voice_filter: "balanced".into(),
                 ..profile
@@ -266,16 +320,39 @@ impl Profile {
             self.shoulder_bgm = false;
             self.low_latency_dialogue = false;
         }
-        let force = d.direct && !d.linear;
+        let force = d.supports_force();
+        let triggers = d.supports_triggers();
         self.adaptive_share = self.adaptive_share.clamp(0, 100);
-        self.shoulder &= d.shoulders;
-        self.shoulder_press &= d.shoulders;
-        // A shared linear report would overwrite the game's grip motors.
-        if d.native && d.linear && self.grip && !self.audio_grip {
+        if !d.native {
+            // XInput-only / grip fallback / unknown native model: keep the
+            // historical channels and per-side trigger tuning, but never
+            // advertise a native response or shoulder/trigger output.
+            self.audio_response = "continuous".into();
+            self.adaptive_triggers = false;
+            self.trigger = false;
+            self.trigger_press = false;
+            self.adaptive_resistance = false;
+            self.shoulder = false;
+            self.shoulder_press = false;
+        } else {
+            self.shoulder &= d.shoulders;
+            self.shoulder_press &= d.shoulders;
+            self.trigger &= triggers;
+            self.adaptive_triggers &= triggers;
+            self.trigger_press &= triggers;
+            self.adaptive_resistance &= force && !d.linear;
+        }
+        // A shared linear report or R4's shared 0x16 would overwrite the
+        // game's grip motors. Keep the stored per-side tuning, but never keep
+        // an effective trigger route while the game owns the grip.
+        if d.native
+            && (d.linear || d.policy() == Some(Policy::R4))
+            && (!self.grip || !self.audio_grip)
+        {
             self.trigger = false;
             self.adaptive_triggers = false;
+            self.trigger_press = false;
         }
-        self.adaptive_resistance &= !d.linear;
         if !matches!(
             self.audio_response.as_str(),
             "rhythm" | "adaptive" | "forza"
@@ -567,7 +644,7 @@ impl Profile {
         }
         if d.native && self.audio_response != "continuous" {
             // HID already scales force by kick. A second gain would square it.
-            if d.linear {
+            if d.linear && d.policy() != Some(Policy::R4) {
                 c.kick = c.gain;
             } else {
                 c.gain = 100;
@@ -584,7 +661,7 @@ impl Profile {
                 s.right.as_ref()
             }
         });
-        if let Some(side) = override_side.filter(|_| d.direct) {
+        if let Some(side) = override_side.filter(|_| d.supports_triggers()) {
             let mut t = if side.follow_shared {
                 Trigger {
                     strength: self.kick,
@@ -596,7 +673,7 @@ impl Profile {
             } else {
                 side.clone()
             };
-            t.normalize(!d.linear);
+            t.normalize(d.supports_force());
             if d.linear {
                 c.gain = t.strength;
             }

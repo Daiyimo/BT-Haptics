@@ -4,6 +4,8 @@ use layout::*;
 use std::{fs, os::windows::fs::OpenOptionsExt, path::PathBuf};
 use uuid::Uuid;
 
+const TEST_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
 struct Sandbox(PathBuf);
 impl Sandbox {
     fn new() -> Self {
@@ -18,6 +20,15 @@ impl Drop for Sandbox {
     }
 }
 fn device() -> Value {
+    json!({"pid":"5173","id":TEST_ID,"path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","direct":true,"nativeRhythm":true,"shoulders":true,"modelCode":"KP70C","name":"鲲鹏"})
+}
+fn own_path(root: &std::path::Path, kind: &str) -> PathBuf {
+    Paths::new(root, &device(), kind).unwrap().own
+}
+fn own_backup(root: &std::path::Path, kind: &str) -> PathBuf {
+    Paths::new(root, &device(), kind).unwrap().own_backup()
+}
+fn legacy_device() -> Value {
     json!({"pid":"5173","direct":true,"nativeRhythm":true,"shoulders":true,"modelCode":"KP70C","name":"鲲鹏"})
 }
 fn flydigi_device(id: &str) -> Value {
@@ -158,7 +169,7 @@ fn legacy_file_migrates_without_changing_source() -> Result<()> {
     grip["direct"] = json!(false);
     grip["nativeRhythm"] = json!(false);
     fs::write(
-        root.join("5173.json"),
+        own_path(root, "profile"),
         br#"{"AudioResponse":"adaptive","AdaptiveTriggers":true,"GamePreset":"foo"}"#,
     )?;
     let fallback = read(root, &grip, "profile")?;
@@ -172,7 +183,7 @@ fn legacy_file_migrates_without_changing_source() -> Result<()> {
 fn units_inherit_once_then_save_independently() -> Result<()> {
     let dir = Sandbox::new();
     let root = &dir.0;
-    let legacy = device();
+    let legacy = legacy_device();
     let mut first = device();
     first["id"] = json!("A".repeat(64));
     first["path"] = json!(r"\\?\hid#vid_20bc&pid_5173&mi_01#first");
@@ -187,7 +198,7 @@ fn units_inherit_once_then_save_independently() -> Result<()> {
             root,
             d,
             "profile",
-            json!({"audioResponse":"rhythm","gripGain":n}),
+            json!({"audioResponse":"continuous","shoulder":false,"grip":true,"audioGrip":true,"gripGain":n}),
         )?;
     }
     for (d, n) in [(&legacy, 33), (&first, 42), (&second, 75)] {
@@ -210,19 +221,19 @@ fn units_inherit_once_then_save_independently() -> Result<()> {
 fn backup_and_recovery_preserve_both_generations() -> Result<()> {
     let dir = Sandbox::new();
     let root = &dir.0;
-    let d = device();
+    let d = legacy_device();
     let original = write(root, &d, "profile", defaults(&d)["profile"].clone())?;
     write(
         root,
         &d,
         "profile",
-        json!({"audioResponse":"rhythm","gripGain":21}),
+        json!({"audioResponse":"continuous","shoulder":false,"grip":true,"audioGrip":true,"gripGain":21}),
     )?;
     let mut sibling = d.clone();
     sibling["pid"] = json!("5174");
     assert_eq!(backup(root, &sibling, "audio")?, original);
     assert_eq!(read(root, &sibling, "profile")?["gripGain"], 21);
-    let path = root.join("5173.json");
+    let path = Paths::new(root, &d, "profile")?.own;
     fs::write(&path, "{bad")?;
     assert!(write(root, &d, "profile", original.clone()).is_err());
     let locked = fs::OpenOptions::new()
@@ -365,7 +376,7 @@ fn preset_backup_keeps_usable_legacy_entries_without_rewriting_the_backup() -> R
     let root = &dir.0;
     let d = device();
     let long = "长".repeat(41);
-    let path = root.join("5173.presets.json.bak");
+    let path = own_backup(root, "presets");
     let raw = json!([
         null,
         {"name":"usable","settings":{}},
@@ -395,10 +406,7 @@ fn restoring_the_exact_previous_preset_list_keeps_legacy_names() -> Result<()> {
         {"name":long.clone(),"settings":{"gripGain":42}},
         {"name":"normal","settings":{}}
     ]);
-    fs::write(
-        root.join("5173.presets.json"),
-        serde_json::to_vec(&original)?,
-    )?;
+    fs::write(own_path(root, "presets"), serde_json::to_vec(&original)?)?;
     write(root, &d, "presets", json!([]))?;
     let previous = backup(root, &d, "presets")?;
     assert_eq!(previous.as_array().unwrap().len(), 2);
@@ -421,13 +429,10 @@ fn changed_or_new_long_named_presets_are_still_rejected() -> Result<()> {
         {"name":long.clone(),"settings":{"gripGain":42}},
         {"name":"normal","settings":{}}
     ]);
-    fs::write(
-        root.join("5173.presets.json"),
-        serde_json::to_vec(&original)?,
-    )?;
+    fs::write(own_path(root, "presets"), serde_json::to_vec(&original)?)?;
     write(root, &d, "presets", json!([]))?;
-    let main = fs::read(root.join("5173.presets.json"))?;
-    let bak = fs::read(root.join("5173.presets.json.bak"))?;
+    let main = fs::read(own_path(root, "presets"))?;
+    let bak = fs::read(own_backup(root, "presets"))?;
     let previous = backup(root, &d, "presets")?;
     let mut changed = previous.clone();
     changed[0]["settings"]["gripGain"] = json!(43);
@@ -442,8 +447,8 @@ fn changed_or_new_long_named_presets_are_still_rejected() -> Result<()> {
     assert!(error.to_string().contains("40 个字符"), "{error}");
     let error = import(root, &d, json!([{"name":"导".repeat(41),"settings":{}}])).unwrap_err();
     assert!(error.to_string().contains("40 个字符"), "{error}");
-    assert_eq!(fs::read(root.join("5173.presets.json"))?, main);
-    assert_eq!(fs::read(root.join("5173.presets.json.bak"))?, bak);
+    assert_eq!(fs::read(own_path(root, "presets"))?, main);
+    assert_eq!(fs::read(own_backup(root, "presets"))?, bak);
     Ok(())
 }
 
@@ -452,11 +457,11 @@ fn unusable_nonempty_backup_is_not_an_empty_restore() -> Result<()> {
     let dir = Sandbox::new();
     let root = &dir.0;
     let d = device();
-    let main = root.join("5173.presets.json");
+    let main = own_path(root, "presets");
     let original = serde_json::to_vec(&json!([{"name":"existing","settings":{}}]))?;
     fs::write(&main, &original)?;
     fs::write(
-        root.join("5173.presets.json.bak"),
+        own_backup(root, "presets"),
         serde_json::to_vec(&json!([
             null,
             {"name":"","settings":{}},
@@ -467,7 +472,7 @@ fn unusable_nonempty_backup_is_not_an_empty_restore() -> Result<()> {
     assert_eq!(super::error_status(&error), Some(404), "{error}");
     assert_eq!(fs::read(&main)?, original);
     let empty = Sandbox::new();
-    fs::write(empty.0.join("5173.presets.json.bak"), b"[]")?;
+    fs::write(own_backup(&empty.0, "presets"), b"[]")?;
     assert_eq!(backup(&empty.0, &d, "presets")?, json!([]));
     Ok(())
 }
@@ -477,8 +482,8 @@ fn invalid_new_or_imported_presets_fail_without_touching_files() -> Result<()> {
     let dir = Sandbox::new();
     let root = &dir.0;
     let d = device();
-    let main = root.join("5173.presets.json");
-    let bak = root.join("5173.presets.json.bak");
+    let main = own_path(root, "presets");
+    let bak = own_backup(root, "presets");
     let before_main = serde_json::to_vec(&json!([
         {"name":"existing","settings":{}},
         {"name":"second","settings":{}}
@@ -550,7 +555,7 @@ fn legacy_invalid_presets_stay_readable_and_unchanged_entries_can_be_kept() -> R
         {"name":long.clone(),"settings":{"audioResponse":"rhythm","dialogueStrength":60}},
         {"name":"normal","settings":{}}
     ]);
-    fs::write(root.join("5173.presets.json"), serde_json::to_vec(&legacy)?)?;
+    fs::write(own_path(root, "presets"), serde_json::to_vec(&legacy)?)?;
     let loaded = read(root, &d, "presets")?;
     assert_eq!(loaded.as_array().unwrap().len(), 2);
     assert_eq!(loaded[0]["name"], long);
@@ -604,6 +609,7 @@ fn split_sticks_and_gains_are_bounded_and_backed_up() -> Result<()> {
 #[test]
 fn wire_layout_preserves_flags_rack_and_generation() {
     let p = json!({"audioResponse":"adaptive","adaptiveTriggers":true,"adaptiveResistance":true,
+        "grip":true,"audioGrip":true,
         "voiceFilter":"strict","impactProtection":false,"autoGain":true,"harmonicSuppression":true,
         "adapterInput":true,"lowLatencyDialogue":true,"effects":{"impact":-1,"tail":23,"recoil":50,"damping":76,"separation":0,"dynamicFrequency":true},
         "rack":{"enabled":true,"mixer":{"duck":150,"recovery":2000,"knee":-5,"fatigue":90},
@@ -702,7 +708,8 @@ fn routing_preserves_silence_and_separate_trigger_strength() {
     );
     assert_eq!(word(&bytes, CURVE_BASE), 3);
     assert_eq!(word(&bytes, CURVE_BASE + 12), 5000);
-    let linear = json!({"direct":true,"nativeRhythm":true,"linear":true,"linearEffects":true});
+    let linear = json!({"pid":"5173","path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture",
+        "direct":true,"nativeRhythm":true,"linear":true,"linearEffects":true});
     let bytes = settings(&linear, &p, 0, 0).unwrap();
     assert_eq!(word(&bytes, TRIGGER), 0);
     assert_eq!(word(&bytes, TRIGGER_START), 279);
@@ -779,7 +786,7 @@ fn invalid_legacy_types_are_quarantined_and_older_backups_can_be_read() -> Resul
 #[test]
 fn legacy_text_encodings_are_not_treated_as_corruption() -> Result<()> {
     let dir = Sandbox::new();
-    let d = device();
+    let d = legacy_device();
     let root = &dir.0;
     let profile = r#"{"AudioResponse":"rhythm","GripGain":37}"#;
     let to_utf16 = |s: &str| {
@@ -816,7 +823,7 @@ fn legacy_text_encodings_are_not_treated_as_corruption() -> Result<()> {
             .flat_map(|c| (c as u32).to_le_bytes())
             .collect(),
     ] {
-        fs::write(root.join("5173.presets.json"), &bytes)?;
+        fs::write(Paths::new(root, &d, "presets")?.own, &bytes)?;
         let current = read(root, &d, "presets")?;
         assert_eq!(current[0]["name"], "赛道🚗");
         assert_eq!(current[0]["settings"]["gripGain"], 21);
@@ -828,7 +835,7 @@ fn legacy_text_encodings_are_not_treated_as_corruption() -> Result<()> {
 fn fields_for_another_record_are_ignored_in_legacy_files() -> Result<()> {
     let dir = Sandbox::new();
     let d = device();
-    let path = dir.0.join("5173.json");
+    let path = own_path(&dir.0, "profile");
     let raw=br#"{"AudioResponse":"rhythm","GripGain":46,"Right":true,"Settings":[],"Rack":{"enabled":true,"Left":0}}"#;
     fs::write(&path, raw)?;
     let profile = read(&dir.0, &d, "profile")?;
@@ -914,7 +921,7 @@ fn older_oversized_preset_collections_can_be_reduced_without_renaming() -> Resul
         .map(|i| json!({"Name":format!("N{i}"),"Settings":{}}))
         .collect();
     list[0]["Name"] = json!(long);
-    fs::write(dir.0.join("5173.presets.json"), serde_json::to_vec(&list)?)?;
+    fs::write(own_path(&dir.0, "presets"), serde_json::to_vec(&list)?)?;
     assert!(write(&dir.0, &d, "presets", json!(list)).is_err());
     list.pop();
     let reduced = write(&dir.0, &d, "presets", json!(list))?;
@@ -973,7 +980,8 @@ fn compatible_transport_seeds_each_document_until_this_device_is_saved() -> Resu
 fn native_linear_and_grip_only_defaults_match_their_capabilities() -> Result<()> {
     let dir = Sandbox::new();
     for (native, direct) in [(true, true), (false, true), (false, false)] {
-        let device = json!({"pid":"5194","shoulders":false,"nativeRhythm":native,"direct":direct,"linear":true});
+        let device = json!({"pid":"5194","id":TEST_ID,"path":r"\\?\hid#vid_20bc&pid_5194&mi_02#fixture",
+            "shoulders":false,"nativeRhythm":native,"direct":direct,"linear":true});
         let defaults = defaults(&device);
         let p = &defaults["profile"];
         assert_eq!(read(&dir.0, &device, "profile")?, *p);
@@ -1033,7 +1041,8 @@ fn audio_binding_uses_real_controls_and_effective_dialogue() {
     assert_eq!(audio_flags(&d, &p).unwrap(), (false, true, false));
     p["shoulderPress"] = json!(true);
     assert_eq!(audio_flags(&d, &p).unwrap(), (true, true, false));
-    let linear = json!({"direct":true,"linear":true,"nativeRhythm":true,"shoulders":false});
+    let linear = json!({"pid":"5191","path":r"\\?\hid#vid_20bc&pid_5191&mi_02#fixture",
+        "direct":true,"linear":true,"nativeRhythm":true,"shoulders":false});
     assert_eq!(audio_flags(&linear, &p).unwrap(), (false, true, false));
     p["trigger"] = json!(true);
     p["triggerPress"] = json!(true);
@@ -1147,6 +1156,7 @@ fn grip_compatible_switch_creates_full_recovery_point() -> Result<()> {
     let root = &dir.0;
     let mut d = device();
     d["pid"] = json!("5194");
+    d["path"] = json!(r"\\?\hid#vid_20bc&pid_5194&mi_02#fixture");
     let first = write(
         root,
         &d,
@@ -1165,7 +1175,7 @@ fn grip_compatible_switch_creates_full_recovery_point() -> Result<()> {
     let locked = fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
-        .open(root.join("5194.json"))?;
+        .open(Paths::new(root, &d, "profile")?.own)?;
     let next = grip_compatible(&d, &current)?;
     assert!(write_grip_compatible(root, &d, &current, next).is_err());
     drop(locked);
@@ -1367,12 +1377,12 @@ fn source_mode_validation_guards_deep_full_and_pure() -> Result<()> {
     assert_eq!(word(&bytes, GRIP), 1);
     assert_eq!(word(&bytes, TRIGGER), 1);
 
-    let s6 = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
+    let s6 = json!({"pid":"5173","path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
         "shoulders":true,
         "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
             "shoulders":true,"triggerKind":"force"}});
     assert!(start_guard(&s6, &full).is_ok());
-    let f4 = json!({"pid":"515f","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
+    let f4 = json!({"pid":"515f","path":r"\\?\hid#vid_20bc&pid_515f&mi_02#fixture","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
         "shoulders":false,
         "dsBridge":{"version":1,"policy":"F4","eligible":true,"reason":null,
             "shoulders":false,"triggerKind":"force"}});
@@ -1393,7 +1403,7 @@ fn source_mode_validation_guards_deep_full_and_pure() -> Result<()> {
             .to_string()
             .contains("不会自动开启")
     );
-    let r4 = json!({"pid":"5191","forceTriggers":false,"nativeRhythm":true,"input":true,
+    let r4 = json!({"pid":"5191","path":r"\\?\hid#vid_20bc&pid_5191&mi_02#fixture","forceTriggers":false,"nativeRhythm":true,"input":true,
         "linear":true,"dsBridge":{"policy":"R4"}});
     assert!(
         start_guard(&r4, &full)
@@ -1401,7 +1411,7 @@ fn source_mode_validation_guards_deep_full_and_pure() -> Result<()> {
             .to_string()
             .contains("R4")
     );
-    let g4 = json!({"pid":"5126","forceTriggers":false,"nativeRhythm":true,"input":true,
+    let g4 = json!({"pid":"5126","path":r"\\?\hid#vid_20bc&pid_5126&mi_02#fixture","forceTriggers":false,"nativeRhythm":true,"input":true,
         "linear":true,"dsBridge":{"policy":"G4"}});
     assert!(
         start_guard(&g4, &full)
@@ -1409,7 +1419,7 @@ fn source_mode_validation_guards_deep_full_and_pure() -> Result<()> {
             .to_string()
             .contains("G4")
     );
-    let linear = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
+    let linear = json!({"pid":"5173","path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
         "shoulders":true,"linear":true,
         "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
             "shoulders":true,"triggerKind":"force"}});
@@ -1494,7 +1504,7 @@ fn source_mode_validation_guards_deep_full_and_pure() -> Result<()> {
             .to_string()
             .contains("原生音频")
     );
-    let no_input = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":false,
+    let no_input = json!({"pid":"5173","path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","forceTriggers":true,"nativeRhythm":true,"input":false,
         "direct":true,"shoulders":true,
         "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
             "shoulders":true,"triggerKind":"force"}});
@@ -1511,7 +1521,7 @@ fn source_mode_validation_guards_deep_full_and_pure() -> Result<()> {
             .to_string()
             .contains("纯净模式")
     );
-    let non_native = json!({"pid":"5191","forceTriggers":false,"nativeRhythm":false,"input":true});
+    let non_native = json!({"pid":"5191","path":r"\\?\hid#vid_20bc&pid_5191&mi_02#fixture","forceTriggers":false,"nativeRhythm":false,"input":true});
     assert!(
         start_guard(&non_native, &deep)
             .unwrap_err()
@@ -1525,7 +1535,7 @@ fn source_mode_validation_guards_deep_full_and_pure() -> Result<()> {
 fn explicit_source_modes_reject_external_adapter_everywhere() -> Result<()> {
     let dir = Sandbox::new();
     let d = device();
-    let s6 = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
+    let s6 = json!({"pid":"5173","path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
         "shoulders":true,
         "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
             "shoulders":true,"triggerKind":"force"}});
@@ -1633,11 +1643,11 @@ fn migrated_continuous_dialogue_bgm_profiles_save_as_deep_and_full() -> Result<(
 fn full_source_guard_rejects_unverified_capabilities_without_storage() {
     let full = json!({"sourceMode":"full","audioResponse":"rhythm","grip":true,
         "audioGrip":false,"shoulder":false,"trigger":true});
-    let s6 = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":true,
+    let s6 = json!({"pid":"5173","path":r"\\?\hid#vid_20bc&pid_5173&mi_02#fixture","forceTriggers":true,"nativeRhythm":true,"input":true,
         "direct":true,"shoulders":true,
         "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
             "shoulders":true,"triggerKind":"force"}});
-    let f4 = json!({"pid":"515f","forceTriggers":true,"nativeRhythm":true,"input":true,
+    let f4 = json!({"pid":"515f","path":r"\\?\hid#vid_20bc&pid_515f&mi_02#fixture","forceTriggers":true,"nativeRhythm":true,"input":true,
         "direct":true,"shoulders":false,
         "dsBridge":{"version":1,"policy":"F4","eligible":true,"reason":null,
             "shoulders":false,"triggerKind":"force"}});
@@ -1705,13 +1715,13 @@ fn full_source_guard_rejects_unverified_capabilities_without_storage() {
     check("missing input", device, "XInput");
     check(
         "R4",
-        json!({"pid":"5191","forceTriggers":false,"nativeRhythm":true,"input":true,
+        json!({"pid":"5191","path":r"\\?\hid#vid_20bc&pid_5191&mi_02#fixture","forceTriggers":false,"nativeRhythm":true,"input":true,
             "linear":true,"dsBridge":{"policy":"R4"}}),
         "R4",
     );
     check(
         "G4",
-        json!({"pid":"5126","forceTriggers":false,"nativeRhythm":true,"input":true,
+        json!({"pid":"5126","path":r"\\?\hid#vid_20bc&pid_5126&mi_02#fixture","forceTriggers":false,"nativeRhythm":true,"input":true,
             "linear":true,"dsBridge":{"policy":"G4"}}),
         "G4",
     );
@@ -1815,6 +1825,243 @@ fn flydigi_apex5_deep_is_continuous_grip_only_and_full_native_are_rejected() -> 
         "audioGrip":true,"shoulder":false,"trigger":false});
     assert!(start_guard(&betong, &fake).is_err());
     Ok(())
+}
+
+fn policy_device(pid: &str, policy: &str, shoulders: bool, linear: bool, force: bool) -> Value {
+    let path = format!(r"\\?\hid#vid_20bc&pid_{pid}&mi_02#fixture");
+    json!({
+        "pid": pid, "id": TEST_ID, "path": path,
+        "direct": true, "nativeRhythm": true, "shoulders": shoulders, "linear": linear,
+        "forceTriggers": force, "input": true, "access": "ready",
+        "linearEffects": policy == "R4",
+        "dsBridge": {
+            "version": 1, "policy": policy, "eligible": true, "reason": null,
+            "shoulders": shoulders,
+            "triggerKind": if force { "force" } else if policy == "R4" { "rumble" } else { "none" }
+        }
+    })
+}
+
+#[test]
+fn policy_matrix_factory_normalize_wire_and_start_guard_are_capability_driven() {
+    for (pid, policy, shoulders, linear, force) in [
+        ("5174", "S6", true, false, true),
+        ("515f", "F4", false, false, true),
+        ("5191", "R4", false, true, false),
+        ("5126", "G4", false, true, false),
+    ] {
+        let d = policy_device(pid, policy, shoulders, linear, force);
+        let fresh = defaults(&d)["profile"].clone();
+        assert_eq!(fresh["shoulder"], shoulders, "{policy} shoulder default");
+        assert_eq!(
+            fresh["trigger"],
+            force || policy == "R4",
+            "{policy} trigger default"
+        );
+        assert_eq!(
+            fresh["adaptiveTriggers"],
+            force || policy == "R4",
+            "{policy} adaptive default"
+        );
+        assert_eq!(fresh["grip"], true);
+        assert_eq!(fresh["audioGrip"], true);
+        if policy == "G4" {
+            assert_eq!(fresh["kick"], 0);
+            assert_eq!(fresh["start"], 0);
+            assert_eq!(fresh["frequency"], 0);
+            assert_eq!(fresh["triggerThreshold"], 0);
+        }
+        let old = json!({
+            "audioResponse":"rhythm","grip":true,"audioGrip":true,"shoulder":true,
+            "trigger":true,"adaptiveTriggers":true,"triggerPress":true,"adaptiveResistance":true,
+            "base":9,"start":12,"frequency":20,"kick":30,
+            "channels":[{"gain":11},null,{"gain":22},null,
+                {"gain":33,"kick":44},{"gain":55,"kick":66}],
+            "triggers":{"left":{"strength":15,"base":8,"travel":20},
+                "right":{"strength":7,"base":4,"travel":35}}
+        });
+        let n = normalize(&d, old);
+        assert_eq!(n["channels"].as_array().unwrap().len(), 6);
+        assert_eq!(n["triggers"]["left"]["strength"], 15);
+        assert_eq!(n["triggers"]["right"]["travel"], 35);
+        assert_eq!(n["shoulder"], policy == "S6", "{policy} shoulder");
+        assert_eq!(n["trigger"], force || policy == "R4", "{policy} trigger");
+        assert_eq!(n["adaptiveResistance"], force, "{policy} resistance");
+        let bytes = settings(&d, &n, 0, 0).unwrap();
+        assert_eq!(word(&bytes, SHOULDER), i32::from(policy == "S6"));
+        match policy {
+            "G4" => {
+                assert_eq!(word(&bytes, GRIP), 1);
+                assert_eq!(word(&bytes, TRIGGER), 0);
+                assert_eq!(word(&bytes, BASE), 0);
+                assert_eq!(word(&bytes, START), 0);
+                assert_eq!(word(&bytes, FREQUENCY), 0);
+                assert_eq!(word(&bytes, RESISTANCE), 0);
+                assert_eq!(word(&bytes, RESISTANCE + 4), 0);
+                assert_eq!(word(&bytes, KICK), 0);
+                assert_eq!(word(&bytes, KICK + 4), 0);
+                assert_eq!(word(&bytes, TRIGGER_START), 0);
+                assert_eq!(word(&bytes, TRIGGER_FREQUENCY), 0);
+                assert_eq!(word(&bytes, TRIGGER_PRESS), 0);
+            }
+            "R4" => {
+                assert_eq!(word(&bytes, GRIP), 1);
+                assert_eq!(word(&bytes, TRIGGER), 1);
+                assert_eq!(word(&bytes, BASE), 0);
+                assert_eq!(word(&bytes, START), 0);
+                assert_eq!(word(&bytes, FREQUENCY), 0);
+                assert_eq!(word(&bytes, RESISTANCE), 0);
+                assert_eq!(word(&bytes, RESISTANCE + 4), 0);
+                assert_eq!(word(&bytes, KICK), 15);
+                assert_eq!(word(&bytes, KICK + 4), 7);
+                assert_eq!(word(&bytes, TRIGGER_START), 256 + (20 * 255 + 50) / 100);
+                assert_eq!(word(&bytes, TRIGGER_START + 4), 256 + (35 * 255 + 50) / 100);
+                assert_eq!(word(&bytes, TRIGGER_FREQUENCY), 100);
+            }
+            "S6" | "F4" => {
+                assert_eq!(word(&bytes, TRIGGER), 1);
+                assert_ne!(word(&bytes, KICK), 0);
+                assert_ne!(word(&bytes, RESISTANCE), 0);
+            }
+            _ => unreachable!(),
+        }
+        let full = json!({"sourceMode":"full","audioResponse":"rhythm","grip":true,
+            "audioGrip":false,"shoulder":policy == "S6","trigger":true});
+        assert_eq!(start_guard(&d, &full).is_ok(), force, "{policy} full");
+    }
+}
+
+#[test]
+fn r4_and_shared_split_never_write_the_game_grip_report() {
+    let r4 = policy_device("5191", "R4", false, true, false);
+    let owned = normalize(
+        &r4,
+        json!({"audioResponse":"rhythm","grip":true,"audioGrip":false,
+        "trigger":true,"adaptiveTriggers":true,"triggerPress":true,"kick":30,
+        "triggers":{"left":{"strength":15,"base":8,"travel":20}}}),
+    );
+    assert_eq!(owned["trigger"], false);
+    assert_eq!(owned["triggers"]["left"]["strength"], 15);
+    let bytes = settings(&r4, &owned, 0, 0).unwrap();
+    assert_eq!(word(&bytes, GRIP), 0);
+    assert_eq!(word(&bytes, TRIGGER), 0);
+    assert_eq!(word(&bytes, KICK), 0);
+    assert_eq!(word(&bytes, TRIGGER_START), 0);
+    for (pid, shoulder) in [("5174", true), ("515f", false)] {
+        let d = policy_device(
+            pid,
+            if pid == "5174" { "S6" } else { "F4" },
+            shoulder,
+            false,
+            true,
+        );
+        let split = normalize(
+            &d,
+            json!({"audioResponse":"rhythm","grip":true,"audioGrip":false,
+            "shoulder":true,"trigger":true,"triggerPress":true,"kick":30,"base":9,"start":12}),
+        );
+        assert_eq!(split["trigger"], true);
+        assert_eq!(split["shoulder"], shoulder);
+        let bytes = settings(&d, &split, 0, 0).unwrap();
+        assert_eq!(word(&bytes, GRIP), 0);
+        assert_eq!(word(&bytes, TRIGGER), 1);
+        assert_eq!(word(&bytes, SHOULDER), i32::from(shoulder));
+        assert_ne!(word(&bytes, KICK), 0);
+        assert_ne!(word(&bytes, RESISTANCE), 0);
+    }
+}
+
+#[test]
+fn unknown_or_cross_vendor_devices_are_conservative_and_keep_old_tuning() {
+    for (pid, path) in [
+        ("5196", r"\\?\hid#vid_20bc&pid_5196&mi_02#fixture"),
+        ("5174", r"\\?\hid#vid_20dd&pid_5174&mi_02#fixture"),
+        ("2501", r"\\?\hid#vid_37d7&pid_2501&mi_00#fixture"),
+    ] {
+        let d = json!({"pid":pid,"id":TEST_ID,"path":path,"direct":true,"nativeRhythm":true,
+            "shoulders":true,"input":true,"access":"ready"});
+        let old = json!({"audioResponse":"rhythm","grip":true,"audioGrip":true,
+            "shoulder":true,"trigger":true,"adaptiveTriggers":true,"adaptiveResistance":true,
+            "base":9,"start":12,"frequency":20,"kick":30,
+            "channels":[{"gain":11},null,{"gain":22},null,{"gain":33},{"gain":44}],
+            "triggers":{"left":{"strength":15},"right":{"strength":7}}});
+        let n = normalize(&d, old);
+        assert_eq!(n["audioResponse"], "continuous");
+        assert_eq!(n["shoulder"], false);
+        assert_eq!(n["trigger"], false);
+        assert_eq!(n["adaptiveTriggers"], false);
+        assert_eq!(n["adaptiveResistance"], false);
+        assert_eq!(n["channels"].as_array().unwrap().len(), 6);
+        assert_eq!(n["triggers"]["left"]["strength"], 15);
+        let bytes = settings(&d, &n, 0, 0).unwrap();
+        assert_eq!(word(&bytes, GRIP), 1);
+        assert_eq!(word(&bytes, TRIGGER), 0);
+        assert_eq!(word(&bytes, SHOULDER), 0);
+        assert_eq!(word(&bytes, KICK), 0);
+        assert_eq!(word(&bytes, RESISTANCE), 0);
+        assert_eq!(word(&bytes, START), 0);
+        assert_eq!(word(&bytes, FREQUENCY), 0);
+    }
+}
+
+#[test]
+fn start_guard_rejects_empty_audio_starts_but_keeps_empty_profiles_saveable() {
+    let g4 = policy_device("5126", "G4", false, true, false);
+    let trigger_only = json!({"audioResponse":"rhythm","grip":false,"audioGrip":false,
+        "shoulder":false,"trigger":true,"adaptiveTriggers":true});
+    assert!(start_guard(&g4, &trigger_only).is_err());
+    let normalized = normalize(&g4, trigger_only);
+    assert_eq!(normalized["trigger"], false);
+    assert_eq!(normalized["adaptiveTriggers"], false);
+    validate(&normalized).expect("an empty custom profile must remain saveable");
+
+    let r4 = policy_device("5191", "R4", false, true, false);
+    let no_audio_grip = json!({"audioResponse":"rhythm","grip":true,"audioGrip":false,
+        "shoulder":false,"trigger":true,"adaptiveTriggers":true});
+    assert!(start_guard(&r4, &no_audio_grip).is_err());
+    let normalized = normalize(&r4, no_audio_grip);
+    assert_eq!(normalized["trigger"], false);
+    assert_eq!(normalized["adaptiveTriggers"], false);
+    validate(&normalized).expect("R4 game-owned grip profile must remain saveable");
+
+    assert!(
+        start_guard(
+            &g4,
+            &json!({"audioResponse":"rhythm","grip":true,"audioGrip":true,
+                "shoulder":false,"trigger":false})
+        )
+        .is_ok()
+    );
+    assert!(
+        start_guard(
+            &r4,
+            &json!({"audioResponse":"rhythm","grip":true,"audioGrip":true,
+                "shoulder":false,"trigger":true})
+        )
+        .is_ok()
+    );
+    for (pid, policy, shoulder) in [("5174", "S6", true), ("515f", "F4", false)] {
+        let device = policy_device(pid, policy, shoulder, false, true);
+        assert!(
+            start_guard(
+                &device,
+                &json!({"audioResponse":"rhythm","grip":true,"audioGrip":false,
+                    "shoulder":shoulder,"trigger":true})
+            )
+            .is_ok()
+        );
+    }
+    let xinput_only = json!({"pid":"5196",
+        "path":r"\\?\hid#vid_20bc&pid_5196&mi_02#fixture",
+        "direct":true,"nativeRhythm":false,"shoulders":true,"input":true,"access":"grip"});
+    assert!(
+        start_guard(
+            &xinput_only,
+            &json!({"audioResponse":"continuous","grip":true,"audioGrip":true,
+                "shoulder":false,"trigger":false})
+        )
+        .is_ok()
+    );
 }
 
 #[test]

@@ -35,17 +35,38 @@ fn layout_reports(
     data
 }
 
-fn audio_reports(layout: Layout, enabled: [bool; 6]) -> [bool; 5] {
+fn audio_reports(policy: Policy, enabled: [bool; 6]) -> [bool; 5] {
     let grips = enabled[2] || enabled[3];
-    [
-        enabled[0],
-        enabled[1],
-        grips || (layout == Layout::Rumble && (enabled[4] || enabled[5])),
-        enabled[4],
-        enabled[5],
-    ]
+    let mut owned = [false; 5];
+    match policy {
+        Policy::S6 => {
+            owned[0] = enabled[0];
+            owned[1] = enabled[1];
+            owned[2] = grips;
+            owned[3] = enabled[4];
+            owned[4] = enabled[5];
+        }
+        Policy::F4 => {
+            owned[2] = grips;
+            owned[3] = enabled[4];
+            owned[4] = enabled[5];
+        }
+        Policy::R4 => {
+            // R4 triggers share 0x16 with the grips. The report is only
+            // app-owned while the grips are app-owned; a game passthrough
+            // must never be cleared or combined with audio trigger vibration.
+            owned[2] = grips;
+            owned[3] = grips && enabled[4];
+            owned[4] = grips && enabled[5];
+        }
+        Policy::G4 => {
+            owned[2] = grips;
+        }
+    }
+    owned
 }
 
+#[cfg(test)]
 fn layout_indices(layout: Layout) -> std::ops::Range<usize> {
     match layout {
         Layout::Six => 0..5,
@@ -123,8 +144,8 @@ pub(super) fn list_layouts() {
 }
 
 pub struct NativeMotors {
-    layout: Layout,
-    policy: Option<Policy>,
+    policy: Policy,
+    bridge: bool,
     output: OutputWriter,
     timings: Timing,
     needs_zero: bool,
@@ -132,6 +153,8 @@ pub struct NativeMotors {
     schedule: Schedule,
     writes: u64,
     command_counts: [u64; 4],
+    #[cfg(test)]
+    fail_next_write: bool,
 }
 
 enum OutputWriter {
@@ -164,25 +187,67 @@ impl NativeMotors {
     // In split mode the game owns report 0x16. Even a zero there can
     // cancel the game's rumble, including at startup, reconnect and exit.
     pub fn route_audio(&mut self, enabled: [bool; 6]) -> Result<()> {
-        let owned = audio_reports(self.layout, enabled);
-        let clear = layout_reports(self.layout, [0; 6], [[0; 3]; 2], [0; 2]);
-        for i in layout_indices(self.layout) {
+        let owned = audio_reports(self.policy, enabled);
+        let lost_combined = self.owned[2] && !owned[2];
+        let clear = policy_reports(self.policy, [0; 6], [[0; 3]; 2], [0; 2]);
+        // If the application actually drove a report (or still owes an idle
+        // release retry), confirm one bounded clear while it still owns that
+        // report before handing ownership to the game. Never retry after the
+        // handoff has happened. A write failure keeps the old ownership and
+        // cleanup state intact so finish/reconnect cannot falsely claim release.
+        let mut handoff = Vec::new();
+        for i in self.policy.report_indices() {
             if self.owned[i] && !owned[i] {
-                if self.schedule.last[i].is_some_and(|p| !silent(i, &p)) {
-                    self.write_timed(&clear[i])?;
+                if self.report_needs_handoff_clear(i) {
+                    let mut packet = clear[i];
+                    if !sanitize_packet(self.policy, i, &mut packet) {
+                        return Err("Native HID policy violation".into());
+                    }
+                    self.write_timed(&packet)?;
                     self.writes += 1;
                 }
-                self.schedule.last[i] = None;
-                self.schedule.active_at[i] = None;
-                self.schedule.pending[i] = None;
-                self.schedule.retry_at[i] = None;
-                if i >= 3 {
-                    self.schedule.pulsing_since[i - 3] = None;
-                }
+                handoff.push(i);
             }
+        }
+        for i in &handoff {
+            self.schedule.last[*i] = None;
+            self.schedule.active_at[*i] = None;
+            self.schedule.pending[*i] = None;
+            self.schedule.retry_at[*i] = None;
+            if *i >= 3 {
+                self.schedule.pulsing_since[*i - 3] = None;
+            }
+        }
+        for i in self.policy.report_indices() {
             self.owned[i] = owned[i];
         }
+        // R4 keeps per-trigger ownership for masking bytes 4/5, although it
+        // has no separate trigger report index.
+        if self.policy == Policy::R4 {
+            self.owned[3] = owned[3];
+            self.owned[4] = owned[4];
+        } else if self.policy == Policy::G4 {
+            self.owned[3] = false;
+            self.owned[4] = false;
+        }
+        if lost_combined {
+            // A pending R4/G4 combined release retry must not survive a handoff
+            // to the game. Even an all-zero 0x16 is forbidden after ownership
+            // moves away from the application.
+            self.schedule.combined = CombinedSchedule::default();
+        }
         Ok(())
+    }
+
+    fn report_needs_handoff_clear(&self, i: usize) -> bool {
+        if i == 2 && self.bridge && matches!(self.policy, Policy::R4 | Policy::G4) {
+            let c = &self.schedule.combined;
+            c.last.is_some_and(|packet| !silent(2, &packet))
+                || c.retry_at.iter().any(Option::is_some)
+        } else {
+            self.schedule.last[i].is_some_and(|packet| !silent(i, &packet))
+                || self.schedule.retry_at[i].is_some()
+        }
     }
 
     pub fn discard_pending(&mut self) {
@@ -196,11 +261,8 @@ impl NativeMotors {
         Self::open_impl(path, product, true)
     }
     fn open_impl(path: &str, product: u16, bridge: bool) -> Result<Self> {
-        let capability = capability::lookup(product)
+        let capability = capability::lookup_identity(product, path)
             .ok_or_else(|| "Unsupported native motor product".to_string())?;
-        if !capability::valid_target_path(path, product) {
-            return Err("Invalid native bridge target".into());
-        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -231,8 +293,8 @@ impl NativeMotors {
             }
         }
         Ok(Self {
-            layout: capability.layout,
-            policy: bridge.then_some(capability.policy),
+            policy: capability.policy,
+            bridge,
             output: OutputWriter::Hid(BoundedHid::new(file)?),
             timings: Timing::default(),
             needs_zero: true,
@@ -240,14 +302,16 @@ impl NativeMotors {
             schedule: Schedule::default(),
             writes: 0,
             command_counts: [0; 4],
+            #[cfg(test)]
+            fail_next_write: false,
         })
     }
     #[cfg(test)]
     pub(super) fn test_motors(product: u16, bridge: bool) -> Self {
         let capability = capability::lookup(product).unwrap();
         Self {
-            layout: capability.layout,
-            policy: bridge.then_some(capability.policy),
+            policy: capability.policy,
+            bridge,
             output: OutputWriter::Record(Vec::new()),
             timings: Timing::default(),
             needs_zero: true,
@@ -255,6 +319,8 @@ impl NativeMotors {
             schedule: Schedule::default(),
             writes: 0,
             command_counts: [0; 4],
+            #[cfg(test)]
+            fail_next_write: false,
         }
     }
     #[cfg(test)]
@@ -263,6 +329,10 @@ impl NativeMotors {
             OutputWriter::Record(log) => log,
             _ => panic!("test motors must use the recording sink"),
         }
+    }
+    #[cfg(test)]
+    fn fail_next_write(&mut self) {
+        self.fail_next_write = true;
     }
     pub fn drive(
         &mut self,
@@ -288,20 +358,28 @@ impl NativeMotors {
         trigger_mode: [u8; 2],
     ) -> Result<()> {
         let now = Instant::now();
-        if self.policy.is_some() {
+        if self.bridge {
             return self.drive_bridge_at(levels, trigger, trigger_mode, now);
         }
-        let packets = layout_reports(self.layout, levels, trigger, trigger_mode);
-        for i in layout_indices(self.layout) {
+        let mut packets = policy_reports(self.policy, levels, trigger, trigger_mode);
+        if self.policy == Policy::R4 {
+            if !self.owned[3] {
+                packets[2][4] = 0;
+            }
+            if !self.owned[4] {
+                packets[2][5] = 0;
+            }
+        }
+        for i in self.policy.report_indices() {
             if !self.owned[i] {
                 continue;
             }
-            let packet = &packets[i];
-            if let Some(next) = self.schedule.next(i, *packet, now) {
-                self.needs_zero = true;
-                self.write_timed(&next)?;
-                self.writes += 1;
-                self.schedule.record(i, next, now);
+            let mut packet = packets[i];
+            if !sanitize_packet(self.policy, i, &mut packet) {
+                continue;
+            }
+            if let Some(next) = self.schedule.next(i, packet, now) {
+                self.write_policy_packet(i, &next, now)?;
             }
         }
         Ok(())
@@ -313,14 +391,24 @@ impl NativeMotors {
         trigger_mode: [u8; 2],
         now: Instant,
     ) -> Result<()> {
-        let policy = self
-            .policy
-            .ok_or_else(|| "Native bridge policy missing".to_string())?;
+        let policy = self.policy;
         let packets = policy_reports(policy, levels, trigger, trigger_mode);
         if matches!(policy, Policy::R4 | Policy::G4) {
-            let next = self.schedule.next_combined(policy, packets[2], now);
+            if !self.owned[2] {
+                return Ok(());
+            }
+            let mut packet = packets[2];
+            if policy == Policy::R4 {
+                if !self.owned[3] {
+                    packet[4] = 0;
+                }
+                if !self.owned[4] {
+                    packet[5] = 0;
+                }
+            }
+            let next = self.schedule.next_combined(policy, packet, now);
             if let Some(next) = next {
-                self.write_policy_packet(policy, 2, &next, now)?;
+                self.write_policy_packet(2, &next, now)?;
             }
             return Ok(());
         }
@@ -329,28 +417,21 @@ impl NativeMotors {
                 continue;
             }
             if let Some(next) = self.schedule.next(i, packets[i], now) {
-                self.needs_zero = true;
-                self.write_policy_packet(policy, i, &next, now)?;
+                self.write_policy_packet(i, &next, now)?;
             }
         }
         Ok(())
     }
-    fn write_policy_packet(
-        &mut self,
-        policy: Policy,
-        index: usize,
-        packet: &[u8; 64],
-        now: Instant,
-    ) -> Result<()> {
+    fn write_policy_packet(&mut self, index: usize, packet: &[u8; 64], now: Instant) -> Result<()> {
         let mut packet = *packet;
-        if !sanitize_packet(policy, index, &mut packet) {
+        if !sanitize_packet(self.policy, index, &mut packet) {
             return Err("Native HID policy violation".into());
         }
         self.needs_zero = true;
         self.write_timed(&packet)?;
         self.writes += 1;
-        if matches!(policy, Policy::R4 | Policy::G4) {
-            self.schedule.record_combined(policy, packet, now);
+        if self.bridge && matches!(self.policy, Policy::R4 | Policy::G4) {
+            self.schedule.record_combined(self.policy, packet, now);
         } else {
             self.schedule.record(index, packet, now);
         }
@@ -359,7 +440,7 @@ impl NativeMotors {
     // Poll an input report on the same bounded, identity-checked handle as
     // motor writes. Never switch modes or update controller configuration.
     pub(super) fn query_motion(&mut self) -> Result<()> {
-        if self.policy.is_some_and(|policy| !policy.motion_capable()) {
+        if !self.policy.allows_opcode(0x35) {
             return Ok(());
         }
         let mut report = [0u8; 64];
@@ -368,10 +449,15 @@ impl NativeMotors {
     }
 
     fn write_timed(&mut self, packet: &[u8; 64]) -> Result<()> {
+        #[cfg(test)]
+        if self.fail_next_write {
+            self.fail_next_write = false;
+            return Err("injected native write failure".into());
+        }
         let stamp = Instant::now();
         let result = self.output.write(packet);
         self.timings.add(stamp.elapsed());
-        if result.is_ok() && self.policy.is_some() {
+        if result.is_ok() {
             let slot = match packet[1] {
                 0x76 => Some(0),
                 0x16 => Some(1),
@@ -399,37 +485,19 @@ impl NativeMotors {
             return Ok(());
         }
         let mut error = None;
-        let policy = self.policy.unwrap_or(match self.layout {
-            // Standalone layout behavior is represented by a matching policy
-            // for packet construction only; the old layout serializer is used
-            // below unless a bridge policy is set.
-            Layout::Six => Policy::S6,
-            Layout::Force => Policy::F4,
-            Layout::Rumble => Policy::R4,
-        });
-        let clear = if self.policy.is_some() {
-            policy_reports(policy, [0; 6], [[0; 3]; 2], [0; 2])
-        } else {
-            layout_reports(self.layout, [0; 6], [[0; 3]; 2], [0; 2])
-        };
-        for i in if self.policy.is_some() {
-            policy.report_indices()
-        } else {
-            layout_indices(self.layout)
-        } {
+        let policy = self.policy;
+        let clear = policy_reports(policy, [0; 6], [[0; 3]; 2], [0; 2]);
+        for i in policy.report_indices() {
             if !self.owned[i] {
                 continue;
             }
             let mut packet = clear[i];
-            if self.policy.is_some() && !sanitize_packet(policy, i, &mut packet) {
+            if !sanitize_packet(policy, i, &mut packet) {
                 continue;
             }
             match self.write_timed(&packet) {
                 Ok(()) => {
-                    if self
-                        .policy
-                        .is_some_and(|p| matches!(p, Policy::R4 | Policy::G4))
-                    {
+                    if self.bridge && matches!(policy, Policy::R4 | Policy::G4) {
                         self.schedule.record_combined(policy, packet, now);
                     } else {
                         self.schedule.record(i, packet, now);
@@ -468,10 +536,12 @@ impl NativeMotors {
     }
     fn flush_releases_at(&mut self, now: Instant, final_tick: bool) -> Result<()> {
         let mut error = None;
-        if let Some(policy) = self.policy
-            && matches!(policy, Policy::R4 | Policy::G4)
-        {
+        if self.bridge && matches!(self.policy, Policy::R4 | Policy::G4) {
+            let policy = self.policy;
             if self.output.poisoned() {
+                return Ok(());
+            }
+            if !self.owned[2] {
                 return Ok(());
             }
             if let Some(packet) = self.schedule.combined_release(policy, now, final_tick) {
@@ -494,9 +564,7 @@ impl NativeMotors {
             }
             if let Some(packet) = self.schedule.release(i, now, final_tick) {
                 let mut packet = packet;
-                if let Some(policy) = self.policy
-                    && !sanitize_packet(policy, i, &mut packet)
-                {
+                if !sanitize_packet(self.policy, i, &mut packet) {
                     continue;
                 }
                 match self.write_timed(&packet) {
@@ -865,14 +933,14 @@ fn packets_with_modes(
 }
 
 pub fn test(path: &str, product: u16, channel: usize) -> Result<()> {
-    let layout = capability::layout(product)
+    let capability = capability::lookup_identity(product, path)
         .ok_or_else(|| "Unsupported native motor product".to_string())?;
-    if channel >= 6 || (channel < 2 && layout != Layout::Six) {
+    if !capability.supports_channel(channel) {
         return Err("Invalid motor channel".into());
     }
     let mut motors = NativeMotors::open(path, product)?;
     let mut levels = [0; 6];
-    levels[channel] = if channel >= 4 && layout != Layout::Rumble {
+    levels[channel] = if channel >= 4 && capability.policy.game_force() {
         255
     } else {
         45
@@ -929,11 +997,22 @@ mod tests {
     fn split_mode_leaves_grips_to_game_and_native_mode_owns_nothing() {
         let mixed = [true, true, false, false, true, true];
         assert_eq!(
-            audio_reports(Layout::Six, mixed),
+            audio_reports(Policy::S6, mixed),
             [true, true, false, true, true]
         );
-        assert_eq!(audio_reports(Layout::Force, [false; 6]), [false; 5]);
-        assert!(audio_reports(Layout::Rumble, mixed)[2]);
+        assert_eq!(audio_reports(Policy::F4, [false; 6]), [false; 5]);
+        // R4 triggers share 0x16 and cannot claim it while the grips are
+        // game-owned; G4 triggers never claim it.
+        assert_eq!(
+            audio_reports(Policy::R4, mixed),
+            [false, false, false, false, false]
+        );
+        assert_eq!(
+            audio_reports(Policy::R4, [false, false, true, true, false, false]),
+            [false, false, true, false, false]
+        );
+        assert!(!audio_reports(Policy::G4, mixed)[2]);
+        assert!(audio_reports(Policy::R4, [false, false, true, true, true, true])[2]);
     }
 
     #[test]
@@ -1442,5 +1521,372 @@ mod tests {
         );
         assert!(recorded.iter().skip(2).all(|packet| packet[2..6] == [0; 4]));
         assert!(recorded.iter().all(|packet| packet[4] != 24));
+    }
+
+    #[test]
+    fn standalone_policy_guard_masks_g4_and_f4_and_never_clears_game_grip() {
+        let t = Instant::now();
+        for (pid, policy) in [
+            (0x5126, Policy::G4),
+            (0x515F, Policy::F4),
+            (0x5191, Policy::R4),
+            (0x5174, Policy::S6),
+        ] {
+            let mut motors = NativeMotors::test_motors(pid, false);
+            motors.route_audio([true; 6]).unwrap();
+            motors
+                .drive_modes([255; 6], [[40, 80, 20]; 2], [2; 2])
+                .unwrap();
+            motors.finish_at(t + Duration::from_millis(1)).unwrap();
+            assert!(!motors.recorded().is_empty(), "{pid:04X}");
+            for packet in motors.recorded() {
+                assert_eq!(packet[0], 2, "{pid:04X}");
+                assert!(policy.allows_opcode(packet[1]), "{pid:04X}");
+                match packet[1] {
+                    0x16 => assert!(packet[6..].iter().all(|byte| *byte == 0), "{pid:04X}"),
+                    0x76 => assert!(packet[5..].iter().all(|byte| *byte == 0), "{pid:04X}"),
+                    0x56 => assert!(packet[8..].iter().all(|byte| *byte == 0), "{pid:04X}"),
+                    _ => {}
+                }
+                if policy == Policy::G4 {
+                    assert_eq!(packet[1], 0x16, "{pid:04X}");
+                    assert_eq!(&packet[4..6], &[0, 0], "{pid:04X}");
+                }
+                if policy == Policy::F4 {
+                    assert_ne!(packet[1], 0x76, "{pid:04X}");
+                }
+                if policy == Policy::R4 {
+                    assert_eq!(packet[1], 0x16, "{pid:04X}");
+                }
+            }
+        }
+
+        // R4 with grips game-owned must not write 0x16 at startup or update,
+        // even when forged trigger levels remain in the settings snapshot.
+        let mut r4 = NativeMotors::test_motors(0x5191, false);
+        r4.route_audio([false, false, false, false, true, true])
+            .unwrap();
+        r4.drive_modes([255; 6], [[40, 80, 20]; 2], [2; 2]).unwrap();
+        r4.finish_at(t + Duration::from_millis(1)).unwrap();
+        assert!(r4.recorded().iter().all(|packet| packet[1] != 0x16));
+
+        for pid in [0x5174, 0x515F] {
+            let mut motors = NativeMotors::test_motors(pid, false);
+            motors.route_audio([true; 6]).unwrap();
+            motors
+                .drive_modes([0, 0, 200, 180, 0, 0], [[0; 3]; 2], [2; 2])
+                .unwrap();
+            let before = motors.recorded().len();
+            motors
+                .route_audio([true, true, false, false, true, true])
+                .unwrap();
+            let handoff = &motors.recorded()[before..];
+            assert_eq!(handoff.len(), 1, "{pid:04X} handoff clear");
+            assert_eq!(handoff[0][1], 0x16, "{pid:04X} handoff clear");
+            assert!(
+                handoff[0][2..].iter().all(|byte| *byte == 0),
+                "{pid:04X} handoff clear must be zero"
+            );
+            let after_handoff = motors.recorded().len();
+            motors
+                .route_audio([true, true, false, false, true, true])
+                .unwrap();
+            motors
+                .drive_modes([0, 0, 200, 180, 120, 140], [[0; 3]; 2], [2; 2])
+                .unwrap();
+            motors.finish_at(t + Duration::from_secs(1)).unwrap();
+            assert!(
+                motors.recorded()[after_handoff..]
+                    .iter()
+                    .all(|packet| packet[1] != 0x16),
+                "{pid:04X} wrote 0x16 after game ownership handoff"
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_r4_trigger_bytes_require_trigger_ownership() {
+        let mut motors = NativeMotors::test_motors(0x5191, false);
+        motors
+            .route_audio([false, false, true, true, false, false])
+            .unwrap();
+        motors
+            .drive_modes([255; 6], [[40, 80, 20]; 2], [2; 2])
+            .unwrap();
+        assert!(!motors.recorded().is_empty());
+        assert!(
+            motors
+                .recorded()
+                .iter()
+                .all(|packet| packet[1] == 0x16 && packet[4..6] == [0, 0])
+        );
+    }
+
+    #[test]
+    fn active_grip_close_handoff_clears_once_and_never_retries() {
+        let t = Instant::now();
+        for pid in [0x5174, 0x515F, 0x5191, 0x5126] {
+            let mut motors = NativeMotors::test_motors(pid, false);
+            motors.route_audio([true; 6]).unwrap();
+            motors
+                .drive_modes([0, 0, 200, 180, 120, 140], [[3, 20, 20]; 2], [2; 2])
+                .unwrap();
+            let before = motors.recorded().len();
+            // Closing the grip (or handing it to the game) is an ownership
+            // handoff. It may clear the report it actually activated exactly
+            // once, while still owning it.
+            motors
+                .route_audio([true, true, false, false, true, true])
+                .unwrap();
+            let handoff = &motors.recorded()[before..];
+            assert_eq!(handoff.len(), 1, "{pid:04X} handoff clear");
+            assert_eq!(handoff[0][1], 0x16, "{pid:04X}");
+            assert!(
+                handoff[0][2..].iter().all(|byte| *byte == 0),
+                "{pid:04X} handoff clear must be zero"
+            );
+            let after_handoff = motors.recorded().len();
+            // Repeated ownership updates, drives and finish must never touch
+            // 0x16 again after the handoff.
+            motors
+                .route_audio([true, true, false, false, true, true])
+                .unwrap();
+            motors
+                .drive_modes([255; 6], [[40, 80, 20]; 2], [2; 2])
+                .unwrap();
+            motors.finish_at(t + Duration::from_secs(1)).unwrap();
+            assert!(
+                motors.recorded()[after_handoff..]
+                    .iter()
+                    .all(|packet| packet[1] != 0x16),
+                "{pid:04X} wrote 0x16 after handoff"
+            );
+        }
+        for pid in [0x5191, 0x5126] {
+            let mut motors = NativeMotors::test_motors(pid, false);
+            motors.route_audio([false; 6]).unwrap();
+            motors
+                .drive_modes([255; 6], [[40, 80, 20]; 2], [2; 2])
+                .unwrap();
+            motors.finish_at(t + Duration::from_secs(1)).unwrap();
+            assert!(
+                motors.recorded().iter().all(|packet| packet[1] != 0x16),
+                "{pid:04X} initial split wrote 0x16"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_handoff_clear_keeps_ownership_and_cleanup_responsibility() {
+        let t = Instant::now();
+        let mut motors = NativeMotors::test_motors(0x5174, false);
+        motors.route_audio([true; 6]).unwrap();
+        motors
+            .drive_modes([0, 0, 200, 180, 0, 0], [[0; 3]; 2], [2; 2])
+            .unwrap();
+        let before = motors.recorded().len();
+        motors.fail_next_write();
+        assert!(
+            motors
+                .route_audio([true, true, false, false, true, true])
+                .is_err()
+        );
+        assert_eq!(
+            motors.recorded().len(),
+            before,
+            "failed clear must not be recorded as a successful handoff"
+        );
+        // Ownership was not handed off on failure; finish must still perform
+        // the old-owner cleanup and confirm it.
+        motors.finish_at(t + Duration::from_secs(1)).unwrap();
+        let cleanup = &motors.recorded()[before..];
+        assert!(
+            cleanup
+                .iter()
+                .any(|packet| packet[1] == 0x16 && packet[2..].iter().all(|byte| *byte == 0)),
+            "failed handoff lost the old cleanup responsibility"
+        );
+    }
+
+    #[test]
+    fn bridge_r4_combined_report_respects_grip_ownership_and_trigger_mask() {
+        let t = Instant::now();
+        let mut game_owned = NativeMotors::test_motors(0x5191, true);
+        game_owned
+            .route_audio([false, false, false, false, true, true])
+            .unwrap();
+        game_owned
+            .drive_modes([0, 0, 0, 0, 200, 210], [[3, 20, 20]; 2], [2; 2])
+            .unwrap();
+        game_owned.finish_at(t + Duration::from_millis(1)).unwrap();
+        assert!(game_owned.recorded().iter().all(|packet| packet[1] != 0x16));
+
+        let mut grip_only = NativeMotors::test_motors(0x5191, true);
+        grip_only
+            .route_audio([false, false, true, true, false, false])
+            .unwrap();
+        grip_only
+            .drive_modes([0, 0, 100, 110, 200, 210], [[3, 20, 20]; 2], [2; 2])
+            .unwrap();
+        assert!(!grip_only.recorded().is_empty());
+        assert!(
+            grip_only
+                .recorded()
+                .iter()
+                .all(|packet| packet[1] == 0x16 && packet[4..6] == [0, 0])
+        );
+
+        let mut with_triggers = NativeMotors::test_motors(0x5191, true);
+        with_triggers
+            .route_audio([false, false, true, true, true, true])
+            .unwrap();
+        with_triggers
+            .drive_modes([0, 0, 100, 110, 200, 210], [[3, 20, 20]; 2], [2; 2])
+            .unwrap();
+        assert!(
+            with_triggers
+                .recorded()
+                .iter()
+                .any(|packet| packet[1] == 0x16 && packet[4..6] == [200, 210])
+        );
+    }
+
+    #[test]
+    fn bridge_r4_pending_release_retry_is_dropped_when_grip_handoff_occurs() {
+        let t = Instant::now();
+        let mut motors = NativeMotors::test_motors(0x5191, true);
+        motors
+            .route_audio([false, false, true, true, true, true])
+            .unwrap();
+        motors
+            .drive_modes([0, 0, 100, 110, 200, 210], [[3, 20, 20]; 2], [2; 2])
+            .unwrap();
+        // Releasing the triggers arms the 32 ms retry in CombinedSchedule.
+        motors
+            .drive_modes([0, 0, 100, 110, 0, 0], [[3, 20, 20]; 2], [2; 2])
+            .unwrap();
+        let before_handoff = motors.recorded().len();
+        // Hand the shared report back to the game before that retry fires.
+        motors
+            .route_audio([false, false, false, false, true, true])
+            .unwrap();
+        let handoff = &motors.recorded()[before_handoff..];
+        assert_eq!(handoff.len(), 1, "exactly one old-ownership clear");
+        assert_eq!(handoff[0][1], 0x16);
+        assert!(handoff[0][2..].iter().all(|byte| *byte == 0));
+        let after_handoff = motors.recorded().len();
+        motors.poll_releases().unwrap();
+        motors.finish_at(t + Duration::from_secs(1)).unwrap();
+        assert!(
+            motors.recorded()[after_handoff..]
+                .iter()
+                .all(|packet| packet[1] != 0x16),
+            "a pending combined release wrote 0x16 after game handoff: {:?}",
+            &motors.recorded()[before_handoff..]
+        );
+    }
+
+    #[test]
+    fn query_motion_is_policy_gated_for_standalone_and_bridge() {
+        for (pid, allowed) in [
+            (0x5174, true),
+            (0x515F, false),
+            (0x5191, false),
+            (0x5126, false),
+        ] {
+            for bridge in [false, true] {
+                let mut motors = NativeMotors::test_motors(pid, bridge);
+                motors.query_motion().unwrap();
+                assert_eq!(
+                    motors.recorded().iter().any(|packet| packet[1] == 0x35),
+                    allowed,
+                    "{pid:04X} bridge={bridge}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn motor_test_rejects_unsupported_channels_and_targets_before_open() {
+        for (pid, channel) in [
+            (0x5126, 0),
+            (0x5126, 1),
+            (0x5126, 4),
+            (0x5126, 5),
+            (0x515F, 0),
+            (0x515F, 1),
+            (0x5191, 0),
+            (0x5191, 1),
+        ] {
+            let path = format!(r"\\?\hid#vid_20bc&pid_{pid:04x}&mi_02#fixture");
+            assert!(
+                test(&path, pid, channel)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Invalid motor channel"),
+                "{pid:04X}/{channel}"
+            );
+        }
+        for (path, pid, channel) in [
+            (r"\\?\hid#vid_20dd&pid_5174&mi_02#fixture", 0x5174, 2),
+            (r"\\?\hid#vid_20bc&pid_5196&mi_02#fixture", 0x5196, 2),
+            (r"\\?\hid#vid_37d7&pid_2501&mi_02#fixture", 0x2501, 2),
+        ] {
+            assert!(
+                test(path, pid, channel)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Unsupported native motor product")
+            );
+        }
+    }
+
+    #[test]
+    fn out_01_every_pid_standalone_writes_only_policy_allowed_bytes() {
+        for entry in capability::capabilities() {
+            let mut motors = NativeMotors::test_motors(entry.pid, false);
+            let t = Instant::now();
+            motors.route_audio([true; 6]).unwrap();
+            motors
+                .drive_modes([255; 6], [[40, 80, 12]; 2], [2; 2])
+                .unwrap();
+            let _ = motors.finish_at(t + Duration::from_millis(1));
+            assert!(!motors.recorded().is_empty(), "{:04X}", entry.pid);
+            for packet in motors.recorded() {
+                assert_eq!(packet[0], 2, "{:04X}", entry.pid);
+                assert!(
+                    entry.policy.allows_opcode(packet[1]),
+                    "{:04X} policy {:?} wrote opcode {:02X}",
+                    entry.pid,
+                    entry.policy,
+                    packet[1]
+                );
+                let index = match packet[1] {
+                    0x76 => {
+                        assert_eq!(packet[2], 1);
+                        assert!(matches!(packet[3], 4 | 5));
+                        (packet[3] - 4) as usize
+                    }
+                    0x16 => 2,
+                    0x56 => {
+                        assert!(packet[2] <= 1);
+                        3 + packet[2] as usize
+                    }
+                    _ => panic!("unexpected opcode {:02X}", packet[1]),
+                };
+                assert!(entry.policy.report_indices().contains(&index));
+                match packet[1] {
+                    0x76 => assert!(packet[5..].iter().all(|byte| *byte == 0)),
+                    0x16 => {
+                        assert!(packet[6..].iter().all(|byte| *byte == 0));
+                        if entry.policy == Policy::G4 {
+                            assert_eq!(&packet[4..6], &[0, 0]);
+                        }
+                    }
+                    0x56 => assert!(packet[8..].iter().all(|byte| *byte == 0)),
+                    _ => {}
+                }
+            }
+        }
     }
 }

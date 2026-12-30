@@ -366,14 +366,17 @@ pub fn source_mode(profile: &Value) -> &str {
 }
 fn full_device_issue(device: &Value) -> Option<String> {
     let bridge = &device["dsBridge"];
-    let policy = bridge["policy"].as_str();
+    let d = Device::from(device);
+    let policy = d.policy();
     let issue: Option<String> = match policy {
-        Some("R4") => Some(
+        Some(crate::capability::Policy::R4) => Some(
             "R4 的握把与扳机共用传统震动指令（0x16），无法让游戏独占握把并同时由音频驱动肩/扳机。"
                 .into(),
         ),
-        Some("G4") => Some("G4 没有独立肩/扳机音频位置，无法实现全感分区协同。".into()),
-        Some("S6" | "F4") => None,
+        Some(crate::capability::Policy::G4) => {
+            Some("G4 没有独立肩/扳机音频位置，无法实现全感分区协同。".into())
+        }
+        Some(crate::capability::Policy::S6 | crate::capability::Policy::F4) => None,
         _ => Some(
             "全感模式仅支持已验证独立所有权的 S6/F4（forceTriggers）设备；未知或缺失的 policy 不会放行。"
                 .into(),
@@ -381,6 +384,13 @@ fn full_device_issue(device: &Value) -> Option<String> {
     };
     if let Some(issue) = issue {
         return Some(issue);
+    }
+    let policy = policy.expect("checked above");
+    if bridge["policy"].as_str() != Some(policy.as_str()) {
+        return Some(
+            "全感模式仅支持已验证独立所有权的 S6/F4（forceTriggers）设备；未知或缺失的 policy 不会放行。"
+                .into(),
+        );
     }
     if bridge["version"] != 1 {
         return Some("设备能力声明版本未知，无法确认全感模式的独立所有权。".into());
@@ -403,7 +413,7 @@ fn full_device_issue(device: &Value) -> Option<String> {
     if device["nativeRhythm"] != true {
         return Some("全感模式需要支持原生音频驱动的鲲鹏手柄。".into());
     }
-    let expected_shoulders = policy == Some("S6");
+    let expected_shoulders = policy == crate::capability::Policy::S6;
     if device["shoulders"] != expected_shoulders
         || bridge["shoulders"] != expected_shoulders
         || bridge["triggerKind"] != "force"
@@ -419,6 +429,8 @@ fn full_device_issue(device: &Value) -> Option<String> {
 // promise not to create a worker, so it must fail before any spawn or output.
 pub fn start_guard(device: &Value, profile: &Value) -> Result<()> {
     let p = normalized_profile(device, profile.clone())?;
+    let d = Device::from(device);
+    let route = d.route(&p);
     ensure!(
         p.source_mode == "custom" || !p.adapter_input,
         "显式来源模式只使用本机音频（系统混音或选定游戏进程），不能启用外部适配器输入；请关闭「允许本机游戏适配器」或切回自定义来源。"
@@ -447,17 +459,23 @@ pub fn start_guard(device: &Value, profile: &Value) -> Result<()> {
             "飞智 APEX 5 深感模式仅支持双握把连续音频；请重新应用深感或切回自定义。"
         );
     }
-    let shoulder = device["shoulders"] == true && p.shoulder;
-    let trigger = device["direct"] == true && p.active_trigger();
+    let shoulder = route.channels[0] && p.shoulder;
+    let trigger = route.channels[4] && p.active_trigger();
+    let has_output = shoulder || route.channels[2] || trigger;
     if p.source_mode == "deep" {
         ensure!(
-            shoulder || (p.grip && p.audio_grip) || trigger,
+            has_output,
             "深感模式需要至少一个设备支持的已启用音频输出通道；不会自动开启已关闭的通道。"
         );
     } else if p.source_mode == "full" {
         ensure!(
             shoulder || trigger,
             "全感模式需要至少一个设备支持的已启用肩键或扳机音频位置；不会自动开启已关闭的通道。"
+        );
+    } else {
+        ensure!(
+            has_output,
+            "当前没有设备支持的已启用音频输出位置；请先开启握把、肩键或扳机后再启动。不会自动开启已关闭的通道。"
         );
     }
     Ok(())
@@ -564,15 +582,18 @@ pub fn validate_options(body: &Value) -> Result<()> {
 pub fn audio_flags(device: &Value, profile: &Value) -> Result<(bool, bool, bool)> {
     let p = normalized_profile(device, profile.clone())?;
     let d = Device::from(device);
+    let route = d.route(&p);
     let blending = p.blending();
     let shoulder_press = d.shoulders && p.shoulder && p.shoulder_press;
+    let trigger = route.channels[4] && p.active_trigger();
+    let force = d.supports_force();
     let requires_binding = shoulder_press
         || if p.audio_response == "continuous" {
-            (p.grip && p.audio_grip) || (d.direct && p.trigger && (!d.linear || p.trigger_press))
+            route.channels[2] || (trigger && (!d.linear || p.trigger_press))
         } else {
-            let resistance = (p.audio_response == "adaptive" || blending) && p.adaptive_resistance;
-            d.direct
-                && p.active_trigger()
+            let resistance =
+                (p.audio_response == "adaptive" || blending) && p.adaptive_resistance && force;
+            trigger
                 && p.trigger_press
                 && (4..=5).any(|i| {
                     let tuning = p.output(d, i);

@@ -27,7 +27,7 @@ fn sound(p: &Profile) -> i32 {
     flags
 }
 
-fn mix(p: &Profile) -> i32 {
+fn mix(d: Device, p: &Profile) -> i32 {
     let mut flags = 0;
     if let Some(e) = &p.effects {
         // Attenuation is in five-percent steps. Zero leaves legacy gain intact.
@@ -50,17 +50,28 @@ fn mix(p: &Profile) -> i32 {
     if !adaptive {
         return 0;
     }
+    let route = d.route(p);
     flags |= match p.adaptive_grip_curve.as_str() {
         "strong" => 1,
         "soft" => 2,
         _ => 0,
     };
     flags
-        | i32::from(p.adaptive_shoulder_echo) << 2
-        | i32::from(p.active_trigger() && p.adaptive_resistance) << 3
+        | i32::from(p.adaptive_shoulder_echo && route.channels[0]) << 2
+        | i32::from(p.active_trigger() && p.adaptive_resistance && route.mechanical_resistance) << 3
 }
 
-fn rack(r: &Rack, mut write: impl FnMut(usize, i32)) {
+fn rack_supports(route: &crate::capability::EffectiveRoute, target: i32) -> bool {
+    match target {
+        0 => route.channels[0],
+        1 => route.channels[2],
+        2 => route.channels[4],
+        3 => route.channels[4] && route.mechanical_resistance,
+        _ => false,
+    }
+}
+
+fn rack(r: &Rack, route: &crate::capability::EffectiveRoute, mut write: impl FnMut(usize, i32)) {
     // A negative point count reserves this block for the adaptive mixer.
     write(CURVE_BASE, -70701);
     let (mixer, recovery) = r.mixer.as_ref().map_or((0, 0), |m| {
@@ -71,9 +82,10 @@ fn rack(r: &Rack, mut write: impl FnMut(usize, i32)) {
     write(CURVE_BASE + 12, 0);
     for (i, n) in r.nodes.iter().flatten().flatten().enumerate() {
         let base = CURVE_BASE + 16 * (i + 1);
+        let enabled = n.enabled && rack_supports(route, n.target);
         write(
             base,
-            i32::from(n.enabled) | n.target << 8 | n.gain << 16 | n.sensitivity << 24,
+            i32::from(enabled) | n.target << 8 | n.gain << 16 | n.sensitivity << 24,
         );
         write(base + 4, n.threshold | n.priority << 8 | n.attack << 16);
         write(base + 8, n.hold | n.release << 16);
@@ -115,20 +127,52 @@ pub(super) fn encode(d: Device, p: &Profile, generation: i32, gain: i32) -> Vec<
     let mut bytes = vec![0; SETTINGS_SIZE];
     let mut write =
         |offset: usize, word: i32| bytes[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+    let route = d.route(p);
+    let trigger_enabled = route.channels[4] && p.active_trigger();
     let rack_enabled = (p.audio_response == "adaptive" || p.blending())
         && p.rack.as_ref().is_some_and(|r| r.enabled);
-    write(SHOULDER, i32::from(d.shoulders && p.shoulder));
-    write(GRIP, i32::from(p.grip && p.audio_grip));
-    write(TRIGGER, i32::from(d.direct && p.active_trigger()));
-    write(BASE, p.base);
-    write(START, p.start);
-    write(FREQUENCY, p.frequency);
-    write(MIX, mix(p));
-    write(SHOULDER_PRESS, i32::from(p.shoulder_press));
-    write(TRIGGER_PRESS, i32::from(p.trigger_press));
+    write(SHOULDER, i32::from(route.channels[0] && p.shoulder));
+    write(GRIP, i32::from(route.channels[2]));
+    write(TRIGGER, i32::from(trigger_enabled));
+    write(
+        BASE,
+        if route.mechanical_resistance {
+            p.base
+        } else {
+            0
+        },
+    );
+    write(
+        START,
+        if route.mechanical_resistance {
+            p.start
+        } else {
+            0
+        },
+    );
+    write(
+        FREQUENCY,
+        if route.mechanical_resistance {
+            p.frequency
+        } else {
+            0
+        },
+    );
+    write(MIX, mix(d, p));
+    write(
+        SHOULDER_PRESS,
+        i32::from(route.channels[0] && p.shoulder_press),
+    );
+    write(
+        TRIGGER_PRESS,
+        i32::from(route.channels[4] && p.trigger_press),
+    );
     write(DIALOGUE, p.dialogue_level());
     write(SOUND_FLAGS, sound(p));
     for i in 0..CHANNEL_COUNT {
+        if !route.channels[i] {
+            continue;
+        }
         let mut c = p.output(d, i);
         if i == 0
             && rack_enabled
@@ -160,31 +204,46 @@ pub(super) fn encode(d: Device, p: &Profile, generation: i32, gain: i32) -> Vec<
             }
         }
         let pressed = match i / 2 {
-            0 => p.shoulder_press,
-            2 => p.trigger_press,
+            0 => route.channels[0] && p.shoulder_press,
+            2 => route.channels[4] && p.trigger_press,
             _ => false,
         };
         write(PRESS_ONLY + 4 * i, i32::from(pressed));
         if i >= 4 {
             let offset = (i - 4) * 4;
-            write(RESISTANCE + offset, c.base);
+            write(
+                RESISTANCE + offset,
+                if route.mechanical_resistance {
+                    c.base
+                } else {
+                    0
+                },
+            );
             write(KICK + offset, c.kick);
             write(
                 TRIGGER_START + offset,
-                if d.linear_effects {
+                if d.linear_effects_allowed() {
                     256 + (c.travel * 255 + 50) / 100
-                } else {
+                } else if route.mechanical_resistance {
                     c.start
+                } else {
+                    0
                 },
             );
             write(
                 TRIGGER_FREQUENCY + offset,
-                if d.linear_effects { 100 } else { c.frequency },
+                if d.linear_effects_allowed() {
+                    100
+                } else if route.mechanical_resistance {
+                    c.frequency
+                } else {
+                    0
+                },
             );
         }
     }
     if rack_enabled && let Some(r) = p.rack.as_ref().filter(|r| r.enabled) {
-        rack(r, &mut write);
+        rack(r, &route, &mut write);
     }
     write(PLAYBACK_GENERATION, generation);
     write(PLAYBACK_GAIN, gain);

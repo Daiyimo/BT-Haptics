@@ -35,6 +35,62 @@ impl TriggerKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    LeftShoulder,
+    RightShoulder,
+    LeftGrip,
+    RightGrip,
+    LeftTrigger,
+    RightTrigger,
+}
+
+impl Position {
+    pub const ALL: [Self; 6] = [
+        Self::LeftShoulder,
+        Self::RightShoulder,
+        Self::LeftGrip,
+        Self::RightGrip,
+        Self::LeftTrigger,
+        Self::RightTrigger,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::LeftShoulder => 0,
+            Self::RightShoulder => 1,
+            Self::LeftGrip => 2,
+            Self::RightGrip => 3,
+            Self::LeftTrigger => 4,
+            Self::RightTrigger => 5,
+        }
+    }
+
+    pub const fn from_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::LeftShoulder),
+            1 => Some(Self::RightShoulder),
+            2 => Some(Self::LeftGrip),
+            3 => Some(Self::RightGrip),
+            4 => Some(Self::LeftTrigger),
+            5 => Some(Self::RightTrigger),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EffectiveRoute {
+    pub policy: Option<Policy>,
+    pub direct: bool,
+    pub channels: [bool; 6],
+    pub report_mask: u8,
+    pub trigger_kind: TriggerKind,
+    pub shared_grip_report: bool,
+    pub mechanical_resistance: bool,
+    pub trigger_vibration: bool,
+}
+
 impl Policy {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -127,6 +183,91 @@ impl Policy {
             Self::R4 | Self::G4 => 0b0_0100,
         }
     }
+
+    /// Model-level audio support for a named physical position. This does not
+    /// include connection, session or profile ownership state.
+    pub const fn supports(self, position: Position) -> bool {
+        match position {
+            Position::LeftShoulder | Position::RightShoulder => self.shoulders(),
+            Position::LeftGrip | Position::RightGrip => true,
+            Position::LeftTrigger | Position::RightTrigger => self.audio_triggers(),
+        }
+    }
+
+    pub const fn supports_position(self, position: Position) -> bool {
+        self.supports(position)
+    }
+
+    pub const fn supports_channel(self, channel: usize) -> bool {
+        match Position::from_index(channel) {
+            Some(position) => self.supports(position),
+            None => false,
+        }
+    }
+
+    /// Resolve the positions and native report ownership that may actually be
+    /// written for a profile. `direct` means a verified native HID path exists.
+    /// For R4, audio triggers share 0x16 with grips and are unavailable while
+    /// the game owns the grip or the grip is disabled.
+    pub const fn effective_route(
+        self,
+        direct: bool,
+        audio_grip: bool,
+        game_owns_grip: bool,
+    ) -> EffectiveRoute {
+        let shoulders = direct && self.shoulders();
+        let grip = audio_grip && !game_owns_grip;
+        let force = matches!(self, Self::S6 | Self::F4);
+        let vibration = matches!(self, Self::R4);
+        let triggers = direct && (force || vibration) && !(vibration && !grip);
+        let report_mask = if !direct {
+            0
+        } else {
+            match self {
+                Self::S6 => {
+                    (if shoulders { 0b0_0011 } else { 0 })
+                        | (if grip { 0b0_0100 } else { 0 })
+                        | (if triggers { 0b1_1000 } else { 0 })
+                }
+                Self::F4 => {
+                    (if grip { 0b0_0100 } else { 0 }) | (if triggers { 0b1_1000 } else { 0 })
+                }
+                Self::R4 | Self::G4 => {
+                    if grip {
+                        0b0_0100
+                    } else {
+                        0
+                    }
+                }
+            }
+        };
+        EffectiveRoute {
+            policy: Some(self),
+            direct,
+            channels: [shoulders, shoulders, grip, grip, triggers, triggers],
+            report_mask,
+            trigger_kind: self.trigger_kind(),
+            shared_grip_report: matches!(self, Self::R4),
+            mechanical_resistance: force && triggers,
+            trigger_vibration: vibration && triggers,
+        }
+    }
+}
+
+/// Conservative route for an unknown model or a non-native XInput fallback:
+/// only the two grips can be edited/previewed, and no native report is owned.
+pub const fn grip_only_route(audio_grip: bool, game_owns_grip: bool) -> EffectiveRoute {
+    let grip = audio_grip && !game_owns_grip;
+    EffectiveRoute {
+        policy: None,
+        direct: false,
+        channels: [false, false, grip, grip, false, false],
+        report_mask: 0,
+        trigger_kind: TriggerKind::None,
+        shared_grip_report: false,
+        mechanical_resistance: false,
+        trigger_vibration: false,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +319,24 @@ impl Capability {
     }
     pub const fn report_mask(self) -> u8 {
         self.policy.report_mask()
+    }
+    pub const fn supports(self, position: Position) -> bool {
+        self.policy.supports(position)
+    }
+    pub const fn supports_position(self, position: Position) -> bool {
+        self.policy.supports_position(position)
+    }
+    pub const fn supports_channel(self, channel: usize) -> bool {
+        self.policy.supports_channel(channel)
+    }
+    pub const fn effective_route(
+        self,
+        direct: bool,
+        audio_grip: bool,
+        game_owns_grip: bool,
+    ) -> EffectiveRoute {
+        self.policy
+            .effective_route(direct, audio_grip, game_owns_grip)
     }
 }
 
@@ -318,6 +477,24 @@ pub fn path_pid(path: &str) -> Option<u16> {
 
 pub fn valid_target_path(path: &str, pid: u16) -> bool {
     path_pid(path) == Some(pid)
+}
+
+/// Resolve a model capability only from the exact internal HID path
+/// (`20BC:<PID>`) and the matching PID argument. Cross-vendor paths, missing
+/// paths and table misses all fail closed.
+pub fn lookup_identity(pid: u16, path: &str) -> Option<Capability> {
+    if !valid_target_path(path, pid) {
+        return None;
+    }
+    lookup(pid)
+}
+
+pub fn lookup_path(path: &str) -> Option<Capability> {
+    lookup(path_pid(path)?)
+}
+
+pub fn lookup_text(pid: &str, path: &str) -> Option<Capability> {
+    lookup_identity(parse_pid(pid)?, path)
 }
 
 pub fn valid_bridge_target(path: &str, pid: u16) -> bool {
@@ -536,5 +713,89 @@ mod tests {
             Some((0x20dd, 0x5191))
         );
         assert!(!pulse_emulation_enabled(0x5191));
+    }
+
+    #[test]
+    fn supports_and_effective_route_are_policy_truth_not_legacy_flags() {
+        for (policy, expected) in [
+            (Policy::S6, [true, true, true, true, true, true]),
+            (Policy::F4, [false, false, true, true, true, true]),
+            (Policy::R4, [false, false, true, true, true, true]),
+            (Policy::G4, [false, false, true, true, false, false]),
+        ] {
+            for (index, position) in Position::ALL.into_iter().enumerate() {
+                assert_eq!(policy.supports(position), expected[index], "{policy:?}");
+                assert_eq!(policy.supports_position(position), expected[index]);
+                assert_eq!(policy.supports_channel(index), expected[index]);
+            }
+            assert!(!policy.supports_channel(6));
+            assert!(!policy.supports_channel(usize::MAX));
+        }
+
+        let s6_split = Policy::S6.effective_route(true, false, true);
+        assert_eq!(s6_split.channels, [true, true, false, false, true, true]);
+        assert_eq!(s6_split.report_mask, 0b1_1011);
+        assert!(s6_split.mechanical_resistance);
+        assert!(!s6_split.trigger_vibration);
+
+        let f4_split = Policy::F4.effective_route(true, false, true);
+        assert_eq!(f4_split.channels, [false, false, false, false, true, true]);
+        assert_eq!(f4_split.report_mask, 0b1_1000);
+        assert!(f4_split.mechanical_resistance);
+
+        let r4_audio = Policy::R4.effective_route(true, true, false);
+        assert_eq!(r4_audio.channels, [false, false, true, true, true, true]);
+        assert_eq!(r4_audio.report_mask, 0b0_0100);
+        assert!(r4_audio.shared_grip_report);
+        assert!(r4_audio.trigger_vibration);
+        assert!(!r4_audio.mechanical_resistance);
+
+        for route in [
+            Policy::R4.effective_route(true, false, true),
+            Policy::R4.effective_route(true, false, false),
+            Policy::R4.effective_route(true, true, true),
+        ] {
+            assert_eq!(route.channels, [false, false, false, false, false, false]);
+            assert_eq!(route.report_mask, 0);
+            assert!(!route.trigger_vibration);
+        }
+
+        let g4 = Policy::G4.effective_route(true, true, false);
+        assert_eq!(g4.channels, [false, false, true, true, false, false]);
+        assert_eq!(g4.report_mask, 0b0_0100);
+        assert_eq!(g4.trigger_kind, TriggerKind::None);
+        assert!(!g4.mechanical_resistance);
+        assert!(!g4.trigger_vibration);
+
+        let fallback = Policy::S6.effective_route(false, true, false);
+        assert_eq!(fallback.channels, [false, false, true, true, false, false]);
+        assert_eq!(fallback.report_mask, 0);
+        let unknown = grip_only_route(true, false);
+        assert_eq!(unknown.channels, [false, false, true, true, false, false]);
+        assert_eq!(unknown.report_mask, 0);
+        assert_eq!(unknown.policy, None);
+        assert_eq!(unknown.trigger_kind, TriggerKind::None);
+    }
+
+    #[test]
+    fn typed_identity_rejects_cross_vendor_and_missing_paths() {
+        assert_eq!(
+            lookup_identity(0x5174, r"\\?\hid#vid_20bc&pid_5174&mi_02#x")
+                .unwrap()
+                .policy,
+            Policy::S6
+        );
+        assert!(lookup_identity(0x5174, r"\\?\hid#vid_20dd&pid_5174&mi_02#x").is_none());
+        assert!(lookup_identity(0x5191, r"\\?\hid#vid_20bc&pid_5174&mi_02#x").is_none());
+        assert!(lookup_identity(0x5196, r"\\?\hid#vid_20bc&pid_5196&mi_02#x").is_none());
+        assert!(lookup_identity(0x2501, r"\\?\hid#vid_37d7&pid_2501&mi_02#x").is_none());
+        assert!(lookup_path(r"\\?\hid#vid_20dd&pid_5191#x").is_none());
+        assert!(lookup_text("5174", r"\\?\hid#vid_37d7&pid_5174#x").is_none());
+        assert_eq!(
+            lookup_text("5191", r"\\?\hid#vid_20bc&pid_5191#x")
+                .unwrap()
+                .policy,
+            Policy::R4
+        );
     }
 }
