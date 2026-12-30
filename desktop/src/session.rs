@@ -176,6 +176,27 @@ fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> 
     let process = field(request, "audioProcessId");
     let rear = field(request, "rearEndpointId");
     let mask = request["rearChannelMask"].as_u64();
+    let no_ring = request["apexMappingName"].is_null() && request["apexProducerIdentity"].is_null();
+    let mapping = field(request, "apexMappingName");
+    let producer = field(request, "apexProducerIdentity");
+    let valid_mapping = mapping.encode_utf16().count() <= 127
+        && mapping.strip_prefix(r"Local\").is_some_and(|v| {
+            !v.is_empty()
+                && v.trim() == v
+                && !v.chars().any(|c| c.is_control() || matches!(c, '\\' | '/'))
+        });
+    let producer_identity = producer
+        .split_once(':')
+        .filter(|_| producer.len() <= 32)
+        .and_then(|(a, b)| {
+            if !a.bytes().all(|c| c.is_ascii_digit()) || !b.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            a.parse::<u32>()
+                .ok()
+                .zip(b.parse::<u64>().ok())
+                .filter(|(pid, birth)| *pid > 0 && *birth > 0)
+        });
     let no_process = request["audioProcessId"].is_null();
     let no_rear = request["rearEndpointId"].is_null() && request["rearChannelMask"].is_null();
     let valid_process = process.len() <= 32
@@ -188,10 +209,13 @@ fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> 
     let valid_rear =
         !rear.is_empty() && rear.len() <= 256 && rear.bytes().all(|b| b.is_ascii_graphic());
     match source {
-        "system" if no_process && no_rear => Ok(vec!["system".into()]),
-        "process" if valid_process && no_rear => Ok(vec!["process".into(), process.into()]),
+        "system" if no_process && no_rear && no_ring => Ok(vec!["system".into()]),
+        "process" if valid_process && no_rear && no_ring => {
+            Ok(vec!["process".into(), process.into()])
+        }
         "rear"
-            if no_process
+            if no_ring
+                && no_process
                 && valid_rear
                 && matches!(mask, Some(0x33 | 0x603))
                 && config::source_mode(profile) == "custom" =>
@@ -200,6 +224,21 @@ fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> 
                 "rear".into(),
                 rear.into(),
                 format!("{:x}", mask.unwrap()),
+            ])
+        }
+        "apex-ring"
+            if no_process
+                && no_rear
+                && valid_mapping
+                && producer_identity.is_some()
+                && config::source_mode(profile) == "custom" =>
+        {
+            let (pid, birth) = producer_identity.unwrap();
+            Ok(vec![
+                "apex-ring".into(),
+                mapping.into(),
+                pid.to_string(),
+                birth.to_string(),
             ])
         }
         _ => Err(config::invalid(
@@ -589,8 +628,11 @@ impl Session {
         let mut direct_lease = None;
         ensure!(
             mode == Mode::Audio && device["brand"] == "flydigi"
-                || (request["rearEndpointId"].is_null() && request["rearChannelMask"].is_null()),
-            config::invalid("此设备或模式不支持后置 PCM 来源。")
+                || (request["rearEndpointId"].is_null()
+                    && request["rearChannelMask"].is_null()
+                    && request["apexMappingName"].is_null()
+                    && request["apexProducerIdentity"].is_null()),
+            config::invalid("此设备或模式不支持后置 PCM／外部实时混音来源。")
         );
         let (mut command, link, gains) = if mode == Mode::Audio {
             config::validate(&profile)?;
@@ -2372,6 +2414,22 @@ X","rearChannelMask":0x33}),
             assert!(flydigi_source_args(&rear, &bad).is_err());
         }
         assert!(flydigi_source_args(&system, &json!({"audioProcessId":"12:34"})).is_err());
+        let ring = json!({"flydigiInputSource":"apex-ring","sourceMode":"custom"});
+        let target =
+            json!({"apexMappingName":r"Local\my-approved-provider","apexProducerIdentity":"12:34"});
+        assert_eq!(
+            flydigi_source_args(&ring, &target).unwrap(),
+            ["apex-ring", r"Local\my-approved-provider", "12", "34"]
+        );
+        assert!(flydigi_source_args(&system, &target).is_err());
+        assert!(
+            flydigi_source_args(
+                &ring,
+                &json!({"apexMappingName":"Global:test","apexProducerIdentity":"12:34"})
+            )
+            .is_err()
+        );
+        assert!(flydigi_source_args(&ring,&json!({"apexMappingName":r"Local\x","apexProducerIdentity":"12:34","audioProcessId":"12:34"})).is_err());
         assert!(
             flydigi_source_args(
                 &json!({"flydigiInputSource":"rear","sourceMode":"deep"}),

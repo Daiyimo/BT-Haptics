@@ -6,6 +6,7 @@ macro_rules! telemetry {
     ($($arg:tt)*) => { crate::win::report::level(format!($($arg)*)) };
 }
 mod adapter;
+mod apex_ring;
 mod audio;
 mod bridge;
 mod direct_grip;
@@ -118,6 +119,15 @@ fn dispatch() -> Result<()> {
                     ("rear", [id, mask]) if !id.is_empty() => {
                         let mask = u32::from_str_radix(mask.trim_start_matches("0x"), 16)?;
                         flydigi_direct::FlydigiSource::Rear((*id).to_owned(), mask)
+                    }
+                    ("apex-ring", [name, pid, creation])
+                        if name.starts_with(r"Local\") && !name.is_empty() =>
+                    {
+                        flydigi_direct::FlydigiSource::ApexRing(
+                            (*name).to_owned(),
+                            pid.parse()?,
+                            creation.parse()?,
+                        )
                     }
                     _ => return Err("Invalid Flydigi source arguments".into()),
                 };

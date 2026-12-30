@@ -10,6 +10,7 @@
 //! terminal for this owner: it zeroes the original handle and never reconnects
 //! another path.
 
+use super::apex_ring::ApexRing;
 use super::direct_grip::{
     DirectGripOwnerFactory, DirectGripSession, GripSessionConfig, GripTarget, SessionGate,
     SessionState,
@@ -30,6 +31,52 @@ pub(super) enum FlydigiSource {
     System,
     Process(String),
     Rear(String, u32),
+    ApexRing(String, u32, u64),
+}
+
+enum ActiveCapture {
+    Wasapi(super::audio::Capture, u8),
+    Ring(ApexRing),
+}
+impl ActiveCapture {
+    fn rate(&self) -> u32 {
+        match self {
+            Self::Wasapi(c, _) => c.rate(),
+            Self::Ring(_) => 48_000,
+        }
+    }
+    fn id(&self) -> String {
+        match self {
+            Self::Wasapi(c, _) => c.id.clone(),
+            Self::Ring(r) => r.mapping_id(),
+        }
+    }
+    fn name(&self) -> String {
+        match self {
+            Self::Wasapi(c, _) => c.name.clone(),
+            Self::Ring(_) => "ApexAudio realtimeMix".into(),
+        }
+    }
+    fn ready_event(&self) -> Option<&Handle> {
+        match self {
+            Self::Wasapi(c, _) => c.ready_event.as_ref(),
+            Self::Ring(_) => None,
+        }
+    }
+    fn drain(&mut self, mut process: impl FnMut([f32; 2])) -> super::Result<bool> {
+        match self {
+            Self::Wasapi(c, 2) => c.drain_rear(&mut process),
+            Self::Wasapi(c, _) => c.drain(&mut process),
+            Self::Ring(r) => {
+                let frames = r.poll()?;
+                let fresh = !frames.is_empty();
+                for frame in frames {
+                    process(frame);
+                }
+                Ok(fresh)
+            }
+        }
+    }
 }
 
 #[link(name = "kernel32")]
@@ -152,20 +199,28 @@ pub(super) fn run(
         }
         _ => None,
     };
-    let capture = match &source {
+    let mut active = match &source {
         FlydigiSource::System => {
             let Some(capture) = super::open_capture(&session, None, None)? else {
                 return Ok(());
             };
-            capture
+            ActiveCapture::Wasapi(capture, 0)
         }
         FlydigiSource::Process(_) => {
             let target = process_target.as_ref().ok_or("AUDIO_PROCESS_EXITED")?;
-            super::audio::Capture::start_process(target).map_err(|_| "FLYDIGI_DIRECT_PROCESS")?
+            ActiveCapture::Wasapi(
+                super::audio::Capture::start_process(target)
+                    .map_err(|_| "FLYDIGI_DIRECT_PROCESS")?,
+                1,
+            )
         }
-        FlydigiSource::Rear(id, mask) => {
-            super::audio::Capture::start_rear(id, *mask).map_err(|_| "FLYDIGI_DIRECT_REAR")?
-        }
+        FlydigiSource::Rear(id, mask) => ActiveCapture::Wasapi(
+            super::audio::Capture::start_rear(id, *mask).map_err(|_| "FLYDIGI_DIRECT_REAR")?,
+            2,
+        ),
+        FlydigiSource::ApexRing(name, pid, creation) => ActiveCapture::Ring(
+            ApexRing::open(name, *pid, *creation).map_err(|_| "FLYDIGI_DIRECT_APEX_RING")?,
+        ),
     };
     if session.wait_for_stop(0)? {
         return Ok(());
@@ -183,6 +238,10 @@ pub(super) fn run(
         .is_some_and(|target| target.exited())
     {
         return Err("AUDIO_PROCESS_EXITED".into());
+    }
+    if let ActiveCapture::Ring(ring) = &active {
+        ring.check_identity()
+            .map_err(|_| "FLYDIGI_DIRECT_APEX_RING")?;
     }
     let initial_gate = gate(
         &settings,
@@ -227,31 +286,35 @@ pub(super) fn run(
         {
             return Err("AUDIO_PROCESS_EXITED".into());
         }
+        if let ActiveCapture::Ring(ring) = &active {
+            ring.check_identity()
+                .map_err(|_| "FLYDIGI_DIRECT_APEX_RING")?;
+        }
         grip.host_heartbeat(now);
         let generation = 1i32;
         super::report::control(format!(
             "AUDIO_ENDPOINT {generation}\t{}\t{}",
-            super::field(&capture.id),
-            super::field(&capture.name)
+            super::field(&active.id()),
+            super::field(&active.name())
         ))?;
         super::report::control(format!(
             "AUDIO_WAKE {}",
-            if capture.ready_event.is_some() {
+            if active.ready_event().is_some() {
                 "event"
             } else {
                 "timer"
             }
         ))?;
         super::report::control("READY".into())?;
-        let mut layers = FlydigiLayers::new(capture.rate());
+        let mut layers = FlydigiLayers::new(active.rate());
         layers.set_focus_effects(settings.focus_effects);
-        let mut front = FlydigiFront::new(capture.rate(), &settings, true);
+        let mut front = FlydigiFront::new(active.rate(), &settings, true);
         let mut last_settings = settings;
         let mut last_capture = None;
         let mut endpoint_check = Instant::now() + super::ENDPOINT_CHECK_PERIOD;
         let mut report_at = Instant::now();
         let mut rate_started = Instant::now();
-        while !session.wait_for_audio_or_stop(capture.ready_event.as_ref(), super::POLL_MS)? {
+        while !session.wait_for_audio_or_stop(active.ready_event(), super::POLL_MS)? {
             let settings = session.settings(0)?;
             let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
                 return Err("FLYDIGI_DIRECT_LEASE".into());
@@ -280,7 +343,7 @@ pub(super) fn run(
                 endpoint_check = now + super::ENDPOINT_CHECK_PERIOD;
                 match &source {
                     FlydigiSource::System => match super::audio::Capture::default_endpoint_id() {
-                        Ok(id) if id == capture.id => (),
+                        Ok(id) if id == active.id() => (),
                         _ => return Err("FLYDIGI_DIRECT_ENDPOINT".into()),
                     },
                     FlydigiSource::Process(_) => {
@@ -290,9 +353,15 @@ pub(super) fn run(
                     }
                     FlydigiSource::Rear(id, mask) => {
                         if super::audio::Capture::validate_rear(id, *mask)
-                            .map_or(true, |rate| rate != capture.rate())
+                            .map_or(true, |rate| rate != active.rate())
                         {
                             return Err("FLYDIGI_DIRECT_REAR".into());
+                        }
+                    }
+                    FlydigiSource::ApexRing(_, _, _) => {
+                        if let ActiveCapture::Ring(ring) = &active {
+                            ring.check_identity()
+                                .map_err(|_| "FLYDIGI_DIRECT_APEX_RING")?;
                         }
                     }
                 }
@@ -334,11 +403,13 @@ pub(super) fn run(
                     Err(e) => front_error = Some(e),
                 }
             };
-            let drained = match &source {
-                FlydigiSource::Rear(_, _) => capture.drain_rear(&mut process_frame),
-                _ => capture.drain(&mut process_frame),
-            }
-            .map_err(|_| "FLYDIGI_DIRECT_CAPTURE")?;
+            let drained = active.drain(&mut process_frame).map_err(|_| {
+                if matches!(&active, ActiveCapture::Ring(_)) {
+                    "FLYDIGI_DIRECT_APEX_RING"
+                } else {
+                    "FLYDIGI_DIRECT_CAPTURE"
+                }
+            })?;
             if let Some(err) = front_error {
                 return Err(err.into());
             }

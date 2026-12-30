@@ -29,6 +29,10 @@ struct StartRequest {
     #[serde(default)]
     rear_channel_mask: Option<u32>,
     #[serde(default)]
+    apex_mapping_name: Option<String>,
+    #[serde(default)]
+    apex_producer_identity: Option<String>,
+    #[serde(default)]
     isolate_physical: bool,
 }
 
@@ -452,6 +456,8 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                         || request.rear_endpoint_id.is_some()
                         || request.rear_channel_mask.is_some()))
                 || (request.rear_endpoint_id.is_some() != request.rear_channel_mask.is_some())
+                || (request.apex_mapping_name.is_some() != request.apex_producer_identity.is_some())
+                || (mode != "audio" && request.apex_mapping_name.is_some())
                 || (mode == "dualsense" && !app.opt.native)
                 || request.pid.as_deref().unwrap_or_default().trim().is_empty()
                 || request
@@ -676,6 +682,8 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "audioProcessId": request.audio_process_id,
                 "rearEndpointId": request.rear_endpoint_id,
                 "rearChannelMask": request.rear_channel_mask,
+                "apexMappingName": request.apex_mapping_name,
+                "apexProducerIdentity": request.apex_producer_identity,
                 "isolatePhysical": request.isolate_physical,
             });
             app.session

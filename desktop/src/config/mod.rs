@@ -466,8 +466,9 @@ pub fn start_guard(device: &Value, profile: &Value) -> Result<()> {
             "飞智 APEX 5 仅允许双握把连续音频；肩键、扳机、阻力、适配器输入和全感模式均被禁止。"
         );
         ensure!(
-            p.flydigi_input_source != "rear" || p.source_mode == "custom",
-            "飞智四声道后置 PCM 仅支持自定义来源；深感模式请切回兼容来源。"
+            !matches!(p.flydigi_input_source.as_str(), "rear" | "apex-ring")
+                || p.source_mode == "custom",
+            "飞智后置 PCM／外部实时混音仅支持自定义来源；深感模式请选择系统或进程混音。"
         );
     }
     if p.source_mode == "full"
