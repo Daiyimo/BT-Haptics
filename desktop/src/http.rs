@@ -807,6 +807,17 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
 mod tests {
     use super::*;
     #[test]
+    fn bundled_apex5_art_is_project_svg_and_served_as_image() {
+        let app = test_app(&env::temp_dir());
+        let response = resource(&app, "/flydigi-apex5-generic.svg", "");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "image/svg+xml");
+        assert_eq!(
+            response_text(response),
+            include_str!("../../src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg")
+        );
+    }
+    #[test]
     fn session_polling_does_not_wait_for_studio_operations() {
         let app = test_app(&env::temp_dir());
         let (tx, rx) = std::sync::mpsc::channel();

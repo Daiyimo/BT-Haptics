@@ -37,7 +37,11 @@ fn main() {
         if matches!(p.extension().and_then(|e| e.to_str()), Some("png" | "svg"))
             && !matches!(
                 n,
-                "public-pad.svg" | "kunpeng706d.png" | "ds5.png" | "favicon.svg"
+                "public-pad.svg"
+                    | "kunpeng706d.png"
+                    | "ds5.png"
+                    | "favicon.svg"
+                    | "flydigi-apex5-generic.svg"
             )
         {
             continue;

@@ -499,6 +499,14 @@ def check_apex5_mapped_ui(browser, base, token, check, issues):
           and '不可读取' in snapshot['ltLabel'] and '不可读取' in snapshot['rtLabel']
           and snapshot['lt'] == '—' and snapshot['rt'] == '—')
     check('APEX5 mapped fixture never enables browser rumble', snapshot['rumbleDisabled'])
+    artwork = '/flydigi-apex5-generic.svg'
+    asset = page.request.get(base + artwork)
+    dims = image_dimensions(page, artwork)
+    check('APEX5 mounted shared SVG is bundled and decodes',
+          page.locator('#testController .test-native-art image').get_attribute('href') == artwork
+          and asset.ok and asset.headers.get('content-type') == 'image/svg+xml'
+          and asset.body() == (ROOT / 'src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg').read_bytes()
+          and bool(dims) and dims[0] > 0 and dims[1] > 0, str(dims))
     data['mapped'] = mapped_input_fixture('apex-fixture', state='waiting')
     wait_until(page, "document.querySelector('#testConnectionState')?.textContent === "
                      "'IG00 等待控制器样本'")
