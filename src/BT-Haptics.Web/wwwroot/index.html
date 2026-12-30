@@ -154,6 +154,7 @@
                   <button class="secondary-button compact-button setup-refresh" id="setupRefresh" type="button" aria-label="重新检测手柄" title="重新检测手柄"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
                 </div>
                 <small id="deviceDetails">正在扫描兼容手柄</small>
+                <details id="flydigiEvidence" hidden><summary>飞智只读识别详情</summary><pre id="flydigiEvidenceText"></pre></details>
               </div>
               <div class="setup-field">
                 <span id="setupPlaybackLabel">音源</span>
@@ -326,6 +327,20 @@
         </div>
 
         <div id="audioPanels">
+          <section class="panel" id="sourceModePanel">
+            <header class="panel-head"><div><h3>触觉来源模式</h3><span>Haptic source</span></div><span class="panel-note">保存后生效</span></header>
+            <div class="panel-body">
+              <div id="sourceModePicker" role="group" aria-label="选择触觉来源模式">
+                <button type="button" data-source-mode="custom" aria-pressed="true"><strong>自定义来源</strong><span>保留现有音频与原生路由 · 旧配置默认</span></button>
+                <button type="button" data-source-mode="deep" aria-pressed="false"><strong>深感</strong><span>音频主来源 · 现有 Rust 管线 · 可调六通道</span></button>
+                <button type="button" data-source-mode="pure" aria-pressed="false"><strong>纯净</strong><span>游戏物理 XInput 直通 · 不启动音频/输出 worker；全局防休眠心跳独立，不会自动关闭</span></button>
+                <button type="button" data-source-mode="full" aria-pressed="false"><strong>全感</strong><span>分区协同，非同一执行器传统+音频叠加</span></button>
+              </div>
+              <p class="panel-hint" id="sourceModeHint"></p>
+              <p class="panel-hint source-mode-issue" id="sourceModeIssue" role="status" hidden></p>
+              <button class="secondary-button compact-button" id="undoSourceMode" type="button" hidden>撤销未保存的来源模式应用</button>
+            </div>
+          </section>
           <section class="panel" id="audioResponsePanel">
             <header class="panel-head"><h3>响应方式</h3>
               <div class="panel-actions"><button id="gripCompatible" class="secondary-button compact-button" type="button" title="连续音量只保留音频握把，关闭肩键、扳机和混合">仅双握把兼容模式</button><button id="applyMusicRhythm" class="secondary-button compact-button music-preset-button" type="button"><svg aria-hidden="true"><use href="#i-tune"></use></svg>音乐节奏预设</button>
@@ -765,8 +780,8 @@
               <button class="secondary-button" data-native-motor="0" type="button" disabled>左肩键</button><button class="secondary-button" data-native-motor="1" type="button" disabled>右肩键</button>
               <button class="secondary-button" data-native-motor="2" type="button" disabled>左握把</button><button class="secondary-button" data-native-motor="3" type="button" disabled>右握把</button>
               <button class="secondary-button" data-native-motor="4" type="button" disabled>左扳机</button><button class="secondary-button" data-native-motor="5" type="button" disabled>右扳机</button>
-            </div><p class="panel-hint">直接向所选手柄发送两次短脉冲，不播放测试音，不使用音响。扳机力反馈请轻扣扳机感受；测试结束自动清零，不改动保存的配置。</p><p id="testNativeMotorHint" class="panel-hint" aria-live="polite">请先停止音频触觉和 DS 兼容，再测试各通道。</p></div>
-            <div class="test-browser-rumble"><h4>浏览器震动测试</h4><div class="panel-actions test-rumble"><button class="secondary-button" data-test-rumble="left" type="button" disabled>左握把／低频</button><button class="secondary-button" data-test-rumble="right" type="button" disabled>右握把／高频</button><button class="secondary-button" data-test-rumble="both" type="button" disabled>双握把</button></div><p id="testRumbleHint" class="panel-hint" aria-live="polite">连接后检查浏览器是否支持震动。</p><p class="panel-hint">需要逐个测试北通马达时，请停止兼容并切到北通原生测试。</p></div>
+            </div><p class="panel-hint">直接向所选手柄发送两次短脉冲，不播放测试音，不使用音响。扳机力反馈请轻扣扳机感受；测试结束自动清零，不改动保存的配置。纯净来源（包括尚未保存的纯净表单）不会发送测试震动。</p><p id="testNativeMotorHint" class="panel-hint" aria-live="polite">请先停止音频触觉和 DS 兼容，再测试各通道。</p></div>
+            <div class="test-browser-rumble"><h4>浏览器震动测试</h4><div class="panel-actions test-rumble"><button class="secondary-button" data-test-rumble="left" type="button" disabled>左握把／低频</button><button class="secondary-button" data-test-rumble="right" type="button" disabled>右握把／高频</button><button class="secondary-button" data-test-rumble="both" type="button" disabled>双握把</button></div><p id="testRumbleHint" class="panel-hint" aria-live="polite">连接后检查浏览器是否支持震动。DS 兼容测试使用独立保存的 DualSense 配置，不受音频来源模式影响。</p><p class="panel-hint">需要逐个测试北通马达时，请停止兼容并切到北通原生测试。北通物理目标在纯净来源下禁用原生和浏览器震动测试；显式 DS 兼容流程保持不变。</p></div>
           </div></section>
           <section class="panel"><header class="panel-head"><div><h3>原始输入</h3><span id="testRawInfo">0 键 · 0 轴</span></div></header><div class="panel-body"><div id="testRaw" class="test-raw">等待设备输入</div></div></section>
         </div>

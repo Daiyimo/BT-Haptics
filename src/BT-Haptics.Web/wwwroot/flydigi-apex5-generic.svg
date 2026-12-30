@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 650" role="img" aria-label="Generic dual-grip controller outline drawn for Flydigi APEX 5">
+  <title>通用双握把 XInput 手柄示意图（项目自绘，不代表厂商外观）</title>
+  <path d="M250 170h400c110 0 180 80 205 185l28 125c18 80-40 120-100 72L665 465H235L117 552c-60 48-118 8-100-72l28-125c25-105 95-185 205-185Z" fill="#17253b" stroke="#5d7393" stroke-width="8"/>
+  <path d="M235 465c40 55 92 74 145 72l-5 61c-54 22-109 10-152-44Z" fill="#122037" stroke="#5d7393" stroke-width="6"/>
+  <path d="M665 465c-40 55-92 74-145 72l5 61c54 22 109 10 152-44Z" fill="#122037" stroke="#5d7393" stroke-width="6"/>
+  <g fill="#22365a" stroke="#7e97b8" stroke-width="6">
+    <rect x="176" y="40" width="132" height="58" rx="18"/>
+    <rect x="592" y="40" width="132" height="58" rx="18"/>
+    <rect x="330" y="124" width="240" height="42" rx="14" fill="#1b2d4a"/>
+  </g>
+  <g fill="#b9cbe4" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" text-anchor="middle">
+    <text x="242" y="78">LT</text>
+    <text x="658" y="78">RT</text>
+    <text x="450" y="153">APEX 5 · XInput</text>
+  </g>
+  <g fill="#0f1b2d" stroke="#7e97b8" stroke-width="6">
+    <circle cx="315" cy="315" r="62"/>
+    <circle cx="585" cy="375" r="62"/>
+  </g>
+  <g fill="#2b4266" stroke="#9bb4d3" stroke-width="5">
+    <circle cx="315" cy="315" r="34"/>
+    <circle cx="585" cy="375" r="34"/>
+  </g>
+  <g fill="#0f1b2d" stroke="#7e97b8" stroke-width="6">
+    <path d="M445 285h30v34h34v30h-34v34h-30v-34h-34v-30h34Z"/>
+  </g>
+  <g fill="#22365a" stroke="#9bb4d3" stroke-width="5">
+    <circle cx="695" cy="285" r="25"/>
+    <circle cx="755" cy="335" r="25"/>
+    <circle cx="635" cy="335" r="25"/>
+    <circle cx="695" cy="385" r="25"/>
+  </g>
+  <g fill="#c7d8ee" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="700" text-anchor="middle">
+    <text x="695" y="293">A</text>
+    <text x="755" y="343">B</text>
+    <text x="635" y="343">X</text>
+    <text x="695" y="393">Y</text>
+  </g>
+  <g fill="#22365a" stroke="#7e97b8" stroke-width="5">
+    <rect x="386" y="214" width="58" height="28" rx="12"/>
+    <rect x="456" y="214" width="58" height="28" rx="12"/>
+    <rect x="430" y="252" width="40" height="26" rx="12"/>
+  </g>
+  <g fill="#b9cbe4" font-family="Segoe UI, Arial, sans-serif" font-size="15" text-anchor="middle">
+    <text x="415" y="234">View</text>
+    <text x="485" y="234">Menu</text>
+    <text x="450" y="271">Home</text>
+  </g>
+</svg>

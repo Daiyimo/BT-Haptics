@@ -21,6 +21,10 @@ let statusPolling = false;
 let reportRateRequest = 0;
 let reportRateBusy = false;
 
+function isFlydigiDevice(device) {
+  return device?.brand === "flydigi" || device?.provider === "flydigi";
+}
+
 function requireRevision(result, label) {
   if (!result?.tag) throw new Error(`${label}响应缺少版本标识（ETag），请刷新设备后重试。`);
   return result;
@@ -52,7 +56,8 @@ export async function refreshDevices(event, background = false, activity = false
          scan.devices.every((d,i) => d.id === previousDevices[i].id && d.art === previousDevices[i].art &&
            d.name === previousDevices[i].name && d.input === previousDevices[i].input &&
            d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status &&
-           JSON.stringify(d.dsBridge) === JSON.stringify(previousDevices[i].dsBridge))))) return;
+           JSON.stringify(d.dsBridge) === JSON.stringify(previousDevices[i].dsBridge) &&
+           JSON.stringify(d.flydigiDiagnostics) === JSON.stringify(previousDevices[i].flydigiDiagnostics))))) return;
     state.devices = scan.devices;
     state.scanIssue = scan.issue;
     if (previous && selectedDevice() && (state.profile || state.profileTags.audio || state.dualSense ||
@@ -108,6 +113,7 @@ async function retryMissingData(device) {
     !state.profileTags.audio && retry("profile", "配置", ({data, tag}) => {
       state.profile = data;
       state.profileTags.audio = tag;
+      (state.savedSourceModes ??= {})[device.id] = data?.sourceMode ?? "custom";
       applyProfileToForm();
       if (usesGameAudio()) refreshAudioProcesses();
     }),
@@ -154,7 +160,8 @@ function renderDevices() {
     image.src = productImage(device);
     image.alt = "";
     icon.append(image);
-    if (!device.art?.startsWith("pad/")) icon.append(document.querySelector("#liveProduct .product-art svg").cloneNode(true));
+    if (!isFlydigiDevice(device) && !device.art?.startsWith("pad/"))
+      icon.append(document.querySelector("#liveProduct .product-art svg").cloneNode(true));
     const copy = document.createElement("span");
     copy.className = "device-copy";
     const name = document.createElement("span");
@@ -195,7 +202,19 @@ function renderDevices() {
     note.className = "input-rate-note";
     note.textContent = "等待状态数据";
     rate.append(label, value, note);
-    item.append(button, battery, profileRate, rate, serialRow(device, name.textContent));
+    const serial = serialRow(device, name.textContent);
+    if (isFlydigiDevice(device)) {
+      // APEX 5 has no verified battery, serial, vendor-button or report-rate
+      // contract in this phase. Keep the rows hidden rather than presenting
+      // "unsupported" data as if it were a measurable capability.
+      for (const row of [battery, profileRate, rate, serial]) row.hidden = true;
+      const capability = document.createElement("div");
+      capability.className = "device-capability-note";
+      capability.textContent = "飞智 APEX 5：候选只读，物理绑定未验证，禁止应用马达输出；可查看 XInput 槽位与 HID 描述符。";
+      item.append(button, battery, profileRate, rate, serial, capability);
+    } else {
+      item.append(button, battery, profileRate, rate, serial);
+    }
     list.append(item);
   }
   if (!selectedDevice()) select.prepend(new Option("请选择手柄", ""));
@@ -340,8 +359,21 @@ function renderDevicePresentation(device) {
   $("previewAudio").textContent = device?.channelCount === 2 ? "握把音频" : device?.shoulders === false ? "四通道音频" : "六通道音频";
   $("brandModel").textContent = device?.name ?? "北通鲲鹏系列";
   document.documentElement.classList.toggle("four-channel", device?.shoulders === false);
+  document.documentElement.classList.toggle("grip-only", device?.gripContinuous === true);
   document.documentElement.classList.toggle("rumble-triggers", !!device?.linear);
   $("deviceDetails").textContent = device ? device.status : state.scanIssue || "接上手柄或接收器后，点击刷新检测。";
+  const evidence = $("flydigiEvidence");
+  const evidenceText = $("flydigiEvidenceText");
+  if (evidence && evidenceText) {
+    const diag = device?.flydigiDiagnostics;
+    evidence.hidden = !isFlydigiDevice(device) || !diag;
+    if (!evidence.hidden) {
+      const slots = (diag.xinputSlots || []).map(s => "槽位 " + s.slot + "：" + (s.online ? "在线" : "离线") + "  " + (s.vendorId ?? "?") + ":" + (s.productId ?? "?"));
+      const collections = (diag.collections || []).map(c => "MI_" + c.mi + " · UsagePage " + (c.usagePage ?? "未知") + " · Usage " + (c.usage ?? "未知") + " · I/O/F " + (c.inputReportBytes ?? "?") + "/" + (c.outputReportBytes ?? "?") + "/" + (c.featureReportBytes ?? "?"));
+      evidenceText.textContent = ["USB 父设备：" + (diag.usbParentPresent ? "有" : "未确认") + "；MI_00：" + (diag.mi00Present ? "有" : "未确认") + "；FFA0：" + (diag.ffa0Collections ?? 0),
+        "连接方式：USB / 2.4G 未区分；物理绑定未验证；禁止马达输出", ...slots, ...collections].join("\n");
+    } else evidenceText.textContent = "";
+  }
   $("demoActions").hidden = !!device;
   $("demoProduct").hidden = !!device;
   $("liveProduct").hidden = !device;
@@ -351,6 +383,8 @@ function renderDevicePresentation(device) {
   const url = productImage(device);
   if (image.getAttribute("src") !== url) image.src = url;
   product.classList.toggle("illustrated", !!device?.art?.startsWith("pad/"));
+  const overlay = product.querySelector(".product-art svg");
+  if (typeof overlay?.toggleAttribute === "function") overlay.toggleAttribute("hidden", isFlydigiDevice(device));
   if (device) image.alt = device.name;
   updateModeAvailability();
 }
@@ -365,10 +399,13 @@ async function loadDeviceData(device) {
   state.demo = !device;
   state.loading = !!device;
   state.dirty.clear();
+  state.sourceModeUndo = null;
+  state.keepSourceModeUndo = false;
   state.audioProcessId = "";
   state.suggestGame = false;
   state.profile = null;
   state.profileTags = {};
+  if (device) delete (state.savedSourceModes ??= {})[device.id];
   state.presets = [];
   state.presetTag = null;
   state.dualSense = null;
@@ -400,6 +437,8 @@ async function loadDeviceData(device) {
     if (profile.status === "fulfilled") {
       state.profile = profile.value.data;
       state.profileTags.audio = profile.value.tag;
+      if (device) (state.savedSourceModes ??= {})[device.id] =
+        profile.value.data?.sourceMode ?? "custom";
     }
     if (presetList.status === "fulfilled") {
       state.presets = presetList.value.data ?? [];
@@ -623,6 +662,14 @@ export async function loadReportRate(device = selectedDevice()) {
     state.reportRateLoading = false;
     state.reportRateError = "";
     renderReportRate(null, !device ? "请先选择手柄。" : "演示模式不读取真实手柄配置档位。");
+    return;
+  }
+  if (isFlydigiDevice(device) || device.capabilities?.reportRate === false) {
+    state.reportRate = { supported: false, message: "飞智 APEX 5 不支持读取或切换配置档位。" };
+    state.reportRateUnknown = false;
+    state.reportRateLoading = false;
+    state.reportRateError = "";
+    renderReportRate(state.reportRate);
     return;
   }
   if (state.serviceDisconnected) {

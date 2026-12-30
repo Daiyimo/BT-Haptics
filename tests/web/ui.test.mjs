@@ -52,6 +52,25 @@ test("browser XInput aliases use a uniquely matched device and never guess betwe
   assert.ok(!matchesProduct(pad, device));
 });
 
+test("Flydigi APEX 5 uses its own generic art and never a Betong or shared-alias binding", async () => {
+  const { displayName, isFlydigi, matchesProduct, productImage } =
+    await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
+  const apex = { brand: "flydigi", provider: "flydigi", pid: "2501", name: "飞智八爪鱼5（APEX 5）",
+    input: true, art: "flydigi/apex5-generic" };
+  assert.equal(isFlydigi(apex), true);
+  assert.equal(matchesProduct({ id: "20bc-2501-BEITONG" }, apex), false);
+  assert.equal(matchesProduct({ id: "Vendor: 37d7 Product: 2501" }, apex), false);
+  assert.equal(productImage(apex), "/flydigi-apex5-generic.svg");
+  assert.equal(productImage(apex, true), "/flydigi-apex5-generic.svg");
+  const pad = { index: 0, mapping: "standard",
+    id: "Xbox 360 Controller (XInput STANDARD GAMEPAD) Vendor: 045e Product: 02e0" };
+  const name = displayName(pad, [apex], 1);
+  assert.equal(name, pad.id);
+  assert.ok(!name.includes("飞智"));
+  assert.ok(!matchesProduct({ id: "Gamepad (Vendor: 045e Product: 02e0)" }, apex));
+  assert.ok(!matchesProduct({ id: "Gamepad (Vendor: 37d7 Product: 2501)" }, apex));
+});
+
 test("local reports drive buttons, triggers and axes before a browser connection", async () => {
   const {reportPad} = await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
   const report = {available:true, buttons:1, axes:[0.5,0,-1,0.3], triggers:[0,128]};

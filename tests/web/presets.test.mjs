@@ -125,3 +125,70 @@ test("preset apply is disabled and guarded until profile and audio ETag are load
     t.mock.timers.reset();
   }
 });
+
+test("a legacy audio preset cannot silently leave pure and an explicit switch needs confirmation", (t) => {
+  const keys = [
+    "devices", "selectedId", "demo", "loading", "saving", "resetting", "busy",
+    "motorTesting", "presetsBusy", "serviceDisconnected", "mode", "dirty",
+    "profile", "profileTags", "presets", "presetTag", "session", "activeDevice",
+    "savedSourceModes", "sourceModeUndo", "keepSourceModeUndo", "editRevision", "loadRevision"
+  ];
+  const previous = Object.fromEntries(keys.map((key) => [key, state[key]]));
+  const previousDocument = globalThis.document;
+  const previousOption = globalThis.Option;
+  const previousConfirm = globalThis.confirm;
+  const elements = new Map();
+  globalThis.document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, fakeElement(id));
+      return elements.get(id);
+    },
+    createElement: fakeElement
+  };
+  globalThis.Option = class Option {
+    constructor(text, value) {
+      this.textContent = text;
+      this.value = value;
+    }
+  };
+  const confirms = [];
+  globalThis.confirm = message => { confirms.push(message); return false; };
+  try {
+    Object.assign(state, {
+      devices: [{ id: "pad", pid: "5173", name: "Pad", nativeRhythm: true }],
+      selectedId: "pad", demo: false, loading: false, saving: false, resetting: false,
+      busy: false, motorTesting: false, presetsBusy: false, serviceDisconnected: false,
+      mode: "audio", dirty: new Set(), profile: { audioResponse: "rhythm", sourceMode: "pure" },
+      profileTags: { audio: '"audio"' }, presets: [], presetTag: '"presets"', session: null,
+      activeDevice: null, savedSourceModes: { pad: "pure" }, sourceModeUndo: null,
+      keepSourceModeUndo: false, editRevision: 0, loadRevision: 0
+    });
+
+    state.presets = [{ name: "Legacy", settings: { audioResponse: "rhythm", kick: 20 } }];
+    renderPresets();
+    elements.get("presetList").children[0].children[1].click();
+    assert.equal(state.profile.sourceMode, "pure");
+    assert.equal(state.dirty.size, 0);
+    assert.match(elements.get("toast").textContent, /当前是纯净模式/);
+    assert.equal(confirms.length, 0);
+
+    state.presets = [{
+      name: "Explicit deep",
+      settings: { audioResponse: "rhythm", sourceMode: "deep", grip: true, audioGrip: true }
+    }];
+    renderPresets();
+    elements.get("presetList").children[0].children[1].click();
+    assert.equal(state.profile.sourceMode, "pure");
+    assert.equal(state.dirty.size, 0);
+    assert.equal(confirms.length, 1);
+    assert.match(confirms[0], /来源模式将从「纯净」切换为「深感」/);
+  } finally {
+    Object.assign(state, previous);
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousOption === undefined) delete globalThis.Option;
+    else globalThis.Option = previousOption;
+    if (previousConfirm === undefined) delete globalThis.confirm;
+    else globalThis.confirm = previousConfirm;
+  }
+});

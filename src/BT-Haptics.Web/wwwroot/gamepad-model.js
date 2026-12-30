@@ -2,7 +2,12 @@
 // Copyright (c) 2026 Daiyimo
 
 // A single artwork URL drives the list, the selected product and its test diagram.
+export function isFlydigi(device) {
+  return device?.brand === "flydigi" || device?.provider === "flydigi";
+}
+
 export function productImage(device, localArt = globalThis.document?.documentElement?.classList?.contains("local-art")) {
+  if (isFlydigi(device)) return "/flydigi-apex5-generic.svg";
   if (/^pad\/[0-9a-f]{4}(?:\.svg)?$/i.test(device?.art)) return "/" + device.art;
   return localArt ? "/device-kp70c.jpg" : "/kunpeng706d.png";
 }
@@ -77,6 +82,9 @@ export function physicalDiagramButtons(input, { rawCombo = false, heldFaces = 0,
 
 // A Windows XInput alias alone cannot identify which physical pad was picked.
 export function matchesProduct(pad, device) {
+  // A Flydigi browser identifier is not a physical container binding, and a
+  // 20BC identifier must never match a Flydigi PID.
+  if (isFlydigi(device) || !pad?.id) return false;
   const pair = pad.id.match(/(?:^|[^0-9a-f])20bc(?:\s*[:-]\s*|[,\s&]+(?:product|pid)\s*[:_]\s*)([0-9a-f]{4})(?![0-9a-f])/i);
   return !!pair && pair[1].toUpperCase() === device.pid;
 }
@@ -84,7 +92,10 @@ export function matchesProduct(pad, device) {
 export function displayName(pad, devices, count) {
   const native = devices.filter(d => matchesProduct(pad, d));
   if (native.length) return native[0].name + (native.length > 1 ? " · 按键确认" : "");
-  if (pad.mapping === "standard" && /xinput|xbox\s*360/i.test(pad.id) && !/vendor:/i.test(pad.id) && devices.length) {
+  // A browser XInput alias cannot prove the physical container of a Flydigi
+  // APEX 5. Never use a generic alias to name or bind that device.
+  if (pad.mapping === "standard" && /xinput|xbox\s*360/i.test(pad.id) && !/vendor:/i.test(pad.id)
+      && devices.length && !devices.some(isFlydigi)) {
     if (count === 1 && devices.length === 1 && devices[0].input && !devices[0].sessionAttached) return devices[0].name;
     return "XInput 手柄 " + (pad.index + 1) + " · 按键确认";
   }

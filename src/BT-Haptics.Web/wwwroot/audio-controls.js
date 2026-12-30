@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-import { loadChannel } from "./channels.js";
+import { loadChannel, readProfileFromForm } from "./channels.js";
 import { applyDsDecision, currentDsDecision } from "./dualsense.js";
+import { applySourceMode, sourceModeDescription, sourceModeLabel, sourceModeOf, sourceModeStartBlocker, validateSourceProfile } from "./source-modes.js";
 import { $, activeSession, state } from "./state.js";
 import { renderTriggerTuning } from "./trigger-tuning.js";
 import { editableDevice } from "./ui.js";
@@ -14,8 +15,9 @@ export function updateModeAvailability() {
   $("audioResponse").querySelector('[value="adaptive"]').disabled = !rhythmSupported;
   $("audioResponse").querySelector('[value="forza"]').disabled = !rhythmSupported;
   $("audioResponse").disabled = activeSession() || state.loading;
-  $("applyMusicRhythm").disabled = !rhythmSupported || activeSession() || state.loading;
+  $("applyMusicRhythm").disabled = !rhythmSupported || activeSession() || state.loading || sourceModeOf(state.profile) === "pure";
   updateAudioResponseControls();
+  updateSourceModeControls();
   const dualSenseButton = document.querySelector('.segmented button[data-mode="dualsense"]');
   const publicRelease = !document.documentElement.classList.contains("bridge-native");
   dualSenseButton.disabled = !decision.canSelect;
@@ -97,6 +99,13 @@ export function refreshOutputIssue(device = editableDevice()) {
   $("audioOutputIssue").textContent = issue;
   $("audioOutputIssue").hidden = !issue;
   $("restoreAudioGrip").hidden = !issue;
+  // This shortcut would turn an explicit source mode into custom. In pure
+  // mode it must not be a hidden way out; the source-mode picker is the
+  // explicit, confirmed path.
+  const pure = sourceModeOf(state.profile) === "pure"
+    || sourceModeOf({ sourceMode: state.savedSourceModes?.[device?.id] }) === "pure";
+  $("restoreAudioGrip").disabled = pure;
+  $("restoreAudioGrip").title = pure ? "纯净模式请先在来源模式中明确切换并保存，再开启音频握把。" : "";
 }
 
 export function updateResistanceControls() {
@@ -164,10 +173,51 @@ export function updateAudioResponseControls() {
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回原生模式时恢复原来的开关。";
   refreshOutputIssue(device);
   const gripButton = $("gripCompatible");
-  gripButton.disabled = state.loading || !state.profile || !device?.input;
-  gripButton.title = !device ? "请先选择手柄"
+  const savedPure = sourceModeOf({ sourceMode: state.savedSourceModes?.[device?.id] }) === "pure";
+  const pure = sourceModeOf(state.profile) === "pure" || savedPure;
+  gripButton.disabled = state.loading || !state.profile || !device?.input || pure || device?.brand === "flydigi";
+  gripButton.title = pure ? "纯净模式是独立保存的来源选择；请先切换到自定义来源并保存，再使用双握把兼容模式。"
+    : !device ? "请先选择手柄"
     : !device.input ? "需要唯一在线且身份匹配的 XInput 手柄；请检查连接或断开同型号的其他手柄"
     : "连续音量只保留音频握把，关闭肩键、扳机和混合";
+}
+
+export function updateSourceModeControls() {
+  const device = editableDevice();
+  const profile = state.profile;
+  const formProfile = profile && !state.loading ? readProfileFromForm() : profile;
+  const current = sourceModeOf(formProfile);
+  const running = activeSession();
+  const locked = running || state.loading || state.saving || state.resetting || state.busy || state.motorTesting;
+  const issue = formProfile ? (device?.brand === "flydigi" && current !== "pure"
+    ? sourceModeStartBlocker(formProfile, device) : validateSourceProfile(formProfile, device)) : "";
+  const unavailable = [];
+  for (const button of document.querySelectorAll("#sourceModePicker [data-source-mode]")) {
+    const mode = button.dataset.sourceMode;
+    const plan = formProfile ? applySourceMode(formProfile, mode, device) : { ok: false, issue: "配置尚未加载。" };
+    if (formProfile && mode !== current && !plan.ok)
+      unavailable.push(`${sourceModeLabel(mode)}不可用：${plan.issue}`);
+    button.setAttribute("aria-pressed", String(mode === current));
+    button.disabled = !profile || locked || (mode !== current && !plan.ok);
+    button.title = !profile ? "配置尚未加载。"
+      : locked && running ? "请先停止当前会话并等待真实停止，再切换来源模式。"
+      : locked ? "请等待当前操作结束。"
+      : !plan.ok ? plan.issue : "";
+  }
+  $("sourceModeHint").textContent = !profile ? "请先读取手柄配置。"
+    : running ? "当前会话运行中。请先停止并等待真实停止，再切换来源模式；不会自动启动或重启会话。"
+    : locked ? "请等待当前操作结束，再切换来源模式。"
+    : `${sourceModeLabel(current)}：${sourceModeDescription(current)}`;
+  const warning = $("sourceModeIssue");
+  warning.hidden = !issue && !unavailable.length && !(running && profile);
+  warning.textContent = running && profile
+    ? "请先停止当前会话并等待真实停止，再切换来源模式。"
+    : issue ? "当前来源不可用：" + issue : unavailable.join(" ");
+  const undo = $("undoSourceMode");
+  const undoHere = state.sourceModeUndo?.deviceId === device?.id ? state.sourceModeUndo : null;
+  undo.hidden = !undoHere;
+  undo.disabled = !undoHere || locked;
+  undo.title = undo.disabled && undoHere ? "请先等待当前操作结束。" : "";
 }
 
 export function renderMixSummary() {

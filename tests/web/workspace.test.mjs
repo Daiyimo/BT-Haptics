@@ -344,6 +344,7 @@ function deviceCardHarness({ request = () => { throw new Error("device card test
     state, $: element, document,
     Option: class Option { constructor(text, value) { this.textContent = text; this.value = value; } },
     productImage: () => "",
+    isFlydigi: () => false,
     activeSession: () => false,
     selectedDevice: () => state.devices.find(device => device.id === state.selectedId) || null,
     resetFormatScan() {}, renderSession() {}, renderDsChecks() {},
@@ -671,7 +672,8 @@ function configurationHarness() {
     refreshAudioProcesses() {}, refreshSetupAudio() {}, renderDsChecks() {}, resetFormatScan() {},
     usesGameAudio: () => false,
     loadOptions: async () => {},
-    productImage: () => ""
+    productImage: () => "",
+    isFlydigi: () => false
   };
   const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
   const workspace = runInContext(
@@ -726,6 +728,40 @@ test("profile without ETag is a load failure and a later revision restores it", 
   assert.equal(state.profile.kick, 9);
   assert.equal(state.profileTags.audio, '"audio"');
   assert.equal(applied.profile, 1);
+});
+
+test("loadDeviceData records each device's saved source mode and clears stale source undo", async () => {
+  const { state, calls, workspace } = configurationHarness();
+  const first = { ...configDevice, id: "dev-a", pid: "5173" };
+  const second = { ...configDevice, id: "dev-b", pid: "5174" };
+  state.devices = [first, second];
+  state.selectedId = first.id;
+  state.sourceModeUndo = { profile: { sourceMode: "custom" }, dirty: true, deviceId: first.id };
+  state.savedSourceModes = {};
+
+  const loadFirst = workspace.loadDeviceData(first);
+  calls.find(call => call.path.endsWith("/profile")).resolve({ data: { sourceMode: "pure" }, tag: '"a-profile"' });
+  calls.find(call => call.path.endsWith("/presets")).resolve({ data: [], tag: '"a-presets"' });
+  calls.find(call => call.path.endsWith("/dualsense")).resolve({
+    data: { gains: [1, 1, 1, 1], enabled: [true, true, true, true] }, tag: '"a-ds"'
+  });
+  await loadFirst;
+  assert.equal(state.savedSourceModes["dev-a"], "pure");
+  assert.equal(state.sourceModeUndo, null);
+
+  calls.length = 0;
+  const loadSecond = workspace.loadDeviceData(second);
+  assert.equal(state.savedSourceModes["dev-b"], undefined,
+    "the target's saved mode must be unknown until its own profile arrives");
+  calls.find(call => call.path.endsWith("/profile")).resolve({ data: { sourceMode: "custom" }, tag: '"b-profile"' });
+  calls.find(call => call.path.endsWith("/presets")).resolve({ data: [], tag: '"b-presets"' });
+  calls.find(call => call.path.endsWith("/dualsense")).resolve({
+    data: { gains: [1, 1, 1, 1], enabled: [true, true, true, true] }, tag: '"b-ds"'
+  });
+  await loadSecond;
+  assert.equal(state.savedSourceModes["dev-a"], "pure");
+  assert.equal(state.savedSourceModes["dev-b"], "custom");
+  assert.equal(state.profile.sourceMode, "custom");
 });
 
 test("retry results do not overwrite a switched device or unsaved edits", async () => {

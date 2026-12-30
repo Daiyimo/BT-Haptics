@@ -57,6 +57,7 @@ function renderChannelOverrides() {
 
 export function markDirty(mode = "audio") {
   if (state.loading || !hasModeProfile(mode)) return;
+  if (!state.keepSourceModeUndo) state.sourceModeUndo = null;
   if (state.demo) return renderChannelOverrides();
   state.dirty.add(mode);
   state.editRevision++;

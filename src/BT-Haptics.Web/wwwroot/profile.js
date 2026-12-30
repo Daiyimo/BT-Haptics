@@ -7,27 +7,15 @@ import { syncGripRoute, updateModeAvailability } from "./audio-controls.js";
 import { effectFields, cloneDualSense, cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
 import { gameMixes } from "./game-presets.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
+import { changeAudioResponse, preserveActiveSourceMode, sourceModeOf, sourceModeSwitchNotice } from "./source-modes.js";
 import { $, activeSession, hasModeProfile, demoProfile, state } from "./state.js";
 import { setSharedTriggerFields } from "./trigger-tuning.js";
 import { confirmDiscardUnsaved, editableDevice, liveMixIssue, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
 
 // Save six-channel switches across a continuous-mode save and reload.
 export function changeResponse(profile, response) {
-  const next = { ...profile, audioResponse: response };
-  if (response === "continuous") {
-    if (!next.previousChannels && (profile.audioResponse !== "continuous" ||
-        profile.shoulder || profile.trigger || !profile.grip || !profile.audioGrip)) {
-      const { shoulder, grip, audioGrip, trigger, triggerPress } = profile;
-      next.previousChannels = { shoulder, grip, audioGrip, trigger, triggerPress };
-    }
-    Object.assign(next, { shoulder: false, grip: true, audioGrip: true, trigger: false, triggerPress: false });
-  } else {
-    if (profile.audioResponse === "continuous" && profile.previousChannels)
-      Object.assign(next, profile.previousChannels);
-    next.previousChannels = null;
-    Object.assign(next, { dialogueStrength: 0, dialogue: false, bgm: false, gripBgm: false, shoulderBgm: false });
-  }
-  if (response !== profile.audioResponse) next.gamePreset = null;
+  const next = changeAudioResponse(profile, response);
+  if (response !== profile.audioResponse) next.sourceMode = "custom";
   return next;
 }
 
@@ -116,8 +104,12 @@ export async function resetProfile(backup = false) {
       : await request(`/api/devices/${selectedDevice().settingsKey ?? selectedDevice().pid}/defaults`);
     if (selection !== state.loadRevision || edit !== state.editRevision || mode !== state.mode || activeSession()) return;
     if (mode === "audio") {
+      const nextMode = sourceModeOf(defaults.profile);
+      if (nextMode !== sourceModeOf(state.profile)
+          && !confirm(sourceModeSwitchNotice(sourceModeOf(state.profile), nextMode))) return;
       state.audioProcessId = "";
       state.profile = defaults.profile;
+      state.sourceModeUndo = null;
       state.suggestGame = !!state.profile.gamePreset;
       applyProfileToForm();
       refreshSetupAudio();
@@ -182,6 +174,9 @@ export async function applyLiveMix(settings, name) {
   const device = selectedDevice(), tag = state.profileTags.audio;
   const sessionId = state.session?.sessionId;
   if (!device || !tag || !sessionId || liveMixIssue() || state.saving || state.busy) return;
+  const kept = preserveActiveSourceMode(settings, state.profile, device);
+  if (!kept.ok) return toast(kept.issue, true);
+  settings = kept.profile;
   const revision = state.loadRevision, edit = state.editRevision;
   state.saving = true;
   renderSaveState();
@@ -216,6 +211,11 @@ export async function applyLiveMix(settings, name) {
 export async function applyGripCompatible() {
   const device = selectedDevice(), mode = state.mode, tag = state.profileTags.audio;
   if (mode !== "audio" || !device || !tag || !device.input || state.loading || state.saving || state.resetting || state.busy) return;
+  const savedMode = state.savedSourceModes?.[device.id];
+  if (sourceModeOf(state.profile) === "pure" || sourceModeOf({ sourceMode: savedMode }) === "pure") {
+    toast("纯净模式是独立保存的来源选择；请先切换到自定义来源并保存，再使用仅双握把兼容模式。", true);
+    return;
+  }
   if (!confirmDiscardUnsaved("仅双握把兼容模式会替换尚未保存的音频参数。继续吗？", "audio")) return;
   const observed = activeSession() && state.activeDevice?.id === device.id ? state.session?.sessionId ?? null : null;
   const sessionNote = observed
@@ -232,6 +232,9 @@ export async function applyGripCompatible() {
     }, true);
     if (selection !== state.loadRevision) return;
     state.profileTags.audio = saved.tag;
+    (state.savedSourceModes ??= {})[device.id] = sourceModeOf(saved.data);
+    state.sourceModeUndo = null;
+    state.keepSourceModeUndo = false;
     if (saved.tag === tag) {
       if (edit === state.editRevision) {
         state.profile = saved.data;
@@ -266,6 +269,10 @@ export function applySavedProfile(mode, saved) {
       state.suggestGame = saved.data.audioResponse === "adaptive" && !!saved.data.gamePreset;
     }
     state.profile = saved.data;
+    const device = selectedDevice();
+    if (device) (state.savedSourceModes ??= {})[device.id] = sourceModeOf(saved.data);
+    state.sourceModeUndo = null;
+    state.keepSourceModeUndo = false;
     applyProfileToForm();
     if (usesGameAudio() && !state.busy) refreshAudioProcesses();
   } else {
@@ -279,6 +286,7 @@ export function applySavedProfile(mode, saved) {
 export function setMode(mode) {
   if (activeSession() || state.busy || state.motorTesting || state.saving || state.resetting) return;
   state.mode = mode;
+  state.sourceModeUndo = null;
   updateModeAvailability();
   renderSaveState();
   renderSession(state.session);

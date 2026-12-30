@@ -14,6 +14,7 @@ export const state = {
   editRevision: 0,
   profile: null,
   profileTags: {},
+  savedSourceModes: {},
   presets: [],
   presetTag: null,
   presetsBusy: false,
@@ -40,6 +41,8 @@ export const state = {
   audioProcessHint: "播放游戏声音后刷新并选择进程。",
   mode: "audio",
   dirty: new Set(),
+  sourceModeUndo: null,
+  keepSourceModeUndo: false,
   channelIndex: 0,
   busy: false,
   motorTesting: false
@@ -57,6 +60,7 @@ export const demoDevice = {
 };
 export const demoProfile = {
   audioResponse: "rhythm",
+  sourceMode: "custom",
   voiceFilter: "balanced", impactProtection: true,
   shoulder: true, shoulderGain: 42, grip: true, audioGrip: true, gripGain: 52, trigger: true, adaptiveTriggers: true,
   base: 0, kick: 16, start: 3, frequency: 20, sensitivity: 100, shoulderThreshold: 2,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { download, request, toast } from "./api.js";
-import { renderBlendRatio, updateAudioResponseControls, renderMixSummary, syncGripRoute, updateResistanceControls } from "./audio-controls.js";
+import { renderBlendRatio, updateAudioResponseControls, updateModeAvailability, renderMixSummary, syncGripRoute, updateResistanceControls } from "./audio-controls.js";
 import { effectFields, commonChannel, loadChannel, readProfileFromForm, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
 import { checkRenderFormats, confirmVisiblePad, dsStartIssue, isolationRequested, setIsolationChoice } from "./dualsense.js";
 import { bindGameLibrary } from "./game-library.js";
@@ -9,6 +9,7 @@ import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { applyGripCompatible, applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
 import { navigateTo, renderRoute, setView } from "./routing.js";
 import { gameOnly, refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
+import { adapterInputChange, adapterInputSwitchNotice, applyReplacementSourceMode, applySourceMode, markManualSourceMode, restoreSourceModeUndo, sourceModeDescription, sourceModeLabel, sourceModeMotorIssue, sourceModeOf, sourceModeStartBlocker, sourceModeSwitchNotice, sourceModeUndoSnapshot } from "./source-modes.js";
 import { bindRack } from "./effect-rack.js";
 import { bindSticks } from "./stick-tuning.js";
 import { bindSixChannelPreview } from "./six-channel-preview.js";
@@ -17,7 +18,11 @@ import { buildMusicRhythmProfile, buildRhythmTriggerProfile, refreshTriggerPrese
 import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
 import { bindOptions, bindReportRate, commitPlaybackGain, pollStatus, refreshDevices, selectDevice } from "./workspace.js";
 
-async function toggleSession() {
+export async function toggleSession() {
+  if (state.mode === "audio" && !activeSession() && sourceModeOf(state.profile) === "pure") {
+    toast("纯净模式仅使用游戏物理 XInput 直通；请在游戏内开启震动，本应用不会发送启动请求，也不会主动向马达发送测试指令。全局「手柄防休眠」心跳与只读状态/电量查询独立于本模式，且不会被自动关闭。");
+    return;
+  }
   const device = selectedDevice();
   const mode = state.mode;
   const selection = state.loadRevision, edit = state.editRevision;
@@ -45,6 +50,11 @@ async function toggleSession() {
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;
       if (device.id !== state.selectedId || selection !== state.loadRevision || edit !== state.editRevision) return;
+      const sourceIssue = mode === "audio" ? sourceModeStartBlocker(state.profile, editableDevice()) : "";
+      if (sourceIssue) {
+        toast(sourceIssue, true);
+        return;
+      }
       if (gameOnly()) {
         toast("当前由游戏控制震动，请在游戏设置里开启震动。");
         return;
@@ -87,6 +97,10 @@ async function toggleSession() {
 export async function runMotorTest(device, channel) {
   if (state.busy || state.motorTesting || activeSession() || state.selectedId !== device.id)
     throw new Error("请等待当前设备操作结束再测试震动。");
+  if (!state.profile || state.loading || !Object.prototype.hasOwnProperty.call(state.savedSourceModes || {}, device.id))
+    throw new Error("当前设备的来源模式尚未确认，请重新读取配置后再测试震动。");
+  const sourceIssue = sourceModeMotorIssue(state.profile, state.savedSourceModes?.[device.id]);
+  if (sourceIssue) throw new Error(sourceIssue);
   state.motorTesting = true;
   document.dispatchEvent(new CustomEvent("bth:motor-test", { detail: true }));
   renderSession(state.session);
@@ -115,6 +129,92 @@ async function testSetupMotor() {
     feedback.classList.add("error");
     feedback.textContent = error.message;
   }
+}
+
+function chooseSourceMode(mode) {
+  const device = editableDevice();
+  if (!state.profile || state.loading || state.saving || state.resetting || state.busy || state.motorTesting) return;
+  if (activeSession()) {
+    toast("请先停止当前会话并等待真实停止，再切换来源模式。", true);
+    return;
+  }
+  // Sliders, checkboxes and nested channel/trigger edits live in the real
+  // form. Never snapshot or plan from the last state.profile assignment.
+  const current = readProfileFromForm();
+  if (mode === sourceModeOf(current)) return;
+  const plan = applySourceMode(current, mode, device);
+  if (!plan.ok) {
+    toast(plan.issue, true);
+    return;
+  }
+  const label = sourceModeLabel(mode);
+  const impact = plan.changes.length ? plan.changes.join("\n") : "只更改来源模式标签。";
+  if (!confirm(`切换到「${label}」？\n${sourceModeDescription(mode)}\n${impact}\n\n仅修改当前表单，保存后生效；上一版可用「恢复备份」找回。`)) return;
+  const previous = sourceModeUndoSnapshot(current, state.dirty.has("audio"), device?.id);
+  state.profile = plan.profile;
+  state.sourceModeUndo = previous;
+  state.keepSourceModeUndo = true;
+  applyProfileToForm();
+  markDirty("audio");
+  state.keepSourceModeUndo = false;
+  renderSession(state.session);
+  if (usesGameAudio()) refreshAudioProcesses();
+  toast(`已应用「${label}」来源模式，保存配置后生效。`);
+}
+
+// The adapter-input checkbox is source-critical: under an explicit mode it
+// requires an explicit switch to custom, and a running session is never
+// retargeted. Exported so the real event path can be exercised by tests.
+export function changeAdapterInput() {
+  const node = $("adapterInput");
+  const current = state.profile;
+  const checked = node.checked;
+  const plan = adapterInputChange(current, checked, activeSession(), selectedDevice());
+  if (!plan.ok) {
+    node.checked = current?.adapterInput === true;
+    toast(plan.issue, true);
+    return false;
+  }
+  if (plan.changedMode && !confirm(adapterInputSwitchNotice(checked))) {
+    node.checked = current?.adapterInput === true;
+    return false;
+  }
+  state.profile = plan.profile;
+  markDirty();
+  renderSession(state.session);
+  return true;
+}
+
+function undoSourceMode() {
+  const undo = state.sourceModeUndo;
+  if (!undo || activeSession() || state.loading || state.saving || state.resetting || state.busy || state.motorTesting) return;
+  const restored = restoreSourceModeUndo(undo, editableDevice()?.id);
+  if (!restored) {
+    state.sourceModeUndo = null;
+    renderSaveState();
+    return;
+  }
+  state.profile = restored.profile;
+  state.dirty.delete("audio");
+  if (restored.dirty) state.dirty.add("audio");
+  state.editRevision++;
+  state.sourceModeUndo = null;
+  applyProfileToForm();
+  renderSaveState();
+  renderSession(state.session);
+  if (usesGameAudio()) refreshAudioProcesses();
+  toast("已撤销未保存的来源模式应用。");
+}
+
+// Bind the real picker/undo controls so regression tests can exercise the
+// same event path without booting the whole page.
+export function bindSourceModeControls() {
+  $("sourceModePicker").addEventListener("click", event => {
+    const button = event.target.closest("[data-source-mode]");
+    if (!button || button.disabled || !$("sourceModePicker").contains(button)) return;
+    chooseSourceMode(button.dataset.sourceMode);
+  });
+  $("undoSourceMode").addEventListener("click", undoSourceMode);
 }
 
 function bindRange(id, outputId, suffix = "%") {
@@ -257,18 +357,37 @@ export function bindEvents() {
     renderSession(state.session);
     refreshSetupAudio();
   });
+  bindSourceModeControls();
   $("applyMusicRhythm").addEventListener("click", () => {
     if (activeSession() || state.loading || !state.profile || state.resetting) return;
+    const device = editableDevice();
+    const current = readProfileFromForm();
+    if (sourceModeOf(current) === "pure") {
+      toast("当前是纯净模式，音乐节奏方案属于音频参数。请先在来源模式中明确切换并保存，再套用音频方案。", true);
+      return;
+    }
     if (!confirmDiscardUnsaved("套用音乐节奏方案会替换未保存的音频参数。继续吗？", "audio")) return;
-    state.profile = buildMusicRhythmProfile(readProfileFromForm(), editableDevice());
+    const candidate = { ...buildMusicRhythmProfile(current, device), sourceMode: "custom" };
+    const plan = applyReplacementSourceMode(candidate, current, device);
+    if (!plan.ok) return toast(plan.issue, true);
+    if (plan.changedMode && !confirm(sourceModeSwitchNotice(sourceModeOf(current), sourceModeOf(plan.profile)))) return;
+    if (!plan.changedMode && plan.clearedAdapter && !confirm(adapterInputSwitchNotice(true))) return;
+    state.profile = plan.profile;
     state.audioProcessId = "";
     state.suggestGame = false;
     applyProfileToForm(); markDirty();
+    renderSession(state.session);
     toast("已套用六通道音乐节奏方案，保存配置后启动；左右参数与频段曲线已一起更新。");
   });
   $("gripCompatible").addEventListener("click", applyGripCompatible);
   $("restoreAudioGrip").addEventListener("click", () => {
     if (!state.profile || state.loading || state.saving || state.resetting) return;
+    const device = selectedDevice();
+    if (sourceModeOf(state.profile) === "pure"
+        || sourceModeOf({ sourceMode: state.savedSourceModes?.[device?.id] }) === "pure") {
+      toast("纯净模式请先在来源模式中明确切换并保存，再开启音频握把。", true);
+      return;
+    }
     $("gripEnabled").checked = true;
     $("gripSource").value = "audio";
     $("gripEnabled").dispatchEvent(new Event("change"));
@@ -308,9 +427,16 @@ export function bindEvents() {
   for (const id of ["gripEnabled", "gripSource", "triggerEnabled", "triggerPress", "shoulderEnabled", "shoulderPress", "bgmSuppression", "dialogueLowLatency","adaptiveGripCurve","adaptiveShoulderEcho","adaptiveResistance",
     "focusEffects","voiceFilter","impactProtection","harmonicSuppression","autoGain","adapterInput"]) {
     $(id).addEventListener("change", () => {
+      if (id === "adapterInput") {
+        changeAdapterInput();
+        return;
+      }
+      if (["gripEnabled", "gripSource", "triggerEnabled", "shoulderEnabled"].includes(id))
+        state.profile = markManualSourceMode(state.profile);
       markDirty();
       if (["gripEnabled","gripSource","shoulderEnabled","triggerEnabled"].includes(id)) {
         syncGripRoute(id);
+        updateModeAvailability();
         renderSession(state.session);
         if (usesGameAudio() && !state.audioProcessId) refreshAudioProcesses();
       } else if (id === "adaptiveResistance") {
@@ -407,12 +533,21 @@ function applyTriggerPreset() {
   const device = editableDevice();
   if (!device?.direct || !state.profile || state.loading || state.resetting) return;
   const choice = $("triggerPreset").value;
-  const modeError = triggerPresetModeError(choice, state.profile, state.presets);
+  const current = readProfileFromForm();
+  const modeError = triggerPresetModeError(choice, current, state.presets);
   if (modeError) return toast(modeError, true);
+  const previousMode = sourceModeOf(current);
+  if (previousMode === "pure") {
+    toast("当前是纯净模式，扳机方案属于音频参数。请先在来源模式中明确切换并保存，再套用扳机方案。", true);
+    return;
+  }
   if (!confirmDiscardUnsaved("套用扳机方案会替换未保存的音频参数。继续吗？", "audio")) return;
+  // Work from the real form so unsaved gains and nested channel/trigger edits
+  // participate in the preset and in the mode-change confirmation below.
+  state.profile = current;
   const builtIn = triggerStarts[choice];
   if (choice === "rhythm") {
-    state.profile = buildRhythmTriggerProfile(readProfileFromForm(), device);
+    state.profile = buildRhythmTriggerProfile(current, device);
     if (state.profile.audioResponse === "adaptive") state.profile.adaptiveTriggers = true;
     applyProfileToForm();
   } else if (builtIn) {
@@ -442,6 +577,21 @@ function applyTriggerPreset() {
     state.profile.triggers = preset.triggers ?? null;
     loadChannel();
   }
+  // Trigger presets change critical source fields just like manually toggling
+  // the trigger checkbox. Never let them silently turn pure/deep/full into
+  // custom; if the mode changes, ask first and restore the original form on
+  // cancel.
+  const nextProfile = markManualSourceMode(state.profile);
+  if (sourceModeOf(nextProfile) !== previousMode
+      && !confirm(sourceModeSwitchNotice(previousMode, sourceModeOf(nextProfile)))) {
+    state.profile = current;
+    applyProfileToForm();
+    renderSaveState();
+    return;
+  }
+  state.profile = nextProfile;
+  updateModeAvailability();
+  renderSession(state.session);
   markDirty();
   renderTriggerTuning();
   toast(state.demo ? "已套用到演示参数。" : "已套用扳机方案，保存配置后生效。");

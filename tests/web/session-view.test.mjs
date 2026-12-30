@@ -119,6 +119,38 @@ test("restoring the grip hides the warning before saving the profile", () => {
   }
 });
 
+test("the restore-grip shortcut is disabled in pure mode, including a saved pure target", () => {
+  const savedProfile = state.profile;
+  const savedModes = state.savedSourceModes;
+  const form = { audioResponse: { value: "rhythm" }, gripEnabled: { checked: false },
+    gripSource: { value: "native" }, shoulderEnabled: {}, triggerEnabled: {},
+    audioOutputIssue: {}, restoreAudioGrip: {} };
+  globalThis.document = { getElementById: id => form[id] };
+  try {
+    state.savedSourceModes = { dev: "custom" };
+    state.profile = { audioResponse: "rhythm", grip: false, audioGrip: false, sourceMode: "pure" };
+    refreshOutputIssue({ id: "dev" });
+    assert.equal(form.restoreAudioGrip.hidden, false);
+    assert.equal(form.restoreAudioGrip.disabled, true);
+    assert.match(form.restoreAudioGrip.title, /来源模式/);
+
+    // The saved profile still owns pure while the form has unsaved edits.
+    state.savedSourceModes.dev = "pure";
+    state.profile = { audioResponse: "rhythm", grip: false, audioGrip: false, sourceMode: "custom" };
+    refreshOutputIssue({ id: "dev" });
+    assert.equal(form.restoreAudioGrip.disabled, true);
+
+    state.savedSourceModes.dev = "custom";
+    refreshOutputIssue({ id: "dev" });
+    assert.equal(form.restoreAudioGrip.disabled, false);
+    assert.equal(form.restoreAudioGrip.title, "");
+  } finally {
+    delete globalThis.document;
+    state.profile = savedProfile;
+    state.savedSourceModes = savedModes;
+  }
+});
+
 test("terminal diagnostics keep the export panel available after a session stops", () => {
   const source = readFileSync(
     new URL("../../src/BT-Haptics.Web/wwwroot/session-view.js", import.meta.url),

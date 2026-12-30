@@ -115,6 +115,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .device-serial span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
 .device-serial small { display: block; margin-top: 3px; color: var(--ink); font: 11px/1.4 var(--mono); }
 .device-serial .serial-link { flex: none; min-height: 24px; padding: 0; }
+.device-capability-note { margin: 6px 10px 2px; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .device-battery { display: flex; align-items: center; gap: 8px; margin: 10px 10px 0; color: var(--muted); font-size: 11px; }
 .battery-state { margin-left: auto; color: var(--green-ink); }
 .battery-value { color: var(--ink); font: 12px/1.4 var(--mono); }
@@ -610,6 +611,23 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 #responsePicker button[aria-pressed=true] svg { stroke: var(--red); }
 #responsePicker button:disabled[aria-pressed=true] { opacity: 1; }
 .response-select:focus-within + #responsePicker { outline: 2px solid var(--red); outline-offset: 3px; }
+#sourceModePicker { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
+#sourceModePicker button {
+  position: relative; text-align: left; min-width: 0; padding: 14px 34px 14px 16px;
+  border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line-strong); color: var(--ink);
+}
+#sourceModePicker button::after {
+  content: ""; width: 14px; height: 14px; border-radius: 50%; position: absolute; top: 16px; right: 14px;
+  box-sizing: border-box; border: 1px solid var(--line-strong); background: var(--panel);
+}
+#sourceModePicker button strong { display: block; font-size: 15px; }
+#sourceModePicker button span { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.45; }
+#sourceModePicker button:enabled:hover { border-color: var(--red); }
+#sourceModePicker button[aria-pressed=true] { background: var(--red-softer); border-color: var(--red); color: var(--red-ink); box-shadow: inset 0 0 0 .5px currentColor; }
+#sourceModePicker button[aria-pressed=true]::after { border: 4px solid var(--red); }
+#sourceModePicker button:disabled { cursor: not-allowed; }
+#sourceModePicker button:disabled[aria-pressed=true] { opacity: 1; }
+.source-mode-issue { color: var(--red-ink); }
 #engineTrial { color: var(--red-ink); border-color: #ebc7c9; }
 #engineTrial svg { fill: currentColor; width: 14px; height: 14px; }
 #effectControls, #stickTuning, #outputDiagnostics { padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }
@@ -627,7 +645,7 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 #effectControls output { font: bold 13px var(--mono); color: var(--red-ink); }
 #effectControls .check-row { align-self: center; }
 @media (max-width: 1100px) {
-  #responsePicker, #effectControls .control-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #responsePicker, #sourceModePicker, #effectControls .control-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 @media (max-width: 600px) {
   #responsePicker { gap: 8px; }
@@ -836,6 +854,7 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .illustrated .product-art { width: min(225px, 100%); }
 .illustrated .product-art img, .device-icon img[src^="/pad/"] { transform: scale(1.075); }
 .illustrated .product-art svg, .four-channel .meter:has(#meterShoulderLeft, #meterShoulderRight),
+.grip-only .meter:has(#meterTriggerLeft, #meterTriggerRight),
 .four-channel label:has(#adaptiveShoulderEcho), .four-channel .game-mix span:first-child,
 .rumble-triggers label:has(#adaptiveResistance, #mix-dynamic), .rumble-triggers [data-travel],
 .rumble-triggers [data-travel-preview] { display: none; }
@@ -916,3 +935,5 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .diag-layer.failed{color:#aa2727;font-weight:600}
 .diag-layer.pending{color:#8a5a12}
 .diag-layer.observed{color:#0b6b55}
+
+#flydigiEvidenceText { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }

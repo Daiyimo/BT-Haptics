@@ -5,9 +5,10 @@ import { cloneProfile, readProfileFromForm } from "./channels.js";
 import { updateGameAvailability } from "./game-presets.js";
 import { applyLiveMix, applyProfileToForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";
+import { adapterInputSwitchNotice, applyReplacementSourceMode, sourceModeLabel, sourceModeOf, sourceModeSwitchNotice } from "./source-modes.js";
 import { $, activeSession, state } from "./state.js";
 import { refreshTriggerPresets } from "./trigger-tuning.js";
-import { confirmDiscardUnsaved, markDirty, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
+import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
 
 export function presetApplyIssue(preset) {
   if (!state.profile) return "手柄配置尚未加载，请重新读取后再应用预设。";
@@ -57,15 +58,23 @@ export function renderPresets() {
         return toast("请先停止当前会话，再应用此音频预设。", true);
       if (!confirmDiscardUnsaved(`应用预设「${preset.name}」会替换未保存的音频参数。继续吗？`, "audio")) return;
       if (live) return applyLiveMix(preset.settings, preset.name);
+      const plan = applyReplacementSourceMode(preset.settings, state.profile, editableDevice());
+      if (!plan.ok) return toast(plan.issue, true);
+      if (plan.changedMode && !confirm(sourceModeSwitchNotice(sourceModeOf(state.profile), sourceModeOf(plan.profile))))
+        return;
+      if (!plan.changedMode && plan.clearedAdapter && !confirm(adapterInputSwitchNotice(true)))
+        return;
       if (state.mode !== "audio") setMode("audio");
       if (state.mode !== "audio" || state.saving || state.busy || state.resetting) return;
-      state.profile = cloneProfile(preset.settings);
+      state.profile = cloneProfile(plan.profile);
       state.audioProcessId = "";
       state.suggestGame = !!state.profile.gamePreset;
       applyProfileToForm();
       markDirty();
       navigateTo("tuning");
-      toast(`已应用「${preset.name}」，请保存配置。`);
+      toast(sourceModeOf(state.profile) === "pure"
+        ? `已应用「${preset.name}」的音频参数；当前仍为${sourceModeLabel("pure")}模式，保存后不会启动音频输出。`
+        : `已应用「${preset.name}」，请保存配置。`);
     });
     const rename = document.createElement("button");
     rename.type = "button";

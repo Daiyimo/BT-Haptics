@@ -164,13 +164,63 @@ def buttons_fixture(device_id, *, state='valid', mask=0, buttons=0, axes=None, t
 def check_browser_rumble(browser, base, token, check, issues):
     page = browser.new_page()
     attach(page, issues)
-    page.route(is_device_scan, lambda route: route.fulfill(json=dict(devices=[], issue=None)))
+    device = dict(id='rumble-fixture', settingsKey='rumble-fixture', pid='5174', modelCode='RUMBLE',
+                  name='北通浏览器震动测试', art='pad/5174', transport='usb', channelCount=6,
+                  details='RUMBLE · 20BC:5174', input=True, access='ready', shoulders=True, direct=True,
+                  nativeRhythm=False, nativeButtons=False, forceTriggers=False,
+                  verified=True, candidate=False,
+                  status='浏览器震动 fixture（无真实设备）')
+    profile = dict(sourceMode='custom', audioResponse='continuous', shoulder=False, shoulderGain=65,
+                   shoulderThreshold=2, grip=True, audioGrip=True, gripGain=50, gripThreshold=5,
+                   trigger=False, triggerPress=False, adaptiveTriggers=False, triggerGain=65,
+                   triggerThreshold=20, base=9, kick=30, start=12, frequency=20, sensitivity=100,
+                   channels=[None] * 6, effects={}, dialogue=False, bgm=False, gripBgm=False,
+                   shoulderBgm=False)
+    dualsense = dict(gains=[65] * 4, enabled=[True] * 4)
+    status = dict(version='fixture', build='fixture', port=0,
+                  profileDirectory='fixture', logDirectory='fixture',
+                  session=dict(state='stopped', running=False, workerActive=False, sessionId=None,
+                               engine=None, message=''),
+                  activeDevice=None,
+                  inputRates=[dict(deviceId='rumble-fixture', hertz=0,
+                                   battery=dict(percent=50, charging=False))],
+                  drivers=dict(), keepAwake=dict(responding=False, message='fixture'),
+                  configurationWarning='')
+    scan = dict(devices=[device], issue=None)
+    def handle(route):
+        req = route.request
+        path = urllib.parse.urlsplit(req.url).path
+        if req.method == 'GET' and is_device_scan(req.url):
+            return route.fulfill(json=scan, content_type='application/json', headers={'ETag':'"fixture"'})
+        if req.method == 'GET' and path == '/api/status':
+            return route.fulfill(json=status, content_type='application/json')
+        if req.method == 'GET' and path == '/api/options':
+            return route.fulfill(json=dict(startAtLogin=False, keepAwake=True),
+                                 content_type='application/json', headers={'ETag':'"fixture"'})
+        if req.method == 'GET' and path == '/api/devices/rumble-fixture/profile':
+            return route.fulfill(json=profile, content_type='application/json', headers={'ETag':'"fixture"'})
+        if req.method == 'GET' and path == '/api/devices/rumble-fixture/presets':
+            return route.fulfill(json=[], content_type='application/json', headers={'ETag':'"fixture"'})
+        if req.method == 'GET' and path == '/api/devices/rumble-fixture/dualsense':
+            return route.fulfill(json=dualsense, content_type='application/json', headers={'ETag':'"fixture"'})
+        if req.method == 'GET' and path == '/api/audio/default-playback':
+            return route.fulfill(json=dict(name='fixture playback'), content_type='application/json')
+        if req.method == 'GET' and path == '/api/audio/processes':
+            return route.fulfill(json=[], content_type='application/json')
+        if req.method == 'GET' and path == '/api/devices/rumble-fixture/report-rate':
+            return route.fulfill(json=dict(supported=False, rateHz=None, message='fixture'),
+                                 content_type='application/json')
+        # Cut off every other API request. The fixture page must never reach
+        # the local service for a real scan, write, or motor command.
+        return route.fulfill(status=404, json=dict(error='E2E fixture: API blocked'))
+    page.route('**/api/**', handle)
     page.add_init_script("""
         window.pulses = [];
-        const pad = {index: 0, id: '20bc-5174-BEITONG', connected: true, mapping: 'standard',
+        window.makeRumblePad = (id) => ({index: 0, id, connected: true, mapping: 'standard',
           buttons: Array.from({length:17}, () => ({pressed:false, value:0})), axes: [0,0,0,0],
-          hapticActuators: [{pulse: async (...args) => { pulses.push(args); return true; }}]};
-        navigator.getGamepads = () => [pad];
+          hapticActuators: [{pulse: async (...args) => { pulses.push(args); return true; }}]});
+        window.rumblePad = window.makeRumblePad('20bc-5174-BEITONG');
+        navigator.getGamepads = () => window.rumblePad ? [window.rumblePad] : [];
     """)
     page.goto(base + '/release/#gamepad-test&bth-token=' + token)
     both = page.locator('[data-test-rumble="both"]')
@@ -181,8 +231,41 @@ def check_browser_rumble(browser, base, token, check, issues):
     both.click()
     wait_until(page, "document.querySelector('#testRumbleHint').textContent.includes('已完成')")
     check('pulse-only test sends a single bounded vibration', page.evaluate('pulses') == [[0.5, 400]])
+
+    # An empty verified-device list must fail closed: a browser pad alias alone
+    # is never enough to send a pulse, and a forced click must still send none.
+    scan['devices'] = []
+    page.evaluate("async () => { const { refreshDevices } = await import('/workspace.js'); await refreshDevices(); }")
+    wait_until(page, "document.querySelector('#deviceCount').textContent.trim() === '0 台'")
+    wait_until(page, "document.querySelector('[data-test-rumble=\"both\"]').disabled")
+    check('empty device list disables browser rumble',
+          page.locator('[data-test-rumble="left"]').is_disabled()
+          and '无法确认浏览器震动目标' in page.locator('#testRumbleHint').inner_text())
+    page.evaluate("document.querySelector('[data-test-rumble=\"both\"]').disabled = false")
+    both.click()
+    page.wait_for_timeout(100)
+    check('empty device list click sends no pulse', page.evaluate('pulses') == [[0.5, 400]])
+
+    # An unknown browser pad is not bound to a stale target either.
+    page.evaluate("window.rumblePad = window.makeRumblePad('Unknown USB Gamepad')")
+    wait_until(page, "Array.from(document.querySelectorAll('#testDeviceSelect option')).some(o => o.textContent.includes('Unknown USB Gamepad'))")
+    page.evaluate("""() => {
+        const select = document.getElementById('testDeviceSelect');
+        const option = Array.from(select.options).find(o => o.textContent.includes('Unknown USB Gamepad'));
+        select.value = option.value;
+        select.dispatchEvent(new Event('change'));
+    }""")
+    wait_until(page, "document.querySelector('[data-test-rumble=\"both\"]').disabled")
+    check('unknown browser target disables rumble',
+          '无法确认浏览器震动目标' in page.locator('#testRumbleHint').inner_text())
+    page.evaluate("document.querySelector('[data-test-rumble=\"both\"]').disabled = false")
+    both.click()
+    page.wait_for_timeout(100)
+    check('unknown browser target click sends no pulse', page.evaluate('pulses') == [[0.5, 400]])
+
     copied = browser.new_page()
     attach(copied, issues)
+    copied.route('**/api/**', handle)
     copied.goto(page.url)
     check('copied address explains tray authorization and hides controls',
           copied.locator('.access-help').is_visible() and '默认浏览器' in copied.locator('.access-help').inner_text()

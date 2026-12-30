@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
-import { syncResponsePicker, updateModeAvailability } from "./audio-controls.js";
+import { syncResponsePicker, updateModeAvailability, updateSourceModeControls } from "./audio-controls.js";
 import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
+import { sourceModeOf, sourceModeStartBlocker } from "./source-modes.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
 import { renderTriggerOutput } from "./trigger-tuning.js";
 import { editableDevice, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
@@ -26,6 +27,7 @@ async function refreshDefaultPlayback() {
 }
 
 export function gameOnly() {
+  if (state.mode === "audio" && sourceModeOf(state.profile) === "pure") return true;
   return state.mode === "audio" && !!state.profile && $("gripEnabled").checked && $("gripSource").value === "native";
 }
 
@@ -35,6 +37,7 @@ export function usesGameAudio() {
 
 export function refreshSetupAudio() {
   if (state.mode === "dualsense") return;
+  if (state.mode === "audio" && sourceModeOf(state.profile) === "pure") return renderSetupPlayback();
   if ($("audioResponse").value === "forza") return renderSetupPlayback();
   if (usesGameAudio()) refreshAudioProcesses();
   else refreshDefaultPlayback();
@@ -100,6 +103,15 @@ function renderSetupPlayback() {
       : issue || "桥接就绪后，可在「手柄测试」确认按键输入。";
     return;
   }
+  if (!running && state.mode === "audio" && sourceModeOf(state.profile) === "pure") {
+    $("setupPlaybackLabel").textContent = "震动来源";
+    $("setupProcessRow").hidden = true;
+    $("setupPlaybackRow").hidden = false;
+    $("setupSoundSettings").hidden = true;
+    $("setupPlayback").value = $("setupPlayback").title = "游戏物理 XInput 直通";
+    $("setupPlaybackHint").textContent = "本应用不启动音频、合成或输出线程，不写零、不主动向马达发送测试或触觉指令，不虚拟化或隐藏设备；请在游戏内开启震动，游戏震动幅值未被采集。全局「手柄防休眠」心跳与只读状态/电量查询独立于本模式，可能仍会运行，且不会被纯净模式自动关闭。";
+    return;
+  }
   if (!running && gameOnly()) {
     $("setupPlaybackLabel").textContent = "震动来源";
     $("setupProcessRow").hidden = true;
@@ -144,18 +156,20 @@ function renderSetupPlayback() {
 
 function renderBasic(target, running, ds) {
   const response = $("audioResponse").value;
-  const grip = !ds && !!state.profile && !$("gripGain").disabled;
+  const pure = !ds && state.mode === "audio" && sourceModeOf(state.profile) === "pure";
+  const grip = !ds && !pure && !!state.profile && !$("gripGain").disabled;
   const native = gameOnly();
   const ready = !!target && !state.serviceDisconnected;
   const text = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value; };
   const icon = ds ? "#i-controller" : "#i-tune";
   if ($("basicIcon").getAttribute("href") !== icon) $("basicIcon").setAttribute("href", icon);
-  text("basicTitle", !ready ? "先试试预览模式" : ds ? "DualSense 兼容" : native ? "游戏原生震动"
+  text("basicTitle", !ready ? "先试试预览模式" : ds ? "DualSense 兼容" : pure ? "物理直通（纯净）" : native ? "游戏原生震动"
     : response === "forza" ? "地平线 5 遥测" : usesGameAudio() ? "跟随游戏声音" : "跟随系统声音");
   text("basicHint", state.serviceDisconnected ? "请从托盘重新打开控制台。"
     : !target ? "无需手柄即可预览。连接后会自动识别手柄。"
     : ds && running ? "在「手柄测试」确认按键输入。停止兼容后可切回音频触觉。"
     : ds ? "启动后，支持 DualSense 的游戏可识别虚拟手柄。摇杆和扳机参数可在专业配置中调整。"
+    : pure ? "本应用不接管游戏震动，也不主动写马达；全局防休眠心跳与只读状态/电量查询独立运行，不会被自动关闭。请在游戏内开启震动，页面保持停止态。"
     : native ? "在游戏中开启震动，或恢复推荐配置体验音频触觉。"
     : response === "forza" ? "请在专业配置查看游戏数据输出设置。"
     : $("gripSource").value === "split" ? "握把由游戏控制，音频只补充其他部位。可在专业配置中调整。"
@@ -251,6 +265,9 @@ export function renderSession(session) {
     renderSaveState();
   }
   const virtual = sessionActive ? runningMode === "dualsense" : state.mode === "dualsense";
+  const pureSource = !virtual && state.mode === "audio" && sourceModeOf(state.profile) === "pure";
+  const sourceBlock = !virtual && state.mode === "audio"
+    ? sourceModeStartBlocker(state.profile, editableDevice()) : "";
   const dsReady = virtual && bridgeReady(session);
   const rateStatus = sessionRateStatus(session, virtual, state.serviceDisconnected);
   $("refreshRateLabel").textContent = rateStatus.label;
@@ -292,7 +309,9 @@ export function renderSession(session) {
   $("dsLiveRate").textContent = virtual ? rateStatus.text : "— Hz";
   $("liveMessage").textContent = state.serviceDisconnected ? "服务连接中断，无法确认当前会话状态。" : session.message || (virtual
     ? dsReady ? "桥接报告已就绪。请在手柄测试确认游戏输入，并在游戏内分别测试触觉和扳机。" : "启动兼容后可检查虚拟手柄连接和报告刷新率。"
-    : session.running ? "音频触觉输出正在运行。" : "启动后可查看音频输入与各通道输出。");
+    : session.running ? "音频触觉输出正在运行。"
+    : pureSource ? "纯净模式：游戏物理 XInput 直通，本应用未启动会话。"
+    : "启动后可查看音频输入与各通道输出。");
   $("engineLabel").textContent = session.engine;
   $("livePanel").classList.toggle("idle", session.state === "stopped" && !state.serviceDisconnected);
   renderSetupPlayback();
@@ -339,10 +358,12 @@ export function renderSession(session) {
   const stopUnavailable = state.busy || state.motorTesting || ["stopping", "restoring"].includes(session.state);
   $("dsAudioRow").hidden = state.mode !== "dualsense";
   $("dsAudioVibration").disabled = !!running || state.busy || state.loading || state.saving || !state.dualSense;
-  $("previewOpen").disabled = !!running || state.busy || state.loading || state.motorTesting;
+  $("previewOpen").disabled = !!running || state.busy || state.loading || state.motorTesting || pureSource;
   $("nodeSolo").disabled = $("previewOpen").disabled;
   $("engineTrial").disabled = $("previewOpen").disabled;
-  $("previewOpen").title = running ? "请先停止当前会话，再进入离线预览" : "无需连接手柄，单独试调各通道";
+  $("previewOpen").title = running ? "请先停止当前会话，再进入离线预览"
+    : pureSource ? "纯净模式不运行音频处理；切回自定义或深感后再试算"
+    : "无需连接手柄，单独试调各通道";
   $("livePanel").hidden = otherTarget || (state.demo && !running);
   const target = selectedDevice();
   updateGameAvailability();
@@ -350,10 +371,10 @@ export function renderSession(session) {
   for (const apply of $("presetList").querySelectorAll("[data-apply-mix]")) {
     if (apply.disabled !== presetLocked) apply.disabled = presetLocked;
   }
-  const quickMotor = !!target?.nativeRhythm && target.access === "ready" && !target.sessionAttached && !running;
+  const quickMotor = !pureSource && !!target?.nativeRhythm && target.access === "ready" && !target.sessionAttached && !running;
   $("setupDevice").disabled = !state.devices.length || state.loading || stopUnavailable || state.saving || state.presetsBusy;
   const ds = state.mode === "dualsense";
-  $("setupMotorTest").hidden = ds || (!!target && !quickMotor);
+  $("setupMotorTest").hidden = ds || pureSource || (!!target && !quickMotor);
   $("setupMotorTest").disabled = !quickMotor || stopUnavailable || state.loading;
   $("setupMotorTest").querySelector("span").textContent = state.motorTesting ? "测试中…" : "测试震动";
   $("setupGamepadTest").hidden = !ds && (!target || quickMotor);
@@ -363,13 +384,15 @@ export function renderSession(session) {
   const retryStop = session.state === "error" && session.workerActive;
   $("topbarStopLabel").textContent = retryStop ? "重试停止" : virtual ? "停止 DS 兼容" : racing ? "停止遥测" : "停止音频震动";
   const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices, state.drivers, isolationRequested()) : "";
-  button.title = bridgeIssue;
+  button.title = bridgeIssue || (!running ? sourceBlock : "");
   button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !hasModeProfile() || state.loading || state.saving || state.resetting || !!bridgeIssue
-    || (gameOnly() && !state.dirty.has("audio")) || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
+    || (!running && !!sourceBlock) || (gameOnly() && !state.dirty.has("audio")) || (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading));
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
   button.querySelector("span").textContent = running
     ? retryStop ? "重试停止" : session.state === "restoring" ? "正在恢复实体手柄…" : session.state === "stopping" ? "正在停止…" : virtual ? "停止 DualSense 兼容" : racing ? "停止遥测" : "停止音频震动"
+    : pureSource ? "物理直通 · 无需启动"
+    : sourceBlock ? "来源模式不可用"
     : gameOnly() ? (state.dirty.has("audio") ? "保存原生模式" : "游戏控制震动")
     : state.mode === "dualsense" ? "启动 DualSense 兼容" : $("audioResponse").value === "forza" ? "启动遥测" : "启动音频震动";
   const device = editableDevice();
@@ -385,7 +408,8 @@ export function renderSession(session) {
   $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !hasModeProfile();
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   renderBasic(target, running, ds);
-  $("applyMusicRhythm").disabled = running || state.loading || (!state.demo && !device?.nativeRhythm);
+  $("applyMusicRhythm").disabled = running || state.loading || pureSource || (!state.demo && !device?.nativeRhythm);
+  updateSourceModeControls();
 }
 
 function drawWaveform(history) {
@@ -530,8 +554,9 @@ function renderDiagnostics(session, virtual, racing) {
     }
   }
   const adaptive = session.engine === "Rust · 自适应游戏触觉";
+  const gripOnly = selectedDevice()?.gripContinuous === true;
   for (const [i, row] of Array.from(rows.children).entries()) {
-    row.hidden = i < 2 && selectedDevice()?.shoulders === false;
+    row.hidden = gripOnly ? (i < 2 || i >= 4) : (i < 2 && selectedDevice()?.shoulders === false);
     const [, graph, value, reason, count] = row.children;
     value.textContent = "峰值 " + data.peaks[i] + "%";
     count.textContent = "触发 " + data.counts[i] + " 次";

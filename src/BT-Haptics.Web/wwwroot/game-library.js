@@ -6,10 +6,11 @@ import { presetNameError, savePresetList } from "./presets.js";
 import { applyLiveMix, applyProfileToForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";
 import { renderSession } from "./session-view.js";
+import { adapterInputSwitchNotice, applyReplacementSourceMode, sourceModeOf, sourceModeSwitchNotice } from "./source-modes.js";
 import { $, activeSession, state } from "./state.js";
-import { confirmDiscardUnsaved, markDirty, selectedDevice } from "./ui.js";
+import { confirmDiscardUnsaved, editableDevice, markDirty, selectedDevice } from "./ui.js";
 
-function useGameMix(game) {
+export function useGameMix(game) {
   if (!game || gameBusy() || !(state.demo || selectedDevice()?.nativeRhythm)) return;
   if (!confirmDiscardUnsaved("套用游戏方案会替换未保存的音频参数。继续吗？", "audio")) return;
   const settings = buildGameProfile(game, gameLevels(game), state.profile);
@@ -26,8 +27,14 @@ function useGameMix(game) {
     }
     return applyLiveMix(settings, game.name);
   }
+  const plan = applyReplacementSourceMode(settings, state.profile, editableDevice());
+  if (!plan.ok) return toast(plan.issue, true);
+  if (plan.changedMode && !confirm(sourceModeSwitchNotice(sourceModeOf(state.profile), sourceModeOf(plan.profile))))
+    return;
+  if (!plan.changedMode && plan.clearedAdapter && !confirm(adapterInputSwitchNotice(true)))
+    return;
   if (state.mode !== "audio") setMode("audio");
-  state.profile = settings;
+  state.profile = plan.profile;
   state.audioProcessId = "";
   state.suggestGame = !state.demo && state.profile.audioResponse === "adaptive";
   applyProfileToForm();

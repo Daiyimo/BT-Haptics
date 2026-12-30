@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { readRack } from "./effect-rack.js";
+import { sourceModeOf } from "./source-modes.js";
 import { $, defaultBands, state } from "./state.js";
 import { editableDevice, markDirty, setRange } from "./ui.js";
 
@@ -85,6 +86,7 @@ export function commonChannel(profile, index) {
 
 export function readProfileFromForm() {
   const profile = cloneProfile(state.profile);
+  profile.sourceMode = sourceModeOf(profile);
   profile.audioResponse = $("audioResponse").value;
   profile.blendEnabled = $("blendEnabled").checked;
   profile.adaptiveShare = Number($("blendRatio").value);
@@ -130,12 +132,24 @@ export function readProfileFromForm() {
     profile.trigger = profile.adaptiveTriggers = false;
     profile.shoulder = false;
   }
-  profile.dialogueStrength = Number($("dialogueStrength").value);
-  profile.dialogue = profile.dialogueStrength > 0;
+  // These controls are disabled outside continuous mode. A disabled DOM value
+  // may still hold the last continuous-mode setting, so never read it into a
+  // profile that Rust will reject as a non-continuous configuration.
+  if (profile.audioResponse === "continuous") {
+    profile.dialogueStrength = Number($("dialogueStrength").value);
+    profile.dialogue = profile.dialogueStrength > 0;
+    profile.bgm = $("bgmSuppression").checked;
+    profile.gripBgm = false;
+    profile.shoulderBgm = false;
+  } else {
+    profile.dialogueStrength = 0;
+    profile.dialogue = false;
+    profile.bgm = false;
+    profile.gripBgm = false;
+    profile.shoulderBgm = false;
+    profile.previousChannels = null;
+  }
   profile.focusEffects = $("focusEffects").checked;
-  profile.bgm = $("bgmSuppression").checked;
-  profile.gripBgm = false;
-  profile.shoulderBgm = false;
   profile.lowLatencyDialogue = $("dialogueLowLatency").checked;
   profile.voiceFilter = $("voiceFilter").value;
   for (const key of ["impactProtection","harmonicSuppression","autoGain","adapterInput"]) profile[key] = $(key).checked;
