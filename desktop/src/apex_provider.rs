@@ -81,7 +81,13 @@ fn accept_event(status: &mut Value, event: Value) {
         {
             status["stage"] = json!("ready");
             status["pcmPhase"] = json!("waiting");
-            for key in ["mapping", "identity", "mode", "selectedGroupIds"] {
+            for key in [
+                "mapping",
+                "identity",
+                "mode",
+                "selectedGroupIds",
+                "groupGains",
+            ] {
                 status[key] = event[key].clone();
             }
         }
@@ -271,7 +277,13 @@ impl ProviderHost {
             json!({"cmd":"approve","identity":identity}),
         )
     }
-    pub(crate) fn select(&mut self, id: &str, mode: &str, ids: Vec<String>) -> Result<()> {
+    pub(crate) fn select(
+        &mut self,
+        id: &str,
+        mode: &str,
+        ids: Vec<String>,
+        gains: &Value,
+    ) -> Result<()> {
         ensure!(
             matches!(mode, "independent" | "whole")
                 && !ids.is_empty()
@@ -288,11 +300,27 @@ impl ProviderHost {
                 .all(|id| groups.iter().any(|g| g["id"] == *id && g["hasPcm"] == true)),
             config::invalid("收到未登记的分组。")
         );
+        let gains = if gains.is_null() {
+            json!({})
+        } else {
+            gains.clone()
+        };
+        let map = gains
+            .as_object()
+            .context("分组增益须为已选组的整数百分比。")?;
+        ensure!(
+            map.len() <= ids.len()
+                && map
+                    .iter()
+                    .all(|(key, value)| ids.contains(key)
+                        && value.as_u64().is_some_and(|v| v <= 100)),
+            config::invalid("分组增益与选中组不匹配，或超出0–100%。")
+        );
         self.send(
             id,
             "select-groups",
             "selecting",
-            json!({"cmd":"select","mode":mode,"groupIds":ids}),
+            json!({"cmd":"select","mode":mode,"groupIds":ids,"groupGains":gains}),
         )
     }
     pub(crate) fn bind(&mut self, id: &str) -> Result<()> {

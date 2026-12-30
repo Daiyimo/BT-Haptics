@@ -269,28 +269,74 @@ fn dispatch() -> Result<()> {
     if command == "--bridge-feedback-v2" && extra.is_empty() {
         return bridge::run(name, parent.parse()?, self::product(product)?, path);
     }
+    if command == "--studio-calibration" && extra.first().is_some_and(|x| x == "--native-forza") {
+        let [_, format, port, sender] = extra else {
+            return Err("Explicit Forza format/port required".into());
+        };
+        let format =
+            forza_telemetry::Format::from_id(format).ok_or("Explicit Forza format required")?;
+        let port = port.parse::<u16>()?;
+        let sender = sender.parse::<u16>()?;
+        if port < 1024
+            || matches!(format, forza_telemetry::Format::Horizon6Dash324)
+                && (5200..=5300).contains(&port)
+        {
+            return Err("Invalid Forza port".into());
+        }
+        return rhythm_worker::run_forza_source(
+            name,
+            parent.parse()?,
+            self::product(product)?,
+            path,
+            format,
+            port,
+            sender,
+        );
+    }
     if command == "--studio-calibration" && extra == ["--forza-horizon-5"] {
         return rhythm_worker::run_forza(name, parent.parse()?, self::product(product)?, path);
     }
     if command == "--studio-calibration"
-        && extra
-            .first()
-            .is_some_and(|x| x == "--native-rhythm" || x == "--adaptive-process")
+        && extra.first().is_some_and(|x| {
+            matches!(
+                x.as_str(),
+                "--native-rhythm" | "--adaptive-process" | "--native-rear" | "--native-apex-ring"
+            )
+        })
     {
-        let (source, flags) = if extra[0] == "--adaptive-process" {
-            let [_, id, flags @ ..] = extra else {
-                return Err("Missing audio process identity".into());
-            };
-            (Some(id.as_str()), flags)
-        } else {
-            (None, &extra[1..])
+        use rhythm_worker::NativePcm;
+        let (source, flags) = match extra {
+            [mode, id, flags @ ..] if mode == "--adaptive-process" => {
+                (NativePcm::Process(id), flags)
+            }
+            [mode, id, mask, flags @ ..] if mode == "--native-rear" => {
+                let mask = u32::from_str_radix(mask, 16)?;
+                if id.is_empty()
+                    || id.len() > 256
+                    || !id.bytes().all(|b| b.is_ascii_graphic())
+                    || !matches!(mask, 0x33 | 0x603)
+                {
+                    return Err("NATIVE_PCM_REAR".into());
+                }
+                (NativePcm::Rear(id, mask), flags)
+            }
+            [mode, name, pid, birth, flags @ ..] if mode == "--native-apex-ring" => {
+                let pid = pid.parse::<u32>()?;
+                let birth = birth.parse::<u64>()?;
+                if pid == 0 || birth == 0 || !apex_ring::valid_mapping_name(name) {
+                    return Err("NATIVE_PCM_RING".into());
+                }
+                (NativePcm::Ring(name, pid, birth), flags)
+            }
+            [mode, flags @ ..] if mode == "--native-rhythm" => (NativePcm::System, flags),
+            _ => return Err("Missing native PCM source target".into()),
         };
         let dry_run = match flags {
             [] => false,
             [flag] if flag == "--dry-run" => true,
             _ => return Err("Unknown rhythm worker arguments".into()),
         };
-        return rhythm_worker::run(
+        return rhythm_worker::run_source(
             name,
             parent.parse()?,
             self::product(product)?,

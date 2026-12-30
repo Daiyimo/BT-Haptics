@@ -9,7 +9,7 @@ import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { applyGripCompatible, applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
 import { navigateTo, renderRoute, setView } from "./routing.js";
-import { gameOnly, refreshAudioProcesses, refreshRearEndpoints, refreshSetupAudio, renderSession, apexTarget, validApexTarget, rearTarget, telemetryTarget, sourceTargetBlocked, usesGameAudio, audioSourceScope } from "./session-view.js";
+import { gameOnly, refreshAudioProcesses, refreshRearEndpoints, refreshSetupAudio, renderSession, apexTarget, validApexTarget, rearTarget, telemetryTarget, sourceTargetBlocked, usesGameAudio, audioSourceScope, dsGameTarget, dsGameBlocked, refreshDsGameProcesses } from "./session-view.js";
 import { adapterInputChange, adapterInputSwitchNotice, applyReplacementSourceMode, applySourceMode, markManualSourceMode, restoreSourceModeUndo, sourceModeDescription, sourceModeLabel, sourceModeMotorIssue, sourceModeOf, sourceModeStartBlocker, sourceModeSwitchNotice, sourceModeUndoSnapshot } from "./source-modes.js";
 import { bindRack } from "./effect-rack.js";
 import { bindSticks } from "./stick-tuning.js";
@@ -33,8 +33,9 @@ export async function toggleSession() {
   const rear = rearTarget();
   const ring = apexTarget();
   const telemetry=telemetryTarget();
+  const dsTarget=mode==="dualsense"?dsGameTarget():null;
   if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !hasModeProfile(mode) || state.loading || state.saving
-      || sourceTargetBlocked()))) return;
+      || sourceTargetBlocked() || dsGameBlocked()))) return;
   if (!activeSession() && (!device || selectedDevice()?.id !== device.id)) return;
   const isolatePhysical = mode === "dualsense" && isolationRequested();
   if (!activeSession() && mode === "dualsense") {
@@ -46,7 +47,7 @@ export async function toggleSession() {
     // or start another device if the selection changed in the meantime.
     if (activeSession() || state.busy || mode !== state.mode || selection !== state.loadRevision
         || edit !== state.editRevision || !device || device.id !== state.selectedId || selectedDevice()?.id !== device.id || state.loading || state.saving
-        || dsStartIssue(selectedDevice(), state.devices, state.drivers, isolatePhysical)) return;
+        || dsTarget!==dsGameTarget() || dsGameBlocked() || dsStartIssue(selectedDevice(), state.devices, state.drivers, isolatePhysical)) return;
   }
   state.busy = true;
   $("setupFeedback").hidden = true;
@@ -60,7 +61,7 @@ export async function toggleSession() {
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;
       if (!device || device.id !== state.selectedId || selectedDevice()?.id !== device.id
-          || selection !== state.loadRevision || edit !== state.editRevision || (rear && rear !== rearTarget()) || (ring && ring !== apexTarget()) || (telemetry && JSON.stringify(telemetry)!==JSON.stringify(telemetryTarget())) || (audioProcessId && audioProcessId !== state.audioProcessId) || (mode === "audio" && (scope !== audioSourceScope() || sourceTargetBlocked())) || (mode === "dualsense" && (scope !== (state.dualSense?.audioVibration ? "ds-system" : "ds-native") || scope === "ds-system" && state.dualSense?.audioSourceExplicit !== true))) return;
+          || selection !== state.loadRevision || edit !== state.editRevision || (rear && rear !== rearTarget()) || (ring && ring !== apexTarget()) || (telemetry && JSON.stringify(telemetry)!==JSON.stringify(telemetryTarget())) || (audioProcessId && audioProcessId !== state.audioProcessId) || (mode === "audio" && (scope !== audioSourceScope() || sourceTargetBlocked())) || (mode === "dualsense" && (dsTarget!==dsGameTarget() || dsGameBlocked() || scope !== (state.dualSense?.audioVibration ? "ds-system" : "ds-native") || scope === "ds-system" && state.dualSense?.audioSourceExplicit !== true))) return;
       const sourceIssue = mode === "audio" ? sourceModeStartBlocker(state.profile, editableDevice()) : "";
       if (sourceIssue) {
         toast(sourceIssue, true);
@@ -76,7 +77,7 @@ export async function toggleSession() {
         method: "POST",
         headers: tag ? { "If-Match": tag } : {},
         body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id, audioSourceScope: scope,
-          ...(mode === "dualsense" && { isolatePhysical }), ...(audioProcessId && { audioProcessId }), ...(rear && { rearEndpointId:rear.id, rearChannelMask:rear.mask }), ...(ring && {apexMappingName:ring.mapping,apexProducerIdentity:ring.identity}),...(telemetry||{}) })
+          ...(mode === "dualsense" && { isolatePhysical, ...(dsTarget&&dsTarget!=="manual"&&{dsGameProcessId:dsTarget}) }), ...(audioProcessId && { audioProcessId }), ...(rear && { rearEndpointId:rear.id, rearChannelMask:rear.mask }), ...(ring && {apexMappingName:ring.mapping,apexProducerIdentity:ring.identity}),...(telemetry||{}) })
       });
     }
     await pollStatus();
@@ -381,12 +382,22 @@ export function bindEvents() {
     state.apexRingSelection=validApexTarget(mapping,identity)?{deviceId:state.selectedId,revision:state.loadRevision,mapping,identity}:null;
     renderSession(state.session);
   });
+  $("setupDsGameRefresh")?.addEventListener("click",refreshDsGameProcesses);
+  $("setupDsGame")?.addEventListener("change",()=>{
+    if(activeSession()||state.busy)return;
+    const id=$("setupDsGame").value;
+    state.dsGameSelection={deviceId:state.selectedId,revision:state.loadRevision,id:id==="manual"||state.dsGameProcesses?.some(x=>x.id===id)?id:"",user:true};
+    renderSession(state.session);
+  });
   $("flydigiInputSource")?.addEventListener("change", () => {
     if (activeSession() || state.loading || state.saving || state.busy || !state.profile) { applyProfileToForm(); return; }
     if (["rear","apex-ring","telemetry"].includes($("flydigiInputSource").value) && sourceModeOf(state.profile) !== "custom") { applyProfileToForm(); return; }
     state.audioProcessId = ""; state.rearSelection = null; state.apexRingSelection=null; $("setupTelemetryFormat").value=""; $("setupApexMapping").value=""; $("setupApexIdentity").value=""; state.suggestGame = false;
-    state.profile.flydigiInputSource = $("flydigiInputSource").value;
-    state.profile.audioSourceExplicit = state.profile.flydigiInputSource === "system";
+    const selectedSource=$("flydigiInputSource").value, fly=editableDevice()?.brand==="flydigi";
+    if(!fly && selectedSource==="telemetry") {applyProfileToForm();return;}
+    if(!fly && !["rear","apex-ring"].includes(selectedSource)) delete state.profile.flydigiInputSource;
+    else state.profile.flydigiInputSource=selectedSource;
+    state.profile.audioSourceExplicit = selectedSource === "system";
     if ($("setupSystemAudio")) $("setupSystemAudio").checked = state.profile.audioSourceExplicit;
     updateAudioResponseControls(); loadChannel(); markDirty("audio"); renderSession(state.session); refreshSetupAudio();
   });
@@ -395,6 +406,10 @@ export function bindEvents() {
     const enabled = $("setupSystemAudio").checked;
     state.profile.audioSourceExplicit = enabled;
     state.audioProcessId = ""; state.suggestGame = false;
+    if (editableDevice()?.brand !== "flydigi") {
+      delete state.profile.flydigiInputSource;
+      if($("flydigiInputSource"))$("flydigiInputSource").value=enabled?"system":"process";
+    }
     if (editableDevice()?.brand === "flydigi") {
       state.profile.flydigiInputSource = enabled ? "system" : "process";
       $("flydigiInputSource").value = state.profile.flydigiInputSource;
@@ -442,6 +457,7 @@ export function bindEvents() {
     state.profile = plan.profile;
     state.audioProcessId = "";
     state.suggestGame = false;
+    state.catalogMatchAllowed=false;
     applyProfileToForm(); markDirty();
     renderSession(state.session);
     refreshSetupAudio();
@@ -486,6 +502,7 @@ export function bindEvents() {
   }
 
   for (const id of ["dsMotion","dsTouch","dsEffects","dsTriggerVibration"]) $(id).addEventListener("change", () => markDirty("dualsense"));
+  $("dsNativePriority")?.addEventListener("change",()=>markDirty("dualsense"));
   $("dsAudioVibration").addEventListener("change", () => {
     if ($("dsSystemAudio")) { $("dsSystemAudio").checked = false; $("dsSystemAudioRow").hidden = !$("dsAudioVibration").checked; }
     markDirty("dualsense"); renderSession(state.session);

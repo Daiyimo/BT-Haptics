@@ -22,7 +22,7 @@ test("stale audio process responses do not overwrite the latest request", async 
   const saved = {
     session: state.session, mode: state.mode, profile: state.profile, selectedId: state.selectedId,
     loadRevision: state.loadRevision, audioProcessId: state.audioProcessId, suggestGame: state.suggestGame,
-    audioProcessesLoading: state.audioProcessesLoading, audioProcessHint: state.audioProcessHint
+    audioProcessesLoading: state.audioProcessesLoading, audioProcessHint: state.audioProcessHint, catalogMatchAllowed:state.catalogMatchAllowed
   };
   const originalFetch = globalThis.fetch;
   const pending = [];
@@ -37,6 +37,7 @@ test("stale audio process responses do not overwrite the latest request", async 
   state.loadRevision = 7;
   state.audioProcessId = "";
   state.suggestGame = false;
+  state.catalogMatchAllowed = false;
   state.audioProcessesLoading = false;
   state.audioProcessHint = "";
   try {

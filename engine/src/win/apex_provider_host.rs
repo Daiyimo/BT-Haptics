@@ -8,7 +8,7 @@ use super::{
     apex_ring::{self, MAPPING_LEN},
     ipc::Handle,
 };
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Error as DeError, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Read, Write},
@@ -669,6 +669,68 @@ fn publish_event(value: Value) -> Result<()> {
     out.flush()?;
     Ok(())
 }
+struct UniqueGainKeys;
+impl<'de> serde::Deserialize<'de> for UniqueGainKeys {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Keys;
+        impl<'de> Visitor<'de> for Keys {
+            type Value = UniqueGainKeys;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a group gain object with unique keys")
+            }
+            fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut seen = std::collections::HashSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key) {
+                        return Err(DeError::custom("duplicate group gain key"));
+                    }
+                    let _: IgnoredAny = map.next_value()?;
+                }
+                Ok(UniqueGainKeys)
+            }
+        }
+        deserializer.deserialize_map(Keys)
+    }
+}
+struct SelectCommandShape;
+impl<'de> serde::Deserialize<'de> for SelectCommandShape {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Shape;
+        impl<'de> Visitor<'de> for Shape {
+            type Value = SelectCommandShape;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a select command object")
+            }
+            fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut seen = std::collections::HashSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key.clone()) {
+                        return Err(DeError::custom("duplicate select command field"));
+                    }
+                    if key == "groupGains" {
+                        map.next_value::<UniqueGainKeys>()?;
+                    } else {
+                        let _: IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(SelectCommandShape)
+            }
+        }
+        deserializer.deserialize_map(Shape)
+    }
+}
 fn read_commands() -> (mpsc::Receiver<Value>, Arc<AtomicBool>) {
     let (tx, rx) = mpsc::sync_channel(4);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -695,6 +757,12 @@ fn read_commands() -> (mpsc::Receiver<Value>, Arc<AtomicBool>) {
                 thread_cancel.store(true, Ordering::Release);
                 break;
             };
+            if value["cmd"] == "select"
+                && serde_json::from_slice::<SelectCommandShape>(&line).is_err()
+            {
+                thread_cancel.store(true, Ordering::Release);
+                break;
+            }
             if value["cmd"] == "stop" {
                 thread_cancel.store(true, Ordering::Release);
                 break;
@@ -747,6 +815,34 @@ fn ensure_not_cancelled(cancel: &AtomicBool) -> Result<()> {
     } else {
         Ok(())
     }
+}
+fn parse_group_gains(
+    selection: &Value,
+    requested: &[String],
+    actual_ids: &[String],
+) -> Result<Vec<u8>> {
+    let mut gains = vec![100u8; actual_ids.len()];
+    let Some(value) = selection.get("groupGains") else {
+        return Ok(gains);
+    };
+    let Some(map) = value.as_object() else {
+        return Err(fail("groupGains must be an object"));
+    };
+    for (id, gain) in map {
+        let Some(value) = gain.as_u64().filter(|value| *value <= 100) else {
+            return Err(fail("group gain must be an integer 0..100"));
+        };
+        if !requested.iter().any(|requested| requested == id) {
+            return Err(fail("group gain refers to an unrequested group"));
+        }
+        let Some(index) = actual_ids.iter().position(|actual| actual == id) else {
+            return Err(fail(
+                "group gain refers to a group removed by parent selection",
+            ));
+        };
+        gains[index] = value as u8;
+    }
+    Ok(gains)
 }
 pub(crate) fn run(game_identity: &str, parent_identity: &str) -> Result<()> {
     let game = Peer::exact(game_identity)?;
@@ -872,6 +968,12 @@ pub(crate) fn run(game_identity: &str, parent_identity: &str) -> Result<()> {
         .iter()
         .map(|&i| table.groups()[i].id.clone())
         .collect();
+    let gains = parse_group_gains(&selection, &ids, &actual_ids)?;
+    let actual_gains: std::collections::BTreeMap<_, _> = actual_ids
+        .iter()
+        .cloned()
+        .zip(gains.iter().copied())
+        .collect();
     ensure_not_cancelled(&cancel)?;
     if !peer.verified() || !game.verified() || control.pipe.peer()? != cp || audio.peer()? != cp {
         return Err(fail("peer or game ended before capture"));
@@ -900,8 +1002,9 @@ pub(crate) fn run(game_identity: &str, parent_identity: &str) -> Result<()> {
     )?;
     // Both modes admit the same 2048-frame V1 block; direct external rings are unaffected.
     let playout_ms = 50;
-    let mut mix = Mixer::new_with_playout(table, selected, ring.freq, start_tick, playout_ms)
-        .map_err(fail)?;
+    let mut mix =
+        Mixer::new_with_playout_gains(table, selected, ring.freq, start_tick, playout_ms, &gains)
+            .map_err(fail)?;
     let mut audio = AudioStream {
         pipe: audio,
         buffer: Vec::new(),
@@ -946,7 +1049,7 @@ pub(crate) fn run(game_identity: &str, parent_identity: &str) -> Result<()> {
         let host_pid = unsafe { GetCurrentProcessId() };
         let host_birth = apex_ring::creation_time(unsafe { GetCurrentProcess() })?;
         publish_event(
-            json!({"event":"started","mapping":ring.name,"identity":format!("{host_pid}:{host_birth}"),"mode":selection["mode"],"selectedGroupIds":actual_ids}),
+            json!({"event":"started","mapping":ring.name,"identity":format!("{host_pid}:{host_birth}"),"mode":selection["mode"],"selectedGroupIds":actual_ids,"groupGains":actual_gains}),
         )?;
         let mut status_at = Instant::now();
         let mut identity_at = Instant::now();
@@ -1037,6 +1140,120 @@ mod tests {
                 std::env::var("BTH_SYNTHETIC_PROVIDER_PARENT").unwrap_or_else(|_| game.clone());
             run(&game, &parent).unwrap();
         }
+    }
+    fn group(id: &str, parent: Option<&str>, contains_children: bool) -> Group {
+        Group {
+            id: id.into(),
+            name: id.into(),
+            parent_id: parent.map(str::to_owned),
+            category: "fixture".into(),
+            has_pcm: true,
+            contains_children,
+            name_source: "fixture".into(),
+        }
+    }
+    fn parse_test_gains(selection: Value, requested: &[&str], actual: &[&str]) -> Result<Vec<u8>> {
+        let requested: Vec<String> = requested.iter().map(|id| (*id).to_owned()).collect();
+        let actual: Vec<String> = actual.iter().map(|id| (*id).to_owned()).collect();
+        parse_group_gains(&selection, &requested, &actual)
+    }
+    #[test]
+    fn group_gains_parse_defaults_bounds_and_selected_ids_only() {
+        assert_eq!(
+            parse_test_gains(json!({}), &["a", "b"], &["a", "b"]).unwrap(),
+            [100, 100]
+        );
+        assert_eq!(
+            parse_test_gains(json!({"groupGains":{}}), &["a", "b"], &["a", "b"]).unwrap(),
+            [100, 100]
+        );
+        assert_eq!(
+            parse_test_gains(
+                json!({"groupGains":{"a":0,"b":100}}),
+                &["a", "b"],
+                &["a", "b"]
+            )
+            .unwrap(),
+            [0, 100]
+        );
+        assert_eq!(
+            parse_test_gains(json!({"groupGains":{"a":50}}), &["a", "b"], &["a", "b"]).unwrap(),
+            [50, 100]
+        );
+        // Output gains follow the effective selected order, not JSON key order.
+        assert_eq!(
+            parse_test_gains(
+                json!({"groupGains":{"a":25,"b":75}}),
+                &["b", "a"],
+                &["a", "b"]
+            )
+            .unwrap(),
+            [25, 75]
+        );
+        for bad in [
+            json!({"groupGains":null}),
+            json!({"groupGains":[]}),
+            json!({"groupGains":{"a":-1}}),
+            json!({"groupGains":{"a":1.0}}),
+            json!({"groupGains":{"a":"50"}}),
+            json!({"groupGains":{"a":true}}),
+            json!({"groupGains":{"a":101}}),
+            json!({"groupGains":{"unknown":50}}),
+        ] {
+            assert!(
+                parse_test_gains(bad.clone(), &["a", "b"], &["a", "b"]).is_err(),
+                "accepted malformed selection {bad}"
+            );
+        }
+        // A requested child removed by parent dedup cannot carry a custom gain.
+        assert!(
+            parse_test_gains(
+                json!({"groupGains":{"a":50,"child":50}}),
+                &["a", "child", "b"],
+                &["a", "b"]
+            )
+            .is_err()
+        );
+        assert!(
+            parse_test_gains(
+                json!({"groupGains":{"unrequested":50}}),
+                &["a", "b"],
+                &["a", "b", "unrequested"]
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn duplicate_group_gain_keys_and_duplicate_group_ids_are_rejected() {
+        let valid = r#"{"cmd":"select","mode":"independent","groupIds":["a","b"],"groupGains":{"a":50,"b":100}}"#;
+        assert!(serde_json::from_str::<SelectCommandShape>(valid).is_ok());
+        let missing = r#"{"cmd":"select","mode":"independent","groupIds":["a","b"]}"#;
+        assert!(serde_json::from_str::<SelectCommandShape>(missing).is_ok());
+        for duplicate in [
+            r#"{"cmd":"select","mode":"independent","groupIds":["a","b"],"groupGains":{"a":50,"a":100}}"#,
+            r#"{"cmd":"select","mode":"independent","groupIds":["a","b"],"groupGains":{"a":50},"groupGains":{"b":100}}"#,
+            r#"{"cmd":"select","mode":"independent","groupIds":["a"],"groupIds":["a","b"]}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<SelectCommandShape>(duplicate).is_err(),
+                "accepted duplicate gain declaration {duplicate}"
+            );
+        }
+        let table =
+            GroupTable::new(vec![group("a", None, false), group("b", None, false)]).unwrap();
+        let capabilities = super::super::apex_provider_core::Capabilities {
+            groups: true,
+            independent_pcm: true,
+            activity: false,
+            source_info: false,
+            whole_mix: false,
+            realtime_mix: false,
+        };
+        assert!(
+            table
+                .select(&capabilities, Mode::Independent, &["a".into(), "a".into()])
+                .is_err()
+        );
     }
     fn read_request(pipe: &mut std::fs::File) -> Value {
         let mut size = [0; 4];
@@ -1344,11 +1561,12 @@ mod tests {
         writeln!(
             child.0.stdin.as_mut().unwrap(),
             "{}",
-            json!({"cmd":"select","mode":"independent","groupIds":["parent","child","right"]})
+            json!({"cmd":"select","mode":"independent","groupIds":["parent","child","right"],"groupGains":{"right":50}})
         )
         .unwrap();
         let started = receive("started");
         assert_eq!(started["selectedGroupIds"], json!(["parent", "right"]));
+        assert_eq!(started["groupGains"], json!({"parent":100,"right":50}));
         writeln!(child.0.stdin.as_mut().unwrap(), "{}", json!({"cmd":"bind"})).unwrap();
         let identity = started["identity"].as_str().unwrap();
         let (pid, birth) = identity.split_once(':').unwrap();
@@ -1363,7 +1581,7 @@ mod tests {
         while Instant::now() < deadline && !paired {
             for p in ring.poll().unwrap() {
                 if (p[0] - (0.25f32 / 2f32.sqrt()).tanh()).abs() < 1e-6
-                    && (p[1] - (0.5f32 / 2f32.sqrt()).tanh()).abs() < 1e-6
+                    && (p[1] - (0.25f32 / 2f32.sqrt()).tanh()).abs() < 1e-6
                 {
                     paired = true;
                 }

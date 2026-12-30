@@ -66,7 +66,11 @@ export function sanitizeProfileForDevice(profile, device) {
     next.flydigiGripStyle = flydigiGripStyle(next.flydigiGripStyle);
     next.flydigiInputSource = flydigiInputSource(next.flydigiInputSource);
     next.adapterInput = false;
-  } else { delete next.flydigiGripStyle; delete next.flydigiInputSource; }
+  } else {
+    delete next.flydigiGripStyle;
+    if (!(device?.nativeRhythm === true && device?.direct === true && sourceModeOf(next)==="custom" && ["rhythm","adaptive"].includes(next.audioResponse) && !next.adapterInput && ["rear","apex-ring"].includes(next.flydigiInputSource))) delete next.flydigiInputSource;
+    else next.audioSourceExplicit=false;
+  }
   if (!controls.shoulders) {
     next.shoulder = false;
     next.shoulderPress = false;
@@ -149,6 +153,11 @@ export function readProfileFromForm() {
   profile.audioResponse = $("audioResponse").value;
   if ($("setupSystemAudio")) profile.audioSourceExplicit = $("setupSystemAudio").checked;
   if (flydigiGripStyleAvailable(device)) { profile.flydigiGripStyle = flydigiGripStyle($("flydigiGripStyle")?.value ?? profile.flydigiGripStyle); profile.flydigiInputSource = flydigiInputSource($("flydigiInputSource")?.value ?? profile.flydigiInputSource); profile.audioSourceExplicit = profile.flydigiInputSource === "system" && profile.audioSourceExplicit === true; }
+  if (device?.brand !== "flydigi" && device?.nativeRhythm===true && device?.direct===true && sourceModeOf(profile)==="custom" && ["rhythm","adaptive"].includes(profile.audioResponse) && !profile.adapterInput) {
+    const source=$("flydigiInputSource")?.value;
+    if(["rear","apex-ring"].includes(source)) {profile.flydigiInputSource=source;profile.audioSourceExplicit=false;}
+    else delete profile.flydigiInputSource;
+  }
   profile.blendEnabled = $("blendEnabled").checked;
   profile.adaptiveShare = Number($("blendRatio").value);
   profile.rack = readRack();

@@ -66,12 +66,16 @@ fn stop_feedback<T>(
 
 struct Host {
     parent: Handle,
+    game: Option<Handle>,
     settings: Mapping<32>,
 }
 impl Host {
     fn requested(&self) -> Result<bool> {
         if !self.parent.alive() {
             return Err("BTH_LOOPBACK_PARENT_LOST".into());
+        }
+        if self.game.as_ref().is_some_and(|game| !game.alive()) {
+            return Ok(false);
         }
         if self.settings.read(0) != 0 {
             return Ok(false);
@@ -112,22 +116,46 @@ impl Native<'_> {
     }
 }
 
+fn game_identity(value: &str) -> Result<(u32, u64)> {
+    let (pid, birth) = value.split_once(':').ok_or(INVALID)?;
+    if value.len() > 32 || !pid.bytes().chain(birth.bytes()).all(|c| c.is_ascii_digit()) {
+        return Err(INVALID.into());
+    }
+    let pid = pid.parse::<u32>().ok().filter(|x| *x > 0).ok_or(INVALID)?;
+    let birth = birth
+        .parse::<u64>()
+        .ok()
+        .filter(|x| *x > 0)
+        .ok_or(INVALID)?;
+    Ok((pid, birth))
+}
 pub fn run(args: &[&str]) -> Result<()> {
-    fn option<'a>(args: &[&'a str], name: &str) -> (Vec<&'a str>, Option<&'a str>) {
+    fn option<'a>(args: &[&'a str], name: &str) -> Result<(Vec<&'a str>, Option<&'a str>)> {
         let mut rest = Vec::new();
         let mut value = None;
         let mut it = args.iter().copied();
         while let Some(arg) = it.next() {
             if arg == name {
-                value = it.next();
+                if value.is_some() {
+                    return Err(INVALID.into());
+                }
+                value = Some(
+                    it.next()
+                        .filter(|v| !v.starts_with("--") && !v.is_empty())
+                        .ok_or(INVALID)?,
+                );
             } else {
                 rest.push(arg);
             }
         }
-        (rest, value)
+        Ok((rest, value))
     }
-    let (args, data_dir) = option(args, "--data-dir");
-    let (args, sticks) = option(&args, "--sticks");
+    let (args, data_dir) = option(args, "--data-dir")?;
+    let (args, sticks) = option(&args, "--sticks")?;
+    let (args, game) = option(&args, "--game-process")?;
+    if game.is_some() && args.first() != Some(&"--web-native-v1") {
+        return Err(INVALID.into());
+    }
     let sticks = sticks.filter(|_| args.first() == Some(&"--web-native-v1"));
     let args = args.as_slice();
     let &[mode, name, pid, birth, library, ref rest @ ..] = args else {
@@ -162,6 +190,16 @@ pub fn run(args: &[&str]) -> Result<()> {
     let mapper = Mapper::new(sticks)?;
     let host = Host {
         parent: Handle::host(pid as u32, birth as u64)?,
+        game: game
+            .map(|id| -> Result<Handle> {
+                let (pid, birth) = game_identity(id)?;
+                let handle = Handle::host(pid, birth).map_err(|_| "BTH_LOOPBACK_GAME_IDENTITY")?;
+                if !handle.alive() {
+                    return Err("BTH_LOOPBACK_GAME_EXITED".into());
+                }
+                Ok(handle)
+            })
+            .transpose()?,
         settings: Mapping::open(name)?,
     };
     let mut guard = None;
@@ -212,6 +250,9 @@ pub fn run(args: &[&str]) -> Result<()> {
         cleanup(result, bridge.stop())
     })();
     cleanup(result, guard.map_or(Ok(()), |mut g| g.close()))?;
+    if host.game.as_ref().is_some_and(|game| !game.alive()) {
+        writeln!(io::stdout(), "BTH_LOOPBACK_GAME_EXITED v1")?;
+    }
     writeln!(io::stdout(), "BTH_LOOPBACK_CLOSED v1")?;
     Ok(())
 }
@@ -229,6 +270,9 @@ fn stream(
         effective_game_triggers(device.policy, device.p1_open, host.settings.read(20) == 1)
     });
     // An already-enabled game can send a one-shot effect on the first reply.
+    if !host.requested()? {
+        return Ok(());
+    }
     bridge.send_gated(&neutral, first_triggers)?;
     let mut motion = None;
     let mut output = None;
@@ -298,6 +342,7 @@ fn stream(
                     }
                 }
                 let flags = host.settings.read(28);
+                bridge.feedback.set_native_priority(flags & 4 != 0);
                 let owns_bit = host.settings.read(20) == 1;
                 let triggers = effective_game_triggers(device.policy, device.p1_open, owns_bit);
                 let mut report = device.mapper.map(raw, dt, flags & 1 != 0);
@@ -367,6 +412,11 @@ fn stream(
                     )?;
                 }
                 let gains = std::array::from_fn(|i| host.settings.read(4 + i * 4));
+                // The ASB exchange above can block; an exited bound game must
+                // not publish its stale mechanical/PCM/rumble response.
+                if !host.requested()? {
+                    break;
+                }
                 output.send(
                     &mut bridge.feedback,
                     gains,
@@ -524,4 +574,16 @@ fn target_policy_path_and_isolation_are_rejected_before_opening() {
     ] {
         assert_eq!(effective_game_triggers(policy, p1, owns), expected);
     }
+}
+
+#[test]
+fn bound_game_identity_is_exact_and_held_handle_does_not_accept_reused_pid() {
+    assert_eq!(game_identity("12:34").unwrap(), (12, 34));
+    for bad in ["", "12", "0:42", "12:0", "1:2:3", "-1:3", "1:+2"] {
+        assert!(game_identity(bad).is_err(), "{bad}");
+    }
+    let pid = std::process::id();
+    let birth = crate::ipc::current_birth().unwrap();
+    assert!(Handle::host(pid, birth).unwrap().alive());
+    assert!(Handle::host(pid, birth.wrapping_add(1)).is_err());
 }

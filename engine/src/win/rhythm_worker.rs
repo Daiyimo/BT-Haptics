@@ -586,14 +586,35 @@ fn report_levels(bound: bool, level: u8, output: [u8; 6], effects: &TriggerEffec
 }
 
 pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()> {
+    run_forza_source(
+        name,
+        parent,
+        product,
+        path,
+        super::forza_telemetry::Format::Horizon5Dash324,
+        5300,
+        0,
+    )
+}
+pub(super) fn run_forza_source(
+    name: &str,
+    parent: u32,
+    product: u16,
+    path: &str,
+    format: super::forza_telemetry::Format,
+    port: u16,
+    sender: u16,
+) -> Result<()> {
     let mut session = Session::open(name, parent)?;
     let Some(initial) = session.startup_settings()? else {
         return Ok(());
     };
-    let socket = std::net::UdpSocket::bind("127.0.0.1:5300").map_err(|_| "FORZA_PORT_BUSY")?;
+    let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port))
+        .map_err(|_| "FORZA_PORT_BUSY")?;
     socket.set_nonblocking(true)?;
     let mut buf = vec![0; 65536];
-    let mut race = super::forza::Race::default();
+    let mut race = super::forza::Race::new(format, sender);
+    race.clear(&socket, &mut buf, Instant::now())?;
     let mut motors = NativeMotors::open(path, product)?;
     motors.route_audio(initial.enabled)?;
     let input = Motors::open(product).ok();
@@ -607,6 +628,10 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
         let now = Instant::now();
         let settings = session.settings(0)?;
         if previous != Some(settings) {
+            if previous.is_some() {
+                race.clear(&socket, &mut buf, now)?;
+                motors.silence()?;
+            }
             motors.route_audio(settings.enabled)?;
             motors.discard_pending();
             previous = Some(settings);
@@ -639,6 +664,15 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
             None
         };
         let blocked = gate_buttons(&settings, &mut output, buttons);
+        if session.wait_for_stop(0)? {
+            break;
+        }
+        if active && !race.fresh_at(Instant::now()) {
+            motors.silence()?;
+            motors.poll_releases()?;
+            active = false;
+            continue;
+        }
         if active {
             diagnostics.observe(
                 &settings,
@@ -675,6 +709,30 @@ pub fn run_forza(name: &str, parent: u32, product: u16, path: &str) -> Result<()
     motors.finish()
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum NativePcm<'a> {
+    System,
+    Process(&'a str),
+    Rear(&'a str, u32),
+    Ring(&'a str, u32, u64),
+}
+impl NativePcm<'_> {
+    fn external(self) -> bool {
+        matches!(self, Self::Rear(..) | Self::Ring(..))
+    }
+    fn budget(self) -> Duration {
+        Duration::from_millis(if matches!(self, Self::Ring(..)) {
+            110
+        } else {
+            100
+        })
+    }
+}
+fn still_fresh(at: Option<Instant>, now: Instant, budget: Duration) -> bool {
+    at.and_then(|at| now.checked_duration_since(at))
+        .is_some_and(|age| age < budget)
+}
+
 pub fn run(
     name: &str,
     parent: u32,
@@ -684,6 +742,25 @@ pub fn run(
     source: Option<&str>,
     mix: Option<super::bridge::AudioMix>,
 ) -> Result<()> {
+    run_source(
+        name,
+        parent,
+        product,
+        path,
+        dry_run,
+        source.map_or(NativePcm::System, NativePcm::Process),
+        mix,
+    )
+}
+pub(super) fn run_source(
+    name: &str,
+    parent: u32,
+    product: u16,
+    path: &str,
+    dry_run: bool,
+    source: NativePcm<'_>,
+    mix: Option<super::bridge::AudioMix>,
+) -> Result<()> {
     let mut session = Session::open(name, parent)?;
     // Seed the snapshot before AUDIO_ENDPOINT can cause a concurrent write.
     // Stop or parent exit during the startup wait ends the worker without opening devices.
@@ -691,15 +768,33 @@ pub fn run(
         return Ok(());
     };
     let adapter_only = initial.sound.adapter;
-    if adapter_only && source.is_some() {
+    if adapter_only && !matches!(source, NativePcm::System) {
         return Err("AUDIO_SOURCE_CHANGED".into());
     }
-    let _com = if adapter_only {
+    let _com = if adapter_only || matches!(source, NativePcm::Ring(..)) {
         None
     } else {
         Some(Com::initialize()?)
     };
-    let target = source.map(ProcessTarget::open).transpose()?;
+    let target = match source {
+        NativePcm::Process(id) => Some(ProcessTarget::open(id)?),
+        _ => None,
+    };
+    let mut ring = match source {
+        NativePcm::Ring(name, pid, birth) => Some(
+            super::apex_ring::ApexRing::open(name, pid, birth).map_err(|_| "NATIVE_PCM_RING")?,
+        ),
+        _ => None,
+    };
+    if let NativePcm::Rear(id, mask) = source {
+        Capture::validate_rear(id, mask).map_err(|_| "NATIVE_PCM_REAR")?;
+    }
+    if let Some(ring) = &mut ring {
+        ring.barrier().map_err(|_| "NATIVE_PCM_RING")?;
+    }
+    if session.wait_for_stop(0)? {
+        return Ok(());
+    }
     // The bridge already samples the selected physical controller once
     // per report. Reuse that sample for press gating in combined mode.
     let input = if mix.is_some() {
@@ -717,15 +812,18 @@ pub fn run(
     let mut generation = 0_i32;
     let mut reconnect_until = None;
     while !session.wait_for_stop(0)? {
-        let retry_until = if generation == 0 && target.is_none() {
+        let retry_until = if generation == 0 && matches!(source, NativePcm::System) {
             Some(Instant::now() + super::RECONNECT_LIMIT)
         } else {
             reconnect_until
         };
-        let capture = capture_for_scope(adapter_only, || {
-            super::open_capture(&session, retry_until, target.as_ref())
+        let capture = capture_for_scope(adapter_only || ring.is_some(), || match source {
+            NativePcm::Rear(id, mask) => Ok(Some(
+                Capture::start_rear(id, mask).map_err(|_| "NATIVE_PCM_REAR")?,
+            )),
+            _ => super::open_capture(&session, retry_until, target.as_ref()),
         })?;
-        if !adapter_only && capture.is_none() {
+        if !adapter_only && ring.is_none() && capture.is_none() {
             break;
         }
         generation = generation.saturating_add(1);
@@ -735,6 +833,12 @@ pub fn run(
                 capture.name.clone(),
                 capture.rate(),
                 capture.ready_event.is_some(),
+            ),
+            None if ring.is_some() => (
+                ring.as_ref().unwrap().mapping_id(),
+                "ApexAudio 授权独立PCM".into(),
+                48_000,
+                false,
             ),
             None => (
                 "bth1-local-udp".to_owned(),
@@ -755,6 +859,14 @@ pub fn run(
             true,
         );
         let mut adapter = super::adapter::Adapter::default();
+        let mut timeline = super::audio::CaptureTimeline::default();
+        let mut capture_frames = Vec::new();
+        if capture.is_some() {
+            timeline.barrier(super::audio::checked_capture_now()?);
+        }
+        if let Some(ring) = &mut ring {
+            ring.barrier().map_err(|_| "NATIVE_PCM_RING")?;
+        }
         let mut diagnostics = Diagnostics::default();
         let mut report = Instant::now();
         let stable_at = report + super::RECONNECT_LIMIT;
@@ -764,6 +876,7 @@ pub fn run(
         let mut rate = report;
         let mut endpoint = report;
         let mut last_audio = None;
+        let mut source_active = false;
         let mut previous_settings = None;
         let mut guards = [RhythmTrigger::default(), RhythmTrigger::default()];
         let mut last_dsp_tick = report;
@@ -800,6 +913,23 @@ pub fn run(
             let bridge_buttons = mix.as_ref().map(|audio| audio.input(&mut settings));
             let adaptive = settings.adaptive_mode.unwrap_or(target.is_some());
             if previous_settings != Some(settings) {
+                if previous_settings.is_some() && !adapter_only {
+                    if capture.is_some() {
+                        timeline.barrier(super::audio::checked_capture_now()?);
+                    }
+                    if let Some(ring) = &mut ring {
+                        ring.barrier().map_err(|_| "NATIVE_PCM_RING")?;
+                    }
+                    dsp.reset_gap();
+                    guards = Default::default();
+                    last_audio = None;
+                    if let Some(mix) = &mix {
+                        mix.clear();
+                    }
+                    if let Some(motors) = &mut motors {
+                        motors.silence()?;
+                    }
+                }
                 if let Some(motors) = &mut motors {
                     motors.route_audio(settings.enabled)?;
                     motors.discard_pending();
@@ -819,7 +949,7 @@ pub fn run(
                 }
                 previous_settings = Some(settings);
             }
-            if last_audio.is_some_and(|last| now.duration_since(last) >= Duration::from_millis(100))
+            if last_audio.is_some_and(|last| now.saturating_duration_since(last) >= source.budget())
             {
                 dsp.reset_gap();
                 // The default endpoint can pause while adapter PCM still drives recoil.
@@ -840,28 +970,83 @@ pub fn run(
                 }
             }
             let capture_begin = Instant::now();
-            let captured = capture.as_ref().map_or(Ok(false), |capture| {
-                capture.drain(|frame| dsp.push(frame, gain))
-            });
-            capture_dsp_timing.add(capture_begin.elapsed());
-            match captured {
-                Ok(true) => {
-                    last_audio = Some(now);
-                    last_dsp_tick = now;
+            let result: Result<(Option<Instant>, bool)> = (|| {
+                if let Some(ring) = &mut ring {
+                    let block = ring.poll_timed().map_err(|_| "NATIVE_PCM_RING")?;
+                    let at = block
+                        .oldest_tick
+                        .map(|tick| ring.age(tick))
+                        .transpose()
+                        .map_err(|_| "NATIVE_PCM_RING")?
+                        .and_then(|age| Instant::now().checked_sub(age));
+                    if !block.discontinuity && still_fresh(at, Instant::now(), source.budget()) {
+                        for frame in block.frames {
+                            dsp.push(frame, gain);
+                        }
+                        return Ok((at, false));
+                    }
+                    return Ok((None, block.discontinuity));
                 }
-                Ok(false)
+                if let Some(capture) = &capture {
+                    let block = capture.drain_checked(
+                        matches!(source, NativePcm::Rear(..)),
+                        &mut timeline,
+                        &mut capture_frames,
+                    )?;
+                    let qpc = super::audio::checked_capture_now()?;
+                    let at = block
+                        .oldest_packet_100ns
+                        .filter(|&tick| super::audio::checked_source_fresh(tick, qpc))
+                        .and_then(|tick| {
+                            Instant::now().checked_sub(Duration::from_nanos((qpc - tick) * 100))
+                        });
+                    if !block.reset
+                        && !capture_frames.is_empty()
+                        && still_fresh(at, Instant::now(), source.budget())
+                    {
+                        for &frame in &capture_frames {
+                            dsp.push(frame, gain);
+                        }
+                        return Ok((at, false));
+                    }
+                    return Ok((None, block.reset));
+                }
+                Ok((None, false))
+            })();
+            capture_dsp_timing.add(capture_begin.elapsed());
+            match result {
+                Ok((_, true)) => {
+                    dsp.reset_gap();
+                    guards = Default::default();
+                    last_audio = None;
+                    if let Some(mix) = &mix {
+                        mix.clear();
+                    }
+                    if let Some(motors) = &mut motors {
+                        motors.discard_pending();
+                        motors.silence()?;
+                    }
+                }
+                Ok((Some(at), false)) => {
+                    last_audio = Some(at);
+                    last_dsp_tick = Instant::now();
+                }
+                Ok((None, false))
                     if last_audio.is_some_and(|last| {
-                        now.duration_since(last) >= Duration::from_millis(crate::dsp::RELEASE_MS)
+                        now.saturating_duration_since(last)
+                            >= Duration::from_millis(crate::dsp::RELEASE_MS)
                     }) =>
                 {
-                    let elapsed = now.duration_since(last_dsp_tick);
+                    let elapsed = Instant::now().saturating_duration_since(last_dsp_tick);
                     dsp.advance_silence(elapsed, gain);
-                    // Carry the short release delay forward instead of dropping audio time.
                     last_dsp_tick += elapsed.min(Duration::from_millis(10));
                 }
-                Ok(false) => {}
+                Ok((None, false)) => {}
                 Err(error) => {
                     crate::win::report::control(format!("AUDIO_CAPTURE_ERROR {error}"))?;
+                    if source.external() {
+                        return Err(error);
+                    }
                     break;
                 }
             }
@@ -909,7 +1094,7 @@ pub fn run(
                     Default::default(),
                 )
             } else if adapter.pcm.is_some()
-                || (!adapter_only && (target.is_some() || last_audio.is_some()))
+                || (!adapter_only && still_fresh(last_audio, Instant::now(), source.budget()))
             {
                 (
                     selected.render(&settings, &mut gate_rhythm),
@@ -937,10 +1122,52 @@ pub fn run(
                 }
                 return Err("AUDIO_PROCESS_EXITED".into());
             }
+            if session.wait_for_stop(0)? {
+                break;
+            }
+            if output.iter().any(|&level| level > 0)
+                && ring.as_ref().is_some_and(|r| r.check_identity().is_err())
+            {
+                return Err("NATIVE_PCM_RING".into());
+            }
+            let fresh = if adapter_only {
+                adapter.fresh(Instant::now())
+            } else {
+                still_fresh(last_audio, Instant::now(), source.budget())
+            };
+            if !fresh {
+                if source_active {
+                    if let Some(mix) = &mix {
+                        mix.clear();
+                    }
+                    if let Some(motors) = &mut motors {
+                        motors.discard_pending();
+                        motors.silence()?;
+                    }
+                }
+                if last_audio.take().is_some() {
+                    dsp.reset_gap();
+                    guards = Default::default();
+                }
+                output = [0; 6];
+            }
+            source_active = fresh;
+            let effects = if !fresh {
+                TriggerEffects {
+                    parameters: [[0; 3]; 2],
+                    damping: [false; 2],
+                }
+            } else {
+                effects
+            };
             diagnostics.observe(&settings, output, &effects, blocked, bound);
             map_timing.add(map_begin.elapsed());
             if let Some(motors) = &mut motors {
-                motors.drive(output, effects.parameters, effects.damping)?;
+                if fresh {
+                    motors.drive(output, effects.parameters, effects.damping)?;
+                } else {
+                    motors.poll_releases()?;
+                }
             } else if let Some(mix) = &mix {
                 mix.publish(output, effects.parameters, effects.damping, now);
             }
@@ -976,8 +1203,16 @@ pub fn run(
                 report_levels(bound, level, output, &effects);
                 report = now;
             }
+            if let NativePcm::Rear(id, mask) = source
+                && now.duration_since(endpoint) >= Duration::from_secs(1)
+            {
+                endpoint = now;
+                if Capture::validate_rear(id, mask).ok() != capture.as_ref().map(Capture::rate) {
+                    return Err("NATIVE_PCM_REAR".into());
+                }
+            }
             if let Some(capture) = &capture
-                && target.is_none()
+                && matches!(source, NativePcm::System)
                 && now.duration_since(endpoint) >= Duration::from_secs(1)
             {
                 endpoint = now;
@@ -995,7 +1230,7 @@ pub fn run(
             // No output tick during the reconnect wait or terminal shutdown.
             motors.finish()?;
         }
-        if !super::wait_for_reconnect(&session, &mut reconnect_until)? {
+        if source.external() || !super::wait_for_reconnect(&session, &mut reconnect_until)? {
             break;
         }
     }
@@ -1844,4 +2079,35 @@ mod tests {
             assert!(pipeline.rhythm_layer.is_some());
         }
     }
+}
+
+#[test]
+fn native_external_source_age_is_based_on_original_capture_not_processing() {
+    let now = Instant::now();
+    assert!(!still_fresh(None, now, NativePcm::System.budget()));
+    assert!(still_fresh(
+        Some(now - Duration::from_millis(99)),
+        now,
+        NativePcm::System.budget()
+    ));
+    assert!(!still_fresh(
+        Some(now - Duration::from_millis(100)),
+        now,
+        NativePcm::System.budget()
+    ));
+    assert!(still_fresh(
+        Some(now - Duration::from_millis(109)),
+        now,
+        NativePcm::Ring("Local\\mock", 1, 1).budget()
+    ));
+    assert!(!still_fresh(
+        Some(now - Duration::from_millis(110)),
+        now,
+        NativePcm::Ring("Local\\mock", 1, 1).budget()
+    ));
+    assert!(!still_fresh(
+        Some(now + Duration::from_millis(1)),
+        now,
+        NativePcm::System.budget()
+    ));
 }

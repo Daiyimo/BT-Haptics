@@ -204,13 +204,13 @@ test("DS settings round trip, deep copy and older profiles leave experimental co
     applyDualSenseToForm();
     assert.deepEqual(readDualSenseFromForm(), { ...state.dualSense,
       audioVibration:false, audioSourceExplicit:false, motionEnabled:false, touchEnabled:false,
-      triggerEffects:false, triggerVibration:false });
+      triggerEffects:false, triggerVibration:false, nativePriority:false });
     assert.equal(nodes.get("dsGain1").disabled, true);
     nodes.get("dsAudioVibration").checked = nodes.get("dsMotion").checked = nodes.get("dsEffects").checked =
-      nodes.get("dsTouch").checked = nodes.get("dsTriggerVibration").checked = true;
+      nodes.get("dsTouch").checked = nodes.get("dsTriggerVibration").checked = nodes.get("dsNativePriority").checked = true;
     assert.deepEqual(readDualSenseFromForm(), { ...state.dualSense,
       audioVibration:true, audioSourceExplicit:false, motionEnabled:true, touchEnabled:true,
-      triggerEffects:true, triggerVibration:true });
+      triggerEffects:true, triggerVibration:true, nativePriority:true });
     const copied = cloneDualSense({ ...state.dualSense, triggerVibration: true,
       sticks: { enabled: true, inner: 12, lt: { inner: 15 }, rt: { limit: 75 }, right: { point3: 23 } } });
     copied.gains[0] = 99;

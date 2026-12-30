@@ -48,7 +48,16 @@ function render(){
  if(own&&stageName==="select-groups"&&groupsKey!==snapshot.sessionId) {
   groupsKey=snapshot.sessionId;
   const list=el("apexProviderGroupList");list.replaceChildren();
-  for(const g of snapshot.groups||[]){if(!g.hasPcm)continue;const row=document.createElement("label");row.className="field";const check=document.createElement("input");check.type="checkbox";check.dataset.groupId=g.id;row.append(check,document.createTextNode(" "+g.name+" · "+(g.category||"未分类")+" · "+g.id+(g.containsChildren?"（包含子组）":"")));list.append(row);}
+    for(const g of snapshot.groups||[]){
+    if(!g.hasPcm)continue;
+    const row=document.createElement("div");row.className="field";
+    const title=document.createElement("label"),check=document.createElement("input");check.type="checkbox";check.dataset.groupId=g.id;
+    title.append(check,document.createTextNode(" "+g.name+" · "+(g.category||"未分类")+" · "+g.id+(g.containsChildren?"（包含子组；不重复叠加子组）":"")));
+    const gain=document.createElement("input");gain.type="number";gain.min="0";gain.max="100";gain.step="1";gain.value="100";gain.dataset.gainGroup=g.id;
+    gain.setAttribute("aria-label",g.name+" 触觉混合增益百分比");
+    const gl=document.createElement("label");gl.append(document.createTextNode("增益 % "),gain);
+    row.append(title,gl);list.append(row);
+  }
   const availability=providerModeAvailability(snapshot.capabilities,snapshot.groups);
   const mode=el("apexProviderMixMode");
   mode.querySelector('[value="independent"]').disabled=!availability.independent;
@@ -119,7 +128,13 @@ export function bindApexProvider(){
   if(!ids.length){toast("请选择明确真实 PCM 组。",true);return;}
   if(ids.length>8){toast("最多选择 8 个真实 PCM 分组。",true);return;}
   const mode=el("apexProviderMixMode").value;if(!providerModeAvailability(snapshot.capabilities,snapshot.groups)[mode]){toast("该来源模式不可用。",true);return;}
-  command("select",{sessionId:snapshot.sessionId,mode,groupIds:ids});
+  const groupGains=Object.create(null);
+  for(const input of el("apexProviderGroupList").querySelectorAll("input[data-gain-group]")){
+    const id=input.dataset.gainGroup;if(!ids.includes(id))continue;
+    if(!/^\d{1,3}$/.test(input.value)||Number(input.value)>100){toast("分组增益须为0–100的整数。",true);return;}
+    const n=Number(input.value);if(n!==100)groupGains[id]=n;
+  }
+  command("select",{sessionId:snapshot.sessionId,mode,groupIds:ids,groupGains});
  });
  el("apexProviderUse").addEventListener("click",()=>{
   if(!sameDevice()||stage()!=="ready"||activeSession()||!visible()||!managedApexTargetAllowed(snapshot.mapping,snapshot.identity))return;

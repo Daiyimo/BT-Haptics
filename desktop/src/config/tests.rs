@@ -2267,3 +2267,38 @@ fn flydigi_sound_options_roundtrip_without_enabling_native_or_adapter_flags() ->
     );
     Ok(())
 }
+
+#[test]
+fn new_playback_calibration_is_device_scope_isolated_and_legacy_is_not_reapplied() -> Result<()> {
+    let dir = Sandbox::new();
+    let north = json!({"settingsKey":"north-entity"});
+    let fly = json!({"settingsKey":"fly-entity"});
+    let same_model_other_pad = json!({"settingsKey":"north-entity-2"});
+    let key = |d, scope, endpoint, preset| scoped_gain_key(d, scope, endpoint, preset).unwrap();
+    let n = key(&north, "system", "SharedEndpoint", "");
+    let f = key(&fly, "system", "SharedEndpoint", "");
+    assert_ne!(n, f);
+    assert_ne!(
+        n,
+        key(&same_model_other_pad, "system", "SharedEndpoint", "")
+    );
+    assert_ne!(n, key(&north, "process", "SharedEndpoint", ""));
+    assert_eq!(n, key(&north, "system", "sharedendpoint", ""));
+    assert_ne!(
+        key(&north, "process", "game-process:a.exe", "rhythm"),
+        key(&north, "process", "game-process:a.exe", "adaptive")
+    );
+    assert!(scoped_gain_key(&Value::Null, "system", "SharedEndpoint", "").is_none());
+    let options = json!({"playbackGains":{"SharedEndpoint":-7,"game-process":9, (f.clone()):-7}});
+    let saved = write(&dir.0, &Value::Null, "options", options)?;
+    let loaded = read(&dir.0, &Value::Null, "options")?;
+    assert_eq!(saved, loaded);
+    let gains = &loaded["playbackGains"];
+    assert_eq!(playback_gain(gains, &n), 0);
+    assert_eq!(playback_gain(gains, &f), -7);
+    assert_eq!(
+        gains["SharedEndpoint"], -7,
+        "legacy value retained without unsafe migration"
+    );
+    Ok(())
+}

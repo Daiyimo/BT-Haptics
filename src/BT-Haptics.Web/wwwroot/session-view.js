@@ -13,7 +13,14 @@ import { editableDevice, renderSaveState, savedMixLocked, selectedDevice } from 
 let playbackPolling = false;
 let audioProcessRequest = 0;
 let rearRequest = 0;
-export function flydigiSource() { return state.mode === "audio" && editableDevice()?.brand === "flydigi" ? ($("flydigiInputSource")?.value || "process") : "system"; }
+let dsGameRequest=0;
+export function flydigiSource() {
+  if(state.mode!=="audio")return "system";
+  const d=editableDevice(),value=$("flydigiInputSource")?.value;
+  if(d?.brand==="flydigi")return value||"process";
+  if(d?.nativeRhythm===true&&d?.direct===true&&sourceModeOf(state.profile)==="custom"&&["rhythm","adaptive"].includes($("audioResponse").value)&&state.profile?.adapterInput!==true&&["rear","apex-ring"].includes(value))return value;
+  return "system";
+}
 export function usesRearPcm() { return !!state.profile && !gameOnly() && flydigiSource() === "rear"; }
 export function rearTarget() { return usesRearPcm() && state.rearSelection?.deviceId === state.selectedId && state.rearSelection?.revision === state.loadRevision ? state.rearSelection.target : null; }
 export function usesApexRing() {return !!state.profile && !gameOnly() && flydigiSource()==="apex-ring";}
@@ -23,10 +30,12 @@ export function validApexTarget(mapping, identity) {
  try {const [pid,birth]=identity.split(":").map(BigInt);return pid>0n&&pid<=4294967295n&&birth>0n&&birth<=18446744073709551615n;}catch{return false;}
 }
 export function apexTarget() { const s=state.apexRingSelection;return usesApexRing() && s?.deviceId===state.selectedId && s?.revision===state.loadRevision && validApexTarget(s.mapping,s.identity)&&managedApexTargetAllowed(s.mapping,s.identity)?s:null; }
-export function usesTelemetry(){return !!state.profile&&!gameOnly()&&flydigiSource()==="telemetry";}
+export function usesTelemetry(){return state.mode==="audio"&&!!state.profile&&!gameOnly()&&(flydigiSource()==="telemetry"||editableDevice()?.brand!=="flydigi"&&$("audioResponse").value==="forza");}
 export function telemetryTarget(){
  if(!usesTelemetry())return null;
- const format=$("setupTelemetryFormat")?.value, raw=$("setupTelemetryPort")?.value,senderRaw=$("setupTelemetrySender")?.value;
+ const legacy=editableDevice()?.brand!=="flydigi"&&$("audioResponse").value==="forza";
+ const selected=$("setupTelemetryFormat")?.value;
+ const format=selected||(legacy?"fh5":""),raw=legacy&&!selected?"5300":$("setupTelemetryPort")?.value,senderRaw=$("setupTelemetrySender")?.value;
  if(!["fh5","fh6","fm-sled","fm-dash"].includes(format)||!/^\d+$/.test(raw??"")||!/^\d+$/.test(senderRaw??""))return null;
  const port=Number(raw),senderPort=Number(senderRaw);
  if(port<1024||port>65535||senderPort<0||senderPort>65535||(format==="fh6"&&port>=5200&&port<=5300))return null;
@@ -46,6 +55,7 @@ export function audioSourceScope() {
   const response = $("audioResponse").value;
   if (response === "forza") return "telemetry";
   if (usesLegacyAdapter()) return "adapter";
+  if (["rear","apex-ring"].includes(flydigiSource())) return flydigiSource();
   if (response === "adaptive" || (response === "rhythm" && state.profile.audioSourceExplicit !== true)) return "process";
   return state.profile.audioSourceExplicit === true ? "system" : "";
 }
@@ -77,8 +87,44 @@ export function usesGameAudio() {
   return audioSourceScope() === "process";
 }
 
+export function dsGameTarget() {
+  const s=state.dsGameSelection;
+  return state.mode==="dualsense" && s?.deviceId===state.selectedId && s?.revision===state.loadRevision ? s.id : null;
+}
+export function dsGameBlocked() { return state.mode==="dualsense" && state.dsGameSelection?.deviceId===state.selectedId && state.dsGameSelection?.revision===state.loadRevision && state.dsGameSelection.id===""; }
+export async function refreshDsGameProcesses() {
+  if (state.mode!=="dualsense"||activeSession()||!$("setupDsGame"))return;
+  const seq=++dsGameRequest,deviceId=state.selectedId,revision=state.loadRevision;
+  const current=()=>seq===dsGameRequest&&deviceId===state.selectedId&&revision===state.loadRevision&&state.mode==="dualsense"&&!activeSession();
+  try {
+    const data=await request("/api/audio/processes",{cache:"no-store"});
+    if(!current())return;
+    const sources=Array.isArray(data)? data.filter(x=>typeof x.id==="string"&&/^\d{1,10}:\d{1,20}$/.test(x.id)&&typeof x.name==="string") : [];
+    const old=dsGameTarget(),previous=state.dsGameSelection;
+    const select=$("setupDsGame");
+    select.replaceChildren(new Option("不绑定游戏 · 手动停止","manual"),new Option("请选择游戏实例",""));
+    for(const p of sources)select.add(new Option(p.name+" · PID "+p.pid,p.id));
+    const suggested=previous?.deviceId===deviceId&&previous?.revision===revision&&!previous.user ? suggestedProcess(gameMixes.find(g=>g.id===state.profile?.gamePreset),sources) : !previous||previous.deviceId!==deviceId||previous.revision!==revision ? suggestedProcess(gameMixes.find(g=>g.id===state.profile?.gamePreset),sources) : "";
+    let match=suggested;
+    if(!match && !old && !(previous?.deviceId===deviceId&&previous?.revision===revision&&previous?.user)){
+      const candidate=await catalogMatch(sources);if(!current())return;match=candidate?.id||"";
+    }
+    const id=old==="manual" ? "manual" : old&&sources.some(x=>x.id===old) ? old : old ? "" : match||"manual";
+    state.dsGameSelection={deviceId,revision,id,user:previous?.deviceId===deviceId&&previous?.revision===revision&&previous?.user===true};
+    state.dsGameProcesses=sources;
+    select.value=id;
+    renderSession(state.session);
+  } catch {
+    if(!current())return;
+    if(dsGameTarget()&&dsGameTarget()!=="manual"){
+      state.dsGameSelection={deviceId,revision,id:"",user:true};
+      $("setupDsGame").value="";
+    }
+    renderSession(state.session);
+  }
+}
 export function refreshSetupAudio() {
-  if (state.mode === "dualsense") return;
+  if (state.mode === "dualsense") { renderSetupPlayback();refreshDsGameProcesses();return; }
   if (state.mode === "audio" && sourceModeOf(state.profile) === "pure") return renderSetupPlayback();
   if ($("audioResponse").value === "forza") return renderSetupPlayback();
   if (usesTelemetry()||usesApexRing()||usesLegacyAdapter()) renderSetupPlayback();
@@ -88,6 +134,20 @@ export function refreshSetupAudio() {
   else renderSetupPlayback();
 }
 
+export function uniqueCatalogProcess(rows,sources){
+  const pairs=[];
+  for(const p of sources||[]){
+    const name=typeof p.name==="string"?p.name.toLowerCase():"";
+    const games=(rows||[]).filter(g=>g?.evidence==="catalog-metadata-only"&&Array.isArray(g.matchingExecutables)&&g.matchingExecutables.includes(name));
+    if(games.length===1) pairs.push({id:p.id,game:games[0].name});
+    else if(games.length>1)return null;
+  }
+  return pairs.length===1?pairs[0]:null;
+}
+async function catalogMatch(sources){
+  try {const catalog=await request("/api/games/flydigi-catalog",{cache:"no-store"});return uniqueCatalogProcess(catalog.games,sources);}
+  catch {return null;}
+}
 export async function refreshAudioProcesses() {
   if (activeSession() || !usesGameAudio() || $("workspace").hidden || document.hidden) return;
   const requestId = ++audioProcessRequest;
@@ -109,15 +169,21 @@ export async function refreshAudioProcesses() {
     const previous = state.audioProcessId;
     const keepSelection = sources.some(process => process.id === previous);
     const game = gameMixes.find(item => item.id === state.profile?.gamePreset);
-    const suggested = state.suggestGame && usesGameAudio() && !previous ? suggestedProcess(game, sources) : "";
-    if (suggested || keepSelection) state.suggestGame = false;
+    let suggested = state.suggestGame && usesGameAudio() && !previous ? suggestedProcess(game, sources) : "";
+    let catalog=null;
+    if(!game && !previous && state.catalogMatchAllowed!==false && sources.length){
+      catalog=await catalogMatch(sources);
+      if(!current())return;
+      if(catalog)suggested=catalog.id;
+    }
+    if (suggested || keepSelection) {state.suggestGame = false;state.catalogMatchAllowed=false;}
     state.audioProcessId = keepSelection ? previous : suggested;
     select.replaceChildren(new Option(sources.length ? "请选择游戏或音频播放器进程" : "没有可选的音频进程", ""));
     for (const process of sources) select.add(new Option(`${process.name} · PID ${process.pid}`, process.id));
     select.value = state.audioProcessId;
     state.audioProcessHint = sources.length ? "播放游戏或音乐后选择对应进程；其他应用声音不会被采集。" : "请先让目标游戏或播放器发声，再刷新；不会切到全电脑声音。";
     if (previous && !keepSelection) state.audioProcessHint = "之前选择的进程已离开列表，请重新选择。";
-    if (suggested) state.audioProcessHint = "已匹配游戏进程，请核对后启动。";
+    if (suggested) state.audioProcessHint = catalog ? "本地目录唯一匹配："+catalog.game+"。只是进程识别候选，请核对后主动启动。" : "已匹配游戏进程，请核对后启动。";
   } catch (error) {
     if (!current()) return;
     state.audioProcessId = "";
@@ -155,15 +221,16 @@ export async function refreshRearEndpoints() {
 }
 
 function renderSetupPlayback() {
-  renderApexProvider(usesApexRing() || activeSession() && state.session.flydigiRequestedSource === "apex-ring");
+  renderApexProvider(usesApexRing() || activeSession() && state.session.audioSourceScope === "apex-ring");
   if ($("setupRearRow")) $("setupRearRow").hidden = true;
   if ($("setupApexRingRow")) $("setupApexRingRow").hidden=true;
   if ($("setupTelemetryRow")) $("setupTelemetryRow").hidden=true;
   const running = activeSession();
   const ds = state.mode === "dualsense";
+  if($("setupDsGameRow")){$("setupDsGameRow").hidden=!ds;$("setupDsGame").disabled=!!running||state.busy;$("setupDsGameRefresh").disabled=!!running||state.busy;}
   const sourceChoice = $("setupSystemAudio");
   if (sourceChoice) {
-    $("setupSystemAudioRow").hidden = ds || gameOnly() || usesLegacyAdapter() ||
+    $("setupSystemAudioRow").hidden = ds || gameOnly() || usesLegacyAdapter() || usesRearPcm() || usesApexRing() ||
       (editableDevice()?.brand === "flydigi" ? !["system","process"].includes(flydigiSource()) : ["adaptive","forza"].includes($("audioResponse").value));
     sourceChoice.disabled = !!running || state.busy || state.loading || state.saving;
     sourceChoice.checked = state.profile?.audioSourceExplicit === true && (editableDevice()?.brand !== "flydigi" || flydigiSource() === "system");
@@ -180,7 +247,7 @@ function renderSetupPlayback() {
     if (output.value !== label) output.value = label;
     output.title = label;
     $("setupPlaybackHint").textContent = running ? $("dsLiveState").textContent
-      : issue || "桥接就绪后，可在「手柄测试」确认按键输入。";
+      : issue || (dsGameTarget()&&dsGameTarget()!=="manual"?"已选择游戏实例；退出游戏后自动停止桥接。":"未绑定游戏时，游戏退出后需手动停止桥接。");
     return;
   }
   if (!running && state.mode === "audio" && sourceModeOf(state.profile) === "pure") {
@@ -201,17 +268,9 @@ function renderSetupPlayback() {
     $("setupPlaybackHint").textContent = "在游戏内开启震动即可，无需启动音频触觉。";
     return;
   }
-  if (running ? state.session.engine === "Rust · FH5 遥测" : $("audioResponse").value === "forza") {
-    $("setupPlaybackLabel").textContent = "遥测源";
-    $("setupProcessRow").hidden = true;
-    $("setupPlaybackRow").hidden = false;
-    $("setupSoundSettings").hidden = true;
-    $("setupPlayback").value = $("setupPlayback").title = "地平线 5 · UDP 127.0.0.1:5300";
-    $("setupPlaybackHint").textContent = running ? state.session.message : "启动后等待游戏数据，无需选择音频进程。";
-    return;
-  }
   if(usesTelemetry() || running&&state.session.flydigiRequestedSource==="telemetry"){
     $("setupPlaybackLabel").textContent="公开 Forza UDP 遥测（非音频）";
+    if(editableDevice()?.brand!=="flydigi"&&!$("setupTelemetryFormat").value){$("setupTelemetryFormat").value="fh5";$("setupTelemetryPort").value="5300";}
     $("setupProcessRow").hidden=true;$("setupPlaybackRow").hidden=!running;$("setupTelemetryRow").hidden=running;$("setupSoundSettings").hidden=true;
     for(const key of ["setupTelemetryFormat","setupTelemetryPort","setupTelemetrySender"]) $(key).disabled=running||state.busy;
     const t=telemetryTarget(),status=state.session.flydigiTelemetry;
@@ -293,7 +352,7 @@ function renderBasic(target, running, ds) {
   const ready = !!target && !state.serviceDisconnected;
   const flydigi = target?.brand === "flydigi" && target?.provider === "flydigi";
   const ownRun = running && state.activeDevice?.id === target?.id;
-  const flydigiCopy = flydigi ? flydigiSetupCopy(ownRun ? state.session?.flydigiRequestedSource : flydigiSource()) : null;
+  const flydigiCopy = flydigi || usesRearPcm() || usesApexRing() ? flydigiSetupCopy(ownRun ? state.session?.audioSourceScope : flydigiSource()) : null;
   const snapshot = !target && !state.demo && !!state.selectedId;
   const text = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value; };
   const icon = ds ? "#i-controller" : "#i-tune";
@@ -478,7 +537,7 @@ export function renderSession(session) {
     $("playbackGainValue").textContent = session.playbackGainPending ? "正在恢复增益…" : `${session.playbackGain} dB`;
   }
 
-  renderRace(session, virtual, legacyRace && sessionActive);
+  renderRace(session, virtual, legacyRace && sessionActive && session.nativeTelemetryFormat !== "fm-sled");
   renderDiagnostics(session, virtual, racing);
   renderDiagnosticsV1(session, virtual);
   const lightbar = virtual && session.running && !otherTarget && !state.serviceDisconnected
@@ -533,6 +592,7 @@ export function renderSession(session) {
   const quickMotor = !pureSource && !!target?.nativeRhythm && target.access === "ready" && !target.sessionAttached && !running;
   $("setupDevice").disabled = !state.devices.length || state.loading || stopUnavailable || state.saving || state.presetsBusy;
   const ds = state.mode === "dualsense";
+  if($("setupDsGameRow")){$("setupDsGameRow").hidden=!ds;$("setupDsGame").disabled=!!running||state.busy;$("setupDsGameRefresh").disabled=!!running||state.busy;}
   $("setupMotorTest").hidden = ds || pureSource || (!!target && !quickMotor);
   $("setupMotorTest").disabled = !quickMotor || stopUnavailable || state.loading;
   $("setupMotorTest").querySelector("span").textContent = state.motorTesting ? "测试中…" : "测试震动";
@@ -545,7 +605,7 @@ export function renderSession(session) {
   const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices, state.drivers, isolationRequested()) : "";
   button.title = bridgeIssue || (!running ? sourceBlock : "");
   button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !hasModeProfile() || state.loading || state.saving || state.resetting || !!bridgeIssue
-    || (!running && !!sourceBlock) || (gameOnly() && !state.dirty.has("audio")) || (!running && sourceTargetBlocked());
+    || (!running && dsGameBlocked()) || (!running && !!sourceBlock) || (gameOnly() && !state.dirty.has("audio")) || (!running && sourceTargetBlocked());
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
   button.querySelector("span").textContent = running
@@ -553,7 +613,7 @@ export function renderSession(session) {
     : pureSource ? "物理直通 · 无需启动"
     : sourceBlock ? "来源模式不可用"
     : gameOnly() ? (state.dirty.has("audio") ? "保存原生模式" : "游戏控制震动")
-    : state.mode === "dualsense" ? "启动 DualSense 兼容" : systemSourceBlocked() ? "请先明确选择音源" : ($("audioResponse").value === "forza" || usesTelemetry()) ? "启动遥测" : audioSourceScope() === "system" ? "开始全电脑音频" : usesLegacyAdapter() ? "启动专用适配器" : usesGameAudio() ? "启动指定进程触觉" : "启动音频震动";
+    : state.mode === "dualsense" ? (dsGameBlocked()?"请先重新选择游戏":dsGameTarget()&&dsGameTarget()!=="manual"?"启动 DualSense（游戏绑定）":"启动 DualSense 兼容") : systemSourceBlocked() ? "请先明确选择音源" : ($("audioResponse").value === "forza" || usesTelemetry()) ? "启动遥测" : audioSourceScope() === "system" ? "开始全电脑音频" : usesLegacyAdapter() ? "启动专用适配器" : usesGameAudio() ? "启动指定进程触觉" : "启动音频震动";
   const device = editableDevice();
   const dsState = currentDsDecision(device);
   applyDsDecision(dsState);
@@ -616,6 +676,8 @@ function drawWaveform(history,legacyRace=false) {
 
 function renderRace(session, virtual, live) {
   const dashboard = $("raceDashboard");
+  if($("raceFormat"))$("raceFormat").textContent=(session.nativeTelemetryFormat||"fh5").toUpperCase();
+  if($("racePort"))$("racePort").textContent="UDP · 127.0.0.1:"+(session.nativeTelemetryPort||5300);
   const visible = !virtual && selectedDevice()?.brand!=="flydigi" && (live || (!activeSession(session) && $("audioResponse").value === "forza"));
   dashboard.hidden = !visible;
   if (!visible) return;

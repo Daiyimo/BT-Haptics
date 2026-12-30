@@ -205,6 +205,7 @@ pub struct MixStats {
 pub struct Mixer {
     table: GroupTable,
     selected: HashSet<usize>,
+    gains: HashMap<usize, f32>,
     last_seq: Option<u64>,
     last_tick: Vec<Option<u64>>,
     last_end: Vec<u64>,
@@ -219,10 +220,11 @@ pub struct Mixer {
     closed: bool,
 }
 impl Mixer {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new(table: GroupTable, selected: Vec<usize>, freq: u64, start: u64) -> R<Self> {
         Self::new_with_playout(table, selected, freq, start, 50)
     }
+    #[cfg(test)]
     pub fn new_with_playout(
         table: GroupTable,
         selected: Vec<usize>,
@@ -230,19 +232,39 @@ impl Mixer {
         start: u64,
         playout_ms: u32,
     ) -> R<Self> {
+        let gains = vec![100u8; selected.len()];
+        Self::new_with_playout_gains(table, selected, freq, start, playout_ms, &gains)
+    }
+    pub fn new_with_playout_gains(
+        table: GroupTable,
+        selected: Vec<usize>,
+        freq: u64,
+        start: u64,
+        playout_ms: u32,
+        gains: &[u8],
+    ) -> R<Self> {
         if freq == 0
             || selected.is_empty()
             || selected.len() > MAX_SELECTED
             || selected.iter().any(|&i| i >= table.groups.len())
+            || selected.iter().copied().collect::<HashSet<_>>().len() != selected.len()
+            || gains.len() != selected.len()
+            || gains.iter().any(|g| *g > 100)
         {
             return Err("mix identity");
         }
         let n = table.groups.len();
         let frame = u64::try_from((start as u128 * RATE as u128).div_ceil(freq as u128))
             .map_err(|_| "QPC range")?;
+        let gain_map: HashMap<usize, f32> = selected
+            .iter()
+            .copied()
+            .zip(gains.iter().map(|g| f32::from(*g) / 100.0))
+            .collect();
         Ok(Self {
             table,
             selected: selected.into_iter().collect(),
+            gains: gain_map,
             last_seq: None,
             last_tick: vec![None; n],
             last_end: vec![0; n],
@@ -366,12 +388,15 @@ impl Mixer {
         self.received.insert(h.group);
         self.stats.received_groups = self.received.len();
         let mut audible = false;
+        let gain = self.gains.get(&h.group).copied().unwrap_or(1.0);
         for i in from..end {
             // Bound absolute look-ahead and history. Drop consumed range, never replay.
             let off = (i - start) as usize * 4;
-            let l = i16::from_le_bytes(payload[off..off + 2].try_into().unwrap()) as f32 / 32768.;
-            let r =
-                i16::from_le_bytes(payload[off + 2..off + 4].try_into().unwrap()) as f32 / 32768.;
+            let l = i16::from_le_bytes(payload[off..off + 2].try_into().unwrap()) as f32 / 32768.
+                * gain;
+            let r = i16::from_le_bytes(payload[off + 2..off + 4].try_into().unwrap()) as f32
+                / 32768.
+                * gain;
             audible |= l != 0. || r != 0.;
             let slot = &mut self.samples[(i % SLOT_CAPACITY as u64) as usize];
             if slot.is_none_or(|(tag, _)| tag != i) {
@@ -757,6 +782,218 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|s| *s == [0.75, -0.5])
+        );
+    }
+
+    fn gain_table() -> GroupTable {
+        GroupTable::new(vec![
+            group("left", None, false),
+            group("right", None, false),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn group_gains_apply_before_fixed_headroom_soft_mix() {
+        let mut m =
+            Mixer::new_with_playout_gains(gain_table(), vec![0, 1], 48000, 10000, 50, &[100, 50])
+                .unwrap();
+        m.ingest(
+            AudioHeader {
+                group: 0,
+                frames: 480,
+                tick: 10000,
+                seq: 0,
+            },
+            &pcm(16384, 0, 480),
+            10480,
+        )
+        .unwrap();
+        m.ingest(
+            AudioHeader {
+                group: 1,
+                frames: 480,
+                tick: 10000,
+                seq: 1,
+            },
+            &pcm(0, 16384, 480),
+            10480,
+        )
+        .unwrap();
+        let block = m.render(12880).unwrap().unwrap();
+        let left = (0.5f32 / 2f32.sqrt()).tanh();
+        let right = ((0.5f32 * 0.5f32) / 2f32.sqrt()).tanh();
+        assert!(
+            block
+                .iter()
+                .all(|sample| (sample[0] - left).abs() < 1e-6 && (sample[1] - right).abs() < 1e-6)
+        );
+        assert_eq!(m.stats().received_groups, 2);
+        assert_eq!(m.stats().valid, 2);
+
+        // A zero-gain group remains selected, so it still contributes to N
+        // headroom even though its own samples are silent.
+        let mut zero =
+            Mixer::new_with_playout_gains(gain_table(), vec![0, 1], 48000, 10000, 50, &[0, 100])
+                .unwrap();
+        zero.ingest(
+            AudioHeader {
+                group: 0,
+                frames: 480,
+                tick: 10000,
+                seq: 0,
+            },
+            &pcm(16384, 0, 480),
+            10480,
+        )
+        .unwrap();
+        zero.ingest(
+            AudioHeader {
+                group: 1,
+                frames: 480,
+                tick: 10000,
+                seq: 1,
+            },
+            &pcm(0, 16384, 480),
+            10480,
+        )
+        .unwrap();
+        let block = zero.render(12880).unwrap().unwrap();
+        let right = (0.5f32 / 2f32.sqrt()).tanh();
+        assert!(
+            block
+                .iter()
+                .all(|sample| sample[0] == 0. && (sample[1] - right).abs() < 1e-6)
+        );
+        assert_eq!(zero.pcm_status(10480), (2, "active"));
+        assert_eq!(zero.stats().received_groups, 2);
+        assert_eq!(zero.stats().valid, 2);
+    }
+
+    #[test]
+    fn single_group_gain_keeps_direct_amplitude_and_zero_still_validates() {
+        let table = || GroupTable::new(vec![group("g", None, false)]).unwrap();
+        let mut half =
+            Mixer::new_with_playout_gains(table(), vec![0], 48000, 10000, 50, &[50]).unwrap();
+        half.ingest(
+            AudioHeader {
+                group: 0,
+                frames: 480,
+                tick: 10000,
+                seq: 0,
+            },
+            &pcm(24576, -16384, 480),
+            10480,
+        )
+        .unwrap();
+        assert!(
+            half.render(12880)
+                .unwrap()
+                .unwrap()
+                .iter()
+                .all(|sample| *sample == [0.375, -0.25])
+        );
+
+        let mut zero =
+            Mixer::new_with_playout_gains(table(), vec![0], 48000, 10000, 50, &[0]).unwrap();
+        assert_eq!(zero.pcm_status(10000), (0, "waiting"));
+        let header = AudioHeader {
+            group: 0,
+            frames: 480,
+            tick: 10000,
+            seq: 0,
+        };
+        zero.ingest(header, &pcm(12345, -23456, 480), 10480)
+            .unwrap();
+        assert_eq!(zero.pcm_status(10480), (1, "silent"));
+        assert_eq!(zero.stats().valid, 1);
+        assert_eq!(zero.stats().received_groups, 1);
+        assert!(
+            zero.render(12880)
+                .unwrap()
+                .unwrap()
+                .iter()
+                .all(|sample| *sample == [0., 0.])
+        );
+        // Freshness and stats still apply to a subscribed zero-gain group.
+        zero.ingest(AudioHeader { seq: 1, ..header }, &pcm(1, 0, 480), 20000)
+            .unwrap();
+        assert_eq!(zero.stats().valid, 1);
+        assert_eq!(zero.stats().stale, 1);
+        assert_eq!(zero.stats().stale_frames, 480);
+        assert_eq!(zero.pcm_status(20000), (0, "expired"));
+        // Input validation still rejects and poisons the zero-gain epoch.
+        assert!(
+            zero.ingest(AudioHeader { seq: 2, ..header }, &pcm(1, 0, 479), 20000)
+                .is_err()
+        );
+        assert_eq!(zero.stats().valid, 1);
+        assert_eq!(zero.stats().received_groups, 1);
+        let mut replay =
+            Mixer::new_with_playout_gains(table(), vec![0], 48000, 10000, 50, &[0]).unwrap();
+        replay.ingest(header, &pcm(1, 0, 480), 10480).unwrap();
+        assert!(
+            replay.ingest(header, &pcm(1, 0, 480), 10480).is_err(),
+            "duplicate sequence remains fail-closed"
+        );
+        assert_eq!(replay.stats().valid, 1);
+    }
+
+    #[test]
+    fn legacy_mixer_matches_explicit_hundred_percent_and_rejects_invalid_gains() {
+        let build = |gains: Option<&[u8]>| {
+            let table = gain_table();
+            match gains {
+                Some(gains) => {
+                    Mixer::new_with_playout_gains(table, vec![0, 1], 48000, 10000, 50, gains)
+                }
+                None => Mixer::new_with_playout(table, vec![0, 1], 48000, 10000, 50),
+            }
+        };
+        let mut legacy = build(None).unwrap();
+        let mut explicit = build(Some(&[100, 100])).unwrap();
+        for mixer in [&mut legacy, &mut explicit] {
+            mixer
+                .ingest(
+                    AudioHeader {
+                        group: 0,
+                        frames: 480,
+                        tick: 10000,
+                        seq: 0,
+                    },
+                    &pcm(8192, -16384, 480),
+                    10480,
+                )
+                .unwrap();
+            mixer
+                .ingest(
+                    AudioHeader {
+                        group: 1,
+                        frames: 480,
+                        tick: 10000,
+                        seq: 1,
+                    },
+                    &pcm(16384, 4096, 480),
+                    10480,
+                )
+                .unwrap();
+        }
+        let legacy_block = legacy.render(12880).unwrap().unwrap();
+        let explicit_block = explicit.render(12880).unwrap().unwrap();
+        assert_eq!(legacy_block, explicit_block);
+        assert_eq!(legacy.stats().valid, explicit.stats().valid);
+
+        assert!(
+            Mixer::new_with_playout_gains(gain_table(), vec![0, 1], 48000, 10000, 50, &[100])
+                .is_err()
+        );
+        assert!(
+            Mixer::new_with_playout_gains(gain_table(), vec![0, 1], 48000, 10000, 50, &[100, 101])
+                .is_err()
+        );
+        assert!(
+            Mixer::new_with_playout_gains(gain_table(), vec![0, 0], 48000, 10000, 50, &[100, 100])
+                .is_err()
         );
     }
 

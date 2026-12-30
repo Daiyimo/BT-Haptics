@@ -29,7 +29,7 @@ export function applyProfileToForm() {
   const controls = capabilityControls(editableDevice());
   $("audioResponse").value = profile.audioResponse || "continuous";
   if ($("flydigiGripStyle")) $("flydigiGripStyle").value = flydigiGripStyle(profile.flydigiGripStyle);
-  if ($("flydigiInputSource")) $("flydigiInputSource").value = flydigiInputSource(profile.flydigiInputSource === "system" && profile.audioSourceExplicit !== true ? "process" : profile.flydigiInputSource);
+  if ($("flydigiInputSource")) $("flydigiInputSource").value = editableDevice()?.brand==="flydigi" ? flydigiInputSource(profile.flydigiInputSource === "system" && profile.audioSourceExplicit !== true ? "process" : profile.flydigiInputSource) : ["rear","apex-ring"].includes(profile.flydigiInputSource)?profile.flydigiInputSource:profile.audioSourceExplicit===true?"system":"process";
   if ($("setupSystemAudio")) $("setupSystemAudio").checked = profile.audioSourceExplicit === true;
   $("blendEnabled").checked = !!profile.blendEnabled;
   $("blendRatio").value = profile.adaptiveShare ?? 50;
@@ -78,6 +78,7 @@ export function applyDualSenseToForm() {
   $("dsMotion").checked = !!profile.motionEnabled;
   $("dsTouch").checked = !!profile.touchEnabled;
   $("dsEffects").checked = !!profile.triggerEffects;
+  if($("dsNativePriority"))$("dsNativePriority").checked=profile.nativePriority===true;
   $("dsTriggerVibration").checked = !!profile.triggerVibration;
   for (let index = 0; index < 4; index++) {
     setRange(`dsGain${index}`, profile.gains[index], `dsGain${index}Value`);
@@ -95,7 +96,8 @@ export function readDualSenseFromForm() {
     audioVibration: $("dsAudioVibration").checked,
     audioSourceExplicit: $("dsSystemAudio")?.checked === true && $("dsAudioVibration").checked,
     motionEnabled: $("dsMotion").checked, touchEnabled: $("dsTouch").checked,
-    triggerEffects: $("dsEffects").checked, triggerVibration: $("dsTriggerVibration").checked
+    triggerEffects: $("dsEffects").checked, triggerVibration: $("dsTriggerVibration").checked,
+    nativePriority: $("dsNativePriority")?.checked===true
   };
 }
 

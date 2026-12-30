@@ -165,6 +165,13 @@
                   <a class="secondary-button compact-button" id="setupSoundSettings" href="ms-settings:sound" aria-label="打开 Windows 声音设置">声音设置</a>
                   <a class="secondary-button compact-button" id="setupDsSettings" href="#drivers" data-route="drivers" hidden>环境与设置</a>
                 </div>
+                <label class="field" id="setupSourceRow" hidden><span>来源选择</span><select id="flydigiInputSource" aria-describedby="flydigiInputSourceHint">
+                  <option value="process">指定游戏 / 音乐播放器（推荐）</option><option value="system">全电脑声音（主动选择）</option><option value="apex-ring">授权分轨 / 外部 PCM</option><option value="rear">明确四声道后置 PCM</option><option value="telemetry">Forza 公开 UDP 遥测</option>
+                </select><small id="flydigiInputSourceHint">独立来源没有数据时等待；不会回退全电脑声音。真实分轨需要授权提供端。</small></label>
+                <div class="setup-field-row" id="setupDsGameRow" hidden>
+                  <label class="field"><span>DualSense 游戏实例（选中后退出时自动停止）</span><select id="setupDsGame"><option value="manual">不绑定游戏 · 手动停止</option></select></label>
+                  <button type="button" id="setupDsGameRefresh" class="secondary-button compact-button">刷新运行中的音频进程</button>
+                </div>
                 <div class="setup-field-row" id="setupProcessRow" hidden>
                   <select id="setupAudioProcess" aria-labelledby="setupPlaybackLabel" aria-describedby="setupPlaybackHint"><option value="">请选择游戏进程</option></select>
                   <button class="secondary-button compact-button setup-refresh" id="setupProcessRefresh" type="button" aria-label="刷新音频进程" title="刷新音频进程"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
@@ -195,7 +202,7 @@
                 </div>
                 <button type="button" id="apexProviderUse" class="secondary-button compact-button" hidden>使用已选分组源</button>
                 <button type="button" id="apexProviderStop" class="secondary-button compact-button" hidden>停止提供端采集</button>
-                <small>只有接收到注册组的有效 PCM 才统计独立组。组语义由作者提供，不能以名称或频段证明真实游戏轨。</small>
+                <small>选择授权的环境、音效、音乐或对白组（以提供端实际分类为准），可逐组调整混合增益0–100%。父组已包含子组时不要重复选择；改变组或增益须停止后重新选择。只有注册组的有效PCM才算独立来源，不推测真实游戏轨。</small>
                 </details>
                 <div class="setup-field-row" id="setupTelemetryRow" hidden>
                 <label class="field"><span>明确遥测格式</span><select id="setupTelemetryFormat"><option value="">选择游戏和协议</option><option value="fh5">Forza Horizon 5（324B）</option><option value="fh6">Forza Horizon 6（324B）</option><option value="fm-sled">Forza Motorsport Sled（232B）</option><option value="fm-dash">Forza Motorsport Dash（331B）</option></select></label>
@@ -406,7 +413,7 @@
             </div>
             <div id="raceSlot">
               <section id="raceDashboard" hidden aria-label="地平线 5 实时仪表">
-                <header><strong>FH5 <span>遥测仪表</span></strong><span id="raceState">尚未启动</span><code>UDP · 127.0.0.1:5300</code></header>
+                <header><strong><span id="raceFormat">FH5</span> <span>遥测仪表</span></strong><span id="raceState">尚未启动</span><code id="racePort">UDP · 127.0.0.1:5300</code></header>
                 <div class="race-values">
                   <div class="race-speed">
                     <svg viewBox="0 0 196 112" aria-hidden="true">
@@ -431,10 +438,6 @@
                 <option value="clear">清晰冲击 · 降低持续伴奏</option>
                 <option value="rich">丰富层次 · 保留更多低频环境</option>
               </select></label>
-              <label class="field"><span>飞智输入来源</span><select id="flydigiInputSource" aria-describedby="flydigiInputSourceHint">
-                <option value="system">系统全混音</option><option value="process">指定游戏进程混音</option><option value="rear">四声道后置 PCM（手动）</option><option value="apex-ring">ApexAudio 外部实时混音（手动）</option><option value="telemetry">Forza 公开 UDP 遥测（非音频）</option>
-              </select></label>
-              <p id="flydigiInputSourceHint" class="panel-hint">进程混音不等于独立音轨；指定四声道后置只读取明确的后两声道，不代表游戏原生触觉已验证。外部实时混音需要已经运行、明确授权的提供端及其映射，组选择由提供端负责；不是已证明的独立音轨。飞智直连应用不排他控制游戏自己的 XInput 震动，若只想体验本应用反馈，请在游戏内关闭传统震动；不能称全感混合。后置/外部仅自定义可选，切换前停止会话。</p>
               <p id="flydigiGripStyleHint" class="panel-hint">低频与中高频动态提取，突出短击并抑制持续震动；只控制两个握把的幅值，不等同独立音轨。保存后生效，切换前停止会话。</p>
             </section>
             <p class="panel-hint" id="audioOutputIssue" role="status" hidden></p>
@@ -652,7 +655,8 @@
             </div>
             <label class="check-row" id="dsMotionRow"><input type="checkbox" id="dsMotion"><span>向虚拟 DualSense 转发体感</span></label>
             <label class="check-row"><input type="checkbox" id="dsTouch"><span>按住 Back 移动右摇杆模拟触摸，按下右摇杆模拟点击</span></label>
-            <label class="check-row" id="dsEffectsRow"><input type="checkbox" id="dsEffects"><span>启用自适应扳机力反馈（实验性，支持硬段落和渐进阻力，力度上限 80）</span></label>
+            <label class="check-row"><input id="dsNativePriority" type="checkbox"><span>原生触觉优先（实验）：后置PCM → 能量 → 传统震动；关闭时保持旧兼容叠加</span></label>
+<label class="check-row" id="dsEffectsRow"><input type="checkbox" id="dsEffects"><span>启用自适应扳机力反馈（实验性，支持硬段落和渐进阻力，力度上限 80）</span></label>
             <label class="check-row" id="dsTriggerVibrationRow" hidden><input type="checkbox" id="dsTriggerVibration"><span>模拟游戏扳机振动（无阻力效果）</span></label>
             <p class="panel-hint" id="dsTriggerHint">扳机力反馈默认关闭。启用并保存后，还需要游戏发送 DualSense 扳机指令。普通震动不会自动转换成扳机阻力。</p>
             <details class="advanced-settings bridge-only" id="stickTuning">

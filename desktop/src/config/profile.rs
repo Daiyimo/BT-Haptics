@@ -318,7 +318,19 @@ impl Profile {
         self.grip_continuous = d.grip_continuous;
         if !d.grip_continuous {
             self.flydigi_grip_style = "clear".into();
-            self.flydigi_input_source = "system".into();
+            // Historical field name retained for persisted compatibility;
+            // explicit external PCM is a shared input contract, not a motor protocol.
+            if !(d.native
+                && d.direct
+                && self.source_mode == "custom"
+                && matches!(self.audio_response.as_str(), "rhythm" | "adaptive")
+                && !self.adapter_input
+                && matches!(self.flydigi_input_source.as_str(), "rear" | "apex-ring"))
+            {
+                self.flydigi_input_source = "system".into();
+            } else {
+                self.audio_source_explicit = false;
+            }
         }
         if d.grip_continuous {
             // Old system defaults were not authorization to capture all applications.

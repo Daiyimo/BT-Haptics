@@ -668,14 +668,15 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         page.locator('#apexProviderApprove').click()
         page.locator('#apexProviderGroups').wait_for(state='visible')
         check('Managed provider only offers declared PCM groups',
-              page.locator('#apexProviderGroupList input').count()==2)
+              page.locator('#apexProviderGroupList input[data-group-id]').count()==2 and page.locator('#apexProviderGroupList input[data-gain-group]').count()==2)
         page.locator('#apexProviderGroupList input[data-group-id="effects"]').check()
         page.locator('#apexProviderGroupList input[data-group-id="left_detail"]').check()
+        page.locator('#apexProviderGroupList input[data-gain-group="left_detail"]').fill("50")
         page.locator('#apexProviderSelect').click()
         page.locator('#apexProviderUse').wait_for(state='visible')
         check('Web explicitly approves provider and selects independent registered groups',
               provider_writes[1:]==[('/api/apex-provider/approve',dict(sessionId='synthetic-managed-1',identity='23:45')),
-                  ('/api/apex-provider/select',dict(sessionId='synthetic-managed-1',mode='independent',groupIds=['effects','left_detail']))] and len(writes)==8,repr(provider_writes))
+                  ('/api/apex-provider/select',dict(sessionId='synthetic-managed-1',mode='independent',groupIds=['effects','left_detail'],groupGains={'left_detail':50}))] and len(writes)==8,repr(provider_writes))
         page.locator('#apexProviderUse').click()
         wait_until(page,"!document.querySelector('#sessionButton').disabled")
         check('Use selected groups fills exact managed ring without starting session',

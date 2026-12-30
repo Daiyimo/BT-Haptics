@@ -460,7 +460,8 @@ impl FlydigiLayers {
                 .fold(0.0f32, f32::max)
                 .clamp(0.0, 1.0);
             let (bed_limit, bed_weight) = match style {
-                GripStyle::Clear => (0.20, 0.28),
+                // Original model calibration: preserve the event envelope and input dB; reduce sustained bed only.
+                GripStyle::Clear => (0.14, 0.20),
                 GripStyle::Rich => (0.30, 0.40),
             };
             let low = (self.e_low[side] - profile.threshold * 0.30).max(0.0);
@@ -769,7 +770,7 @@ mod tests {
         // and short pulses. Not an existing song, recording, or melody.
         for rate in [44_100u32, 48_000, 96_000] {
             for scene in 0..2 {
-                for db in [0.0f32, -6.0] {
+                for db in [0.0f32, -7.0] {
                     let gain = 10.0f32.powf(db / 20.0);
                     let profile = [GripChannel::default(); 2];
                     let mut old = GripDsp::new(rate);

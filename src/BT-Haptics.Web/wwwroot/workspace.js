@@ -579,6 +579,7 @@ async function loadDeviceData(device) {
   state.rearSelection = null; state.rearEndpoints = []; state.apexRingSelection=null; if($("setupTelemetryFormat")) $("setupTelemetryFormat").value="";
   if($("setupApexMapping")) $("setupApexMapping").value=""; if($("setupApexIdentity")) $("setupApexIdentity").value="";
   state.suggestGame = false;
+  state.catalogMatchAllowed=true;
   state.profile = null;
   state.profileTags = {};
   if (device) delete (state.savedSourceModes ??= {})[device.id];

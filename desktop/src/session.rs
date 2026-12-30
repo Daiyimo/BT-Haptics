@@ -196,6 +196,21 @@ pub(crate) fn requested_audio_scope(
                 ));
             }
         }
+    } else if matches!(field(profile, "flydigiInputSource"), "rear" | "apex-ring") {
+        ensure!(
+            device["nativeRhythm"] == true
+                && device["direct"] == true
+                && matches!(response, "rhythm" | "adaptive")
+                && config::source_mode(profile) == "custom"
+                && !adapter
+                && !explicit,
+            config::invalid("专用PCM来源需要已识别的北通原生触觉设备和明确来源。")
+        );
+        if field(profile, "flydigiInputSource") == "rear" {
+            "rear"
+        } else {
+            "apex-ring"
+        }
     } else if response == "forza" {
         ensure!(
             !adapter,
@@ -237,6 +252,36 @@ pub(crate) fn requested_audio_scope(
         },
         config::invalid("请先选择有效音频进程，或在其他音源中移除进程目标。")
     );
+    ensure!(
+        scope == "rear"
+            || (request["rearEndpointId"].is_null() && request["rearChannelMask"].is_null()),
+        config::invalid("其他来源不得携带后置PCM目标。")
+    );
+    ensure!(
+        scope == "apex-ring"
+            || (request["apexMappingName"].is_null() && request["apexProducerIdentity"].is_null()),
+        config::invalid("其他来源不得携带分轨提供端目标。")
+    );
+    ensure!(
+        scope == "telemetry"
+            || (request["telemetryFormat"].is_null()
+                && request["telemetryPort"].is_null()
+                && request["telemetrySenderPort"].is_null()),
+        config::invalid("其他来源不得携带遥测目标。")
+    );
+    if matches!(scope, "rear" | "apex-ring") {
+        flydigi_source_args(profile, request)?;
+    }
+    if scope == "telemetry"
+        && (device["brand"] == "flydigi"
+            || ["telemetryFormat", "telemetryPort", "telemetrySenderPort"]
+                .iter()
+                .any(|&k| !request[k].is_null()))
+    {
+        let mut typed = profile.clone();
+        typed["flydigiInputSource"] = json!("telemetry");
+        flydigi_source_args(&typed, request)?;
+    }
     Ok(scope)
 }
 
@@ -535,7 +580,9 @@ fn publish(run: &Run) -> Result<()> {
             m.put(20, route.game_owns_triggers.into());
             m.put(
                 28,
-                route.effective_touch as i32 + 2 * route.effective_motion as i32,
+                route.effective_touch as i32
+                    + 2 * route.effective_motion as i32
+                    + 4 * (p["nativePriority"] == true) as i32,
             );
         }
         Mode::Audio => {
@@ -744,7 +791,9 @@ impl Session {
         let mut mix_audio = None;
         let mut direct_lease = None;
         ensure!(
-            mode == Mode::Audio && device["brand"] == "flydigi"
+            mode == Mode::Audio
+                && (device["brand"] == "flydigi"
+                    || matches!(audio_scope, Some("rear" | "apex-ring" | "telemetry")))
                 || (request["rearEndpointId"].is_null()
                     && request["rearChannelMask"].is_null()
                     && request["apexMappingName"].is_null()
@@ -830,8 +879,28 @@ impl Session {
                     Some("process") => {
                         cmd.args(["--adaptive-process", field(request, "audioProcessId")]);
                     }
+                    Some("rear" | "apex-ring") => {
+                        let source_args = flydigi_source_args(&profile, request)?;
+                        cmd.arg(if source_args[0] == "rear" {
+                            "--native-rear"
+                        } else {
+                            "--native-apex-ring"
+                        });
+                        cmd.args(&source_args[1..]);
+                    }
                     Some("telemetry") => {
-                        cmd.arg("--forza-horizon-5");
+                        if request["telemetryFormat"].is_string() {
+                            let mut typed = profile.clone();
+                            typed["flydigiInputSource"] = json!("telemetry");
+                            let args = flydigi_source_args(&typed, request)?;
+                            cmd.arg("--native-forza").args(&args[1..]);
+                            status["nativeTelemetryFormat"] = request["telemetryFormat"].clone();
+                            status["nativeTelemetryPort"] = request["telemetryPort"].clone();
+                        } else {
+                            cmd.arg("--forza-horizon-5");
+                            status["nativeTelemetryFormat"] = json!("fh5");
+                            status["nativeTelemetryPort"] = json!(5300);
+                        }
                     }
                     Some("adapter") => {
                         cmd.arg("--native-rhythm");
@@ -909,6 +978,16 @@ impl Session {
                 cmd.args([pid, path]);
             }
             cmd.arg(engine());
+            if let Some(game) = request["dsGameProcessId"].as_str() {
+                ensure!(
+                    mode == Mode::Native && parse_game_identity(game).is_some(),
+                    config::invalid("DualSense 游戏进程身份无效。")
+                );
+                cmd.arg("--game-process").arg(game);
+                status["dsGameBound"] = json!(true);
+            } else {
+                status["dsGameBound"] = json!(false);
+            }
             if isolated {
                 cmd.arg(if app.opt.cycle {
                     "--isolate-cycle"
@@ -927,6 +1006,11 @@ impl Session {
                 "DualSense 桥接"
             });
             status["dualSenseStage"] = json!("starting");
+            status["audioSourceScope"] = json!(if mix.is_some() {
+                "ds-system"
+            } else {
+                "ds-native"
+            });
             (
                 cmd,
                 Link {
@@ -1079,6 +1163,15 @@ impl Session {
                 }
             }
             if r.mode == Mode::Audio {
+                let external = |p: &Value| match field(p, "flydigiInputSource") {
+                    "rear" => 1,
+                    "apex-ring" => 2,
+                    _ => 0,
+                };
+                ensure!(
+                    external(&r.profile) == external(&body),
+                    config::conflict("请先停止当前会话再切换实际PCM来源。")
+                );
                 if r.device["brand"] == "flydigi" {
                     // A different DSP style starts a new envelope generation;
                     // direct API/preset saves must obey the same stop guard.
@@ -1155,7 +1248,14 @@ impl Session {
             run.flags = config::audio_flags(&run.device, &run.profile)?;
             run.status["engine"] = json!(label(&run.device, &saved));
             run.status["sourceMode"] = json!(config::source_mode(&saved));
-            refresh_gain(&mut run.status, &run.endpoint, &saved, &run.gains, false);
+            refresh_gain(
+                &mut run.status,
+                &run.device,
+                &run.endpoint,
+                &saved,
+                &run.gains,
+                false,
+            );
         }
         publish(run)?;
         if run.mode == Mode::Audio {
@@ -1167,7 +1267,7 @@ impl Session {
     pub fn gain(&self, root: &Path, revision: Uuid, value: i32) -> Result<()> {
         let _op = self.save.lock().unwrap_or_else(|e| e.into_inner());
         let shared = self.run.clone().context("未启动音频会话。")?;
-        let (lock, key) = {
+        let (lock, key, endpoint_label) = {
             let r = shared.lock().unwrap_or_else(|e| e.into_inner());
             let link = r.link.as_ref().context("会话已结束。")?;
             ensure!(
@@ -1177,9 +1277,16 @@ impl Session {
                     && r.status["playbackRevision"] == revision.to_string(),
                 "播放设备已切换，请重新调节。"
             );
-            let key = field(&r.status, "playbackEndpoint").to_owned();
+            let label = field(&r.status, "playbackEndpoint").to_owned();
+            let key = config::scoped_gain_key(
+                &r.device,
+                field(&r.status, "audioSourceScope"),
+                &r.endpoint,
+                field(&r.profile, "gamePreset"),
+            )
+            .context("无法确认当前设备的独立增益配置。")?;
             ensure!(!key.is_empty(), "没有可用的播放设备。");
-            (link.lock.clone(), key)
+            (link.lock.clone(), key, label)
         };
         let _slot = lock.lock()?;
         let mut options = config::read(root, &Value::Null, "options")?;
@@ -1188,7 +1295,7 @@ impl Session {
         if let Some(m) = gains.as_object_mut() {
             m.retain(|k, _| !k.eq_ignore_ascii_case(&key))
         }
-        if gain != 0 || key.starts_with("game-process:") {
+        if gain != 0 {
             gains[key.clone()] = json!(gain)
         }
         let saved = config::write(root, &Value::Null, "options", options)?;
@@ -1200,7 +1307,15 @@ impl Session {
                 && r.mode == Mode::Audio
                 && r.status["flydigiRequestedSource"] != "telemetry"
                 && r.status["playbackRevision"] == revision.to_string()
-                && r.status["playbackEndpoint"] == key,
+                && r.status["playbackEndpoint"] == endpoint_label
+                && config::scoped_gain_key(
+                    &r.device,
+                    field(&r.status, "audioSourceScope"),
+                    &r.endpoint,
+                    field(&r.profile, "gamePreset")
+                )
+                .as_deref()
+                    == Some(key.as_str()),
             "播放设备已切换，请重新调节。"
         );
         let run = &mut *r;
@@ -1210,7 +1325,27 @@ impl Session {
         Ok(())
     }
 }
-fn refresh_gain(s: &mut Value, endpoint: &str, p: &Value, gains: &Value, force: bool) {
+pub(crate) fn parse_game_identity(value: &str) -> Option<(u32, u64)> {
+    if value.len() > 32 {
+        return None;
+    }
+    let (pid, birth) = value.split_once(':')?;
+    if !pid.bytes().chain(birth.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((
+        pid.parse::<u32>().ok().filter(|v| *v > 0)?,
+        birth.parse::<u64>().ok().filter(|v| *v > 0)?,
+    ))
+}
+fn refresh_gain(
+    s: &mut Value,
+    device: &Value,
+    endpoint: &str,
+    p: &Value,
+    gains: &Value,
+    force: bool,
+) {
     if s["flydigiRequestedSource"] == "telemetry" {
         s["playbackEndpoint"] = json!(endpoint);
         s["playbackRevision"] = Value::Null;
@@ -1225,7 +1360,17 @@ fn refresh_gain(s: &mut Value, endpoint: &str, p: &Value, gains: &Value, force: 
     let key = config::gain_key(endpoint, field(p, "gamePreset"));
     if force || s["playbackEndpoint"] != key {
         s["playbackRevision"] = json!(Uuid::new_v4().to_string());
-        s["playbackGain"] = json!(config::playback_gain(gains, &key));
+        let scoped = config::scoped_gain_key(
+            device,
+            field(s, "audioSourceScope"),
+            endpoint,
+            field(p, "gamePreset"),
+        );
+        s["playbackGain"] = json!(
+            scoped
+                .as_deref()
+                .map_or(0, |key| config::playback_gain(gains, key))
+        );
         s["playbackEndpoint"] = json!(key);
     }
 }
@@ -1239,6 +1384,9 @@ impl Run {
     }
     fn line(&mut self, line: &str) {
         self.observe(line);
+        if line == "BTH_LOOPBACK_GAME_EXITED v1" && self.status["dsGameBound"] == true {
+            self.status["dsGameExited"] = json!(true);
+        }
         if line == "BTH_LOOPBACK_CLOSED v1" {
             self.closed = true;
             return;
@@ -1343,7 +1491,12 @@ impl Run {
                     parts.next(),
                     parts.next(),
                 ) {
-                    self.mix_gain = Some((generation, config::playback_gain(&self.gains, id)));
+                    self.mix_gain = Some((
+                        generation,
+                        config::scoped_gain_key(&self.device, "ds-system", id, "")
+                            .as_deref()
+                            .map_or(0, |key| config::playback_gain(&self.gains, key)),
+                    ));
                 }
             }
             "AUDIO_RECONNECT" => {
@@ -1356,7 +1509,14 @@ impl Run {
                 self.diag_feedback = [(0, "none", false); 2];
                 self.endpoint.clear();
                 let before = std::mem::replace(&mut self.status, idle());
-                for k in ["sessionId", "engine", "workerActive", "sourceMode"] {
+                for k in [
+                    "sessionId",
+                    "engine",
+                    "workerActive",
+                    "sourceMode",
+                    "audioSourceScope",
+                    "flydigiRequestedSource",
+                ] {
                     self.status[k] = before[k].clone()
                 }
                 self.status["state"] = json!("reconnecting");
@@ -1380,7 +1540,14 @@ impl Run {
                     } else {
                         name.trim()
                     });
-                    refresh_gain(&mut self.status, id, &self.profile, &self.gains, true);
+                    refresh_gain(
+                        &mut self.status,
+                        &self.device,
+                        id,
+                        &self.profile,
+                        &self.gains,
+                        true,
+                    );
                     self.status["playbackGainPending"] =
                         json!(self.status["flydigiRequestedSource"] != "telemetry")
                 }
@@ -1744,7 +1911,11 @@ impl Run {
         let ok = success
             && !pending
             && self.failure.is_empty()
-            && (!ds || (self.closed && self.stop_at.is_some()));
+            && (!ds
+                || (self.closed
+                    && (self.stop_at.is_some()
+                        || self.status["dsGameBound"] == true
+                            && self.status["dsGameExited"] == true)));
         let old = std::mem::replace(&mut self.status, idle());
         self.status["engine"] = old["engine"].clone();
         self.status["state"] = json!(if ok { "stopped" } else { "error" });
@@ -1778,6 +1949,9 @@ impl Run {
                     _ => "已取消飞智 APEX 5 双握把启动；未建立输出会话。".to_owned(),
                 },
                 Mode::Audio => "已停止音频触觉。".to_owned(),
+                Mode::Native if old["dsGameExited"] == true => {
+                    "绑定游戏已退出，桥接已关闭，输出进程已确认清零。".to_owned()
+                }
                 Mode::Native => "桥接已关闭，输出进程已确认清零。".to_owned(),
             }
         } else {
@@ -1989,6 +2163,7 @@ mod tests {
         let mut state = serde_json::json!({"flydigiRequestedSource":"telemetry","playbackGeneration":1,"playbackGainPending":true});
         super::refresh_gain(
             &mut state,
+            &serde_json::Value::Null,
             "forza-telemetry",
             &serde_json::Value::Null,
             &serde_json::json!({"forza-telemetry":24}),
@@ -2630,7 +2805,11 @@ mod tests {
             let p = json!({"flydigiInputSource":scope});
             assert!(requested_audio_scope(&fly, &p, &system).is_err());
             assert_eq!(
-                requested_audio_scope(&fly, &p, &json!({"audioSourceScope":scope})).unwrap(),
+                                requested_audio_scope(&fly, &p, &match scope {
+                    "rear"=>json!({"audioSourceScope":scope,"rearEndpointId":"rear","rearChannelMask":51}),
+                    "apex-ring"=>json!({"audioSourceScope":scope,"apexMappingName":r"Local\ring","apexProducerIdentity":"12:34"}),
+                    _=>json!({"audioSourceScope":scope,"telemetryFormat":"fh6","telemetryPort":5310,"telemetrySenderPort":0}),
+                }).unwrap(),
                 scope
             );
         }
@@ -3886,4 +4065,33 @@ X","rearChannelMask":0x33}),
         lease.refresh(now); // heartbeat must never resurrect a revoked owner
         assert!(!snapshot().fresh(now));
     }
+}
+
+#[test]
+fn shared_pcm_source_requires_exact_target_and_north_never_binds_ignored_extras() {
+    let d = serde_json::json!({"nativeRhythm":true,"direct":true,"brand":"beitong"});
+    let p = serde_json::json!({"audioResponse":"rhythm","audioSourceExplicit":true,"flydigiInputSource":"system"});
+    assert!(requested_audio_scope(&d,&p,&serde_json::json!({"audioSourceScope":"system","apexMappingName":"Local\\ring","apexProducerIdentity":"42:99"})).is_err());
+    assert!(requested_audio_scope(&d,&p,&serde_json::json!({"audioSourceScope":"system","rearEndpointId":"rear","rearChannelMask":51})).is_err());
+    for (name, request) in [
+        (
+            "rear",
+            serde_json::json!({"audioSourceScope":"rear","rearEndpointId":"rear","rearChannelMask":51}),
+        ),
+        (
+            "apex-ring",
+            serde_json::json!({"audioSourceScope":"apex-ring","apexMappingName":"Local\\ring","apexProducerIdentity":"42:99"}),
+        ),
+    ] {
+        let p = serde_json::json!({"audioResponse":"rhythm","sourceMode":"custom","flydigiInputSource":name,"audioSourceExplicit":false});
+        assert_eq!(requested_audio_scope(&d, &p, &request).unwrap(), name);
+        assert!(
+            requested_audio_scope(&d, &p, &serde_json::json!({"audioSourceScope":name})).is_err()
+        );
+        let mut wrong = p.clone();
+        wrong["adapterInput"] = true.into();
+        assert!(requested_audio_scope(&d, &wrong, &request).is_err());
+    }
+    assert!(parse_game_identity("7:8").is_some());
+    assert!(parse_game_identity("7:0").is_none());
 }

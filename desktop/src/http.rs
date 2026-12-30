@@ -27,6 +27,8 @@ struct StartRequest {
     #[serde(default)]
     audio_source_scope: Option<String>,
     #[serde(default)]
+    ds_game_process_id: Option<String>,
+    #[serde(default)]
     rear_endpoint_id: Option<String>,
     #[serde(default)]
     rear_channel_mask: Option<u32>,
@@ -574,9 +576,12 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 let game = field(&body, "gameProcessId");
                 ensure!(
                     app.lock().devices.iter().any(|d| d["id"] == device_id
-                        && d["brand"] == "flydigi"
-                        && d["directGripCandidate"] == true),
-                    config::invalid("请选择匹配飞智直连候选。")
+                        && (d["brand"] == "flydigi" && d["directGripCandidate"] == true
+                            || d["brand"] != "flydigi"
+                                && d["direct"] == true
+                                && d["input"] == true
+                                && d["nativeRhythm"] == true)),
+                    config::invalid("请选择可启动的北通原生音频设备或飞智有线握把候选。")
                 );
                 *provider = Some(apex_provider::ProviderHost::start(device_id, game)?);
             } else {
@@ -592,6 +597,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                         id,
                         field(&body, "mode"),
                         serde_json::from_value(body["groupIds"].clone())?,
+                        &body["groupGains"],
                     )?,
                     "stop" => {
                         p.stop();
@@ -623,6 +629,11 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 || (request.telemetry_format.is_some() != request.telemetry_sender_port.is_some())
                 || (mode != "audio" && request.telemetry_format.is_some())
                 || (mode != "audio" && request.apex_mapping_name.is_some())
+                || (request.ds_game_process_id.is_some() && mode != "dualsense")
+                || request
+                    .ds_game_process_id
+                    .as_deref()
+                    .is_some_and(|id| session::parse_game_identity(id).is_none())
                 || (mode == "dualsense" && !app.opt.native)
                 || request.pid.as_deref().unwrap_or_default().trim().is_empty()
                 || request
@@ -884,6 +895,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "deviceId": request.device_id,
                 "audioProcessId": request.audio_process_id,
                 "audioSourceScope": request.audio_source_scope,
+                "dsGameProcessId":request.ds_game_process_id,
                 "rearEndpointId": request.rear_endpoint_id,
                 "rearChannelMask": request.rear_channel_mask,
                 "apexMappingName": request.apex_mapping_name,

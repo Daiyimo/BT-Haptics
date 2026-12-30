@@ -148,7 +148,8 @@ struct Trigger {
     requested_force: u8,
     final_force: u8,
     pulse_guard: bool,
-    r4_pulse: bool,
+    press_gate_legacy_dynamic: bool,
+
     budget: crate::pulse::PulseBudget,
 }
 // Allow for a delayed exchange and publication before the next zero.
@@ -160,7 +161,8 @@ impl Trigger {
     fn reset(&mut self) {
         *self = Self {
             pulse_guard: self.pulse_guard,
-            r4_pulse: self.r4_pulse,
+            press_gate_legacy_dynamic: self.press_gate_legacy_dynamic,
+
             budget: std::mem::take(&mut self.budget),
             ..Self::default()
         };
@@ -244,7 +246,13 @@ impl Trigger {
                 self.release_reason = "outside-zone";
             }
         }
-        if self.r4_pulse && self.effect.zones.is_none() && mode == 2 && (pos == 0 || pos < start) {
+        // Dynamic legacy mode 6 is vibration, not a pre-armed static wall.
+        // All applicable policies gate it by the actual independent press.
+        if self.press_gate_legacy_dynamic
+            && self.effect.zones.is_none()
+            && mode == 2
+            && (pos == 0 || pos < start)
+        {
             mode = 0;
             force = 0;
             self.release_reason = "outside-zone";
@@ -319,6 +327,9 @@ pub struct Feedback {
     lightbar: Lightbar,
     lightbar_at: Option<Instant>,
     lightbar_conflicts: u64,
+    native_priority: bool,
+    grip_source: u8,
+    source_barrier: bool,
 }
 
 #[allow(dead_code)]
@@ -359,6 +370,9 @@ impl Default for Feedback {
             lightbar: Lightbar::None,
             lightbar_at: None,
             lightbar_conflicts: 0,
+            native_priority: false,
+            grip_source: 0,
+            source_barrier: false,
         }
     }
 }
@@ -400,7 +414,7 @@ impl Feedback {
     pub fn configure_bridge(&mut self, policy: Policy, p1_open: bool) {
         let r4 = policy == Policy::R4 && p1_open;
         for trigger in &mut self.triggers {
-            trigger.r4_pulse = r4;
+            trigger.press_gate_legacy_dynamic = policy.game_force() || r4;
             if r4 {
                 // The R4 game-pulse path must always keep its pulse protection.
                 trigger.pulse_guard = true;
@@ -620,6 +634,50 @@ impl Feedback {
         self.frames = self.frames.wrapping_add(1);
         true
     }
+    /// Optional production North route: select only a fresh, actually
+    /// received source. A fresh zero from rear PCM is evidence, not absence.
+    /// Preserve old compatible max route by default. Only these amplitude
+    /// roles change; adaptive trigger commands and lightbar remain orthogonal.
+    pub fn set_native_priority(&mut self, enabled: bool) {
+        if self.native_priority != enabled {
+            self.native_priority = enabled;
+            self.grip_source = 0;
+            self.source_barrier = true;
+        }
+    }
+    fn prioritized_vibration(&mut self, now: Instant) -> ([u16; 2], [u16; 2]) {
+        let hid = self.rumble.read(now);
+        let (source, grip, attack) = if self.native_priority {
+            if let Some(pcm) = self.wave.read(now) {
+                (3, pcm, self.edges.read(now).unwrap_or_default())
+            } else if let Some(energy) = self.energy.read(now) {
+                (2, energy, self.transient.read(now).unwrap_or_default())
+            } else if let Some(rumble) = hid {
+                (1, rumble, rumble.map(|x| x / 2))
+            } else {
+                (0, [0; 2], [0; 2])
+            }
+        } else {
+            let rumble = hid.unwrap_or_default();
+            let attack = self
+                .edges
+                .read(now)
+                .or_else(|| self.transient.read(now))
+                .unwrap_or_default();
+            (
+                4,
+                self.grips(now),
+                std::array::from_fn(|i| attack[i].max(rumble[i] / 2)),
+            )
+        };
+        if self.source_barrier || self.native_priority && source != self.grip_source {
+            self.source_barrier = false;
+            self.grip_source = source;
+            return ([0; 2], [0; 2]);
+        }
+        self.grip_source = source;
+        (grip, attack)
+    }
     pub fn grips(&self, now: Instant) -> [u16; 2] {
         let hid = self.rumble.read(now).unwrap_or_default();
         let audio = self
@@ -683,19 +741,13 @@ impl Feedback {
             self.armed = true;
             self.flush = false;
         }
-        let grip = self.grips(now);
-        let attack = self
-            .edges
-            .read(now)
-            .or_else(|| self.transient.read(now))
-            .unwrap_or_default();
-        let hid = self.rumble.read(now).unwrap_or_default();
+        let (grip, attack) = self.prioritized_vibration(now);
         let mut out = [0; 14];
         let scale = |v: u16, i: usize, max| {
             ((v as i32 * gain[i].clamp(0, max) + 12850) / 25700).min(255) as u8
         };
         for i in 0..2 {
-            out[i] = scale(attack[i].max(hid[i] / 2), i, 100);
+            out[i] = scale(attack[i], i, 100);
             out[i + 2] = scale(grip[i], i + 2, 200);
             if enabled {
                 let command = self.triggers[i].render(pos[i], now, ["L", "R"][i], self.log);
@@ -1922,4 +1974,60 @@ fn out_03_r4_p1_legacy_start_and_forced_pulse_guard() {
         }
     }
     assert!(active > 900, "active {active}");
+}
+
+#[test]
+fn legacy_dynamic_mode6_on_force_and_rumble_policies_never_runs_before_press() {
+    let t = Instant::now();
+    let legacy = [6, 35, 63, 64, 0, 0, 0, 0, 0, 0, 0];
+    let frame = trigger_frame(0x0c, Some(legacy), Some(legacy));
+    for policy in [Policy::S6, Policy::F4, Policy::R4] {
+        let mut state = Feedback::configured(false, false, false);
+        state.configure_bridge(policy, true);
+        assert!(state.accept(&frame, t));
+        assert_eq!(state.levels([0; 4], true, [0, 63], t)[4..14], [0; 10]);
+        let left = state.levels([0; 4], true, [64, 0], t);
+        assert_eq!(left[4], 255);
+        assert_eq!(left[5], 0);
+        let right = state.levels([0; 4], true, [0, 128], t + Duration::from_millis(4));
+        assert_eq!(right[4], 0);
+        assert_eq!(right[5], 255);
+        assert_eq!(
+            state.levels([0; 4], true, [0, 0], t + Duration::from_millis(8))[4..14],
+            [0; 10]
+        );
+    }
+}
+
+#[test]
+fn native_priority_retains_fresh_zero_and_inserts_source_boundary_without_touching_triggers() {
+    let t = Instant::now();
+    let mut f = Feedback::default();
+    f.set_native_priority(true);
+    f.rumble = Sample::new([30000, 42000], t);
+    f.energy = Sample::new([20000, 30000], t);
+    f.wave = Sample::new([0, 10000], t);
+    assert_eq!(
+        f.prioritized_vibration(t),
+        ([0; 2], [0; 2]),
+        "source barrier"
+    );
+    assert_eq!(
+        f.prioritized_vibration(t).0,
+        [0, 10000],
+        "fresh rear zero is not HID fallback"
+    );
+    f.wave = Sample::default();
+    assert_eq!(f.prioritized_vibration(t).0, [0; 2], "energy boundary");
+    assert_eq!(f.prioritized_vibration(t).0, [20000, 30000]);
+    f.energy = Sample::default();
+    assert_eq!(f.prioritized_vibration(t).0, [0; 2], "HID boundary");
+    assert_eq!(f.prioritized_vibration(t).0, [30000, 42000]);
+    f.set_native_priority(false);
+    assert_eq!(
+        f.prioritized_vibration(t).0,
+        [0; 2],
+        "compatibility-mode boundary"
+    );
+    assert_eq!(f.prioritized_vibration(t).0, [30000, 42000]);
 }

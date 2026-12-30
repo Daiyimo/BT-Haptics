@@ -85,6 +85,7 @@ record!(DualSense {
     touch_enabled: bool = false,
     trigger_effects: bool = false,
     trigger_vibration: bool = false,
+    native_priority: bool = false,
     audio_vibration: bool = false,
     audio_source_explicit: bool = false,
     sticks: Option<sticks::Stick> = None
@@ -292,6 +293,43 @@ pub fn gain_key(endpoint: &str, preset: &str) -> String {
     } else {
         endpoint.into()
     }
+}
+// Keep the public endpoint label and legacy options map intact. An old global
+// calibration is not evidence that this physical controller needs the same dB.
+// New writes are scoped to the stable per-device profile, source and endpoint.
+pub fn scoped_gain_key(
+    device: &Value,
+    scope: &str,
+    endpoint: &str,
+    preset: &str,
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let key = device["settingsKey"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| device["id"].as_str().filter(|s| !s.is_empty()))?;
+    if !matches!(
+        scope,
+        "system" | "process" | "adapter" | "rear" | "apex-ring" | "ds-system"
+    ) || endpoint.is_empty()
+        || key.len() > 128
+        || !key.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    for part in [
+        key.to_ascii_uppercase(),
+        scope.to_owned(),
+        ordinal_key(&gain_key(endpoint, preset)),
+    ] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    Some(format!(
+        "device-gain-v2:{}",
+        hex::encode_upper(hash.finalize())
+    ))
 }
 pub fn playback_gain(gains: &Value, key: &str) -> i32 {
     let lookup = |s: &str| {

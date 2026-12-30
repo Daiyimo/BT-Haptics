@@ -22,6 +22,8 @@ pub(crate) struct GameMetadata {
     pub has_scene_description: bool,
     pub vendor_needs_download_hint: bool,
     pub evidence: String,
+    #[serde(default)]
+    pub matching_executables: Vec<String>,
 }
 struct Strict(Value);
 impl<'de> Deserialize<'de> for Strict {
@@ -82,6 +84,77 @@ fn title(v: &Value) -> Option<String> {
     let s = v.as_str()?.trim();
     if s.is_empty()||s.len()>512||s.chars().any(|c|c.is_control()||matches!(c,'\u{00ad}'|'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')){return None}
     Some(s.into())
+}
+fn safe_executable(value: &str) -> Option<String> {
+    let s = value.trim();
+    if s.len() < 5
+        || s.len() > 128
+        || !s.is_ascii()
+        || !s
+            .as_bytes()
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b' '))
+        || !s.to_ascii_lowercase().ends_with(".exe")
+        || s.contains("..")
+    {
+        return None;
+    }
+    let normalized = s.to_ascii_lowercase();
+    // Shared launchers, engines and emulators are not a unique game identity.
+    if matches!(
+        normalized.as_str(),
+        "game.exe"
+            | "launcher.exe"
+            | "client.exe"
+            | "start.exe"
+            | "steam.exe"
+            | "epicgameslauncher.exe"
+            | "client-win64-shipping.exe"
+            | "game-win64-shipping.exe"
+            | "project-win64-shipping.exe"
+            | "javaw.exe"
+            | "rpcs3.exe"
+            | "pcsx2.exe"
+            | "retroarch.exe"
+            | "yuzu.exe"
+            | "ryujinx.exe"
+    ) {
+        return None;
+    }
+    Some(normalized)
+}
+fn matching_executables(row: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut add = |s: &str| {
+        if let Some(name) = safe_executable(s)
+            && !out.contains(&name)
+            && out.len() < 16
+        {
+            out.push(name);
+        }
+    };
+    for key in ["ExeName", "ProcessGameName"] {
+        if let Some(s) = row[key].as_str() {
+            add(s);
+        }
+    }
+    if let Some(items) = row["ProcessGameNames"].as_array() {
+        for v in items.iter().take(16) {
+            if let Some(s) = v.as_str() {
+                add(s);
+            }
+        }
+    } else if let Some(s) = row["ProcessGameNames"].as_str().filter(|s| s.len() <= 2048) {
+        // Some local snapshots store a JSON list string rather than an array.
+        if let Ok(items) = serde_json::from_str::<Vec<String>>(s) {
+            for x in items.iter().take(16) {
+                add(x);
+            }
+        } else if let Some(x) = safe_executable(s) {
+            add(&x);
+        }
+    }
+    out
 }
 const CATALOG_FILE: &str = "flydigi-catalog.json";
 pub(crate) fn known_local_catalog_path() -> Result<std::path::PathBuf, &'static str> {
@@ -264,6 +337,7 @@ pub(crate) fn parse_catalog(raw: &[u8]) -> Result<Vec<GameMetadata>, &'static st
             has_scene_description: scenes,
             vendor_needs_download_hint: flag("IsNeedDownMod")?,
             evidence: "catalog-metadata-only".into(),
+            matching_executables: matching_executables(v),
         });
     }
     Ok(output)
@@ -281,6 +355,10 @@ pub(crate) fn validate_saved(rows: &[GameMetadata]) -> bool {
             && title(&Value::String(g.english_name.clone())).as_deref()
                 == Some(g.english_name.as_str())
             && g.evidence == "catalog-metadata-only"
+            && g.matching_executables.len() <= 16
+            && g.matching_executables
+                .iter()
+                .all(|name| safe_executable(name).as_ref() == Some(name))
     })
 }
 #[cfg(test)]
@@ -300,7 +378,7 @@ mod tests {
                 .as_object()
                 .unwrap()
                 .len(),
-            9
+            10
         );
     }
     #[test]
@@ -362,4 +440,14 @@ mod tests {
             rows.iter().filter(|r| r.vendor_needs_download_hint).count()
         );
     }
+}
+
+#[test]
+fn local_matching_exe_is_a_bounded_basename_not_a_path_or_shared_launcher() {
+    let row = serde_json::json!({"ExeName":"UniqueGame.exe","ProcessGameName":"C:\\private\\not.exe","ProcessGameNames":["uniqueGAME.exe","client-Win64-shipping.exe","Second-Game.exe","https://bad.exe","..foo.exe"]});
+    assert_eq!(
+        matching_executables(&row),
+        ["uniquegame.exe", "second-game.exe"]
+    );
+    assert!(safe_executable("Game.exe").is_none());
 }

@@ -18,6 +18,11 @@ pub(super) struct Adapter {
 }
 
 impl Adapter {
+    pub(super) fn fresh(&self, now: Instant) -> bool {
+        self.last
+            .and_then(|(at, _)| now.checked_duration_since(at))
+            .is_some_and(|d| d < Duration::from_millis(100))
+    }
     pub(super) fn source(&self) -> u8 {
         if !self.enabled {
             0

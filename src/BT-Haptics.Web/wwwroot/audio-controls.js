@@ -17,7 +17,19 @@ export function updateFlydigiGripStyleControl(device = editableDevice()) {
   select.disabled = !supported || activeSession() || state.loading || state.saving
     || sourceModeOf(state.profile) === "pure";
   const source = $("flydigiInputSource");
-  if (source) { source.disabled = select.disabled || state.busy; for(const key of ["rear","apex-ring","telemetry"]) source.querySelector('[value="'+key+'"]').disabled = sourceModeOf(state.profile) !== "custom"; }
+  const native = device?.brand!=="flydigi" && device?.nativeRhythm===true && device?.direct===true && ["rhythm","adaptive"].includes($("audioResponse").value) && state.profile?.adapterInput!==true;
+  const sourceRow=$("setupSourceRow");
+  const visible=(supported||native)&&state.mode==="audio"&&sourceModeOf(state.profile)!=="pure";
+  if(sourceRow)sourceRow.hidden=!visible;
+  if(source) {
+    source.disabled=!visible||!!activeSession()||state.loading||state.saving||state.busy;
+    for(const key of ["rear","apex-ring","telemetry"]) {
+      const option=source.querySelector('[value="'+key+'"]');
+      if(option) option.disabled=sourceModeOf(state.profile)!=="custom"||(key==="telemetry"&&!supported);
+    }
+    const system=source.querySelector('[value="system"]');
+    if(system)system.disabled=!supported&&$("audioResponse").value==="adaptive";
+  }
   if(source?.value==="telemetry") select.disabled=true;
   select.title = activeSession() ? "先停止当前音频会话，再切换层次风格" : "";
 }
