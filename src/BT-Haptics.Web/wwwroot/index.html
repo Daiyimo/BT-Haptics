@@ -177,6 +177,25 @@
                   <label class="field"><span>已授权提供端 Local 映射名</span><input type="text" maxlength="127" id="setupApexMapping" autocomplete="off" placeholder="Local\MyAdapterMix-1234"></label>
                   <label class="field"><span>提供端 PID:创建时间(FILETIME)</span><input type="text" maxlength="32" id="setupApexIdentity" autocomplete="off" placeholder="1234:134..."></label>
                 </div>
+                <details id="apexProviderPanel" class="panel-hint" hidden>
+                <summary>管理公开 ApexAudio 独立分组提供端（手动授权）</summary>
+                <div class="setup-field-row">
+                  <select id="apexProviderGame" aria-label="明确选择游戏进程"><option value="">刷新后选择游戏进程</option></select>
+                  <button type="button" id="apexProviderGameRefresh" class="secondary-button compact-button">刷新进程</button>
+                  <button type="button" id="apexProviderPrepare" class="secondary-button compact-button">准备分轨宿主</button>
+                </div>
+                <p id="apexProviderStatus" aria-live="polite">未运行。</p>
+                <div id="apexProviderPipeRow" hidden><p>仅手动启动你已信任的公开 V1 提供端；本应用不会寻找、下载、运行适配器或注入游戏。将以下参数交给该提供端。</p><code id="apexProviderArgs"></code></div>
+                <button type="button" id="apexProviderApprove" class="secondary-button compact-button" hidden>核对并授权提供端</button>
+                <div id="apexProviderGroups" hidden>
+                  <label class="field"><span>独立组选取方式</span><select id="apexProviderMixMode"><option value="independent">真实独立 PCM 组（手选精选／丰富）</option><option value="whole">明确整体混音（非分轨）</option></select></label>
+                  <div id="apexProviderGroupList" style="max-height:15rem;overflow:auto"></div>
+                  <button id="apexProviderSelect" class="secondary-button compact-button" type="button">启用所选组</button>
+                </div>
+                <button type="button" id="apexProviderUse" class="secondary-button compact-button" hidden>使用已选分组源</button>
+                <button type="button" id="apexProviderStop" class="secondary-button compact-button" hidden>停止提供端采集</button>
+                <small>只有接收到注册组的有效 PCM 才统计独立组。组语义由作者提供，不能以名称或频段证明真实游戏轨。</small>
+                </details>
                 <small id="setupPlaybackHint">Windows 默认播放设备</small>
               </div>
             </div>

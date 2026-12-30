@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #![windows_subsystem = "windows"]
 #![recursion_limit = "256"]
+mod apex_provider;
 #[allow(dead_code)]
 #[path = "../../engine/src/capability.rs"]
 mod capability;
@@ -285,6 +286,7 @@ struct App {
     operation: Mutex<()>,
     probe: Mutex<()>,
     audio_list: Mutex<()>,
+    provider: Arc<Mutex<Option<apex_provider::ProviderHost>>>,
     device_io: Mutex<()>,
     keep_awake: hardware::KeepAwake,
     closing: std::sync::atomic::AtomicBool,
@@ -443,6 +445,7 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         operation: Mutex::default(),
         probe: Mutex::default(),
         audio_list: Mutex::default(),
+        provider: Default::default(),
         device_io: Mutex::default(),
         keep_awake: Default::default(),
         closing: Default::default(),

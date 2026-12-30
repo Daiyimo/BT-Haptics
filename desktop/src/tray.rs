@@ -104,6 +104,7 @@ fn exit(app: &App) -> Result<()> {
         let _probe = app.wait_probe();
         let _audio_list = app.wait_audio_list();
         app.session().stop(None)?;
+        *app.provider.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     let start = Instant::now();
     while app.session().active() {

@@ -858,6 +858,8 @@ impl Session {
         }
         // Reserve the monitor thread before a child can acquire a device.
         let root = app.root.clone();
+        let managed = field(request, "managedProviderSessionId").to_owned();
+        let provider = Arc::clone(&app.provider);
         let shared = Arc::new(Mutex::new(run));
         let watch = shared.clone();
         let (tx, rx) = mpsc::channel();
@@ -866,6 +868,9 @@ impl Session {
             .spawn(move || {
                 if let Ok(child) = rx.recv() {
                     monitor(child, watch, root, id);
+                }
+                if !managed.is_empty() {
+                    crate::apex_provider::stop_matching(&provider, &managed);
                 }
             })?;
         let child = command
@@ -1988,6 +1993,7 @@ mod tests {
             operation: Mutex::default(),
             probe: Mutex::default(),
             audio_list: Mutex::default(),
+            provider: Default::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),
@@ -2322,6 +2328,7 @@ mod tests {
             operation: Mutex::default(),
             probe: Mutex::default(),
             audio_list: Mutex::default(),
+            provider: Default::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),
@@ -2355,6 +2362,7 @@ mod tests {
             operation: Mutex::default(),
             probe: Mutex::default(),
             audio_list: Mutex::default(),
+            provider: Default::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),
@@ -3286,6 +3294,7 @@ X","rearChannelMask":0x33}),
                 operation: Mutex::default(),
                 probe: Mutex::default(),
                 audio_list: Mutex::default(),
+                provider: Default::default(),
                 device_io: Mutex::default(),
                 keep_awake: Default::default(),
                 closing: Default::default(),
@@ -3488,6 +3497,7 @@ X","rearChannelMask":0x33}),
             operation: Mutex::default(),
             probe: Mutex::default(),
             audio_list: Mutex::default(),
+            provider: Default::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),

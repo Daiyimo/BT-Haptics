@@ -83,3 +83,9 @@ IG 原始 X/Y/RX/RY 直接归一到 -1..1、+Y 向下，移除旧的额外 Y/RY 
 - 同用户进程 token SID、持活体 SYNCHRONIZE 句柄、精确创建时间、读-only 3,150,488 B map；核对 header PID/version/active/48k stereo/format/QPCfreq/epoch/heartbeat，初始 cursor 最新，至多8个已发布块/3600帧，75ms PCM 新鲜度，250ms producer 心跳。正确 unsigned wrap、丢积压/撕裂、拒绝倒序/未来/非有限 PCM，振幅限 ±1；终态不能重启。映射 header PID 与显式选择匹配不等于密码学认证恶意同用户，依赖用户授权可信提供端。
 - 经真实 FlydigiFront/Layers 和原物理独占 owner、64 cap/50ms 限流；无新帧走既有静默归零，来源失效关闭，绝不回退系统采集。外部已混合 PCM 不标记成独立音轨或原生 DS。
 - DSH 请求 9f6d84c1-e02c-4bf8-b7bb-51bd575171a0 完成后，Astra 独立补齐真实进程终态/内存对齐、安全句柄、时序与Web。Windows 自建模拟 producer 独立子进程与实际映射消费通过：旧数据不播、左右样本精确、过期/撕裂/错 epoch/退出、无自动恢复；真实隔离 Chromium 44/44，4个显式源启动/停止和零未模拟 API。未运行第三方、真实设备或游戏音频。下一步 C2b 独立分组管道及有界实际混音。
+
+## C2b：公开 V1 独立音轨宿主（真实软件链路）
+
+- 自带 relay，不运行第三方程序，不下载/执行 GPack，不注入、不读游戏内存。Web 选择真实游戏 PID:birth，准备两个 CSPRNG 私有具名管道（显式当前用户 DACL、仅本地、overlapped cancel/drain、有界等待）。用户自己手动启动信任/授权提供端，核对两个管道一致 PID、会话、持活体句柄和创建时间、同用户 token SID，明确批准后才发送公开 Connect。提供端未确认/游戏退出/协议异常均关闭；不终止其手动外部进程。
+- 协议版本/请求 ID 一致、JSON/PCM分片和长度有界；2000组上限、唯一ID、无循环、父包含子排重，精选/丰富由用户明确选实际已登记PCM组；整体混音仅有明确单组时使用，不和独立组叠加。实际帧48k stereo PCM16、QPC 时间对齐20ms jitter，100ms过期、无积压重播、全连接seq及组时间单调，未发送数据就是零；同一时刻不同组合法。输出为本项目自有公开 ABI ring，关机/错误立即active0，并由原飞智owner guard负责硬件归零。受管源与设备/会话ID一一匹配，启动失败/正常或异常worker退出/应用退出均关闭；不绑定持续120秒则停止，用户仍可明确STOP。只统计真正收到有效PCM的组，不承诺游戏语义鉴定。
+- DSH 47d62af6-bafe-4b2e-b652-5a0e7a87ace3 部分核心后，Astra 补齐 transport 和 Web。真实 Windows 独立子进程宿主 + 自建合成客户端，控制长度/JSON与PCM刻意分片，父子去重、左右两实际选组精确0.25/0.5、StopCapture/Disconnect，源闭合后ring不可读；修正QPC起始舍入的实际失败后通过。真实隔离 Chromium 验证4源、准备/批准/选择/使用/关闭及无自动触觉写，54/54；非真实第三方provider或游戏兼容性声明。公开 MIT 来源固定见 C2a。

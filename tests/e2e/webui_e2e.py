@@ -446,6 +446,8 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
                   keepAwake=dict(responding=False,message='fixture'), configurationWarning='')
     writes = []
     style_writes = []
+    provider_writes=[]
+    provider={"stage":"idle"}
     profile_tag = ['"fixture"']
     scan = dict(devices=[device], issue=None)
     def handle(route):
@@ -475,6 +477,23 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
             return route.fulfill(json=[dict(id='12:34',pid=12,name='Synthetic game process')])
         if req.method=='GET' and path=='/api/audio/rear-endpoints':
             return route.fulfill(json=[dict(id='{fixture-quad}',mask=0x33,rateHz=48000,channels=4,name='Synthetic quad rear')])
+        if req.method=='GET' and path=='/api/apex-provider/status':
+            return route.fulfill(json=provider)
+        if req.method=='POST' and path.startswith('/api/apex-provider/'):
+            provider_writes.append((path,req.post_data_json))
+            if path.endswith('/prepare'):
+                provider.update(stage='approve-peer',sessionId='synthetic-managed-1',deviceId=device['id'],peerIdentity='23:45')
+            elif path.endswith('/approve'):
+                provider.update(stage='select-groups',capabilities=dict(independentPcm=True,wholeMix=False),groups=[
+                    dict(id='effects',name='synthetic effects',category='effects',hasPcm=True),
+                    dict(id='left_detail',name='synthetic left detail',category='effects',hasPcm=True),
+                    dict(id='folder',name='no pcm',category='fixture',hasPcm=False)])
+            elif path.endswith('/select'):
+                provider.update(stage='ready',mapping=r'Local\BTHaptics-Apex-fixture-mix',identity='24:46',receivedGroups=2)
+            elif path.endswith('/stop'):
+                provider.clear();provider.update(stage='idle')
+            return route.fulfill(json=provider)
+
         if req.method=='GET' and path=='/api/test/input/2501':
             return route.fulfill(json=mapped_input_fixture(device['id'], group='IG_02'))
         if req.method=='POST' and path=='/api/session/start':
@@ -606,6 +625,35 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.state==='stopped';}")
         check('All four explicit starts have matching isolated stops; no other writes',
               [w[0] for w in writes]==['/api/session/start','/api/session/stop']*4,repr(writes))
+        # Web manages only our host and explicit user approval/group IDs.
+        page.locator('#apexProviderPanel summary').click()
+        page.locator('#apexProviderGameRefresh').click()
+        wait_until(page,"Array.from(document.querySelector('#apexProviderGame').options).some(o=>o.value==='12:34')")
+        page.locator('#apexProviderGame').select_option('12:34')
+        page.locator('#apexProviderPrepare').click()
+        page.locator('#apexProviderApprove').wait_for(state='visible')
+        check('Managed provider prepare selects exact game and never starts motor',
+              provider_writes==[('/api/apex-provider/prepare',dict(deviceId=device['id'],gameProcessId='12:34'))] and len(writes)==8,repr(provider_writes))
+        page.locator('#apexProviderApprove').click()
+        page.locator('#apexProviderGroups').wait_for(state='visible')
+        check('Managed provider only offers declared PCM groups',
+              page.locator('#apexProviderGroupList input').count()==2)
+        page.locator('#apexProviderGroupList input[data-group-id="effects"]').check()
+        page.locator('#apexProviderGroupList input[data-group-id="left_detail"]').check()
+        page.locator('#apexProviderSelect').click()
+        page.locator('#apexProviderUse').wait_for(state='visible')
+        check('Web explicitly approves provider and selects independent registered groups',
+              provider_writes[1:]==[('/api/apex-provider/approve',dict(sessionId='synthetic-managed-1',identity='23:45')),
+                  ('/api/apex-provider/select',dict(sessionId='synthetic-managed-1',mode='independent',groupIds=['effects','left_detail']))] and len(writes)==8,repr(provider_writes))
+        page.locator('#apexProviderUse').click()
+        wait_until(page,"!document.querySelector('#sessionButton').disabled")
+        check('Use selected groups fills exact managed ring without starting session',
+              page.locator('#setupApexMapping').input_value()==r'Local\BTHaptics-Apex-fixture-mix' and page.locator('#setupApexIdentity').input_value()=='24:46' and len(writes)==8)
+        page.locator('#apexProviderStop').click()
+        wait_until(page,"document.querySelector('#apexProviderStop').hidden")
+        check('Managed provider stop has exact host session, no motor write',
+              provider_writes[-1]==('/api/apex-provider/stop',dict(sessionId='synthetic-managed-1')) and len(writes)==8 and page.locator('#sessionButton').is_disabled(),repr(provider_writes))
+
 
     finally:
         page.close()

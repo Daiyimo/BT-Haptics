@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
+import { renderApexProvider } from "./apex-provider.js";
 import { syncResponsePicker, updateFlydigiGripStyleControl, updateModeAvailability, updateSourceModeControls } from "./audio-controls.js";
 import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
@@ -124,6 +125,7 @@ export async function refreshRearEndpoints() {
 }
 
 function renderSetupPlayback() {
+  renderApexProvider(usesApexRing() || activeSession() && state.session.flydigiRequestedSource === "apex-ring");
   if ($("setupRearRow")) $("setupRearRow").hidden = true;
   if ($("setupApexRingRow")) $("setupApexRingRow").hidden=true;
   const running = activeSession();

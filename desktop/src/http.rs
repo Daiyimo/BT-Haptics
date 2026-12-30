@@ -444,6 +444,70 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let _audio_list = app.begin_audio_list()?;
             return Ok(Json(probe::list(action)?).into_response());
         }
+        ("GET", ["apex-provider", "status"]) => {
+            let provider = app.provider.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(Json(
+                provider
+                    .as_ref()
+                    .map_or(json!({"stage":"idle"}), |p| p.status()),
+            )
+            .into_response());
+        }
+        (
+            "POST",
+            [
+                "apex-provider",
+                action @ ("prepare" | "approve" | "select" | "stop"),
+            ],
+        ) => {
+            let _operation = app.begin_operation()?;
+            let mut provider = app.provider.lock().unwrap_or_else(|e| e.into_inner());
+            if *action == "prepare" {
+                ensure!(
+                    !app.session().active(),
+                    config::conflict("请先结束当前触觉会话。")
+                );
+                ensure!(
+                    provider.as_ref().is_none_or(|p| p.terminal()),
+                    config::conflict("请先停止当前分轨宿主。")
+                );
+                let device_id = field(&body, "deviceId");
+                let game = field(&body, "gameProcessId");
+                ensure!(
+                    app.lock().devices.iter().any(|d| d["id"] == device_id
+                        && d["brand"] == "flydigi"
+                        && d["directGripCandidate"] == true),
+                    config::invalid("请选择匹配飞智直连候选。")
+                );
+                *provider = Some(apex_provider::ProviderHost::start(device_id, game)?);
+            } else {
+                let p = provider.as_mut().context("没有分轨宿主")?;
+                let id = field(&body, "sessionId");
+                ensure!(
+                    p.status()["sessionId"] == id,
+                    config::conflict("分轨宿主会话已变更。")
+                );
+                match *action {
+                    "approve" => p.approve(id, field(&body, "identity"))?,
+                    "select" => p.select(
+                        id,
+                        field(&body, "mode"),
+                        serde_json::from_value(body["groupIds"].clone())?,
+                    )?,
+                    "stop" => {
+                        p.stop();
+                        *provider = None;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            return Ok(Json(
+                provider
+                    .as_ref()
+                    .map_or(json!({"stage":"idle"}), |p| p.status()),
+            )
+            .into_response());
+        }
         ("POST", ["session", "start"]) => {
             let Ok(request) = serde_json::from_value::<StartRequest>(body.clone()) else {
                 return Ok(invalid());
@@ -675,6 +739,28 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 return Ok(stale());
             }
             session_start_guard(&d, ds, &profile)?;
+            let managed = {
+                let provider = app.provider.lock().unwrap_or_else(|e| e.into_inner());
+                let snapshot = provider.as_ref().map(|p| p.status());
+                if let Some(s) = snapshot.as_ref().filter(|s| {
+                    s["mapping"].as_str() == request.apex_mapping_name.as_deref()
+                        && request.apex_mapping_name.is_some()
+                }) {
+                    ensure!(
+                        s["stage"] == "ready"
+                            && s["deviceId"] == d["id"]
+                            && s["identity"].as_str() == request.apex_producer_identity.as_deref(),
+                        config::conflict("受管分轨宿主目标或设备不匹配。")
+                    );
+                    s["sessionId"].as_str().map(str::to_owned)
+                } else {
+                    None
+                }
+            };
+            if let Some(mid) = managed.as_deref() {
+                let mut provider = app.provider.lock().unwrap_or_else(|e| e.into_inner());
+                provider.as_mut().context("分轨宿主已断开")?.bind(mid)?;
+            }
             let body = json!({
                 "pid": request.pid,
                 "mode": request.mode,
@@ -684,12 +770,20 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "rearChannelMask": request.rear_channel_mask,
                 "apexMappingName": request.apex_mapping_name,
                 "apexProducerIdentity": request.apex_producer_identity,
+                "managedProviderSessionId":managed,
                 "isolatePhysical": request.isolate_physical,
             });
-            app.session
+            let result = app
+                .session
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
-                .start(app, &body, d, profile)?;
+                .start(app, &body, d, profile);
+            if result.is_err()
+                && let Some(mid) = managed.as_deref()
+            {
+                apex_provider::stop_matching(&app.provider, mid);
+            }
+            result?;
             app.session().status()
         }
         ("POST", ["session", "stop"]) => {
@@ -1299,6 +1393,7 @@ mod tests {
             operation: Mutex::default(),
             probe: Mutex::default(),
             audio_list: Mutex::default(),
+            provider: Default::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),
@@ -1464,6 +1559,7 @@ mod tests {
             operation: Mutex::default(),
             probe: Mutex::default(),
             audio_list: Mutex::default(),
+            provider: Default::default(),
             device_io: Mutex::default(),
             keep_awake: Default::default(),
             closing: Default::default(),

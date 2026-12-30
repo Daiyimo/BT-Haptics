@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { download, request, toast } from "./api.js";
+import { bindApexProvider } from "./apex-provider.js";
 import { renderBlendRatio, updateAudioResponseControls, updateModeAvailability, renderMixSummary, syncGripRoute, updateResistanceControls } from "./audio-controls.js";
 import { effectFields, commonChannel, loadChannel, readProfileFromForm, sanitizeProfileForDevice, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
 import { checkRenderFormats, confirmVisiblePad, dsStartIssue, isolationRequested, setIsolationChoice } from "./dualsense.js";
@@ -359,6 +360,7 @@ export function bindEvents() {
     select.value = tile.dataset.response;
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  bindApexProvider();
   $("setupRearRefresh")?.addEventListener("click", refreshRearEndpoints);
   $("setupRearEndpoint")?.addEventListener("change", event => {
     const target = state.rearEndpoints?.find(d=>d.id===event.target.value);
