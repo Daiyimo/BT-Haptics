@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 
 pub(super) struct FlydigiFront {
     rate: u32,
+    live: bool,
     block: usize,
     filter: Suppression,
     sound: Option<Box<Sound>>,
@@ -24,6 +25,7 @@ impl FlydigiFront {
             settings.sound.voice != 0 || settings.sound.harmonic || settings.sound.auto_gain;
         Self {
             rate,
+            live,
             block,
             filter: Suppression::new(rate),
             sound: enabled.then(|| Box::new(Sound::new(rate, settings.sound, live))),
@@ -32,7 +34,33 @@ impl FlydigiFront {
     }
 
     pub(super) fn reset(&mut self, settings: &Settings, live: bool) {
-        *self = Self::new(self.rate, settings, live);
+        let options = settings.sound;
+        // The model and conditioning allocations only depend on these three
+        // structural options, not output gain, style, protection bypass or a
+        // 50ms WASAPI/producer pause. Preserve the worker across ordinary gaps.
+        let can_reuse = self.live == live
+            && self.sound.as_ref().is_some_and(|sound| {
+                sound.options.voice == options.voice
+                    && sound.options.harmonic == options.harmonic
+                    && sound.options.auto_gain == options.auto_gain
+            });
+        if can_reuse {
+            let sound = self.sound.as_mut().unwrap();
+            sound.options = options;
+            sound.reset_gap();
+            self.filter = Suppression::new(self.rate);
+            self.raw.clear();
+        } else if self.sound.is_none()
+            && options.voice == 0
+            && !options.harmonic
+            && !options.auto_gain
+        {
+            self.filter = Suppression::new(self.rate);
+            self.raw.clear();
+            self.live = live;
+        } else {
+            *self = Self::new(self.rate, settings, live);
+        }
     }
 
     pub(super) fn push(
@@ -148,6 +176,46 @@ mod tests {
                     .unwrap(),
                 1
             );
+        }
+    }
+
+    #[test]
+    fn repeated_gap_and_style_changes_retain_one_voice_model_and_clear_old_pcm() {
+        let mut settings = Settings::default();
+        settings.sound.voice = 1;
+        settings.sound.harmonic = true;
+        let mut front = FlydigiFront::new(48000, &settings, true);
+        let pointer = std::ptr::from_ref(&**front.sound.as_ref().unwrap());
+        let start = front.debug_stats().unwrap();
+        for i in 0..100 {
+            for _ in 0..(front.block / 2) {
+                assert_eq!(
+                    front
+                        .push([0.8, 0.0], &settings, |_, _, _| panic!(
+                            "partial stale block"
+                        ))
+                        .unwrap(),
+                    0
+                );
+            }
+            settings.sound.flydigi_rich = i % 2 == 0;
+            settings.sound.bypass_protection = i % 2 != 0;
+            front.reset(&settings, true);
+            assert_eq!(front.queue_len(), 0);
+            assert_eq!(
+                pointer,
+                std::ptr::from_ref(&**front.sound.as_ref().unwrap())
+            );
+        }
+        assert_ne!(
+            front.debug_stats().unwrap(),
+            start,
+            "voice reset advances the old worker epoch"
+        );
+        for _ in 0..front.block {
+            front
+                .push([0., 0.], &settings, |raw, _, _| assert_eq!(raw, [0., 0.]))
+                .unwrap();
         }
     }
 

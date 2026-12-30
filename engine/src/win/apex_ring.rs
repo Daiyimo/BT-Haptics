@@ -503,6 +503,14 @@ impl ApexRing {
         r
     }
 
+    /// A changed source/profile must not renew any pre-change queued sample.
+    pub(crate) fn barrier(&mut self) -> Result<(), ApexError> {
+        self.header_valid()?;
+        self.attached_tick = qpc_now()?;
+        self.cursor = load_i32(self.view.Value.cast::<u8>(), 80);
+        Ok(())
+    }
+
     pub(crate) fn age(&self, tick: u64) -> Result<Duration, ApexError> {
         let now = qpc_now()?;
         let elapsed = now

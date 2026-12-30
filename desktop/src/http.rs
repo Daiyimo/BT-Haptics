@@ -466,10 +466,10 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
         ) => {
             let _operation = app.begin_operation()?;
             let rows = match *action {
-                "installed" => {
-                    flydigi_catalog::import_path(&flydigi_catalog::known_local_catalog_path())
-                        .map_err(config::invalid)?
-                }
+                "installed" => flydigi_catalog::import_path(
+                    &flydigi_catalog::known_local_catalog_path().map_err(config::invalid)?,
+                )
+                .map_err(config::invalid)?,
                 "import" => flydigi_catalog::parse_catalog(
                     body["text"].as_str().context("请选择JSON文件")?.as_bytes(),
                 )
@@ -580,7 +580,6 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                     )?,
                     "stop" => {
                         p.stop();
-                        *provider = None;
                     }
                     _ => unreachable!(),
                 }

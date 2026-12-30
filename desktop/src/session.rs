@@ -1081,6 +1081,7 @@ impl Session {
             let link = r.link.as_ref().context("会话已结束。")?;
             ensure!(
                 r.mode == Mode::Audio
+                    && r.status["flydigiRequestedSource"] != "telemetry"
                     && r.stop_at.is_none()
                     && r.status["playbackRevision"] == revision.to_string(),
                 "播放设备已切换，请重新调节。"
@@ -1106,6 +1107,7 @@ impl Session {
                 && r.link.is_some()
                 && r.stop_at.is_none()
                 && r.mode == Mode::Audio
+                && r.status["flydigiRequestedSource"] != "telemetry"
                 && r.status["playbackRevision"] == revision.to_string()
                 && r.status["playbackEndpoint"] == key,
             "播放设备已切换，请重新调节。"
@@ -1118,6 +1120,14 @@ impl Session {
     }
 }
 fn refresh_gain(s: &mut Value, endpoint: &str, p: &Value, gains: &Value, force: bool) {
+    if s["flydigiRequestedSource"] == "telemetry" {
+        s["playbackEndpoint"] = json!(endpoint);
+        s["playbackRevision"] = Value::Null;
+        s["playbackGain"] = json!(0);
+        s["playbackGeneration"] = json!(0);
+        s["playbackGainPending"] = json!(false);
+        return;
+    }
     if endpoint.is_empty() {
         return;
     }
@@ -1280,7 +1290,8 @@ impl Run {
                         name.trim()
                     });
                     refresh_gain(&mut self.status, id, &self.profile, &self.gains, true);
-                    self.status["playbackGainPending"] = json!(true)
+                    self.status["playbackGainPending"] =
+                        json!(self.status["flydigiRequestedSource"] != "telemetry")
                 }
             }
             _ => self.metrics.accept_for(
@@ -1882,6 +1893,23 @@ fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_telemetry_has_no_audio_gain_revision_even_with_old_saved_db() {
+        let mut state = serde_json::json!({"flydigiRequestedSource":"telemetry","playbackGeneration":1,"playbackGainPending":true});
+        super::refresh_gain(
+            &mut state,
+            "forza-telemetry",
+            &serde_json::Value::Null,
+            &serde_json::json!({"forza-telemetry":24}),
+            true,
+        );
+        assert_eq!(state["playbackEndpoint"], "forza-telemetry");
+        assert_eq!(state["playbackGeneration"], 0);
+        assert!(state["playbackRevision"].is_null());
+        assert_eq!(state["playbackGain"], 0);
+        assert_eq!(state["playbackGainPending"], false);
+    }
+
     use super::*;
     use crate::config::set_test_write_delay;
     use std::os::windows::fs::OpenOptionsExt;

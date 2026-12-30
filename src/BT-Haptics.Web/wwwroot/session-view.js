@@ -381,7 +381,7 @@ export function renderSession(session) {
   const chip = $("sessionChip");
   const label = chip.querySelector("span:last-child");
   const dot = chip.querySelector(".status-dot");
-  const racing = session.engine === "Rust · FH5 遥测";
+  const racing = session.engine === "Rust · FH5 遥测" || session.flydigiRequestedSource === "telemetry" || session.flydigiEffectiveSource === "telemetry";
   const labels = {
     stopped: "未启动",
     starting: "启动中",
@@ -414,8 +414,8 @@ export function renderSession(session) {
   $("livePanel").classList.toggle("idle", session.state === "stopped" && !state.serviceDisconnected);
   renderSetupPlayback();
   const gain = $("playbackGain");
-  gain.disabled = otherTarget || !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
-  $("audioGainWarning").hidden = virtual || !session.running || session.playbackGain <= 6;
+  gain.disabled = otherTarget || virtual || racing || !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
+  $("audioGainWarning").hidden = virtual || racing || !session.running || session.playbackGain <= 6;
   $("resetPlaybackGain").disabled = gain.disabled;
   if (state.gainEditRevision === null || state.gainEditRevision !== session.playbackRevision) {
     gain.value = session.playbackGain;

@@ -84,11 +84,40 @@ fn title(v: &Value) -> Option<String> {
     Some(s.into())
 }
 const CATALOG_FILE: &str = "flydigi-catalog.json";
-pub(crate) fn known_local_catalog_path() -> std::path::PathBuf {
-    std::env::var_os("ProgramFiles")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"))
-        .join(r"Flydigi Space Station\Configs\Controller\Trigger\adapterTriggerGames.json")
+pub(crate) fn known_local_catalog_path() -> Result<std::path::PathBuf, &'static str> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    };
+    let mut folder = std::ptr::null_mut();
+    let hr = unsafe {
+        SHGetKnownFolderPath(
+            &FOLDERID_ProgramFiles,
+            KF_FLAG_DEFAULT as u32,
+            std::ptr::null_mut(),
+            &mut folder,
+        )
+    };
+    if hr < 0 || folder.is_null() {
+        return Err("Program Files unavailable");
+    }
+    let path = unsafe {
+        let mut len = 0usize;
+        while len < 32768 && *folder.add(len) != 0 {
+            len += 1;
+        }
+        let result = if len == 32768 {
+            None
+        } else {
+            Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+                std::slice::from_raw_parts(folder, len),
+            )))
+        };
+        CoTaskMemFree(folder.cast());
+        result.ok_or("Program Files unavailable")?
+    };
+    Ok(path.join(r"Flydigi Space Station\Configs\Controller\Trigger\adapterTriggerGames.json"))
 }
 fn safe_components(path: &std::path::Path) -> Result<(), &'static str> {
     for p in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
@@ -99,10 +128,53 @@ fn safe_components(path: &std::path::Path) -> Result<(), &'static str> {
     }
     Ok(())
 }
+fn checked_final_name(file: &std::fs::File, path: &std::path::Path) -> Result<(), &'static str> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|p| matches!(p, std::path::Component::ParentDir))
+    {
+        return Err("catalog path not absolute");
+    }
+    let mut buffer = vec![0u16; 32768];
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+        )
+    } as usize;
+    if len == 0 || len >= buffer.len() {
+        return Err("catalog final path unavailable");
+    }
+    let actual =
+        String::from_utf16(&buffer[..len]).map_err(|_| "catalog final path unavailable")?;
+    let expected = path.to_str().ok_or("catalog expected path unavailable")?;
+    // Normalize only extended Windows spelling; never follow the expected path a second time.
+    let strip = |name: &str| {
+        if let Some(s) = name.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{s}")
+        } else {
+            name.strip_prefix(r"\\?\")
+                .unwrap_or(name)
+                .replace('/', "\\")
+        }
+    };
+    if !strip(&actual).eq_ignore_ascii_case(&strip(expected)) {
+        return Err("catalog final path mismatch");
+    }
+    Ok(())
+}
 fn bounded_read(path: &std::path::Path) -> Result<Vec<u8>, &'static str> {
     use std::io::Read;
     safe_components(path)?;
     let file = std::fs::File::open(path).map_err(|_| "catalog file unavailable")?;
+    checked_final_name(&file, path)?;
     let meta = file.metadata().map_err(|_| "catalog file unavailable")?;
     if !meta.is_file() || super::is_reparse_or_symlink(&meta) || meta.len() > MAX_BYTES as u64 {
         return Err("catalog file type/size rejected");
@@ -259,9 +331,25 @@ mod tests {
         std::fs::remove_dir(root).unwrap();
     }
     #[test]
+    fn opened_handle_must_match_the_exact_expected_path() {
+        let root = std::env::temp_dir().join(format!("bth-catalog-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let actual = root.join("actual.json");
+        let expected = root.join("expected.json");
+        std::fs::write(&actual, b"[]").unwrap();
+        std::fs::write(&expected, b"[]").unwrap();
+        let file = std::fs::File::open(&actual).unwrap();
+        assert!(checked_final_name(&file, &actual).is_ok());
+        assert!(checked_final_name(&file, &expected).is_err());
+        drop(file);
+        std::fs::remove_file(actual).unwrap();
+        std::fs::remove_file(expected).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+    #[test]
     #[ignore = "explicit local metadata evidence check only; does not persist or print names"]
     fn authorized_local_catalog_count() {
-        let rows = import_path(&known_local_catalog_path()).unwrap();
+        let rows = import_path(&known_local_catalog_path().unwrap()).unwrap();
         assert_eq!(rows.len(), 95);
         assert!(validate_saved(&rows));
         println!(

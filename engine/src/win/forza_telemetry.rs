@@ -15,6 +15,7 @@ use std::net::{SocketAddr, SocketAddrV4};
 pub const TTL_MS: u64 = 200;
 pub const GRIP_CAP: u8 = 64;
 const EVENT_TAIL_MS: u64 = 120;
+const MAX_EPOCH_DISCARD: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -458,6 +459,8 @@ pub(super) struct Receiver {
     sender_port: u16,
     route: Option<GripTelemetry>,
     start: std::time::Instant,
+    last_poll: std::time::Instant,
+    terminal: bool,
     buffer: Box<[u8; 65536]>,
     active: bool,
     seen: bool,
@@ -474,12 +477,15 @@ impl Receiver {
         }
         let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port))?;
         socket.set_nonblocking(true)?;
+        let now = std::time::Instant::now();
         Ok(Self {
             socket,
             format,
             sender_port,
             route: None,
-            start: std::time::Instant::now(),
+            start: now,
+            last_poll: now,
+            terminal: false,
             buffer: Box::new([0; 65536]),
             active: false,
             seen: false,
@@ -487,13 +493,99 @@ impl Receiver {
             rejected: 0,
         })
     }
-    pub fn clear(&mut self) {
-        if let Some(route) = self.route.as_mut() {
-            route.neutralize()
-        }
+    fn terminal_error(&mut self) -> std::io::Error {
+        self.terminal = true;
         self.active = false;
+        if let Some(route) = self.route.as_mut() {
+            route.stop();
+        }
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "telemetry epoch closed; stop rather than replay",
+        )
+    }
+    /// After a settings/owner boundary or host scheduling stall, drop all queued
+    /// datagrams. A bounded drain must prove an empty socket before resuming.
+    /// Preserve the sender/tick high-water mark on the already pinned route.
+    /// The protocol provides no authenticated source timestamp or receive age;
+    /// a datagram arriving *after* this queue boundary is still just new local
+    /// receipt, not proof of its absolute age at the game.
+    fn clear_at(&mut self, now: std::time::Instant) -> std::io::Result<()> {
+        if self.terminal || now < self.last_poll {
+            return Err(self.terminal_error());
+        }
+        self.last_poll = now;
+        self.active = false;
+        if let Some(route) = self.route.as_mut() {
+            route.neutralize();
+        }
+        for _ in 0..MAX_EPOCH_DISCARD {
+            match self.socket.recv_from(&mut self.buffer[..]) {
+                Ok((n, sender)) => {
+                    self.rejected = self.rejected.saturating_add(1);
+                    if let Some(route) = self.route.as_mut()
+                        && sender == SocketAddr::V4(route.sender())
+                        && let Ok(packet) = decode(self.format, &self.buffer[..n])
+                    {
+                        let tick = match packet {
+                            Packet::RaceOff { tick } => tick,
+                            Packet::Driving(frame) => frame.tick,
+                        };
+                        if route.last_tick.is_none_or(|last| forward(last, tick)) {
+                            route.last_tick = Some(tick);
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) => {
+                    self.terminal_error();
+                    return Err(e);
+                }
+            }
+        }
+        match self.socket.peek_from(&mut self.buffer[..]) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+            Err(e) => {
+                self.terminal_error();
+                Err(e)
+            }
+            Ok(_) => Err(self.terminal_error()),
+        }
+    }
+    pub fn clear(&mut self) -> std::io::Result<()> {
+        self.clear_at(std::time::Instant::now())
+    }
+    /// Recheck local receipt freshness after any blocking physical identity
+    /// verification. This is not an authenticated game send timestamp.
+    pub fn fresh_at(&self, now: std::time::Instant) -> bool {
+        if self.terminal || !self.active || now < self.last_poll {
+            return false;
+        }
+        let ms = now
+            .saturating_duration_since(self.start)
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        self.route
+            .as_ref()
+            .and_then(|r| r.active_at)
+            .is_some_and(|at| ms.saturating_sub(at) < TTL_MS)
     }
     pub fn poll(&mut self, now: std::time::Instant) -> std::io::Result<Reading> {
+        if self.terminal || now < self.last_poll {
+            return Err(self.terminal_error());
+        }
+        if now.duration_since(self.last_poll) >= std::time::Duration::from_millis(TTL_MS) {
+            self.clear_at(now)?;
+            return Ok(Reading {
+                levels: [0; 2],
+                fresh: false,
+                lost: true,
+                phase: "stale",
+                accepted: self.accepted,
+                rejected: self.rejected,
+            });
+        }
+        self.last_poll = now;
         let ms = now
             .saturating_duration_since(self.start)
             .as_millis()
@@ -552,11 +644,7 @@ impl Receiver {
         if count == 16 {
             match self.socket.peek_from(&mut self.buffer[..]) {
                 Ok(_) => {
-                    self.clear();
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "telemetry backlog; stop rather than replay",
-                    ));
+                    return Err(self.terminal_error());
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e),
@@ -880,6 +968,8 @@ mod tests {
             sender_port: 0,
             route: None,
             start: Instant::now(),
+            last_poll: Instant::now(),
+            terminal: false,
             buffer: Box::new([0; 65536]),
             active: false,
             seen: false,
@@ -912,5 +1002,116 @@ mod tests {
         assert!(r.poll(Instant::now()).unwrap().fresh);
         let stale = r.poll(Instant::now() + Duration::from_millis(205)).unwrap();
         assert!(stale.lost && stale.levels == [0, 0] && !stale.fresh);
+    }
+
+    fn local_receiver() -> (Receiver, std::net::UdpSocket, SocketAddr) {
+        let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let address = socket.local_addr().unwrap();
+        let now = std::time::Instant::now();
+        let r = Receiver {
+            socket,
+            format: Format::Horizon5Dash324,
+            sender_port: 0,
+            route: None,
+            start: now,
+            last_poll: now,
+            terminal: false,
+            buffer: Box::new([0; 65536]),
+            active: false,
+            seen: false,
+            accepted: 0,
+            rejected: 0,
+        };
+        (r, sender, address)
+    }
+    #[test]
+    fn queued_packet_after_500ms_stall_never_rearms_until_new_boundary() {
+        let (mut r, sender, addr) = local_receiver();
+        let epoch = r.last_poll;
+        let send = |tick| {
+            sender
+                .send_to(&sample(Format::Horizon5Dash324, tick, 2), addr)
+                .unwrap()
+        };
+        send(100);
+        assert!(r.poll(epoch).unwrap().fresh);
+        assert!(r.fresh_at(epoch + std::time::Duration::from_millis(199)));
+        assert!(!r.fresh_at(epoch + std::time::Duration::from_millis(200)));
+        send(116);
+        send(132);
+        let stalled = r
+            .poll(epoch + std::time::Duration::from_millis(500))
+            .unwrap();
+        assert_eq!(stalled.levels, [0, 0]);
+        assert!(!stalled.fresh && stalled.lost);
+        send(132); // buffered tick was observed but not played.
+        assert!(
+            !r.poll(epoch + std::time::Duration::from_millis(510))
+                .unwrap()
+                .fresh
+        );
+        send(148);
+        assert!(
+            r.poll(epoch + std::time::Duration::from_millis(520))
+                .unwrap()
+                .fresh
+        );
+    }
+    #[test]
+    fn config_clear_discards_buffer_and_preserves_sender() {
+        let (mut r, sender, addr) = local_receiver();
+        let send = |tick| {
+            sender
+                .send_to(&sample(Format::Horizon5Dash324, tick, 2), addr)
+                .unwrap()
+        };
+        send(100);
+        assert!(r.poll(std::time::Instant::now()).unwrap().fresh);
+        send(116);
+        r.clear().unwrap();
+        let quiet = r.poll(std::time::Instant::now()).unwrap();
+        assert_eq!(quiet.levels, [0, 0]);
+        assert!(!quiet.fresh);
+        send(116);
+        assert!(!r.poll(std::time::Instant::now()).unwrap().fresh);
+        let other = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        other
+            .send_to(&sample(Format::Horizon5Dash324, 999, 2), addr)
+            .unwrap();
+        assert!(!r.poll(std::time::Instant::now()).unwrap().fresh);
+        send(132);
+        assert!(r.poll(std::time::Instant::now()).unwrap().fresh);
+    }
+    #[test]
+    fn startup_purge_never_anchors_old_sender() {
+        let (mut r, sender, addr) = local_receiver();
+        sender
+            .send_to(&sample(Format::Horizon5Dash324, 100, 2), addr)
+            .unwrap();
+        r.clear().unwrap();
+        assert!(r.route.is_none());
+        assert!(!r.poll(std::time::Instant::now()).unwrap().fresh);
+        let other = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        other
+            .send_to(&sample(Format::Horizon5Dash324, 200, 2), addr)
+            .unwrap();
+        assert!(r.poll(std::time::Instant::now()).unwrap().fresh);
+        assert_eq!(
+            SocketAddr::V4(r.route.as_ref().unwrap().sender()),
+            other.local_addr().unwrap()
+        );
+    }
+    #[test]
+    fn flood_closes_epoch_no_retry() {
+        let (mut r, sender, addr) = local_receiver();
+        // Small malformed datagrams fit within normal socket buffers.
+        for _ in 0..(MAX_EPOCH_DISCARD + 8) {
+            sender.send_to(&[1], addr).unwrap();
+        }
+        assert!(r.clear().is_err());
+        assert!(r.terminal);
+        assert!(r.poll(std::time::Instant::now()).is_err());
     }
 }
