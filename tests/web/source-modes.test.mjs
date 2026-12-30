@@ -309,9 +309,8 @@ test("explicit source modes close the external adapter and only custom keeps it"
   assert.match(running.issue, /运行中不能切换/);
   assert.equal(adapterInputChange(deep, false, true).changedMode, false);
   const customRunning = adapterInputChange({ ...base, sourceMode: "custom" }, true, true);
-  assert.equal(customRunning.ok, true);
-  assert.equal(customRunning.changedMode, false);
-  assert.equal(customRunning.profile.adapterInput, true);
+  assert.equal(customRunning.ok, false);
+  assert.match(customRunning.issue,/运行中不能切换/);
 });
 
 test("preset replacement reports when it must close adapter input", () => {

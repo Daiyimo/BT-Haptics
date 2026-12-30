@@ -56,6 +56,7 @@ function formHarness(profile) {
   node("triggerSides").children = [makeNode(), makeNode()];
   const dualSense = makeNode();
   const document = {
+    hidden: true,
     documentElement: { classList: makeClassList() },
     getElementById: node,
     querySelector(selector) {

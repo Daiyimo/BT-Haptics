@@ -537,9 +537,13 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         page.route('**/api/**',handle)
         page.goto(base+'/release/#workspace')
         wait_until(page,"async () => {const {state}=await import('/state.js'); return state.selectedId === 'apex-direct-fixture' && !!state.profile && !state.loading;}")
+        wait_until(page,"document.querySelector('#sessionButton').disabled && !document.querySelector('#setupProcessRow').hidden")
+        check('APEX5 legacy implicit system is blocked until a source is chosen, no automatic request',
+              page.locator('#sessionButton').is_disabled() and page.locator('#setupAudioProcess').input_value()=='' and not writes)
+        page.locator('#setupSystemAudio').check()
         wait_until(page,"!document.querySelector('#sessionButton').disabled")
-        check('APEX5 typed wired candidate enables real audio start button, no automatic request',
-              page.locator('#sessionButton').is_enabled() and not writes)
+        check('Explicit all-computer music/audio selection enables start without starting automatically',
+              '全电脑音频' in page.locator('#sessionButton').inner_text() and not writes)
         check('Flydigi basic quick selector has exactly three generic grip styles and no misleading Beitong game choices',
               page.locator('#quickMix option').evaluate_all("options=>options.map(o=>o.value)") ==
               ['', 'flydigi-clear', 'flydigi-rich', 'flydigi-voice'])
@@ -571,6 +575,8 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
               and style_writes[0][0].get('harmonicSuppression') is True
               and style_writes[0][0].get('autoGain') is True
               and style_writes[0][0].get('adapterInput') is False
+              and style_writes[0][0].get('audioSourceExplicit') is True
+              and style_writes[0][0].get('flydigiInputSource')=='system'
               and style_writes[0][1]=='"fixture"' and not writes,repr(style_writes))
         page.reload()
         wait_until(page,"async () => {const {state}=await import('/state.js'); return state.profile?.flydigiGripStyle==='rich' && !state.loading;}")
@@ -584,7 +590,7 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.directGripOwnerVerified === true;}")
         check('APEX5 real start handler sends only explicit selected device and versioned profile',
-              writes==[('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture'),'"fixture-rich"')],
+              writes==[('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',audioSourceScope='system'),'"fixture-rich"')],
               repr(writes))
         page.evaluate("location.hash='#tuning'")
         page.locator('#flydigiGripStyle').wait_for(state='visible')
@@ -617,7 +623,7 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
             wait_until(page,"!document.querySelector('#sessionButton').disabled")
             page.locator('#sessionButton').click()
             wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.directGripOwnerVerified===true;}")
-            expected=dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',**target)
+            expected=dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',audioSourceScope=source,**target)
             check('Explicit '+source+' request includes exactly selected typed target and saved source',
                   writes[-1]==('/api/session/start',expected,'"fixture-rich"') and style_writes[-1][0].get('flydigiInputSource')==source,repr(writes[-1]))
             page.evaluate("location.hash='#tuning'")
@@ -640,7 +646,7 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js');return state.session.directGripOwnerVerified===true;}")
         check('External realtime mix sends exact explicit typed provider not default audio',
-              writes[-1]==('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',apexMappingName=r'Local\fixture-mix',apexProducerIdentity='12:34'),'"fixture-rich"')
+              writes[-1]==('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',audioSourceScope='apex-ring',apexMappingName=r'Local\fixture-mix',apexProducerIdentity='12:34'),'"fixture-rich"')
               and style_writes[-1][0].get('flydigiInputSource')=='apex-ring',repr(writes[-1]))
         page.evaluate("location.hash='#tuning'")
         wait_until(page,"document.querySelector('#flydigiInputSource').disabled")
@@ -691,7 +697,7 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js');return state.session.directGripOwnerVerified===true;}")
         check('Telemetry is exact typed source, no PCM target fallback',
-              writes[-1]==('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',telemetryFormat='fh6',telemetryPort=5310,telemetrySenderPort=0),'"fixture-rich"')
+              writes[-1]==('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',audioSourceScope='telemetry',telemetryFormat='fh6',telemetryPort=5310,telemetrySenderPort=0),'"fixture-rich"')
               and style_writes[-1][0].get('flydigiInputSource')=='telemetry',repr(writes[-1]))
         page.locator('#proView').click()
         wait_until(page,"document.querySelector('#liveAudioFooter').hidden && document.querySelector('#playbackGain').disabled")
@@ -719,7 +725,7 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         wait_until(page,"async()=>{const {state}=await import('/state.js');return state.presets.length===1;}")
         p=preset_writes[-1][0]['settings']
         check('Catalog creates original grip-only preset, not vendor effect data',
-              p.get('flydigiGripStyle')=='rich' and p.get('audioResponse')=='continuous' and p.get('grip') is True and not p.get('adaptiveResistance') and not p.get('trigger') and not p.get('shoulder') and len(writes)==10,repr(preset_writes))
+              p.get('flydigiGripStyle')=='rich' and p.get('audioResponse')=='continuous' and p.get('flydigiInputSource')=='process' and p.get('audioSourceExplicit') is False and p.get('grip') is True and not p.get('adaptiveResistance') and not p.get('trigger') and not p.get('shoulder') and len(writes)==10,repr(preset_writes))
         page.locator('#flydigiCatalogClear').click()
         wait_until(page,"document.querySelectorAll('#flydigiCatalogCards article').length===0")
         check('Catalog clear does not delete saved original presets',len(preset_writes)==1 and catalog_writes[-1].endswith('/clear'))
@@ -1045,7 +1051,7 @@ def check_706d_ui(page, base, check, out, native):
                   hardwareCapabilities=s6_hardware_capabilities(),
                   dsBridge=dict(version=1, policy='S6', eligible=True, reason=None, shoulders=True,
                                 triggerKind='force', pulseEmulation=False, motion=True, isolation=True))
-    profile = dict(audioResponse='rhythm', shoulder=True, shoulderGain=65, shoulderThreshold=2,
+    profile = dict(audioResponse='rhythm', audioSourceExplicit=True, shoulder=True, shoulderGain=65, shoulderThreshold=2,
                    grip=True, audioGrip=True, gripGain=50, gripThreshold=5, trigger=True,
                    base=9, kick=30, start=12, frequency=20, sensitivity=100, triggerThreshold=20)
     scan = dict(devices=[], issue='已发现 706D，但控制接口被占用或拒绝访问。')
@@ -1131,8 +1137,17 @@ def check_706d_ui(page, base, check, out, native):
           and not page.locator('#liveProduct .product-placeholder').count()
           and page.locator('#liveProduct svg use[href="#kp70-dpad"]').is_visible()
           == ('local-art' not in page.locator('html').get_attribute('class').split()))
-    check('basic hotplug offers immediate motor test and start', page.locator('#setupMotorTest').is_enabled()
-          and page.locator('#sessionButton').is_enabled() and page.locator('#basicGain').is_visible())
+    check('basic hotplug retains previously explicit all-computer audio and motor control', page.locator('#setupMotorTest').is_enabled()
+          and page.locator('#sessionButton').is_enabled() and '全电脑音频' in page.locator('#sessionButton').inner_text() and page.locator('#basicGain').is_visible())
+    check('North rhythm with old implicit system and no process cannot start',page.evaluate("""async()=>{
+        const {state}=await import('/state.js'); const {applyProfileToForm}=await import('/profile.js');
+        const {sourceTargetBlocked,audioSourceScope,renderSession}=await import('/session-view.js');
+        const saved=state.profile; let result;
+        try { state.profile={...saved,audioSourceExplicit:false};state.audioProcessId='';applyProfileToForm();renderSession(state.session);
+          result=sourceTargetBlocked()&&audioSourceScope()==='process'&&document.querySelector('#sessionButton').disabled;
+        } finally {state.profile=saved;applyProfileToForm();renderSession(state.session);}
+        return result;
+    }"""))
     page.locator('#guideOpen').click()
     page.locator('#guideNext').click()
     check('connected device enables guided test', page.locator('#guideTest').is_enabled())
@@ -1237,7 +1252,7 @@ def check_706d_ui(page, base, check, out, native):
                 check('release clears the preview', preview.locator('i').first.evaluate(
                     'el => getComputedStyle(el).backgroundColor') == 'rgba(0, 0, 0, 0)')
             else:
-                check('audio never requests isolation', 'isolatePhysical' not in session_calls[-1][1]
+                check('audio never requests isolation', 'isolatePhysical' not in session_calls[-1][1] and session_calls[-1][1]['audioSourceScope']=='system'
                       and page.locator('#dsIsolationRow').is_hidden())
             page.set_viewport_size(dict(width=390, height=844))
             check('mobile stop fits ' + mode, page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1388,11 +1403,13 @@ def check_706d_ui(page, base, check, out, native):
         page.locator('#dsGain0').fill('38')
         page.locator('#dsMotion').check()
         page.locator('#dsAudioRow .track').click()
+        check('Old or newly enabled DS audio needs explicit full-computer authorization',not page.locator('#dsSystemAudio').is_checked())
+        page.locator('#dsSystemAudio').check()
         page.locator('#saveProfile').click()
         wait_until(page, "document.querySelector('#saveState').textContent === '配置已保存'")
         check('DS settings save separately with device ID and revision',
               ds_writes == ['"fixture"'] and not writes and data['devices/5173/dualsense']['motionEnabled']
-              and data['devices/5173/dualsense']['audioVibration']
+              and data['devices/5173/dualsense']['audioVibration'] and data['devices/5173/dualsense']['audioSourceExplicit']
               and data['devices/5173/dualsense']['gains'] == [38, 65, 65, 65]
               and data['devices/5173/dualsense']['sticks']['inner'] == 12
               and data['devices/5173/dualsense']['sticks']['limit'] == 100)
@@ -1776,25 +1793,24 @@ def check_706d_ui(page, base, check, out, native):
     page.locator('#testController').screenshot(path=str(out / 'native-mapped.png'))
     page.locator('[data-nav][data-route=presets]:visible').first.click()
     page.locator('[data-game=dead-cells]').click()
-    wait_until(page, "document.querySelector('#audioResponse').value === 'adaptive'")
-    check('live game card switches to adaptive with session ID and profile revision',
-          live_writes == ['"fixture"'] and page.locator('#quickMix').input_value() == 'dead-cells')
+    check('Live concrete game cannot retarget an existing system source',
+          not live_writes and page.locator('#audioResponse').input_value()=='rhythm')
     page.locator('[data-nav][data-route=workspace]:visible').first.click()
     page.locator('#proView').click()
     page.locator('#quickMix').select_option('hollow-knight')
     page.locator('#applyQuickMix').click()
-    wait_until(page, "document.querySelector('#audioResponse').value === 'rhythm'")
-    check('live quick mix switches back to rhythm and keeps the original source',
-          live_writes == ['"fixture"', '"live"'] and page.locator('#setupPlayback').inner_text() == '模拟音源')
-    check('legacy mixed profiles keep split routing during live changes',
-          page.locator('#gripSource').input_value() == 'split' and not data['devices/5173/profile']['audioGrip'])
-    page.locator('#quickMix').select_option('dead-cells')
-    with page.expect_response(lambda r: 'sessionId=' + live_id in r.url):
-        page.locator('#applyQuickMix').click()
-    wait_until(page, "!document.querySelector('[data-game=dead-cells]').disabled")
-    check('failed live preset response leaves the active form intact',
-          page.locator('#audioResponse').input_value() == 'rhythm'
-          and page.locator('#quickMix').input_value() == 'hollow-knight')
+    check('Live quick game selection also refuses retargeting',
+          not live_writes and page.locator('#audioResponse').input_value()=='rhythm')
+    for gain in (42,43,44):
+        page.evaluate("""async gain=>{
+          const {state}=await import('/state.js');
+          const {applyLiveMix}=await import('/profile.js');
+          await applyLiveMix({...state.profile,gripGain:gain}, 'same source fixture');
+        }""",gain)
+    check('Same-source live tuning still saves exact versions and failed save preserves last good form',
+          live_writes == ['"fixture"', '"live"', '"live"']
+          and page.locator('#gripGain').input_value()=='43'
+          and page.locator('#setupPlayback').inner_text()=='模拟音源')
     data['status']['drivers'].update(usbInstalled=True, usbControllerCount=0, hidHideInstalled=True,
                                      hidHideCliAvailable=True)
     page.locator('[data-nav][data-route=drivers]:visible').first.click()

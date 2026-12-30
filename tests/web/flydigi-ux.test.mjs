@@ -14,7 +14,7 @@ test("three nonduplicated original templates remain; none is native game or tele
   const device={brand:"flydigi",provider:"flydigi",gripContinuous:true};
   const configs=flydigiTemplates.map(t=>buildGameProfile(t,[],{},device));
   assert.equal(new Set(configs.map(c=>JSON.stringify({...c,gamePreset:null}))).size,3);
-  assert.ok(configs.every(c=>c.flydigiInputSource==="system"&&!c.trigger&&!c.shoulder));
+  assert.ok(configs.every(c=>c.flydigiInputSource==="process"&&!c.audioSourceExplicit&&!c.trigger&&!c.shoulder));
   assert.equal(flydigiGameStyle({id:"horizon"}),"rich");
   assert.equal(flydigiGameStyle({id:"pbz"}),"clear");
 });

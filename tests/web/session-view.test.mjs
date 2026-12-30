@@ -51,9 +51,9 @@ test("stale audio process responses do not overwrite the latest request", async 
       status: 200, headers: { "content-type": "application/json" }
     }));
     await older;
-    assert.deepEqual(select.children.map(option => option.text), ["请选择游戏进程", "新进程 · PID 2"]);
+    assert.deepEqual(select.children.map(option => option.text), ["请选择游戏或音频播放器进程", "新进程 · PID 2"]);
     assert.equal(state.audioProcessesLoading, false);
-    assert.equal(state.audioProcessHint, "播放游戏声音后可在列表中找到它。");
+    assert.equal(state.audioProcessHint, "播放游戏或音乐后选择对应进程；其他应用声音不会被采集。");
   } finally {
     globalThis.fetch = originalFetch;
     delete globalThis.document;
