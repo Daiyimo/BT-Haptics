@@ -89,3 +89,11 @@ IG 原始 X/Y/RX/RY 直接归一到 -1..1、+Y 向下，移除旧的额外 Y/RY 
 - 自带 relay，不运行第三方程序，不下载/执行 GPack，不注入、不读游戏内存。Web 选择真实游戏 PID:birth，准备两个 CSPRNG 私有具名管道（显式当前用户 DACL、仅本地、overlapped cancel/drain、有界等待）。用户自己手动启动信任/授权提供端，核对两个管道一致 PID、会话、持活体句柄和创建时间、同用户 token SID，明确批准后才发送公开 Connect。提供端未确认/游戏退出/协议异常均关闭；不终止其手动外部进程。
 - 协议版本/请求 ID 一致、JSON/PCM分片和长度有界；2000组上限、唯一ID、无循环、父包含子排重，精选/丰富由用户明确选实际已登记PCM组；整体混音仅有明确单组时使用，不和独立组叠加。实际帧48k stereo PCM16、QPC 时间对齐20ms jitter，100ms过期、无积压重播、全连接seq及组时间单调，未发送数据就是零；同一时刻不同组合法。输出为本项目自有公开 ABI ring，关机/错误立即active0，并由原飞智owner guard负责硬件归零。受管源与设备/会话ID一一匹配，启动失败/正常或异常worker退出/应用退出均关闭；不绑定持续120秒则停止，用户仍可明确STOP。只统计真正收到有效PCM的组，不承诺游戏语义鉴定。
 - DSH 47d62af6-bafe-4b2e-b652-5a0e7a87ace3 部分核心后，Astra 补齐 transport 和 Web。真实 Windows 独立子进程宿主 + 自建合成客户端，控制长度/JSON与PCM刻意分片，父子去重、左右两实际选组精确0.25/0.5、StopCapture/Disconnect，源闭合后ring不可读；修正QPC起始舍入的实际失败后通过。真实隔离 Chromium 验证4源、准备/批准/选择/使用/关闭及无自动触觉写，54/54；非真实第三方provider或游戏兼容性声明。公开 MIT 来源固定见 C2a。
+
+## C3：Forza 公开 UDP 非 PCM 遥测
+
+按 [FH6](https://support.forza.net/hc/en-us/articles/51744149102611-Forza-Horizon-6-Data-Out-Documentation) 和 [FM](https://support.forza.net/hc/en-us/articles/21742934024211-Forza-Motorsport-Data-Out-Documentation) 官方字段，FH5 324B共用偏移保留现有证据，不猜同长度版本。明确选择 FH5/FH6 324、Motorsport Sled232/Dash331。只解析已证字段、有限与范围验证；FM Sled 没有踏板或档位，不虚构；不把滑移近似当真实ABS、未使用不明字段/胎耗/碰撞参数。
+
+飞智自定义独立源在用户启动前绑定127.0.0.1明确端口（FH6避开5200–5300，默认5310），可要求明确发送端口，0表示首个合法本机race-on数据源锁定（不声称是认证的游戏进程，不重绑）。实际UDP非阻塞、有界16帧队列；全包长度、时钟wrap、重复/倒退/wrong sender不续时，200ms内部失效/race-off立即进入归零屏障；输出保留同一个物理owner及50ms保护，逐侧幅值cap64、独立握把gain。原北通Forza路径不改，不运行WASAPI、不把遥测伪造PCM/频率，不控制扳机/肩键。软件上可体验左/右路面和悬挂、RPM与换挡，实际真实游戏及设备手感未验证。
+
+DSH 967467d8-6cbd-4e4a-9b78-3f4156755523 部分解析后，Astra 补齐实际 UDP capture source、typed host/UI、零屏障；实际 localhost synthetic UDP测试首源锁定、第二源拒绝、race off、过期归零，8/8含独立官方字面偏移、wrap、错包和左/右输出。无真实游戏或设备调用。

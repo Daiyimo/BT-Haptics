@@ -653,6 +653,25 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         wait_until(page,"document.querySelector('#apexProviderStop').hidden")
         check('Managed provider stop has exact host session, no motor write',
               provider_writes[-1]==('/api/apex-provider/stop',dict(sessionId='synthetic-managed-1')) and len(writes)==8 and page.locator('#sessionButton').is_disabled(),repr(provider_writes))
+        page.evaluate("location.hash='#tuning'")
+        page.locator('#flydigiInputSource').select_option('telemetry')
+        page.evaluate("location.hash='#workspace'")
+        page.locator('#setupTelemetryFormat').wait_for(state='visible')
+        check('Telemetry requires explicit format before any start',page.locator('#sessionButton').is_disabled())
+        page.locator('#setupTelemetryFormat').select_option('fh6')
+        page.locator('#setupTelemetryPort').fill('5300')
+        check('FH6 reserved ports stay blocked',page.locator('#sessionButton').is_disabled())
+        page.locator('#setupTelemetryPort').fill('5310')
+        wait_until(page,"!document.querySelector('#sessionButton').disabled")
+        page.locator('#sessionButton').click()
+        wait_until(page,"async () => {const {state}=await import('/state.js');return state.session.directGripOwnerVerified===true;}")
+        check('Telemetry is exact typed source, no PCM target fallback',
+              writes[-1]==('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',telemetryFormat='fh6',telemetryPort=5310,telemetrySenderPort=0),'"fixture-rich"')
+              and style_writes[-1][0].get('flydigiInputSource')=='telemetry',repr(writes[-1]))
+        page.locator('#sessionButton').click()
+        wait_until(page,"async () => {const {state}=await import('/state.js');return state.session.state==='stopped';}")
+        check('Telemetry stop controls exact fixture session',writes[-1][0]=='/api/session/stop' and len(writes)==10)
+
 
 
     finally:

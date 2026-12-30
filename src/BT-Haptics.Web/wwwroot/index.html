@@ -196,6 +196,11 @@
                 <button type="button" id="apexProviderStop" class="secondary-button compact-button" hidden>停止提供端采集</button>
                 <small>只有接收到注册组的有效 PCM 才统计独立组。组语义由作者提供，不能以名称或频段证明真实游戏轨。</small>
                 </details>
+                <div class="setup-field-row" id="setupTelemetryRow" hidden>
+                <label class="field"><span>明确遥测格式</span><select id="setupTelemetryFormat"><option value="">选择游戏和协议</option><option value="fh5">Forza Horizon 5（324B）</option><option value="fh6">Forza Horizon 6（324B）</option><option value="fm-sled">Forza Motorsport Sled（232B）</option><option value="fm-dash">Forza Motorsport Dash（331B）</option></select></label>
+                <label class="field"><span>本机接收端口 (127.0.0.1)</span><input type="number" min="1024" max="65535" value="5310" id="setupTelemetryPort"></label>
+                <label class="field"><span>发送端口，0=锁定首个有效本机源</span><input type="number" min="0" max="65535" value="0" id="setupTelemetrySender"></label>
+                </div>
                 <small id="setupPlaybackHint">Windows 默认播放设备</small>
               </div>
             </div>
@@ -424,7 +429,7 @@
                 <option value="rich">丰富层次 · 保留更多低频环境</option>
               </select></label>
               <label class="field"><span>飞智输入来源</span><select id="flydigiInputSource" aria-describedby="flydigiInputSourceHint">
-                <option value="system">系统全混音</option><option value="process">指定游戏进程混音</option><option value="rear">四声道后置 PCM（手动）</option><option value="apex-ring">ApexAudio 外部实时混音（手动）</option>
+                <option value="system">系统全混音</option><option value="process">指定游戏进程混音</option><option value="rear">四声道后置 PCM（手动）</option><option value="apex-ring">ApexAudio 外部实时混音（手动）</option><option value="telemetry">Forza 公开 UDP 遥测（非音频）</option>
               </select></label>
               <p id="flydigiInputSourceHint" class="panel-hint">进程混音不等于独立音轨；指定四声道后置只读取明确的后两声道，不代表游戏原生触觉已验证。外部实时混音需要已经运行、明确授权的提供端及其映射，组选择由提供端负责；不是已证明的独立音轨。后置/外部仅自定义可选，切换前停止会话。</p>
               <p id="flydigiGripStyleHint" class="panel-hint">低频与中高频动态提取，突出短击并抑制持续震动；只控制两个握把的幅值，不等同独立音轨。保存后生效，切换前停止会话。</p>

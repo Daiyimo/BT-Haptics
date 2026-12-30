@@ -23,7 +23,16 @@ export function validApexTarget(mapping, identity) {
  try {const [pid,birth]=identity.split(":").map(BigInt);return pid>0n&&pid<=4294967295n&&birth>0n&&birth<=18446744073709551615n;}catch{return false;}
 }
 export function apexTarget() { const s=state.apexRingSelection;return usesApexRing() && s?.deviceId===state.selectedId && s?.revision===state.loadRevision && validApexTarget(s.mapping,s.identity)?s:null; }
-export function sourceTargetBlocked() { return (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading)) || (usesRearPcm() && (!rearTarget() || state.rearLoading)) || (usesApexRing() && !apexTarget()); }
+export function usesTelemetry(){return !!state.profile&&!gameOnly()&&flydigiSource()==="telemetry";}
+export function telemetryTarget(){
+ if(!usesTelemetry())return null;
+ const format=$("setupTelemetryFormat")?.value, raw=$("setupTelemetryPort")?.value,senderRaw=$("setupTelemetrySender")?.value;
+ if(!["fh5","fh6","fm-sled","fm-dash"].includes(format)||!/^\d+$/.test(raw??"")||!/^\d+$/.test(senderRaw??""))return null;
+ const port=Number(raw),senderPort=Number(senderRaw);
+ if(port<1024||port>65535||senderPort<0||senderPort>65535||(format==="fh6"&&port>=5200&&port<=5300))return null;
+ return {telemetryFormat:format,telemetryPort:port,telemetrySenderPort:senderPort};
+}
+export function sourceTargetBlocked() { return (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading)) || (usesRearPcm() && (!rearTarget() || state.rearLoading)) || (usesApexRing() && !apexTarget()) || (usesTelemetry()&&!telemetryTarget()); }
 
 async function refreshDefaultPlayback() {
   if (playbackPolling || $("workspace").hidden || document.hidden) return;
@@ -52,7 +61,7 @@ export function refreshSetupAudio() {
   if (state.mode === "dualsense") return;
   if (state.mode === "audio" && sourceModeOf(state.profile) === "pure") return renderSetupPlayback();
   if ($("audioResponse").value === "forza") return renderSetupPlayback();
-  if (usesApexRing()) renderSetupPlayback();
+  if (usesTelemetry()||usesApexRing()) renderSetupPlayback();
   else if (usesRearPcm()) refreshRearEndpoints();
   else if (usesGameAudio()) refreshAudioProcesses();
   else refreshDefaultPlayback();
@@ -128,6 +137,7 @@ function renderSetupPlayback() {
   renderApexProvider(usesApexRing() || activeSession() && state.session.flydigiRequestedSource === "apex-ring");
   if ($("setupRearRow")) $("setupRearRow").hidden = true;
   if ($("setupApexRingRow")) $("setupApexRingRow").hidden=true;
+  if ($("setupTelemetryRow")) $("setupTelemetryRow").hidden=true;
   const running = activeSession();
   const ds = state.mode === "dualsense";
   $("setupPlaybackLabel").textContent = ds ? "虚拟手柄" : "音源";
@@ -170,6 +180,15 @@ function renderSetupPlayback() {
     $("setupSoundSettings").hidden = true;
     $("setupPlayback").value = $("setupPlayback").title = "地平线 5 · UDP 127.0.0.1:5300";
     $("setupPlaybackHint").textContent = running ? state.session.message : "启动后等待游戏数据，无需选择音频进程。";
+    return;
+  }
+  if(usesTelemetry() || running&&state.session.flydigiRequestedSource==="telemetry"){
+    $("setupPlaybackLabel").textContent="公开 Forza UDP 遥测（非音频）";
+    $("setupProcessRow").hidden=true;$("setupPlaybackRow").hidden=!running;$("setupTelemetryRow").hidden=running;$("setupSoundSettings").hidden=true;
+    for(const key of ["setupTelemetryFormat","setupTelemetryPort","setupTelemetrySender"]) $(key).disabled=running||state.busy;
+    const t=telemetryTarget(),status=state.session.flydigiTelemetry;
+    if(running)$("setupPlayback").value="本机 UDP · "+(status?.phase||"waiting");
+    $("setupPlaybackHint").textContent=running?`本机来源未认证游戏进程；有效包 ${status?.accepted||0} · 拒绝 ${status?.rejected||0}`:t?`游戏 Data Out 目标 127.0.0.1:${t.telemetryPort}；仅锁定本机会话来源，未认证游戏进程。`:"请选择明确游戏格式及端口；FH6 不使用 5200–5300。";
     return;
   }
   if (usesApexRing() || (running && state.session.flydigiRequestedSource === "apex-ring")) {
@@ -474,7 +493,7 @@ export function renderSession(session) {
     : pureSource ? "物理直通 · 无需启动"
     : sourceBlock ? "来源模式不可用"
     : gameOnly() ? (state.dirty.has("audio") ? "保存原生模式" : "游戏控制震动")
-    : state.mode === "dualsense" ? "启动 DualSense 兼容" : $("audioResponse").value === "forza" ? "启动遥测" : "启动音频震动";
+    : state.mode === "dualsense" ? "启动 DualSense 兼容" : ($("audioResponse").value === "forza" || usesTelemetry()) ? "启动遥测" : "启动音频震动";
   const device = editableDevice();
   const dsState = currentDsDecision(device);
   applyDsDecision(dsState);

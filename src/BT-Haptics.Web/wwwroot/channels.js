@@ -18,7 +18,7 @@ export function flydigiGripStyle(value) {
   return value === "rich" ? "rich" : "clear";
 }
 
-export function flydigiInputSource(value) { return ["process", "rear", "apex-ring"].includes(value) ? value : "system"; }
+export function flydigiInputSource(value) { return ["process", "rear", "apex-ring", "telemetry"].includes(value) ? value : "system"; }
 
 export function cloneProfile(profile) {
   return {
