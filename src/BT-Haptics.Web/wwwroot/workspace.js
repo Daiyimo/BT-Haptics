@@ -260,6 +260,7 @@ function renderDevices() {
     const image = document.createElement("img");
     const artUrl = productImage(device, undefined, localApex5ArtAvailable());
     image.src = artUrl;
+    image.classList.toggle("local-apex5-photo", artUrl === "/apex5-local.png");
     image.alt = "";
     icon.append(image);
     if (artUrl === "/kunpeng706d.png") {
@@ -515,8 +516,16 @@ function renderDevicePresentation(device, snapshot = null) {
     if (!evidence.hidden) {
       const slots = (diag.xinputSlots || []).map(s => "槽位 " + s.slot + "：" + (s.online ? "在线" : "离线") + "  " + (s.vendorId ?? "?") + ":" + (s.productId ?? "?"));
       const collections = (diag.collections || []).map(c => "MI_" + c.mi + " · UsagePage " + (c.usagePage ?? "未知") + " · Usage " + (c.usage ?? "未知") + " · I/O/F " + (c.inputReportBytes ?? "?") + "/" + (c.outputReportBytes ?? "?") + "/" + (c.featureReportBytes ?? "?"));
+      const transport = diag.transport === "usb" ? "USB 有线已确认"
+        : diag.transport === "receiver" ? "2.4G 接收端已确认（控制器唤醒未确认）"
+        : "连接方式未确认（USB / 2.4G 未区分）";
+      const group = typeof diag.interfaceGroup === "string" && diag.interfaceGroup
+        ? diag.interfaceGroup : "";
+      const mapping = diag.mappedPhysicalBindingVerified
+        ? `${group || "HID"} 固件映射只读`
+        : `${group ? group + " " : ""}HID 映射未验证`;
       evidenceText.textContent = ["USB 父设备：" + (diag.usbParentPresent ? "有" : "未确认") + "；MI_00：" + (diag.mi00Present ? "有" : "未确认") + "；FFA0：" + (diag.ffa0Collections ?? 0),
-        "连接方式：USB / 2.4G 未区分；物理绑定未验证；禁止马达输出", ...slots, ...collections].join("\n");
+        `连接方式：${transport}；${mapping}；物理绑定未验证；禁止马达输出`, ...slots, ...collections].join("\n");
     } else evidenceText.textContent = "";
   }
   const notice = $("deviceSnapshotNotice");
@@ -535,6 +544,8 @@ function renderDevicePresentation(device, snapshot = null) {
   const image = shown ? $("deviceImage") : $("demoProductImage");
   const url = productImage(shown, undefined, localApex5ArtAvailable());
   if (image.getAttribute("src") !== url) image.src = url;
+  product.classList.toggle("local-apex5-photo", url === "/apex5-local.png");
+  image.classList.toggle("local-apex5-photo", url === "/apex5-local.png");
   product.classList.toggle("illustrated", !!shown?.art?.startsWith("pad/"));
   product.classList.toggle("snapshot", disconnected);
   const overlay = product.querySelector(".product-art svg");

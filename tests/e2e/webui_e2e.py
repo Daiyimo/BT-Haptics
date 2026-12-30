@@ -58,15 +58,16 @@ def apex5_mapped_descriptor():
         ],
     }
 
-def apex5_hardware_capabilities(receiver=True, input=False):
+def apex5_hardware_capabilities(receiver=True, input=False, group='IG_00'):
     positions = [
         ('leftShoulder', 'shoulder', 'absent'),
         ('rightShoulder', 'shoulder', 'absent'),
         ('leftGrip', 'grip', 'present'), ('rightGrip', 'grip', 'present'),
-        ('leftTrigger', 'trigger', 'unknown'), ('rightTrigger', 'trigger', 'unknown'),
+        ('leftTrigger', 'trigger', 'present'), ('rightTrigger', 'trigger', 'present'),
     ]
     mapped = {
         'source': 'ig00-hid-mapped', 'mappedPhysicalBindingVerified': True,
+        'interfaceGroup': group,
         'descriptor': apex5_mapped_descriptor(),
     }
     return {
@@ -75,8 +76,8 @@ def apex5_hardware_capabilities(receiver=True, input=False):
                   'vendorId': '37D7', 'productId': '2501', 'identity': 'flydigiVendorPid',
                   'policy': None},
         'evidence': {
-            'physicalDevice': 'present', 'receiver': 'present' if receiver else 'unknown',
-            'controllerConnection': 'unknown', 'transport': 'receiver' if receiver else 'unknown',
+            'physicalDevice': 'present', 'receiver': 'present' if receiver else 'absent',
+            'controllerConnection': 'unknown', 'transport': 'receiver' if receiver else 'usb',
             'inputObserved': input, 'physicalBinding': 'unverified', 'directControl': False,
             'sessionAttached': False, 'hardwareVerified': False,
         },
@@ -102,12 +103,13 @@ def apex5_hardware_capabilities(receiver=True, input=False):
     }
 
 def mapped_input_fixture(device_id, *, state='valid', buttons=0, axes=None, hat=None, z=0,
-                         last_valid_age_ms=0, retry_after_ms=25):
+                         last_valid_age_ms=0, retry_after_ms=25, group='IG_00'):
     """Build a fake /api/test/input payload; never touch real HID or XInput."""
     if state == 'valid':
         return {
             'deviceId': device_id, 'source': 'ig00-hid-mapped', 'available': True,
-            'state': 'valid', 'message': 'IG00 只读映射输入已连接（固件映射，不是物理原始按键）。',
+            'interfaceGroup': group,
+            'state': 'valid', 'message': f'{group} 只读映射输入已连接（固件映射，不是物理原始按键）。',
             'lastValidAgeMs': last_valid_age_ms, 'retryAfterMs': retry_after_ms,
             'physicalBindingVerified': False, 'mappedPhysicalBindingVerified': True,
             'outputVerified': False, 'buttons': buttons,
@@ -118,7 +120,8 @@ def mapped_input_fixture(device_id, *, state='valid', buttons=0, axes=None, hat=
         raise ValueError(f'unsupported mapped report state: {state}')
     return {
         'deviceId': device_id, 'source': 'ig00-hid-mapped', 'available': False,
-        'state': state, 'message': 'IG00 只读映射输入当前没有新鲜样本。',
+        'interfaceGroup': group,
+        'state': state, 'message': f'{group} 只读映射输入当前没有新鲜样本。',
         'lastValidAgeMs': None, 'retryAfterMs': retry_after_ms,
         'physicalBindingVerified': False, 'mappedPhysicalBindingVerified': True,
         'outputVerified': False, 'buttons': None, 'axes': None, 'hat': None, 'z': None,
@@ -411,27 +414,30 @@ def check_browser_rumble(browser, base, token, check, issues):
     copied.close()
     page.close()
 
-def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_art=False):
+def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_art=False,
+                          group='IG_00', receiver=True):
     """Offline APEX 5 mapped-input fixture; every API call is intercepted."""
     page = new_page(browser, token)
     attach(page, issues)
     page.add_init_script("navigator.getGamepads = () => []")
     mapped = mapped_input_fixture(
-        'apex-fixture', buttons=0x0001, axes=[0.5, -0.5, 0.0, 0.0], hat=2, z=32768)
-    hardware = apex5_hardware_capabilities()
+        'apex-fixture', buttons=0x0001, axes=[0.5, -0.5, 0.0, 0.0], hat=2, z=32768, group=group)
+    hardware = apex5_hardware_capabilities(receiver=receiver, group=group)
     device = {
         'id': 'apex-fixture', 'settingsKey': 'apex-fixture', 'pid': '2501',
         'modelCode': 'APEX5', 'name': '飞智八爪鱼5（APEX 5）',
         'brand': 'flydigi', 'provider': 'flydigi', 'vendorId': '37D7',
         'containerId': '01' * 16, 'art': 'flydigi/apex5-generic',
-        'transport': 'receiver', 'access': 'readonly', 'input': False,
+        'transport': 'receiver' if receiver else 'usb', 'access': 'readonly', 'input': False,
         'inputObserved': False, 'verified': False, 'candidate': True,
         'outputVerified': False, 'mappedPhysicalBindingVerified': True,
         'mappedInput': hardware['mappedInput'],
         'sessionAttached': False, 'direct': False, 'nativeButtons': False,
         'shoulders': False, 'channelCount': 2,
-        'details': 'APEX5 · IG00 固件映射只读 · 2.4G 接收端已识别（控制器唤醒未确认）',
-        'status': '已绑定 IG00 固件映射只读输入（XInput 槽位仍未绑定，禁止输出）',
+        'details': (f'APEX5 · {group} 固件映射只读 · '
+                    + ('2.4G 接收端已识别（控制器唤醒未确认）' if receiver
+                       else 'USB 有线已识别（XInput 槽位仍未绑定）')),
+        'status': f'已绑定 {group} 固件映射只读输入（XInput 槽位仍未绑定，禁止输出）',
         'hardwareCapabilities': hardware,
     }
     profile = dict(
@@ -492,9 +498,10 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
     artwork = '/apex5-local.png' if local_apex5_art else '/flydigi-apex5-generic.svg'
     wait_until(page, f"document.querySelector('#testController .test-native-art image')"
                      f"?.getAttribute('href') === {json.dumps(artwork)}")
-    wait_until(page, "document.querySelector('#testModeLabel')?.textContent === "
-                     "'FLYDIGI · IG00 MAPPED READ-ONLY'")
-    wait_until(page, "document.querySelector('#testConnectionState')?.textContent === 'IG00 样本新鲜'")
+    wait_until(page, f"document.querySelector('#testModeLabel')?.textContent === "
+                     f"{json.dumps('FLYDIGI · ' + group + ' MAPPED READ-ONLY')}")
+    wait_until(page, f"document.querySelector('#testConnectionState')?.textContent === "
+                     f"{json.dumps(group + ' 样本新鲜')}")
     snapshot = page.evaluate("""() => {
         const text = id => document.getElementById(id)?.textContent ?? '';
         return {
@@ -510,7 +517,7 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
         };
     }""")
     check('APEX5 mapped fixture lights only the mapped standard diagram',
-          snapshot['pressed'] == ['0'] and snapshot['mapping'] == 'IG00 固件映射（只读）',
+          snapshot['pressed'] == ['0'] and snapshot['mapping'] == f'{group} 固件映射（只读）',
           json.dumps(snapshot, ensure_ascii=False))
     check('APEX5 mapped fixture shows Z but marks independent LT/RT unreadable',
           not snapshot['zHidden'] and snapshot['z'] != '—'
@@ -601,6 +608,37 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
               hidden_photo['lt'] and hidden_photo['rt'] and hidden_photo['home']
               and hidden_photo['m'] and hidden_photo['lbVisible'] and hidden_photo['rbVisible'],
               json.dumps(hidden_photo, ensure_ascii=False))
+        local_style = page.evaluate("""() => {
+            const imageStyle = node => {
+                const s = getComputedStyle(node);
+                return {opacity: s.opacity, stroke: s.stroke, filter: s.filter, boxShadow: s.boxShadow};
+            };
+            const hero = document.getElementById('deviceImage');
+            const side = document.querySelector('.device-icon img');
+            const native = document.querySelector('#testController .test-native-art > image');
+            return {
+                native: imageStyle(native),
+                hero: {radius: getComputedStyle(hero).borderRadius,
+                       shadow: getComputedStyle(hero).boxShadow,
+                       filter: getComputedStyle(hero).filter,
+                       outline: getComputedStyle(hero).outlineStyle},
+                side: {radius: getComputedStyle(side).borderRadius,
+                       shadow: getComputedStyle(side).boxShadow,
+                       filter: getComputedStyle(side).filter,
+                       outline: getComputedStyle(side).outlineStyle},
+                halo: getComputedStyle(document.querySelector('#liveProduct .product-halo')).display,
+            };
+        }""")
+        clean_stroke = local_style['native']['stroke'] in ('none', '0px', 'rgba(0, 0, 0, 0)')
+        clean_framing = lambda value: (
+            value['radius'] in ('0px', '0') and value['shadow'] == 'none'
+            and value['filter'] == 'none' and value['outline'] in ('none', '0px'))
+        check('local APEX5 image has full opacity, no stroke/filter and clean hero/sidebar framing',
+              local_style['native']['opacity'] == '1' and clean_stroke
+              and local_style['native']['filter'] == 'none'
+              and local_style['native']['boxShadow'] == 'none'
+              and clean_framing(local_style['hero']) and clean_framing(local_style['side'])
+              and local_style['halo'] == 'none', json.dumps(local_style, ensure_ascii=False))
     page.locator('[data-nav][data-route=workspace]:visible').first.click()
     wait_until(page, "!document.querySelector('#workspace').hidden "
                      "&& document.querySelector('#deviceImage').naturalWidth > 0")
@@ -634,14 +672,15 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
           and page.locator('.device-icon img').first.get_attribute('src') == artwork)
     # Reconnect first consumes a fresh valid report; waiting can otherwise
     # match the initial placeholder before the newly requested status arrives.
-    wait_until(page, "document.querySelector('#testConnectionState')?.textContent === 'IG00 样本新鲜' "
+    wait_until(page, f"document.querySelector('#testConnectionState')?.textContent === "
+                     f"{json.dumps(group + ' 样本新鲜')} "
                      "&& !document.querySelector('#testZTrigger')?.hidden "
                      "&& document.querySelector('#testController .test-native-art [data-test-button=\"0\"].pressed')")
     for report_state, label, marker in [
-        ('waiting', 'IG00 等待控制器样本', 'E2E waiting transition'),
-        ('disconnected', 'IG00 已断开', 'E2E disconnected transition'),
+        ('waiting', f'{group} 等待控制器样本', 'E2E waiting transition'),
+        ('disconnected', f'{group} 已断开', 'E2E disconnected transition'),
     ]:
-        data['mapped'] = mapped_input_fixture('apex-fixture', state=report_state)
+        data['mapped'] = mapped_input_fixture('apex-fixture', state=report_state, group=group)
         data['mapped']['message'] = marker
         # The unique report message proves that the status response (and not a
         # prior generation's waiting placeholder) has reached the renderer.
@@ -1519,7 +1558,8 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
         data_dir = Path(tempfile.mkdtemp(prefix='profile-', dir=out)).resolve()
         with launch(app, [], out, 'release', data_dir) as (base, token):
             check_browser_rumble(browser, base, token, check, issues)
-            check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_art)
+            check_apex5_mapped_ui(
+                browser, base, token, check, issues, out, local_apex5_art, 'IG_02', False)
             context = browser.new_context(viewport={'width': 1440, 'height': 1000})
             page = context.new_page()
             attach(page, issues)
@@ -1957,6 +1997,13 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                         if (getComputedStyle(el).opacity !== '1') return false;
                     return true;
                 }""") and page.locator('#testController.unmapped .test-ds-photo').is_visible())
+                check('DS5 image keeps clean image styling with no fake marks', art.evaluate("""node => {
+                    const s = getComputedStyle(node);
+                    const stroke = s.stroke === 'none' || s.stroke === '0px' || s.stroke === 'rgba(0, 0, 0, 0)';
+                    return s.opacity === '1' && stroke && s.filter === 'none' && s.boxShadow === 'none'
+                        && document.querySelectorAll('#testController .test-ds-photo .pressed, '
+                            + '#testController .test-ds-photo .tested').length === 0;
+                }"""))
                 check('PS5 and DS5 image URLs serve identical bytes',
                       page.request.get(base + '/ps5.png').body() == page.request.get(base + '/ds5.png').body())
                 page.screenshot(path=str(out / '06-gamepad-ds5.png'))

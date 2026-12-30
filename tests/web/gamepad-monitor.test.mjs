@@ -254,23 +254,25 @@ const reply = overrides => ({
 });
 
 function mappedTarget(overrides = {}) {
-  const dto = apexMapped();
+  const { group = "IG_00", receiver = true, ...rest } = overrides;
+  const dto = apexMapped({ group, receiver });
   return {
     ...deviceFor(dto),
     id: "apex-a", pid: "2501", name: "飞智八爪鱼5（APEX 5）",
-    details: "APEX5 · IG00 固件映射只读 · 2.4G 接收端已识别（控制器唤醒未确认）",
+    details: `APEX5 · ${group} 固件映射只读`,
     access: "readonly", mappedPhysicalBindingVerified: true,
-    mappedInput: dto.mappedInput, sessionAttached: false, ...overrides
+    mappedInput: dto.mappedInput, sessionAttached: false, ...rest
   };
 }
 
 function mappedReply(overrides = {}) {
   return {
     deviceId: "apex-a", source: "ig00-hid-mapped", available: true, state: "valid",
+    interfaceGroup: "IG_00",
     physicalBindingVerified: false, mappedPhysicalBindingVerified: true, outputVerified: false,
     buttons: 0x0001 | 0x0010 | 0x0100 | 0x0200 | 0x0400 | 0x0800 | 0x1000 | 0x8000,
     axes: [0.5, -0.5, 0, 0], hat: 2, z: 32768,
-    triggers: null, extraButtons: null, message: "IG00 只读映射输入已连接。",
+    triggers: null, extraButtons: null, message: "IG_00 只读映射输入已连接。",
     lastValidAgeMs: 0, retryAfterMs: 25, ...overrides
   };
 }
@@ -627,10 +629,10 @@ test("native test labels and shared artwork follow the target and return to the 
   paint();
   assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
   assert.equal(h.el("testModeLabel").textContent, "FLYDIGI · UNBOUND XINPUT");
-  assert.equal(h.el("testModeHint").textContent.includes("未绑定 XInput 观察"), true);
+  assert.match(h.el("testModeHint").textContent, /未绑定 HID 映射/);
   assert.equal(h.el("testNativeMotorPanel").hidden, true);
   assert.equal("hidden" in h.svg.extra.attrs, true);
-  assert.equal(h.el("testLayoutHint").textContent.includes("未绑定 XInput 观察"), true);
+  assert.match(h.el("testLayoutHint").textContent, /未绑定 XInput 观察（HID 映射未验证）/);
 
   h.state.devices = [];
   h.dispatch("bth:device", null);
@@ -659,7 +661,7 @@ test("native test labels and shared artwork follow the target and return to the 
   assert.equal("hidden" in h.svg.extra.attrs, false, "Beitong keeps the M-only overlay");
 });
 
-test("unbound observation inputs never light the physical diagram or authorize browser rumble", async () => {
+test("unbound Beitong candidate never lights; explicit APEX5 browser observation is labeled and unbound", async () => {
   const h = gamepadHarness();
   const paint = () => { h.clock.value += 25; h.runFrame(); };
   const candidate = motorTarget({
@@ -707,11 +709,14 @@ test("unbound observation inputs never light the physical diagram or authorize b
   select.value = M.key(flydigiPad);
   for (const handler of select.listeners.change || []) await handler({ target: select });
   paint();
-  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
-  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
-  assert.deepEqual(h.svg.sticks.map(node => node.getAttribute("transform")), ["translate(0 0)", "translate(0 0)"]);
+  assert.equal(h.svg.buttons[0].classList.contains("pressed"), true);
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("tested")), true);
+  assert.equal(h.svg.sticks[0].classList.contains("moved"), true);
+  assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
+  assert.match(h.el("testModeLabel").textContent, /XINPUT OBSERVATION \(NOT BOUND\)/);
+  assert.match(h.el("testLayoutHint").textContent, /非物理绑定/);
   assert.equal(h.rumbleButtons[0].disabled, true);
-  assert.match(h.el("testMapping").textContent, /XInput 观察（未绑定）/);
+  assert.equal(h.el("testMapping").textContent, "XInput 观察（非物理绑定）");
   h.rumbleButtons[0].disabled = false;
   h.click(h.rumbleButtons[0]);
   await flush();
@@ -756,9 +761,9 @@ test("fresh strictly bound IG00 sample lights only the mapped APEX 5 diagram and
   }
   assert.match(h.el("testLayoutHint").textContent, /固件映射/);
   assert.match(h.el("testLayoutHint").textContent, /独立 LT\/RT、M、Home、体感不可读取/);
-  assert.equal(h.el("testMapping").textContent, "IG00 固件映射（只读）");
-  assert.equal(h.el("testConnectionState").textContent, "IG00 样本新鲜");
-  assert.match(h.el("testDeviceName").textContent, /IG00 固件映射只读样本/);
+  assert.equal(h.el("testMapping").textContent, "IG_00 固件映射（只读）");
+  assert.equal(h.el("testConnectionState").textContent, "IG_00 样本新鲜");
+  assert.match(h.el("testDeviceName").textContent, /IG_00 固件映射只读样本/);
   assert.equal(h.rumbleButtons[0].disabled, true);
   assert.equal(h.rumbleButtons[1].disabled, true);
 
@@ -766,6 +771,7 @@ test("fresh strictly bound IG00 sample lights only the mapped APEX 5 diagram and
   // not only after the next animation frame paints a different model.
   h.state.devices = [];
   h.state.selectedId = "";
+  h.pads.splice(0, h.pads.length);
   h.dispatch("bth:device", null);
   assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
   assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
@@ -803,9 +809,9 @@ test("expired mapped sample clears the diagram, Z and identity state without zer
     assert.match(h.el(`test${side}Label`).textContent, /不可读取/);
     assert.equal(h.el(`test${side}Value`).textContent, "—");
   }
-  assert.equal(h.el("testConnectionState").textContent, "IG00 样本已过期");
-  assert.match(h.el("testDeviceName").textContent, /IG00 样本已过期/);
-  assert.match(h.el("testLayoutHint").textContent, /IG00 样本已过期/);
+  assert.equal(h.el("testConnectionState").textContent, "IG_00 样本已过期");
+  assert.match(h.el("testDeviceName").textContent, /IG_00 样本已过期/);
+  assert.match(h.el("testLayoutHint").textContent, /IG_00 样本已过期/);
   assert.doesNotMatch(h.el("testLayoutHint").textContent, /样本新鲜/);
 });
 
@@ -861,7 +867,7 @@ test("changed or missing mapped binding evidence clears old mapped highlights", 
     node.classList.contains("tested")), false);
   assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
   assert.equal(h.el("testZTrigger").hidden, true);
-  assert.match(h.el("testLayoutHint").textContent, /未绑定 XInput 观察/);
+  assert.match(h.el("testLayoutHint").textContent, /未绑定 XInput 观察（HID 映射未验证）/);
 });
 
 test("forged mapped evidence never authorizes a mapped sample to light the diagram", async () => {
@@ -882,15 +888,21 @@ test("forged mapped evidence never authorizes a mapped sample to light the diagr
     node.classList.contains("tested")), false);
   assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
   assert.equal(h.el("testZTrigger").hidden, true);
-  assert.match(h.el("testLayoutHint").textContent, /未绑定 XInput 观察/);
+  assert.match(h.el("testLayoutHint").textContent, /未绑定 XInput 观察（HID 映射未验证）/);
 });
 
-test("browser XInput numbers on a mapped target stay numeric and never light the physical diagram", async () => {
+test("explicit browser observation on a mapped APEX5 target lights only the standard layout and is clearly not bound", async () => {
   const h = gamepadHarness();
   const target = mappedTarget();
   const pad = browserPad("2501", "Xbox 360 Controller (XInput STANDARD GAMEPAD) Vendor: 045e Product: 02e0");
   pad.buttons[0].pressed = true;
   pad.buttons[0].value = 1;
+  pad.buttons[6].pressed = true;
+  pad.buttons[6].value = 1;
+  pad.buttons[7].pressed = true;
+  pad.buttons[7].value = 1;
+  pad.buttons[16].pressed = true;
+  pad.buttons[16].value = 1;
   pad.axes = [.8, -.5, .4, .6];
   h.state.devices = [target];
   h.state.selectedId = target.id;
@@ -902,15 +914,20 @@ test("browser XInput numbers on a mapped target stay numeric and never light the
   for (const handler of select.listeners.change || []) await handler({ target: select });
   h.clock.value += 25;
   h.runFrame();
-  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") ||
-    node.classList.contains("tested")), false);
-  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.equal(h.svg.buttons[0].classList.contains("pressed"), true);
+  assert.equal(h.svg.sticks[0].classList.contains("moved"), true);
+  for (const index of [6, 7, 16]) {
+    assert.equal(h.svg.buttons[index].classList.contains("pressed"), false, `unsupported button ${index}`);
+  }
   assert.equal(h.el("testZTrigger").hidden, true);
   assert.equal(h.el("testPressed").children.some(node => node.textContent === "A"), true);
-  assert.match(h.el("testLayoutHint").textContent, /XInput 数字观察/);
-  assert.match(h.el("testMapping").textContent, /XInput 观察/);
-  assert.equal(h.svg.image.getAttribute("href"), "/public-pad.svg");
-  assert.match(h.el("testModeLabel").textContent, /^XINPUT/);
+  assert.match(h.el("testLayoutHint").textContent, /非物理绑定/);
+  assert.equal(h.el("testMapping").textContent, "XInput 观察（非物理绑定）");
+  assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
+  assert.match(h.el("testModeLabel").textContent, /FLYDIGI · XINPUT OBSERVATION \(NOT BOUND\)/);
+  assert.match(h.el("testModeHint").textContent, /非物理绑定/);
+  assert.match(h.el("testLtLabel").textContent, /浏览器逻辑/);
+  assert.match(h.el("testRtLabel").textContent, /浏览器逻辑/);
   assert.equal(h.rumbleButtons[0].disabled, true);
 });
 
@@ -1283,4 +1300,179 @@ test("local APEX5 sidecar uses photo geometry and restores baseline shapes on mo
   assert.equal("hidden" in h.svg.buttons[16].attrs, false);
   assert.equal("hidden" in h.svg.buttons[6].attrs, false);
   assert.equal("hidden" in h.svg.buttons[7].attrs, false);
+});
+
+test("explicit browser APEX5 observation works without mapped evidence and rejects nonstandard/source switches", async () => {
+  const h = gamepadHarness();
+  const paint = () => { h.clock.value += 25; h.runFrame(); };
+  const apex = {
+    id: "apex-a", pid: "2501", name: "飞智八爪鱼5（APEX 5）", brand: "flydigi", provider: "flydigi",
+    modelCode: "APEX5", input: true, access: "readonly", outputVerified: false,
+    nativeButtons: false, sessionAttached: false
+  };
+  const other = motorTarget({
+    id: "kp70c", pid: "5173", name: "北通鲲鹏70 6D", art: "kunpeng706d.png", nativeButtons: true
+  });
+  const pad = browserPad("2501", "Xbox 360 Controller (XInput STANDARD GAMEPAD) Vendor: 045e Product: 02e0");
+  pad.buttons[0].pressed = true; pad.buttons[0].value = 1;
+  pad.buttons[6].pressed = true; pad.buttons[6].value = 1;
+  pad.buttons[7].pressed = true; pad.buttons[7].value = 1;
+  pad.buttons[16].pressed = true; pad.buttons[16].value = 1;
+  pad.axes = [.8, -.5, .4, .6];
+  h.state.devices = [apex, other];
+  h.state.selectedId = apex.id;
+  h.state.profile = { sourceMode: "custom" };
+  h.state.savedSourceModes = { [apex.id]: "custom", [other.id]: "custom" };
+  h.pads.push(pad);
+  h.dispatch("bth:device", apex);
+  h.dispatch("visibilitychange");
+  paint();
+  assert.equal(h.el("testDeviceSelect").value, "", "Flydigi browser input is never auto-bound");
+  assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed")), false);
+
+  const select = h.el("testDeviceSelect");
+  select.value = M.key(pad);
+  for (const handler of select.listeners.change || []) await handler({ target: select });
+  paint();
+  assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
+  assert.equal(h.svg.buttons[0].classList.contains("pressed"), true);
+  assert.equal(h.svg.sticks[0].classList.contains("moved"), true);
+  for (const index of [6, 7, 16]) {
+    assert.equal(h.svg.buttons[index].classList.contains("pressed"), false, `unsupported button ${index}`);
+  }
+  assert.equal(h.el("testMapping").textContent, "XInput 观察（非物理绑定）");
+  assert.equal(h.el("testConnectionState").textContent, "浏览器 XInput 观察（非物理绑定）");
+  assert.match(h.el("testModeLabel").textContent, /XINPUT OBSERVATION \(NOT BOUND\)/);
+  assert.match(h.el("testLayoutHint").textContent, /非物理绑定/);
+  assert.match(h.el("testModeHint").textContent, /非物理绑定/);
+  assert.match(h.el("testLtLabel").textContent, /浏览器逻辑/);
+  assert.equal(h.nativeButtons.every(button => button.disabled), true);
+  assert.equal(h.rumbleButtons.every(button => button.disabled), true);
+  h.rumbleButtons[0].disabled = false;
+  h.click(h.rumbleButtons[0]);
+  await flush();
+  assert.equal(pad.effects.length, 0);
+
+  pad.mapping = "raw";
+  paint();
+  assert.equal(h.svg.image.getAttribute("href"), "/public-pad.svg");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") ||
+    node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.doesNotMatch(h.el("testModeLabel").textContent, /OBSERVATION/);
+
+  pad.mapping = "standard";
+  paint();
+  assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
+  assert.equal(h.svg.buttons[0].classList.contains("pressed"), true);
+  assert.equal(h.svg.sticks[0].classList.contains("moved"), true);
+
+  h.click(h.modeButtons[1]);
+  paint();
+  h.click(h.modeButtons[0]);
+  paint();
+  assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") ||
+    node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.doesNotMatch(h.el("testModeLabel").textContent, /OBSERVATION/);
+
+  h.state.devices = [];
+  h.state.selectedId = "";
+  h.pads.splice(0, h.pads.length);
+  h.dispatch("bth:device", null);
+  paint();
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.el("testMapping").textContent, "未连接预览");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") ||
+    node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+});
+
+test("mapped IG_02 labels use the actual group and explicit browser observation overrides the direct sample", async () => {
+  const h = gamepadHarness();
+  const paint = () => { h.clock.value += 25; h.runFrame(); };
+  const target = mappedTarget({ group: "IG_02", receiver: false });
+  h.state.devices = [target];
+  h.state.selectedId = target.id;
+  h.dispatch("bth:device", target);
+  h.clock.value = 1_000;
+  assert.equal(h.requests.length, 1);
+  h.requests[0].resolve(mappedReply({ interfaceGroup: "IG_02" }));
+  await flush();
+  h.dispatch("visibilitychange");
+  h.clock.value = 1_025;
+  h.runFrame();
+  assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
+  assert.equal(h.el("testMapping").textContent, "IG_02 固件映射（只读）");
+  assert.equal(h.el("testConnectionState").textContent, "IG_02 样本新鲜");
+  assert.match(h.el("testDeviceName").textContent, /IG_02 固件映射只读样本/);
+  assert.match(h.el("testModeLabel").textContent, /IG_02 MAPPED READ-ONLY/);
+  assert.match(h.el("testLayoutHint").textContent, /IG_02 HID/);
+  assert.equal(h.svg.buttons[0].classList.contains("pressed"), true);
+  assert.equal(h.el("testZTrigger").hidden, false);
+
+  const pad = browserPad("2501", "Xbox 360 Controller (XInput STANDARD GAMEPAD) Vendor: 045e Product: 02e0");
+  pad.buttons[0].pressed = true; pad.buttons[0].value = 1;
+  pad.buttons[1].pressed = true; pad.buttons[1].value = 1;
+  pad.axes = [.8, -.5, .4, .6];
+  h.pads.push(pad);
+  h.dispatch("visibilitychange");
+  paint();
+  assert.equal(h.el("testDeviceSelect").value, "", "mapped Flydigi is never auto-bound to a browser alias");
+  const select = h.el("testDeviceSelect");
+  select.value = M.key(pad);
+  for (const handler of select.listeners.change || []) await handler({ target: select });
+  paint();
+  assert.equal(h.el("testMapping").textContent, "XInput 观察（非物理绑定）");
+  assert.equal(h.el("testConnectionState").textContent, "浏览器 XInput 观察（非物理绑定）");
+  assert.match(h.el("testModeLabel").textContent, /XINPUT OBSERVATION \(NOT BOUND\)/);
+  assert.equal(h.svg.buttons[0].classList.contains("pressed"), true);
+  assert.equal(h.svg.buttons[1].classList.contains("pressed"), true);
+  for (const index of [4, 8, 9, 10, 11, 12, 15, 6, 7, 16]) {
+    assert.equal(h.svg.buttons[index].classList.contains("pressed"), false, `direct sample must not leak into button ${index}`);
+  }
+  assert.equal(h.el("testZTrigger").hidden, true);
+  assert.equal(h.rumbleButtons.every(button => button.disabled), true);
+
+  select.value = "";
+  for (const handler of select.listeners.change || []) await handler({ target: select });
+  paint();
+  h.poll();
+  const next = h.requests.filter(request => !request.done && request.path.includes("/api/test/input/2501")).at(-1);
+  assert.ok(next, "direct mapped polling resumes after clearing explicit browser selection");
+  next.resolve(mappedReply({ interfaceGroup: "IG_02" }));
+  await flush();
+  h.dispatch("visibilitychange");
+  paint();
+  assert.equal(h.el("testMapping").textContent, "IG_02 固件映射（只读）");
+  assert.equal(h.el("testConnectionState").textContent, "IG_02 样本新鲜");
+  assert.equal(h.svg.buttons[4].classList.contains("pressed"), true);
+  assert.equal(h.el("testZTrigger").hidden, false);
+});
+
+test("mapped input responses require the evidence group and accept legacy fixtures only as IG_00", () => {
+  const valid = mappedReply();
+  assert.equal(M.mappedInputReport(valid, "apex-a", "IG_00").interfaceGroup, "IG_00");
+  assert.equal(M.mappedInputReport(valid, "apex-a", "IG_02"), null);
+  const ig02 = mappedReply({ interfaceGroup: "IG_02" });
+  assert.equal(M.mappedInputReport(ig02, "apex-a", "IG_02").interfaceGroup, "IG_02");
+  assert.equal(M.mappedInputReport(ig02, "apex-a", "IG_00"), null);
+  const legacy = { ...valid };
+  delete legacy.interfaceGroup;
+  assert.equal(M.mappedInputReport(legacy, "apex-a", "IG_00").interfaceGroup, "IG_00");
+  assert.equal(M.mappedInputReport(legacy, "apex-a", "IG_02"), null);
+  const status = {
+    deviceId: "apex-a", source: "ig00-hid-mapped", interfaceGroup: "IG_02", available: false,
+    state: "waiting", physicalBindingVerified: false, mappedPhysicalBindingVerified: true,
+    outputVerified: false, buttons: null, axes: null, hat: null, z: null, triggers: null,
+    extraButtons: null, message: "IG_02 等待只读输入", lastValidAgeMs: null, retryAfterMs: 25
+  };
+  assert.equal(M.mappedInputStatus(status, "apex-a", "IG_02").interfaceGroup, "IG_02");
+  assert.equal(M.mappedInputStatus(status, "apex-a", "IG_00"), null);
+  const legacyStatus = { ...status };
+  delete legacyStatus.interfaceGroup;
+  assert.equal(M.mappedInputStatus(legacyStatus, "apex-a", "IG_00").interfaceGroup, "IG_00");
+  assert.equal(M.mappedInputStatus(legacyStatus, "apex-a", "IG_02"), null);
 });

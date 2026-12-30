@@ -51,6 +51,7 @@ const MAPPED_VALUE_CAPS = [
   ["0032", 16, 0, 65535, false], ["0033", 16, 0, 65535, false],
   ["0034", 16, 0, 65535, false], ["0039", 4, 1, 8, true]
 ];
+const IG_GROUP = /^IG_0[0-9A-F]$/;
 
 function validMappedDescriptor(descriptor) {
   if (!exactKeys(descriptor, [
@@ -72,28 +73,41 @@ function validMappedDescriptor(descriptor) {
   });
 }
 
-// Phase 4's mapped IG00 evidence is independent of v1.physicalBinding, which
-// remains reserved for the unverified XInput slot binding. Old payloads that
-// omit both new fields stay displayable; partial, forged or unknown DTOs do not.
+// Mapped evidence is independent of v1.physicalBinding, which remains reserved
+// for the unverified XInput slot binding. The source string is the historical
+// wire token; interfaceGroup carries the actual typed IG_00..IG_0F interface.
+// Old payloads that omit both mapped fields stay displayable; partial, forged or
+// unknown DTOs do not. A verified legacy DTO without interfaceGroup is treated
+// as IG_00 for browser display only; backend reads still require the field.
 function validMappedInput(raw, device) {
   const dtoHas = has(raw, "mappedInput");
   const deviceHas = has(device, "mappedInput") || has(device, "mappedPhysicalBindingVerified");
   if (!dtoHas && !deviceHas) return true;
   if (!dtoHas || !has(device, "mappedInput") || !has(device, "mappedPhysicalBindingVerified") ||
-      raw.model.brand !== "flydigi" || !exactKeys(raw.mappedInput, [
-        "source", "mappedPhysicalBindingVerified", "descriptor"
-      ]) || !exactKeys(device.mappedInput, [
-        "source", "mappedPhysicalBindingVerified", "descriptor"
-      ])) return false;
+      raw.model.brand !== "flydigi") return false;
+  const validKeys = value => {
+    if (!object(value)) return false;
+    const keys = Object.keys(value);
+    return ["source", "mappedPhysicalBindingVerified", "descriptor"].every(key => has(value, key)) &&
+      keys.every(key => ["source", "mappedPhysicalBindingVerified", "descriptor", "interfaceGroup"].includes(key)) &&
+      keys.length === (has(value, "interfaceGroup") ? 4 : 3);
+  };
+  if (!validKeys(raw.mappedInput) || !validKeys(device.mappedInput)) return false;
   const dto = raw.mappedInput, local = device.mappedInput;
   if (dto.source !== "ig00-hid-mapped" || local.source !== dto.source ||
       !bool(dto.mappedPhysicalBindingVerified) ||
       local.mappedPhysicalBindingVerified !== dto.mappedPhysicalBindingVerified ||
       device.mappedPhysicalBindingVerified !== dto.mappedPhysicalBindingVerified) return false;
+  const dtoHasGroup = has(dto, "interfaceGroup"), localHasGroup = has(local, "interfaceGroup");
+  if (dtoHasGroup !== localHasGroup) return false;
+  const dtoGroup = dtoHasGroup ? dto.interfaceGroup : null;
+  const localGroup = localHasGroup ? local.interfaceGroup : null;
+  if (dtoGroup !== localGroup) return false;
   if (dto.mappedPhysicalBindingVerified) {
+    if (dtoHasGroup && (typeof dtoGroup !== "string" || !IG_GROUP.test(dtoGroup))) return false;
     if (!validMappedDescriptor(dto.descriptor) || !validMappedDescriptor(local.descriptor) ||
         JSON.stringify(local.descriptor) !== JSON.stringify(dto.descriptor)) return false;
-  } else if (dto.descriptor !== null || local.descriptor !== null) return false;
+  } else if (dtoGroup !== null || dto.descriptor !== null || local.descriptor !== null) return false;
   return true;
 }
 
@@ -241,9 +255,11 @@ function validV1(raw) {
     // Receiver presence is proved only by the exact USB bus description. It
     // never confirms controller wake-up or authorizes output.
     if (!((evidence.receiver === "present" && evidence.transport === "receiver") ||
+      (evidence.receiver === "absent" && evidence.transport === "usb") ||
       (evidence.receiver === "unknown" && evidence.transport === "unknown"))) return false;
-    if (physical.positions.map(position => position.presence).join(",") !==
-        "absent,absent,present,present,unknown,unknown") return false;
+    const presence = physical.positions.map(position => position.presence).join(",");
+    if (presence !== "absent,absent,present,present,present,present" &&
+        presence !== "absent,absent,present,present,unknown,unknown") return false;
     if (audio.positions.some(position => position.availability !== "unavailable" ||
         position.independent || position.effect !== "none")) return false;
     if (triggers.vibration !== "unknown" || triggers.mechanicalResistance !== "documentedIntent" ||
@@ -280,6 +296,7 @@ function validEnvelope(raw, device) {
         device.vendorId.toUpperCase() !== "37D7" || device.modelCode !== "APEX5") return false;
     if (typeof device.direct === "boolean" && device.direct !== evidence.directControl) return false;
     if (typeof device.input === "boolean" && device.input !== evidence.inputObserved) return false;
+    if (typeof device.transport === "string" && device.transport !== evidence.transport) return false;
     if (typeof device.sessionAttached === "boolean" &&
         device.sessionAttached !== evidence.sessionAttached) return false;
   } else if (model.brand === "beitong") {
@@ -321,31 +338,34 @@ function validEnvelope(raw, device) {
 
 function legacy(device, source) {
   const flydigi = device?.brand === "flydigi" || device?.provider === "flydigi";
+  const apex5 = flydigi && device?.pid === "2501" &&
+    (device.vendorId == null || String(device.vendorId).toUpperCase() === "37D7") &&
+    (device.modelCode == null || device.modelCode === "APEX5");
   const readOnly = flydigi || device?.access === "readonly" || device?.candidate === true || device?.outputVerified === false;
   const channelCount = Number.isInteger(device?.channelCount) ? device.channelCount : null;
   const legacyText = channelCount === null ? "能力未声明" : `${channelCount} 通道（旧版声明）`;
   const invalid = source === "unrecognized";
-  const note = flydigi
-    ? "飞智 APEX 5：只读候选，禁止应用马达输出；物理绑定未验证。"
+  const note = apex5
+    ? "飞智 APEX 5：只读候选，禁止应用输出；4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）；音频候选双握把 2，当前可控 0；只读表示本项目暂未验证真实输出，不是手柄只有2马达/无力反馈。"
     : readOnly ? "只读设备候选，型号或反馈位置待确认，禁止应用输出。"
     : invalid
       ? "设备能力声明无法识别，已按旧版信息展示；不授权任何输出。"
       : "旧版设备信息：未提供版本化能力声明，不授权任何输出。";
-  const summary = flydigi
-    ? "物理 2（握把，旧版）· 可控 0 · 只读候选"
+  const summary = apex5
+    ? "4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）· 音频候选双握把 2，当前可控 0 · 只读"
     : readOnly ? "只读候选 · 物理位置待确认 · 可控 0" : `${legacyText} · 能力待升级`;
   return {
     trusted: false, source, version: null,
     model: null, evidence: null, physical: null, audio: null, triggers: null, dsp: null, output: null, native: null,
     counts: { physical: null, available: null, maxChannels: channelCount },
     outputEligible: false, hardwareVerified: false, pending: true,
-    meta: flydigi ? "只读 · 物理 2 / 可控 0（旧版）" : readOnly ? "只读 · 型号待确认 / 可控 0" : legacyText,
-    physicalText: flydigi ? "物理：双握把（旧版声明）" : "物理位置：未声明（旧版）",
-    audioText: readOnly ? "可控音频：0（只读候选）" : channelCount === null ? "音频能力未声明" : `旧版声明 ${channelCount} 通道`,
+    meta: apex5 ? "只读 · 物理 4 / 可控 0（旧版）" : readOnly ? "只读 · 型号待确认 / 可控 0" : legacyText,
+    physicalText: apex5 ? "4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）" : "物理位置：未声明（旧版）",
+    audioText: apex5 ? "音频候选双握把 2，当前可控 0" : readOnly ? "可控音频：0（只读候选）" : channelCount === null ? "音频能力未声明" : `旧版声明 ${channelCount} 通道`,
     pendingText: "待确认：能力声明未升级",
-    triggerText: "扳机能力未声明",
+    triggerText: apex5 ? "双扳机力反馈（机械阻力，文档意图，未验证）" : "扳机能力未声明",
     dspText: "标称与当前输出未声明",
-    summary: invalid && !flydigi ? `${summary} · 声明无效` : summary,
+    summary: invalid && !apex5 ? `${summary} · 声明无效` : summary,
     note
   };
 }
@@ -361,10 +381,12 @@ export function hardwareCapabilities(device) {
   const present = physical.filter(position => position.presence === "present");
   const available = audio.filter(position => position.availability === "available");
   const unknown = physical.filter(position => position.presence === "unknown").length;
-  const counts = { physical: present.length, available: available.length, maxChannels: raw.audio.maxChannels };
+  const counts = { physical: raw.model.brand === "flydigi" ? 4 : present.length, available: available.length, maxChannels: raw.audio.maxChannels };
   const presentLabels = present.map(position => POSITION_LABELS[position.id]);
   const availableLabels = available.map(position => POSITION_LABELS[position.id]);
-  const triggerText = raw.triggers.mechanicalResistance === "supported"
+  const triggerText = raw.model.brand === "flydigi"
+    ? "双扳机力反馈（机械阻力，文档意图，未验证）"
+    : raw.triggers.mechanicalResistance === "supported"
     ? "扳机力反馈"
     : raw.triggers.mechanicalResistance === "documentedIntent"
       ? "扳机阻力意图（未验证）"
@@ -391,13 +413,17 @@ export function hardwareCapabilities(device) {
   }
   if (raw.dsp.enabledOutput === "gripOnly") pending.push("仅握把音频");
   const pendingText = `待确认：${pending.join("、")}`;
-  const physicalText = `物理 ${counts.physical} 位置（${presentLabels.join("、") || "未确认"}${unknown ? `；${unknown} 位置未确认` : ""}）`;
-  const audioText = sessionAttached
+  const physicalText = raw.model.brand === "flydigi"
+    ? "4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）"
+    : `物理 ${counts.physical} 位置（${presentLabels.join("、") || "未确认"}${unknown ? `；${unknown} 位置未确认` : ""}）`;
+  const audioText = raw.model.brand === "flydigi"
+    ? "音频候选双握把 2，当前可控 0"
+    : sessionAttached
     ? `新会话可用音频 ${counts.available} 位置（当前会话占用，不代表型号无音频；${relationLabel}）`
     : `可控音频 ${counts.available} 位置（${availableLabels.join("、") || "无"}；${relationLabel}）`;
   const dspText = `${SHAPE_LABELS[raw.dsp.nominalShape]} → ${OUTPUT_LABELS[raw.dsp.enabledOutput]}`;
   const note = raw.model.brand === "flydigi"
-    ? "飞智 APEX 5：只读候选，禁止应用马达输出；物理绑定未验证。"
+    ? "飞智 APEX 5：只读候选，禁止应用输出；4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）；音频候选双握把 2，当前可控 0；只读表示本项目暂未验证真实输出，不是手柄只有2马达/无力反馈。"
     : raw.output.reason
       ? `${REASON_LABELS[raw.output.reason]}；${pendingText}。`
       : !raw.evidence.directControl
@@ -424,14 +450,16 @@ export function hardwareCapabilities(device) {
   };
 }
 
-// Return only the strictly validated, read-only IG00 evidence. It is never an
+// Return only the strictly validated, read-only IG_0x evidence. It is never an
 // output eligibility signal and does not alter physicalBinding's slot boundary.
+// Legacy browser fixtures without interfaceGroup normalize to IG_00; backend
+// reads require the explicit typed group.
 export function mappedInput(device) {
   const raw = device?.hardwareCapabilities;
   if (!raw || !validV1(raw) || !validEnvelope(raw, device) || !validMappedInput(raw, device)) return null;
   const evidence = raw.mappedInput;
   return evidence?.mappedPhysicalBindingVerified === true && validMappedDescriptor(evidence.descriptor)
-    ? evidence : null;
+    ? { ...evidence, interfaceGroup: evidence.interfaceGroup || "IG_00" } : null;
 }
 
 // Presentation-only projection of the verified DTO. A missing/forged DTO is

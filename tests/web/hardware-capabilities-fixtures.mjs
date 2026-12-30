@@ -92,7 +92,7 @@ export function apex() {
     physicalDevice: "present", receiver: "unknown", controllerConnection: "unknown", transport: "unknown",
     inputObserved: true, physicalBinding: "unverified", directControl: false, sessionAttached: false, hardwareVerified: false
   };
-  d.physical = physical(kind => kind === "shoulder" ? "absent" : kind === "grip" ? "present" : "unknown");
+  d.physical = physical(kind => kind === "shoulder" ? "absent" : "present");
   d.audio = { ...audio(() => "unavailable", () => false, () => "none"), maxChannels: 0, relation: "unknown" };
   d.triggers = { vibration: "unknown", mechanicalResistance: "documentedIntent", sharedTriggers: false, gamePulseCandidate: false, gamePulseEnabled: false, gamePulseDefaultEnabled: false };
   d.dsp = { nominalShape: "dualGripContinuous", enabledOutput: "none" };
@@ -117,15 +117,18 @@ export function mappedDescriptor() {
   };
 }
 
-export function apexMapped({ receiver = true, input = false } = {}) {
+export function apexMapped({ receiver = true, input = false, group = "IG_00" } = {}) {
   const d = apex();
   d.evidence = { ...d.evidence, inputObserved: input };
   d.mappedInput = {
     source: "ig00-hid-mapped",
     mappedPhysicalBindingVerified: true,
+    interfaceGroup: group,
     descriptor: mappedDescriptor()
   };
-  if (receiver) d.evidence = { ...d.evidence, receiver: "present", transport: "receiver" };
+  d.evidence = receiver
+    ? { ...d.evidence, receiver: "present", transport: "receiver" }
+    : { ...d.evidence, receiver: "absent", transport: "usb" };
   return d;
 }
 
@@ -162,7 +165,7 @@ export function deviceFor(dto, overrides = {}) {
     base.candidate = true;
     base.outputVerified = false;
     if (dto.mappedInput) {
-      base.mappedInput = dto.mappedInput;
+      base.mappedInput = structuredClone(dto.mappedInput);
       base.mappedPhysicalBindingVerified = dto.mappedInput.mappedPhysicalBindingVerified;
     }
   }

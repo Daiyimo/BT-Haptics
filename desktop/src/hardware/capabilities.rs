@@ -281,7 +281,7 @@ pub(super) struct HardwareCapabilities {
     pub dsp: DspCapabilities,
     pub output: OutputCapabilities,
     pub native: NativeCapabilities,
-    /// Independent read-only evidence for the exact IG_00 mapped input path.
+    /// Independent read-only evidence for an exact typed IG_0x mapped input path.
     /// It never changes `physicalBinding`, which remains reserved for the
     /// unverified XInput slot mapping.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -294,6 +294,15 @@ pub(super) struct MappedInputEvidence {
     pub source: String,
     pub mapped_physical_binding_verified: bool,
     pub descriptor: Option<Descriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_group: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FlydigiBus {
+    Wireless,
+    Wired,
+    Unknown,
 }
 
 /// Facts gathered by discovery. `unique_physical` defaults to true so unit
@@ -658,7 +667,7 @@ pub(super) fn flydigi(
         observed_vendor,
         observed_product,
         None,
-        false,
+        FlydigiBus::Unknown,
     )
 }
 
@@ -668,7 +677,7 @@ pub(super) fn flydigi_with_mapped(
     observed_vendor: Option<&str>,
     observed_product: Option<&str>,
     mapped_input: Option<MappedInputEvidence>,
-    receiver: bool,
+    bus: FlydigiBus,
 ) -> HardwareCapabilities {
     if !identity_ok {
         return unknown_capabilities(unknown_model(observed_vendor, observed_product));
@@ -690,7 +699,7 @@ pub(super) fn flydigi_with_mapped(
             presence: match kind {
                 PositionKind::Shoulder => Presence::Absent,
                 PositionKind::Grip => Presence::Present,
-                PositionKind::Trigger => Presence::Unknown,
+                PositionKind::Trigger => Presence::Present,
             },
         })
         .collect();
@@ -709,16 +718,16 @@ pub(super) fn flydigi_with_mapped(
         model,
         evidence: Evidence {
             physical_device: Presence::Present,
-            receiver: if receiver {
-                Presence::Present
-            } else {
-                Presence::Unknown
+            receiver: match bus {
+                FlydigiBus::Wireless => Presence::Present,
+                FlydigiBus::Wired => Presence::Absent,
+                FlydigiBus::Unknown => Presence::Unknown,
             },
             controller_connection: Connection::Unknown,
-            transport: if receiver {
-                Transport::Receiver
-            } else {
-                Transport::Unknown
+            transport: match bus {
+                FlydigiBus::Wireless => Transport::Receiver,
+                FlydigiBus::Wired => Transport::Usb,
+                FlydigiBus::Unknown => Transport::Unknown,
             },
             input_observed: input,
             physical_binding: Binding::Unverified,
@@ -1321,7 +1330,7 @@ mod tests {
         assert_eq!(observed.model.product_id.as_deref(), Some("2501"));
         assert_eq!(observed.model.identity, IdentitySource::FlydigiVendorPid);
         assert_eq!(observed.physical.positions.len(), 6);
-        assert_eq!(present_count(&observed), 2);
+        assert_eq!(present_count(&observed), 4);
         assert_eq!(
             physical(&observed, PositionId::LeftShoulder),
             Presence::Absent
@@ -1333,11 +1342,11 @@ mod tests {
         );
         assert_eq!(
             physical(&observed, PositionId::LeftTrigger),
-            Presence::Unknown
+            Presence::Present
         );
         assert_eq!(
             physical(&observed, PositionId::RightTrigger),
-            Presence::Unknown
+            Presence::Present
         );
         assert_eq!(observed.audio.max_channels, 0);
         assert!(observed.audio.positions.iter().all(|position| {

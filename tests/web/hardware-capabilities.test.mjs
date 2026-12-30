@@ -94,19 +94,23 @@ test("R4 trusted marks shared impulse limits and keeps default pulse off", () =>
   assert.equal(view.note, "扳机与握把同包，扳机仅为振动/脉冲，无真实阻力；物理绑定与真机输出待核验。");
 });
 
-test("APEX 5 trusted is read-only with two documented grips and zero software outputs", () => {
+test("APEX 5 trusted is read-only with four documented feedback positions and zero software outputs", () => {
   const view = hardwareCapabilities(deviceFor(apex()));
-  assert.deepEqual(view.counts, { physical: 2, available: 0, maxChannels: 0 });
+  assert.deepEqual(view.counts, { physical: 4, available: 0, maxChannels: 0 });
   assert.equal(view.outputEligible, false);
   assert.equal(view.hardwareVerified, false);
-  assert.equal(view.meta, "只读 · 物理 2 / 可控 0");
-  assert.match(view.summary, /物理 2 位置（左握把、右握把；2 位置未确认）/);
-  assert.match(view.summary, /可控音频 0 位置（无；关系未知）/);
-  assert.match(view.summary, /扳机阻力意图（未验证）/);
+  assert.equal(view.meta, "只读 · 物理 4 / 可控 0");
+  assert.match(view.summary, /4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）/);
+  assert.match(view.summary, /音频候选双握把 2，当前可控 0/);
+  assert.match(view.summary, /双扳机力反馈（机械阻力，文档意图，未验证）/);
   assert.match(view.summary, /双握把连续 → 当前无软件输出/);
   assert.match(view.summary, /只读候选，禁止应用输出/);
   assert.match(view.summary, /物理绑定未验证/);
-  assert.equal(view.note, "飞智 APEX 5：只读候选，禁止应用马达输出；物理绑定未验证。");
+  assert.match(view.note, /4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）/);
+  assert.match(view.note, /音频候选双握把 2，当前可控 0/);
+  assert.match(view.note, /不是手柄只有2马达\/无力反馈/);
+  assert.equal(view.evidence.receiver, "unknown");
+  assert.equal(view.evidence.transport, "unknown");
 });
 
 test("absent or unrecognized DTO falls back to legacy display without authorization", () => {
@@ -131,15 +135,20 @@ test("absent or unrecognized DTO falls back to legacy display without authorizat
 
 test("legacy Flydigi fallback stays read-only and never authorizes output", () => {
   const view = hardwareCapabilities({
-    brand: "flydigi", provider: "flydigi", channelCount: 2, gripContinuous: true,
+    brand: "flydigi", provider: "flydigi", pid: "2501", vendorId: "37D7", modelCode: "APEX5", channelCount: 2, gripContinuous: true,
     input: true, access: "readonly"
   });
   assert.equal(view.trusted, false);
   assert.equal(view.source, "legacy");
   assert.equal(view.outputEligible, false);
-  assert.equal(view.meta, "只读 · 物理 2 / 可控 0（旧版）");
-  assert.match(view.summary, /只读候选/);
-  assert.match(view.note, /只读候选/);
+  assert.equal(view.meta, "只读 · 物理 4 / 可控 0（旧版）");
+  assert.match(view.summary, /4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）/);
+  assert.match(view.summary, /音频候选双握把 2，当前可控 0/);
+  assert.match(view.note, /只读表示本项目暂未验证真实输出/);
+  const unknownFlydigi = hardwareCapabilities({brand:"flydigi", provider:"flydigi", pid:"2502", vendorId:"37D7", modelCode:"APEX6", access:"readonly"});
+  assert.equal(unknownFlydigi.trusted, false);
+  assert.equal(unknownFlydigi.outputEligible, false);
+  assert.doesNotMatch(unknownFlydigi.meta, /4/);
 });
 
 test("unknown identity v1 stays conservative and never authorizes output", () => {
@@ -348,12 +357,14 @@ test("unknown read-only candidate is not falsely named Flydigi APEX5", () => {
   assert.doesNotMatch(view.note + view.meta, /APEX|飞智/);
 });
 
-test("mapped IG00 evidence is strict, independent of slot binding and never authorizes output", () => {
+test("mapped IG_0x evidence is strict, independent of slot binding and never authorizes output", () => {
   const dto = apexMapped();
   const device = deviceFor(dto);
+  device.transport = "receiver";
   const evidence = mappedInput(device);
   assert.equal(evidence.source, "ig00-hid-mapped");
   assert.equal(evidence.mappedPhysicalBindingVerified, true);
+  assert.equal(evidence.interfaceGroup, "IG_00");
   assert.deepEqual(evidence.descriptor, mappedDescriptor());
   const caps = hardwareCapabilities(device);
   assert.equal(caps.trusted, true);
@@ -365,6 +376,30 @@ test("mapped IG00 evidence is strict, independent of slot binding and never auth
   assert.equal(caps.evidence.transport, "receiver");
   assert.equal(caps.evidence.controllerConnection, "unknown");
   assert.equal(caps.native.input, false);
+  const wired = deviceFor(apexMapped({ receiver: false, group: "IG_02" }));
+  wired.transport = "usb";
+  assert.equal(mappedInput(wired).interfaceGroup, "IG_02");
+  const wiredCaps = hardwareCapabilities(wired);
+  assert.equal(wiredCaps.trusted, true);
+  assert.equal(wiredCaps.outputEligible, false);
+  assert.equal(wiredCaps.evidence.receiver, "absent");
+  assert.equal(wiredCaps.evidence.transport, "usb");
+  assert.equal(wiredCaps.physical.positions.filter(p => p.presence === "present").length, 4);
+
+  const legacy = structuredClone(device);
+  delete legacy.hardwareCapabilities.mappedInput.interfaceGroup;
+  delete legacy.mappedInput.interfaceGroup;
+  assert.equal(mappedInput(legacy).interfaceGroup, "IG_00",
+    "legacy browser DTO fixtures without a group normalize to IG_00");
+  assert.equal(hardwareCapabilities(legacy).trusted, true);
+  assert.equal(hardwareCapabilities(legacy).outputEligible, false);
+  const legacyPosition = structuredClone(legacy);
+  legacyPosition.hardwareCapabilities.physical.positions[4].presence = "unknown";
+  legacyPosition.hardwareCapabilities.physical.positions[5].presence = "unknown";
+  const legacyPositionView = hardwareCapabilities(legacyPosition);
+  assert.equal(legacyPositionView.trusted, true);
+  assert.equal(legacyPositionView.counts.physical, 4, "old DTO uses documented model count only");
+  assert.equal(legacyPositionView.outputEligible, false);
 
   const old = deviceFor(apex());
   assert.equal(mappedInput(old), null);
@@ -375,12 +410,20 @@ test("mapped IG00 evidence is strict, independent of slot binding and never auth
     d => { delete d.mappedPhysicalBindingVerified; },
     d => { d.mappedPhysicalBindingVerified = false; },
     d => { d.mappedInput.source = "xinput"; },
+    d => { d.mappedInput.interfaceGroup = "IG_02"; },
+    d => { d.mappedInput.interfaceGroup = null; d.hardwareCapabilities.mappedInput.interfaceGroup = null; },
+    d => { delete d.mappedInput.interfaceGroup; },
+    d => { d.hardwareCapabilities.mappedInput.interfaceGroup = "IG_02"; },
+    d => { d.hardwareCapabilities.mappedInput.interfaceGroup = "IG_10"; },
     d => { d.mappedInput.mappedPhysicalBindingVerified = false; },
     d => { d.mappedInput.descriptor.inputReportBytes = 16; },
     d => { d.mappedInput.descriptor.values[0].logicalMax = 32767; },
     d => { d.hardwareCapabilities.mappedInput.descriptor.inputReportBytes = 16; },
     d => { d.hardwareCapabilities.evidence.receiver = "unknown"; },
     d => { d.hardwareCapabilities.evidence.transport = "unknown"; },
+    d => { d.hardwareCapabilities.evidence.receiver = "absent"; d.hardwareCapabilities.evidence.transport = "usb"; },
+    d => { d.hardwareCapabilities.physical.positions[4].presence = "unknown"; },
+    d => { d.hardwareCapabilities.physical.positions[5].presence = "unknown"; },
     d => { d.hardwareCapabilities.output.applicationEligible = true; },
     d => { d.hardwareCapabilities.output.reason = null; },
     d => { d.hardwareCapabilities.evidence.physicalBinding = "verified"; }

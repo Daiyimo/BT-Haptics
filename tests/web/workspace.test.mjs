@@ -544,10 +544,12 @@ test("device cards and selected status show versioned capabilities with legacy f
   };
   assert.match(meta(items[0]).textContent, /物理 2 \/ 可控 2 · 仅握把/);
   assert.doesNotMatch(meta(items[0]).textContent, /4 通道/);
-  assert.match(meta(items[1]).textContent, /只读 · 物理 2 \/ 可控 0/);
+  assert.match(meta(items[1]).textContent, /只读 · 物理 4 \/ 可控 0/);
   assert.match(meta(items[2]).textContent, /4 通道（旧版声明）/);
   const apexNote = items[1].children.find(child => child.className === "device-capability-note");
-  assert.equal(apexNote.textContent, "飞智 APEX 5：只读候选，禁止应用马达输出；物理绑定未验证。");
+  assert.match(apexNote.textContent, /4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）/);
+  assert.match(apexNote.textContent, /音频候选双握把 2，当前可控 0/);
+  assert.match(apexNote.textContent, /不是手柄只有2马达\/无力反馈/);
   workspace.renderDevicePresentation(g4);
   assert.equal(elements.get("deviceCapabilities").hidden, false);
   assert.match(elements.get("deviceCapabilities").textContent, /标称四通道 → 当前仅握把 2 位置/);

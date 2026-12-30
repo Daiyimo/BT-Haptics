@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-//! Read-only mapped input from the exact APEX 5 IG_00 HID gamepad collection.
+//! Read-only mapped input from an exact typed APEX 5 IG_0x HID gamepad collection.
 //! The worker only ever opens GENERIC_READ handles and reads reports. It never
 //! writes reports, features, queues, or vendor commands.
 use super::{
@@ -342,7 +342,7 @@ fn hat_bits(hat: Option<u8>) -> u16 {
 fn standard_buttons(hid: u16, hat: Option<u8>) -> u16 {
     // Usages 1..6 stay at standard bits 0..5; usages 7..10 (View, Menu,
     // LS, RS) move from HID bits 6..9 to standard bits 8..11. Bits 6/7
-    // remain clear because IG00 cannot report independent LT/RT.
+    // remain clear because IG_0x cannot report independent LT/RT.
     let buttons = (hid & 0x003f) | ((hid & 0x03c0) << 2);
     buttons | hat_bits(hat)
 }
@@ -372,7 +372,7 @@ impl Preparsed {
         let mut raw = 0isize;
         ensure!(
             unsafe { HidD_GetPreparsedData(file.as_raw_handle(), &mut raw) },
-            "无法读取 IG00 HID 描述。"
+            "无法读取 IG_0x HID 描述。"
         );
         Ok(Self { raw })
     }
@@ -380,7 +380,7 @@ impl Preparsed {
     fn caps(&self) -> Result<HIDP_CAPS> {
         let mut caps = HIDP_CAPS::default();
         let status = unsafe { HidP_GetCaps(self.raw, &mut caps) };
-        ensure!(status == HIDP_STATUS_SUCCESS, "IG00 HID 描述无效。");
+        ensure!(status == HIDP_STATUS_SUCCESS, "IG_0x HID 描述无效。");
         Ok(caps)
     }
 
@@ -392,7 +392,7 @@ impl Preparsed {
         };
         ensure!(
             status == HIDP_STATUS_SUCCESS && button_len == caps.NumberInputButtonCaps,
-            "无法读取 IG00 按钮描述。"
+            "无法读取 IG_0x 按钮描述。"
         );
         let button_caps = buttons
             .into_iter()
@@ -432,7 +432,7 @@ impl Preparsed {
             unsafe { HidP_GetValueCaps(HidP_Input, values.as_mut_ptr(), &mut value_len, self.raw) };
         ensure!(
             status == HIDP_STATUS_SUCCESS && value_len == caps.NumberInputValueCaps,
-            "无法读取 IG00 轴描述。"
+            "无法读取 IG_0x 轴描述。"
         );
         let value_caps = values
             .into_iter()
@@ -501,16 +501,16 @@ fn attributes(file: &OwnedHandle) -> Option<(u16, u16)> {
 fn inspect_preparsed(file: &OwnedHandle) -> Result<(Preparsed, Descriptor)> {
     ensure!(
         attributes(file) == Some((flydigi::VENDOR, flydigi::PRODUCT)),
-        "IG00 接口不是精确的 37D7:2501。"
+        "IG_0x 接口不是精确的 37D7:2501。"
     );
     let preparsed = Preparsed::new(file)?;
     let caps = preparsed.caps()?;
     let facts = preparsed.facts(&caps)?;
     let descriptor = descriptor_from_facts(&facts)
-        .ok_or_else(|| anyhow::anyhow!("IG00 HID 描述与已实测的 15 字节 GamePad 形态不一致。"))?;
+        .ok_or_else(|| anyhow::anyhow!("IG_0x HID 描述与已实测的 15 字节 GamePad 形态不一致。"))?;
     ensure!(
         valid_descriptor(&descriptor),
-        "IG00 HID 描述不是受支持的映射输入形态。"
+        "IG_0x HID 描述不是受支持的映射输入形态。"
     );
     Ok((preparsed, descriptor))
 }
@@ -523,7 +523,7 @@ fn decode_file(file: &OwnedHandle, expected: &Descriptor, report: &mut [u8]) -> 
     let (preparsed, descriptor) = inspect_preparsed(file)?;
     ensure!(
         descriptor == *expected && valid_descriptor(&descriptor),
-        "IG00 HID 描述在读取期间发生变化。"
+        "IG_0x HID 描述在读取期间发生变化。"
     );
     decode_report(&preparsed, descriptor.report_id, report)
 }
@@ -553,7 +553,7 @@ fn usage_value(
     if usage == 0x39 && status == HIDP_STATUS_NULL {
         return Ok(None);
     }
-    bail!("无法按 HID usage 解码 IG00 数值。")
+    bail!("无法按 HID usage 解码 IG_0x 数值。")
 }
 
 fn valid_report_header(report_id: u8, report: &[u8]) -> bool {
@@ -563,10 +563,10 @@ fn valid_report_header(report_id: u8, report: &[u8]) -> bool {
 fn decode_report(preparsed: &Preparsed, report_id: u8, report: &mut [u8]) -> Result<Sample> {
     // Windows HID report buffers always include a leading report ID byte.
     // For a descriptor without report IDs, that byte is zero; the observed
-    // 15-byte IG00 input buffer includes it (HIDP_CAPS.InputReportByteLength).
+    // 15-byte IG_0x input buffer includes it (HIDP_CAPS.InputReportByteLength).
     ensure!(
         valid_report_header(report_id, report),
-        "IG00 输入报告不是 Report ID 0 / 15 字节。"
+        "IG_0x 输入报告不是 Report ID 0 / 15 字节。"
     );
     let mut usages = [0u16; 10];
     let mut usage_len = usages.len() as u32;
@@ -584,18 +584,18 @@ fn decode_report(preparsed: &Preparsed, report_id: u8, report: &mut [u8]) -> Res
     };
     ensure!(
         (status == HIDP_STATUS_SUCCESS || status == HIDP_STATUS_USAGE_NOT_FOUND) && usage_len <= 10,
-        "无法读取 IG00 按钮 usage。"
+        "无法读取 IG_0x 按钮 usage。"
     );
     ensure!(
         status != HIDP_STATUS_USAGE_NOT_FOUND || usage_len == 0,
-        "IG00 无按钮报告包含多余 usage。"
+        "IG_0x 无按钮报告包含多余 usage。"
     );
     let buttons = buttons_from_usages(&usages[..usage_len as usize])
-        .ok_or_else(|| anyhow::anyhow!("IG00 按钮 usage 超出范围或重复。"))?;
+        .ok_or_else(|| anyhow::anyhow!("IG_0x 按钮 usage 超出范围或重复。"))?;
     let axis_value = |usage, link_collection| -> Result<u16> {
         let value = usage_value(preparsed, usage, link_collection, report)?
-            .ok_or_else(|| anyhow::anyhow!("IG00 轴 usage 不可为空。"))?;
-        ensure!(value <= 0xffff, "IG00 轴值超出 16 位范围。");
+            .ok_or_else(|| anyhow::anyhow!("IG_0x 轴 usage 不可为空。"))?;
+        ensure!(value <= 0xffff, "IG_0x 轴值超出 16 位范围。");
         Ok(value as u16)
     };
     let x = axis_value(0x30, 1)?;
@@ -604,7 +604,7 @@ fn decode_report(preparsed: &Preparsed, report_id: u8, report: &mut [u8]) -> Res
     let rx = axis_value(0x33, 2)?;
     let ry = axis_value(0x34, 2)?;
     let hat = hat_from_value(usage_value(preparsed, 0x39, 0, report)?)
-        .ok_or_else(|| anyhow::anyhow!("IG00 Hat 值超出 4 位范围。"))?;
+        .ok_or_else(|| anyhow::anyhow!("IG_0x Hat 值超出 4 位范围。"))?;
     Sample::from_raw(RawSample {
         buttons,
         x,
@@ -614,7 +614,7 @@ fn decode_report(preparsed: &Preparsed, report_id: u8, report: &mut [u8]) -> Res
         ry,
         hat,
     })
-    .ok_or_else(|| anyhow::anyhow!("IG00 Hat 值无效。"))
+    .ok_or_else(|| anyhow::anyhow!("IG_0x Hat 值无效。"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -627,6 +627,8 @@ pub(super) struct MappedIdentity {
     pub arrival: Option<u64>,
     pub usb_arrival: Option<u64>,
     pub descriptor: Descriptor,
+    pub interface_group: flydigi::IgGroup,
+    pub bus: capabilities::FlydigiBus,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -917,7 +919,7 @@ fn worker(
             state.fail_before_confirm(token, Instant::now());
         }
     };
-    let verified = match flydigi::verify_ig00(&path) {
+    let verified = match flydigi::verify_ig(&path) {
         Some(verified) if verified.identity == expected_identity => verified,
         None => {
             fail_before_confirm();
@@ -993,7 +995,7 @@ fn worker(
             return;
         }
     }
-    match flydigi::verify_ig00(&path) {
+    match flydigi::verify_ig(&path) {
         Some(after) if after.identity == identity && after.descriptor == verified.descriptor => {}
         _ => {
             fail(Status::Disconnected);
@@ -1035,21 +1037,23 @@ fn worker(
     }
 }
 
-fn message(state: &str) -> &'static str {
-    match state {
-        "valid" => "IG00 只读映射输入已连接（固件映射，不是物理原始按键）。",
-        "waiting" => "正在等待 IG00 只读输入报告。",
-        "busy" => "IG00 读取或取消 drain 正在进行，请稍后重试。",
-        "timeout" => "IG00 只读输入在限定时间内没有收到报告。",
-        "disconnected" => "IG00 接口身份已变化、断开或不再通过严格实体校验。",
-        "invalid" => "IG00 报告、长度或描述形态不符合已验证模型，样本已丢弃。",
-        "stale" => "IG00 样本已超过 250ms，已清除。",
-        _ => "IG00 只读输入不可用。",
-    }
+fn message(state: &str, interface_group: &str) -> String {
+    let text = match state {
+        "valid" => "只读映射输入已连接（固件映射，不是物理原始按键）。",
+        "waiting" => "正在等待只读输入报告。",
+        "busy" => "读取或取消 drain 正在进行，请稍后重试。",
+        "timeout" => "只读输入在限定时间内没有收到报告。",
+        "disconnected" => "接口身份已变化、断开或不再通过严格实体校验。",
+        "invalid" => "报告、长度或描述形态不符合已验证模型，样本已丢弃。",
+        "stale" => "样本已超过 250ms，已清除。",
+        _ => "只读输入不可用。",
+    };
+    format!("{interface_group} {text}")
 }
 
 fn response(
     device_id: &str,
+    interface_group: &str,
     state: &str,
     sample: Option<(&Sample, u64)>,
     retry_after_ms: u64,
@@ -1058,9 +1062,10 @@ fn response(
     let mut report = json!({
         "deviceId": device_id,
         "source": SOURCE,
+        "interfaceGroup": interface_group,
         "available": available,
         "state": state,
-        "message": message(state),
+        "message": message(state, interface_group),
         "lastValidAgeMs": sample.map(|(_, age)| age),
         "retryAfterMs": retry_after_ms,
         "physicalBindingVerified": false,
@@ -1082,8 +1087,18 @@ fn response(
     report
 }
 
-fn unavailable(device_id: &str, state: &str, retry_after_ms: u64) -> Value {
-    response(device_id, state, None, retry_after_ms)
+fn unavailable(device_id: &str, interface_group: &str, state: &str, retry_after_ms: u64) -> Value {
+    response(device_id, interface_group, state, None, retry_after_ms)
+}
+
+fn mapped_transport_matches(device: &Value, bus: capabilities::FlydigiBus) -> bool {
+    let transport = match bus {
+        capabilities::FlydigiBus::Wired => "usb",
+        capabilities::FlydigiBus::Wireless => "receiver",
+        capabilities::FlydigiBus::Unknown => return false,
+    };
+    device["transport"] == transport
+        && device["hardwareCapabilities"]["evidence"]["transport"] == transport
 }
 
 pub(super) fn read(device: &Value) -> Result<Value> {
@@ -1140,7 +1155,13 @@ pub(super) fn read(device: &Value) -> Result<Value> {
     let Some(path) = device["mappedPath"].as_str() else {
         return Ok(Value::Null);
     };
-    if !flydigi::is_ig00_path(path) {
+    let Some(interface_group) = flydigi::ig_group_of_path(path) else {
+        return Ok(Value::Null);
+    };
+    let group_text = interface_group.as_str();
+    if evidence.interface_group.as_deref() != Some(group_text.as_str())
+        || capability_evidence.interface_group.as_deref() != Some(group_text.as_str())
+    {
         return Ok(Value::Null);
     }
     // A cache hit only needs the direct CM chain/arrival plus live HID
@@ -1152,16 +1173,18 @@ pub(super) fn read(device: &Value) -> Result<Value> {
         .get(id)
         .is_some_and(|state| state.current.is_some());
     let observed = if known_identity {
-        flydigi::verify_ig00_light(path)
+        flydigi::verify_ig_light(path)
     } else {
-        flydigi::verify_ig00(path)
+        flydigi::verify_ig(path)
     };
     let Some(observed) = observed else {
         forget(id);
-        return Ok(unavailable(id, "disconnected", 25));
+        return Ok(unavailable(id, &group_text, "disconnected", 25));
     };
     if observed.identity.device_id != id
         || observed.identity.container != container
+        || observed.identity.interface_group != interface_group
+        || !mapped_transport_matches(device, observed.identity.bus)
         || !observed.identity.path.eq_ignore_ascii_case(path)
         || !evidence
             .descriptor
@@ -1214,24 +1237,32 @@ pub(super) fn read(device: &Value) -> Result<Value> {
         && !spawn_worker(id, path, expected_identity, token)
         && matches!(&lookup, Lookup::Start)
     {
-        return Ok(unavailable(id, "busy", 25));
+        return Ok(unavailable(id, &group_text, "busy", 25));
     }
     match lookup {
-        Lookup::Cached { sample, age_ms, .. } => {
-            Ok(response(id, "valid", Some((&sample, age_ms)), 25))
-        }
+        Lookup::Cached { sample, age_ms, .. } => Ok(response(
+            id,
+            &group_text,
+            "valid",
+            Some((&sample, age_ms)),
+            25,
+        )),
         Lookup::Stale(age) => {
-            let mut value = response(id, "stale", None, 25);
+            let mut value = response(id, &group_text, "stale", None, 25);
             value["lastValidAgeMs"] = json!(age);
             Ok(value)
         }
-        Lookup::Busy => Ok(unavailable(id, "busy", 25)),
-        Lookup::Timeout { retry_after_ms } => Ok(unavailable(id, "timeout", retry_after_ms)),
-        Lookup::Disconnected { retry_after_ms } => {
-            Ok(unavailable(id, "disconnected", retry_after_ms))
+        Lookup::Busy => Ok(unavailable(id, &group_text, "busy", 25)),
+        Lookup::Timeout { retry_after_ms } => {
+            Ok(unavailable(id, &group_text, "timeout", retry_after_ms))
         }
-        Lookup::Invalid { retry_after_ms } => Ok(unavailable(id, "invalid", retry_after_ms)),
-        Lookup::Start => Ok(unavailable(id, "waiting", 25)),
+        Lookup::Disconnected { retry_after_ms } => {
+            Ok(unavailable(id, &group_text, "disconnected", retry_after_ms))
+        }
+        Lookup::Invalid { retry_after_ms } => {
+            Ok(unavailable(id, &group_text, "invalid", retry_after_ms))
+        }
+        Lookup::Start => Ok(unavailable(id, &group_text, "waiting", 25)),
     }
 }
 
@@ -1244,7 +1275,7 @@ fn spawn_worker(id: &str, path: &str, expected_identity: MappedIdentity, token: 
     let path = path.to_owned();
     let lease_for_worker = lease.clone();
     if thread::Builder::new()
-        .name("flydigi-ig00".into())
+        .name("flydigi-ig".into())
         .spawn(move || worker(target, path, expected_identity, token, lease_for_worker))
         .is_err()
     {
@@ -1280,6 +1311,38 @@ pub(super) fn retain(active: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapped_transport_must_match_both_device_evidence_layers() {
+        let mut device =
+            json!({"transport":"usb","hardwareCapabilities":{"evidence":{"transport":"usb"}}});
+        assert!(mapped_transport_matches(
+            &device,
+            capabilities::FlydigiBus::Wired
+        ));
+        assert!(!mapped_transport_matches(
+            &device,
+            capabilities::FlydigiBus::Wireless
+        ));
+        device["transport"] = json!("receiver");
+        assert!(!mapped_transport_matches(
+            &device,
+            capabilities::FlydigiBus::Wired
+        ));
+        assert!(!mapped_transport_matches(
+            &device,
+            capabilities::FlydigiBus::Wireless
+        ));
+        device["hardwareCapabilities"]["evidence"]["transport"] = json!("receiver");
+        assert!(mapped_transport_matches(
+            &device,
+            capabilities::FlydigiBus::Wireless
+        ));
+        assert!(!mapped_transport_matches(
+            &device,
+            capabilities::FlydigiBus::Unknown
+        ));
+    }
     use serde_json::json;
     use std::time::Duration;
 
@@ -1293,6 +1356,8 @@ mod tests {
             arrival: Some(arrival),
             usb_arrival: Some(arrival),
             descriptor: expected_descriptor(),
+            interface_group: flydigi::IgGroup::parse("IG_00").unwrap(),
+            bus: capabilities::FlydigiBus::Wireless,
         }
     }
 
@@ -1749,6 +1814,10 @@ mod tests {
         let first = identity(r"\\?\hid#vid_37d7&pid_2501&ig_00#one", [1; 16], 7);
         let replug = identity(r"\\?\hid#vid_37d7&pid_2501&ig_00#one", [1; 16], 8);
         let moved = identity(r"\\?\hid#vid_37d7&pid_2501&ig_00#two", [1; 16], 8);
+        let mut group_changed = first.clone();
+        group_changed.interface_group = flydigi::IgGroup::parse("IG_02").unwrap();
+        group_changed.path = r"\\?\hid#vid_37d7&pid_2501&ig_02#one".into();
+        group_changed.hid_instance = r"HID\VID_37D7&PID_2501&IG_02\one".into();
         let mut state = TargetState::default();
         state.observe_identity(&first);
         assert!(state.begin(1, now));
@@ -1760,6 +1829,8 @@ mod tests {
         state.observe_identity(&replug);
         assert_eq!(state.lookup(now), Lookup::Start);
         state.observe_identity(&moved);
+        assert_eq!(state.lookup(now), Lookup::Start);
+        state.observe_identity(&group_changed);
         assert_eq!(state.lookup(now), Lookup::Start);
         state.observe_identity(&replug);
         assert!(state.begin(2, now));
@@ -1808,7 +1879,7 @@ mod tests {
             state.lookup(now + Duration::from_millis(120)),
             Lookup::Start
         ));
-        let waiting = unavailable("device", "waiting", 25);
+        let waiting = unavailable("device", "IG_00", "waiting", 25);
         assert_eq!(waiting["available"], false);
         assert_eq!(waiting["lastValidAgeMs"], Value::Null);
         assert_eq!(waiting["axes"], Value::Null);
@@ -1817,9 +1888,10 @@ mod tests {
     #[test]
     fn valid_response_carries_the_sample_but_never_independent_triggers() {
         let sample = sample();
-        let value = response("device", "valid", Some((&sample, 42)), 25);
+        let value = response("device", "IG_00", "valid", Some((&sample, 42)), 25);
         assert_eq!(value["available"], true);
         assert_eq!(value["state"], "valid");
+        assert_eq!(value["interfaceGroup"], "IG_00");
         assert_eq!(value["lastValidAgeMs"], 42);
         assert_eq!(value["buttons"], sample.buttons);
         assert_eq!(value["axes"], json!(sample.axes));
@@ -1830,6 +1902,9 @@ mod tests {
         assert_eq!(value["outputVerified"], false);
         assert_eq!(value["physicalBindingVerified"], false);
         assert_eq!(value["mappedPhysicalBindingVerified"], true);
+        let wired = response("device", "IG_02", "valid", Some((&sample, 42)), 25);
+        assert_eq!(wired["interfaceGroup"], "IG_02");
+        assert!(wired["message"].as_str().unwrap().contains("IG_02"));
         for state in [
             "waiting",
             "busy",
@@ -1838,7 +1913,7 @@ mod tests {
             "invalid",
             "stale",
         ] {
-            let value = unavailable("device", state, 25);
+            let value = unavailable("device", "IG_00", state, 25);
             assert_eq!(value["available"], false, "{state}");
             assert_eq!(value["lastValidAgeMs"], Value::Null, "{state}");
             assert_eq!(value["buttons"], Value::Null, "{state}");
@@ -1873,7 +1948,7 @@ mod tests {
         let generation = state.confirm(1, &identity, now).unwrap();
         assert!(state.fail_confirmed(1, generation, Status::Invalid, now));
         assert!(matches!(state.lookup(now), Lookup::Invalid { .. }));
-        let value = unavailable("device", "invalid", 100);
+        let value = unavailable("device", "IG_00", "invalid", 100);
         assert_eq!(value["available"], false);
         assert_eq!(value["buttons"], Value::Null);
         assert_eq!(value["axes"], Value::Null);
@@ -1890,10 +1965,10 @@ mod tests {
             "input":true,"inputObserved":true,"sessionAttached":false,
             "mappedPath":r"\\?\hid#vid_37d7&pid_2501&ig_00#one",
             "mappedPhysicalBindingVerified":true,
-            "mappedInput":{"source":SOURCE,"mappedPhysicalBindingVerified":true,"descriptor":expected_descriptor()},
+            "mappedInput":{"source":SOURCE,"mappedPhysicalBindingVerified":true,"interfaceGroup":"IG_00","descriptor":expected_descriptor()},
             "hardwareCapabilities":{
                 "model":{"brand":"flydigi","code":"APEX5"},
-                "mappedInput":{"source":SOURCE,"mappedPhysicalBindingVerified":true,"descriptor":expected_descriptor()},
+                "mappedInput":{"source":SOURCE,"mappedPhysicalBindingVerified":true,"interfaceGroup":"IG_00","descriptor":expected_descriptor()},
                 "output":{"applicationEligible":false,"hardwareVerified":false},
                 "evidence":{"physicalBinding":"unverified","inputObserved":true,"sessionAttached":false}
             }
@@ -1913,11 +1988,21 @@ mod tests {
             |d: &mut Value| d["outputVerified"] = json!(true),
             |d: &mut Value| d["sessionAttached"] = json!(true),
             |d: &mut Value| d["mappedInput"]["source"] = json!("xinput"),
+            |d: &mut Value| d["mappedInput"]["interfaceGroup"] = json!("IG_02"),
+            |d: &mut Value| {
+                d["mappedInput"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("interfaceGroup");
+            },
             |d: &mut Value| d["mappedInput"]["mappedPhysicalBindingVerified"] = json!(false),
             |d: &mut Value| d["mappedInput"]["descriptor"] = Value::Null,
             |d: &mut Value| d["hardwareCapabilities"]["model"]["brand"] = json!("beitong"),
             |d: &mut Value| d["hardwareCapabilities"]["model"]["code"] = json!("KP70C"),
             |d: &mut Value| d["hardwareCapabilities"]["mappedInput"]["source"] = json!("xinput"),
+            |d: &mut Value| {
+                d["hardwareCapabilities"]["mappedInput"]["interfaceGroup"] = json!("IG_02");
+            },
             |d: &mut Value| d["hardwareCapabilities"]["mappedInput"]["descriptor"] = Value::Null,
             |d: &mut Value| {
                 d["hardwareCapabilities"]["output"]["applicationEligible"] = json!(true)
@@ -1928,6 +2013,8 @@ mod tests {
             |d: &mut Value| d["hardwareCapabilities"]["output"]["hardwareVerified"] = json!(true),
             |d: &mut Value| d["hardwareCapabilities"]["evidence"]["sessionAttached"] = json!(true),
             |d: &mut Value| d["mappedPath"] = json!(r"\\?\hid#vid_20bc&pid_2501&ig_00#one"),
+            |d: &mut Value| d["mappedPath"] = json!(r"\\?\hid#vid_37d7&pid_2501&ig_02#one"),
+            |d: &mut Value| d["mappedPath"] = json!(r"\\?\hid#vid_37d7&pid_2501&ig_0g#one"),
             |d: &mut Value| d["containerId"] = json!("02".repeat(16)),
         ] {
             let mut bad = device.clone();
@@ -1937,23 +2024,31 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "live Windows read-only IG00 probe; never run automatically and never prints raw input"]
+    #[ignore = "live Windows read-only IG_0x probe; never run automatically and never prints raw input"]
     fn live_ig00_read_only_probe() {
         let devices = flydigi::scan().unwrap().0;
         let device = devices
             .iter()
             .find(|device| device["mappedPhysicalBindingVerified"] == true)
-            .expect("strictly verified APEX 5 IG00 receiver");
+            .expect("strictly verified APEX 5 IG_0x receiver");
         assert_eq!(device["outputVerified"], false);
+        let group = device["mappedInput"]["interfaceGroup"]
+            .as_str()
+            .expect("verified input group");
+        assert!(flydigi::IgGroup::parse(group).is_some());
+        if let Ok(expected) = std::env::var("BT_HAPTICS_EXPECT_LIVE_IG_GROUP") {
+            assert_eq!(group, expected);
+        }
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut saw_valid = false;
         while Instant::now() < deadline {
             let response = read(device).unwrap();
             assert!(
                 response.is_object(),
-                "live IG00 probe lost strict device evidence"
+                "live IG_0x probe lost strict device evidence"
             );
             assert_eq!(response["source"], SOURCE);
+            assert_eq!(response["interfaceGroup"], group);
             assert_eq!(response["outputVerified"], false);
             assert_eq!(response["mappedPhysicalBindingVerified"], true);
             if response["state"] == "valid" && response["available"] == true {
@@ -1962,15 +2057,15 @@ mod tests {
                 assert_eq!(response["extraButtons"], Value::Null);
                 let age = response["lastValidAgeMs"]
                     .as_u64()
-                    .expect("valid live IG00 sample must carry an integer age");
-                assert!(age < FRESH_MS, "live IG00 sample age exceeds TTL");
+                    .expect("valid live IG_0x sample must carry an integer age");
+                assert!(age < FRESH_MS, "live IG_0x sample age exceeds TTL");
                 let buttons = response["buttons"]
                     .as_u64()
-                    .expect("valid live IG00 sample must carry buttons");
+                    .expect("valid live IG_0x sample must carry buttons");
                 assert!(buttons <= 0xffff && buttons & 0x00c0 == 0);
                 let axes = response["axes"]
                     .as_array()
-                    .expect("valid live IG00 sample must carry axes");
+                    .expect("valid live IG_0x sample must carry axes");
                 assert_eq!(axes.len(), 4);
                 assert!(axes.iter().all(|axis| {
                     axis.as_f64()
@@ -1984,7 +2079,7 @@ mod tests {
                 );
                 assert!(
                     response["z"].as_u64().is_some_and(|z| z <= 0xffff),
-                    "valid live IG00 sample must carry a combined Z value"
+                    "valid live IG_0x sample must carry a combined Z value"
                 );
                 saw_valid = true;
                 break;
@@ -1995,7 +2090,7 @@ mod tests {
         }
         assert!(
             saw_valid,
-            "live IG00 probe did not observe a fresh valid mapped sample within 2s"
+            "live IG_0x probe did not observe a fresh valid mapped sample within 2s"
         );
     }
 }

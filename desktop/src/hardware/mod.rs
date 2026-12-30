@@ -31,7 +31,7 @@ pub(crate) fn hold_device_for_test(id: &str) -> native::TestHold {
 pub use system::{drivers, fresh_drivers, login, preview_drivers, recover, set_login, usbip};
 pub use xinput::{can_grip, input};
 
-/// User-requested read-only IG00 mapped input. The HTTP layer chooses this
+/// User-requested read-only IG_0x mapped input. The HTTP layer chooses this
 /// only for devices whose strict mapped evidence was verified during scan.
 pub(crate) fn mapped_input_read(device: &Value) -> Result<Value> {
     mapped_input::read(device)

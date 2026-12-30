@@ -97,17 +97,44 @@ pub(super) fn flydigi_info(
     input: bool,
     identity_ok: bool,
     mapped: capabilities::MappedInputEvidence,
-    receiver: bool,
+    bus: capabilities::FlydigiBus,
 ) -> Value {
     let id = flydigi_id(container);
     let mapped_verified = mapped.mapped_physical_binding_verified;
     let mapped_evidence = mapped;
+    let receiver = matches!(bus, capabilities::FlydigiBus::Wireless);
+    let wired = matches!(bus, capabilities::FlydigiBus::Wired);
+    let transport = match bus {
+        capabilities::FlydigiBus::Wireless => "receiver",
+        capabilities::FlydigiBus::Wired => "usb",
+        capabilities::FlydigiBus::Unknown => "unknown",
+    };
+    let group = mapped_evidence.interface_group.as_deref().unwrap_or("HID");
     let status = if mapped_verified {
-        "已绑定 IG00 固件映射只读输入（XInput 槽位仍未绑定，禁止输出）"
+        format!("已绑定 {group} 固件映射只读输入（XInput 槽位仍未绑定，禁止输出）")
     } else if input {
-        "发现精确 XInput 槽位（仅只读观察，物理绑定未验证）"
+        "发现精确 XInput 槽位（仅只读观察，物理绑定未验证）".to_owned()
     } else {
-        "设备候选：输入证据不足，禁止输出"
+        "设备候选：输入证据不足，禁止输出".to_owned()
+    };
+    let details = if mapped_verified {
+        match bus {
+            capabilities::FlydigiBus::Wireless => {
+                format!("APEX5 · {group} 固件映射只读 · 2.4G 接收端已识别（控制器唤醒未确认）")
+            }
+            capabilities::FlydigiBus::Wired => {
+                format!("APEX5 · {group} 固件映射只读 · USB 有线已识别（XInput 槽位仍未绑定）")
+            }
+            capabilities::FlydigiBus::Unknown => {
+                format!("APEX5 · {group} 固件映射只读（连接方式未确认，XInput 槽位仍未绑定）")
+            }
+        }
+    } else if receiver {
+        "APEX5 · 2.4G 接收端已识别（HID 映射未验证，控制器唤醒未确认）".to_owned()
+    } else if wired {
+        "APEX5 · USB 有线已识别（HID 映射未验证，控制器唤醒未确认）".to_owned()
+    } else {
+        "APEX5 · 候选只读 · USB / 2.4G 未区分".to_owned()
     };
     let observed = capability::path_identity(path);
     let observed_vendor = observed.map(|(vid, _)| format!("{vid:04X}"));
@@ -118,7 +145,7 @@ pub(super) fn flydigi_info(
         observed_vendor.as_deref(),
         observed_product.as_deref(),
         Some(mapped_evidence.clone()),
-        receiver,
+        bus,
     );
     json!({
         "pid":"2501","id":id,"path":path,"reportPath":report,"settingsKey":id,
@@ -126,7 +153,7 @@ pub(super) fn flydigi_info(
         "containerId":hex::encode_upper(container),
         "name":"飞智八爪鱼5（APEX 5）","modelCode":"APEX5",
         "art":"flydigi/apex5-generic","face":null,
-        "transport":if receiver {"receiver"} else {"unknown"},
+        "transport":transport,
         "access":"readonly","sessionAttached":false,
         "input":input,"inputObserved":input,"verified":false,"candidate":true,
         "outputVerified":false,
@@ -148,15 +175,7 @@ pub(super) fn flydigi_info(
         },
         "dsBridge": ds_bridge("2501", path, false, input, DsFacts::default()),
         "hardwareCapabilities": hardware,
-        "details":if receiver && mapped_verified {
-            "APEX5 · IG00 固件映射只读 · 2.4G 接收端已识别（控制器唤醒未确认）"
-        } else if mapped_verified {
-            "APEX5 · IG00 固件映射只读（USB 接收端描述未确认，控制器唤醒未确认）"
-        } else if receiver {
-            "APEX5 · 2.4G 接收端已识别（IG00 映射未验证，控制器唤醒未确认）"
-        } else {
-            "APEX5 · 候选只读 · USB / 2.4G 未区分"
-        },
+        "details":details,
         "status":status
     })
 }
