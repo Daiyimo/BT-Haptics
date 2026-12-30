@@ -199,6 +199,7 @@ pub struct Mixer {
     last_seq: Option<u64>,
     last_tick: Vec<Option<u64>>,
     last_end: Vec<u64>,
+    current_pcm: Vec<Option<(u64, bool)>>,
     received: HashSet<usize>,
     samples: Vec<Option<(u64, [f32; 2])>>,
     freq: u64,
@@ -236,6 +237,7 @@ impl Mixer {
             last_seq: None,
             last_tick: vec![None; n],
             last_end: vec![0; n],
+            current_pcm: vec![None; n],
             received: HashSet::new(),
             samples: vec![None; MAX_WINDOW],
             freq,
@@ -248,6 +250,38 @@ impl Mixer {
     }
     pub fn stats(&self) -> &MixStats {
         &self.stats
+    }
+    /// Current PCM receipt by original source time, never by heartbeat.
+    pub fn pcm_status(&self, now: u64) -> (usize, &'static str) {
+        if self.closed {
+            return (0, "expired");
+        }
+        let mut groups = 0;
+        let mut audible = false;
+        for &group in &self.selected {
+            if let Some((tick, nonzero)) = self.current_pcm[group]
+                && now
+                    .checked_sub(tick)
+                    .is_some_and(|age| age <= self.freq / 5)
+            {
+                groups += 1;
+                audible |= nonzero;
+            }
+        }
+        (
+            groups,
+            if groups == 0 {
+                if self.received.is_empty() {
+                    "waiting"
+                } else {
+                    "expired"
+                }
+            } else if audible {
+                "active"
+            } else {
+                "silent"
+            },
+        )
     }
     pub fn close(&mut self) {
         self.closed = true;
@@ -297,17 +331,20 @@ impl Mixer {
             self.stats.overlap += 1
         }
         self.last_end[h.group] = self.last_end[h.group].max(end);
+        let end = end.min(self.next.saturating_add(MAX_WINDOW as u64));
+        if from >= end {
+            return Ok(());
+        }
         self.received.insert(h.group);
         self.stats.received_groups = self.received.len();
+        let mut audible = false;
         for i in from..end {
             // Bound absolute look-ahead and history. Drop consumed range, never replay.
-            if i >= self.next.saturating_add(MAX_WINDOW as u64) {
-                break;
-            }
             let off = (i - start) as usize * 4;
             let l = i16::from_le_bytes(payload[off..off + 2].try_into().unwrap()) as f32 / 32768.;
             let r =
                 i16::from_le_bytes(payload[off + 2..off + 4].try_into().unwrap()) as f32 / 32768.;
+            audible |= l != 0. || r != 0.;
             let slot = &mut self.samples[(i % MAX_WINDOW as u64) as usize];
             if slot.is_none_or(|(tag, _)| tag != i) {
                 *slot = Some((i, [0.; 2]));
@@ -316,6 +353,7 @@ impl Mixer {
             dst[0] += l;
             dst[1] += r;
         }
+        self.current_pcm[h.group] = Some((h.tick, audible));
         self.stats.valid += 1;
         Ok(())
     }
@@ -574,6 +612,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn duplicate_or_control_time_cannot_renew_live_pcm_status() {
+        let t = GroupTable::new(vec![group("g", None, false)]).unwrap();
+        let mut m = Mixer::new(t, vec![0], 48000, 10000).unwrap();
+        assert_eq!(m.pcm_status(10000), (0, "waiting"));
+        let h = AudioHeader {
+            group: 0,
+            frames: 480,
+            tick: 10000,
+            seq: 0,
+        };
+        m.ingest(h, &pcm(1, 0, 480), 10480).unwrap();
+        assert_eq!(m.pcm_status(10480), (1, "active"));
+        m.ingest(AudioHeader { seq: 1, ..h }, &pcm(0, 0, 480), 11000)
+            .unwrap();
+        assert_eq!(m.pcm_status(11000), (1, "active"));
+        assert_eq!(m.pcm_status(20000), (0, "expired"));
+        // A later actual silent packet is directly observed.
+        m.ingest(
+            AudioHeader {
+                seq: 2,
+                tick: 12000,
+                ..h
+            },
+            &pcm(0, 0, 480),
+            12480,
+        )
+        .unwrap();
+        assert_eq!(m.pcm_status(12480), (1, "silent"));
+    }
     #[test]
     fn eight_groups_bounded_soft_mix_and_single_group_preserved() {
         let table = || {

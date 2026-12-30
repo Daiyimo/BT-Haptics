@@ -49,11 +49,12 @@ use windows::{
             RemoteDesktop::ProcessIdToSessionId,
             Threading::{
                 CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcess,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                QueryFullProcessImageNameW, WaitForSingleObject,
             },
         },
     },
-    core::{BOOL, PCWSTR},
+    core::{BOOL, PCWSTR, PWSTR},
 };
 const MAX_JSON: usize = 4 * 1024 * 1024;
 const AUDIO_LIMIT: usize = 256 * 1024;
@@ -128,6 +129,27 @@ struct Peer {
     birth: u64,
     sid: Vec<u8>,
     session: u32,
+    image: String,
+}
+fn peer_image(handle: windows::Win32::Foundation::HANDLE) -> Result<String> {
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )?;
+    }
+    if len == 0 || len as usize >= buf.len() {
+        return Err(fail("peer image size"));
+    }
+    let image = String::from_utf16(&buf[..len as usize])?;
+    if image.chars().any(char::is_control) {
+        return Err(fail("peer image invalid"));
+    }
+    Ok(image)
 }
 impl Peer {
     fn open(pid: u32, expected_birth: Option<u64>) -> Result<Self> {
@@ -151,12 +173,14 @@ impl Peer {
         {
             return Err(fail("peer identity, user or session changed"));
         }
+        let image = peer_image(h.0)?;
         Ok(Self {
             _handle: h,
             pid,
             birth,
             sid,
             session,
+            image,
         })
     }
     fn exact(s: &str) -> Result<Self> {
@@ -182,11 +206,12 @@ impl Peer {
             && apex_ring::creation_time(self._handle.0) == Ok(self.birth)
             && apex_ring::token_sid(self._handle.0).ok().as_ref() == Some(&self.sid)
             && session_id(self.pid).ok() == Some(self.session)
+            && peer_image(self._handle.0).ok().as_ref() == Some(&self.image)
     }
 }
-struct Pipe(Handle);
-// A Pipe is moved between threads only with unique ownership. All operations
-// retire their OVERLAPPED before returning, so no borrowed buffer survives.
+struct Pipe(Handle, AtomicBool);
+// Unique owner; I/O owns its memory. Unconfirmed cancellation is terminal and
+// retains the one in-flight allocation until this dedicated process exits.
 unsafe impl Send for Pipe {}
 impl Pipe {
     fn server(name: &str, control: bool, sd: &Descriptor) -> Result<Self> {
@@ -213,25 +238,29 @@ impl Pipe {
         if h == INVALID_HANDLE_VALUE {
             return Err(fail("create private pipe"));
         }
-        Ok(Self(Handle(h)))
+        Ok(Self(Handle(h), AtomicBool::new(false)))
     }
-    fn io(
+    fn owned_io(
         &self,
         deadline: Instant,
         connect: bool,
-        io: impl FnOnce(*mut OVERLAPPED) -> windows::core::Result<()>,
-    ) -> Result<u32> {
+        mut buffer: Box<[u8]>,
+        io: impl FnOnce(&mut [u8], &mut OVERLAPPED) -> windows::core::Result<()>,
+    ) -> Result<(u32, Box<[u8]>)> {
+        if self.1.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Err(fail("pipe terminal or deadline"));
+        }
         let event = Handle(unsafe { CreateEventW(None, true, false, None)? });
-        let mut ov = OVERLAPPED {
+        let mut ov = Box::new(OVERLAPPED {
             hEvent: event.0,
             ..Default::default()
-        };
-        let result = io(&mut ov);
-        if let Err(e) = result {
+        });
+        if let Err(e) = io(&mut buffer, &mut ov) {
             if connect && e.code() == ERROR_PIPE_CONNECTED.to_hresult() {
-                return Ok(0);
+                return Ok((0, buffer));
             }
             if e.code() != ERROR_IO_PENDING.to_hresult() {
+                self.1.store(true, Ordering::Release);
                 return Err(fail("pipe I/O failed"));
             }
             let ms = deadline
@@ -239,24 +268,37 @@ impl Pipe {
                 .as_millis()
                 .min(u32::MAX as u128) as u32;
             if unsafe { WaitForSingleObject(event.0, ms) } != WAIT_OBJECT_0 {
+                self.1.store(true, Ordering::Release);
                 unsafe {
-                    let _ = CancelIoEx(self.0.0, Some(&ov));
-                    let mut ignored = 0;
-                    let _ = GetOverlappedResult(self.0.0, &ov, &mut ignored, true);
+                    let _ = CancelIoEx(self.0.0, Some(&*ov));
+                    if WaitForSingleObject(event.0, 250) != WAIT_OBJECT_0 {
+                        // The kernel may still reference these heap allocations.
+                        // This relay is terminal, closes this handle, never retries,
+                        // and retains only this one incomplete operation until exit.
+                        std::mem::forget(event);
+                        std::mem::forget(ov);
+                        std::mem::forget(buffer);
+                        return Err(fail("pipe cancellation unconfirmed"));
+                    }
                 }
                 return Err(fail("pipe I/O deadline"));
             }
         }
         let mut transferred = 0;
-        unsafe {
-            GetOverlappedResult(self.0.0, &ov, &mut transferred, false)?;
+        if let Err(e) = unsafe { GetOverlappedResult(self.0.0, &*ov, &mut transferred, false) } {
+            self.1.store(true, Ordering::Release);
+            return Err(e.into());
         }
-        Ok(transferred)
+        Ok((transferred, buffer))
     }
+
     fn connect(&self, deadline: Instant) -> Result<()> {
-        self.io(deadline, true, |ov| unsafe {
-            ConnectNamedPipe(self.0.0, Some(ov))
-        })?;
+        self.owned_io(
+            deadline,
+            true,
+            Vec::new().into_boxed_slice(),
+            |_, ov| unsafe { ConnectNamedPipe(self.0.0, Some(ov)) },
+        )?;
         Ok(())
     }
     fn peer(&self) -> Result<(u32, u32)> {
@@ -272,9 +314,7 @@ impl Pipe {
             if Instant::now() >= deadline {
                 return Err(fail("read deadline"));
             }
-            let n = self.io(deadline, false, |ov| unsafe {
-                ReadFile(self.0.0, Some(bytes), None, Some(ov))
-            })? as usize;
+            let n = self.read_chunk(&mut bytes[..], deadline)? as usize;
             if n == 0 || n > bytes.len() {
                 return Err(fail("pipe EOF"));
             }
@@ -282,20 +322,40 @@ impl Pipe {
         }
         Ok(())
     }
+    fn read_chunk(&self, dst: &mut [u8], deadline: Instant) -> Result<u32> {
+        let (n, buffer) = self.owned_io(
+            deadline,
+            false,
+            vec![0; dst.len()].into_boxed_slice(),
+            |bytes, ov| unsafe { ReadFile(self.0.0, Some(bytes), None, Some(ov)) },
+        )?;
+        if n as usize > dst.len() {
+            return Err(fail("pipe read length"));
+        }
+        dst[..n as usize].copy_from_slice(&buffer[..n as usize]);
+        Ok(n)
+    }
     fn write_all(&self, mut bytes: &[u8], deadline: Instant) -> Result<()> {
         while !bytes.is_empty() {
             if Instant::now() >= deadline {
                 return Err(fail("write deadline"));
             }
-            let n = self.io(deadline, false, |ov| unsafe {
-                WriteFile(self.0.0, Some(bytes), None, Some(ov))
-            })? as usize;
+            let n = self.write_chunk(bytes, deadline)? as usize;
             if n == 0 || n > bytes.len() {
                 return Err(fail("pipe write EOF"));
             }
             bytes = &bytes[n..];
         }
         Ok(())
+    }
+    fn write_chunk(&self, bytes: &[u8], deadline: Instant) -> Result<u32> {
+        let (n, _) = self.owned_io(
+            deadline,
+            false,
+            bytes.to_vec().into_boxed_slice(),
+            |buf, ov| unsafe { WriteFile(self.0.0, Some(buf), None, Some(ov)) },
+        )?;
+        Ok(n)
     }
     fn available(&self) -> Result<usize> {
         let mut n = 0;
@@ -308,9 +368,46 @@ impl Pipe {
 struct Control {
     pipe: Pipe,
     id: u64,
+    connected: bool,
+    capturing: bool,
+    poisoned: bool,
+    cleaned: bool,
 }
 impl Control {
+    fn cleanup(&mut self) -> bool {
+        if self.cleaned {
+            return true;
+        }
+        self.cleaned = true;
+        let affected = self.capturing || self.connected;
+        if !affected {
+            return true;
+        }
+        if !self.poisoned
+            && self.capturing
+            && let Ok(s) =
+                self.call::<AdapterStatus>("StopCapture", Value::Null, Duration::from_millis(700))
+        {
+            self.capturing = s.capturing;
+        }
+        let confirmed = !self.poisoned
+            && self
+                .call::<AdapterStatus>("Disconnect", Value::Null, Duration::from_millis(700))
+                .is_ok_and(|s| !s.connected && !s.capturing);
+        if confirmed {
+            self.capturing = false;
+            self.connected = false;
+        } else {
+            let _ = publish_event(json!({"event":"cleanup-unknown"}));
+        }
+        confirmed
+    }
     fn call<T: DeserializeOwned>(&mut self, method: &str, args: Value, dur: Duration) -> Result<T> {
+        if self.poisoned {
+            return Err(fail(
+                "provider control framing is uncertain; no further command sent; manually stop the trusted provider",
+            ));
+        }
         self.id = self
             .id
             .checked_add(1)
@@ -321,25 +418,63 @@ impl Control {
         if payload.len() > MAX_JSON {
             return Err(fail("JSON request limit"));
         }
-        self.pipe
-            .write_all(&(payload.len() as u32).to_le_bytes(), deadline)?;
-        self.pipe.write_all(&payload, deadline)?;
+        if let Err(error) = self
+            .pipe
+            .write_all(&(payload.len() as u32).to_le_bytes(), deadline)
+        {
+            self.poisoned = true;
+            return Err(error);
+        }
+        if let Err(error) = self.pipe.write_all(&payload, deadline) {
+            self.poisoned = true;
+            return Err(error);
+        }
         let mut size = [0; 4];
-        self.pipe.read_exact(&mut size, deadline)?;
+        if let Err(error) = self.pipe.read_exact(&mut size, deadline) {
+            self.poisoned = true;
+            return Err(error);
+        }
         let n = u32::from_le_bytes(size) as usize;
         if !(2..=MAX_JSON).contains(&n) {
+            self.poisoned = true;
             return Err(fail("response size"));
         }
         let mut data = vec![0; n];
-        self.pipe.read_exact(&mut data, deadline)?;
-        let response: Value = serde_json::from_slice(&data)?;
-        if response["version"] != 1
-            || response["id"].as_u64() != Some(self.id)
-            || response["ok"] != true
-        {
+        if let Err(error) = self.pipe.read_exact(&mut data, deadline) {
+            self.poisoned = true;
+            return Err(error);
+        }
+        let response: Value = match serde_json::from_slice(&data) {
+            Ok(value) => value,
+            Err(error) => {
+                self.poisoned = true;
+                return Err(error.into());
+            }
+        };
+        if response["version"] != 1 || response["id"].as_u64() != Some(self.id) {
+            self.poisoned = true;
             return Err(fail("provider response rejected/version/id mismatch"));
         }
-        Ok(serde_json::from_value(response["result"].clone())?)
+        if !response["ok"].is_boolean() {
+            self.poisoned = true;
+            return Err(fail("provider response malformed"));
+        }
+        if response["ok"] == false {
+            // A correctly framed negative response leaves framing intact.
+            return Err(fail("provider rejected request"));
+        }
+        match serde_json::from_value(response["result"].clone()) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                self.poisoned = true;
+                Err(error.into())
+            }
+        }
+    }
+}
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.cleanup();
     }
 }
 struct RingWriter {
@@ -568,10 +703,10 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
         return Err(fail("pipe peers differ"));
     }
     let peer = Peer::open(cp.0, None)?;
-    if cp.1 != peer.session || !peer.verified() {
+    if cp.1 != peer.session || !peer.verified() || control.peer()? != cp || audio.peer()? != cp {
         return Err(fail("pipe peer invalid"));
     }
-    publish_event(json!({"event":"peer","identity":peer.identity()}))?;
+    publish_event(json!({"event":"peer","identity":peer.identity(),"image":peer.image}))?;
     let approval = await_cmd(&rx, "approve")?;
     if approval["identity"] != peer.identity()
         || !peer.verified()
@@ -584,17 +719,29 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
     let mut control = Control {
         pipe: control,
         id: 0,
+        connected: false,
+        capturing: false,
+        poisoned: false,
+        cleaned: false,
     };
     let info: AdapterInfo = control.call("GetInfo", Value::Null, Duration::from_secs(8))?;
     validate_info(&info)?;
+    if !peer.verified() || !game.verified() || control.pipe.peer()? != cp || audio.peer()? != cp {
+        return Err(fail("peer/game changed after provider info"));
+    }
+    // Even a negative or malformed response may follow a completed action;
+    // the known framing path allows Disconnect, the uncertain one reports it.
+    control.connected = true;
     let connected: AdapterStatus = control.call(
         "Connect",
         json!({"processId":game.pid,"gamePath":null}),
         Duration::from_secs(15),
     )?;
+    control.capturing = connected.capturing;
     if !connected.connected || connected.capturing {
         return Err(fail("Connect returned invalid state"));
     }
+    control.connected = true;
     let groups: Vec<Group> = control.call("GetAudioGroups", Value::Null, Duration::from_secs(8))?;
     let table = GroupTable::new(groups).map_err(fail)?;
     publish_event(
@@ -612,12 +759,13 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
         .iter()
         .map(|&i| table.groups()[i].id.clone())
         .collect();
-    if !peer.verified() || !game.verified() {
+    if !peer.verified() || !game.verified() || control.pipe.peer()? != cp || audio.peer()? != cp {
         return Err(fail("peer or game ended before capture"));
     }
     // No local game opening, injection or adapter launch; only the approved
     // provider receives the explicit public Connect/StartCapture requests.
     let start_tick = apex_ring::qpc_now()?;
+    control.capturing = true;
     let started: AdapterStatus = control.call(
         "StartCapture",
         json!({"groupIds":actual_ids}),
@@ -626,7 +774,12 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
     if !started.connected || !started.capturing {
         return Err(fail("StartCapture returned invalid state"));
     }
-    let mut ring = RingWriter::new(format!(r"Local\{key}-mix"), &sd, start_tick)?;
+    control.capturing = true;
+    let mut ring = RingWriter::new(
+        format!(r"Local\BTHaptics-Apex-{}-mix", nonce()?),
+        &sd,
+        start_tick,
+    )?;
     // Both modes admit the same 2048-frame V1 block; direct external rings are unaffected.
     let playout_ms = 50;
     let mut mix = Mixer::new_with_playout(table, selected, ring.freq, start_tick, playout_ms)
@@ -647,29 +800,19 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
                 match control.call::<AdapterStatus>(
                     "GetStatus",
                     Value::Null,
-                    Duration::from_secs(2),
+                    Duration::from_secs(1),
                 ) {
                     Ok(s) if s.connected && s.capturing && s.dropped_blocks >= 0 => {}
                     _ => {
                         thread_health.store(false, Ordering::Release);
-                        return;
+                        return control.cleanup();
                     }
                 }
                 next = Instant::now() + Duration::from_secs(1);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        // No retry if a control timeout/invalid response has made the epoch uncertain.
-        if control
-            .call::<AdapterStatus>("StopCapture", Value::Null, Duration::from_millis(1000))
-            .is_ok()
-        {
-            let _ = control.call::<AdapterStatus>(
-                "Disconnect",
-                Value::Null,
-                Duration::from_millis(1000),
-            );
-        }
+        control.cleanup()
     });
     let result = (|| -> Result<()> {
         let host_pid = unsafe { GetCurrentProcessId() };
@@ -688,9 +831,8 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
                     bound = true;
                 }
 
-                Ok(_) | Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err(fail("provider session command closed/changed"));
-                }
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                Ok(_) => return Err(fail("provider session command changed")),
                 Err(mpsc::TryRecvError::Empty) => {}
             }
             if !bound && Instant::now() >= bind_deadline {
@@ -717,8 +859,9 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
             ring.beat()?;
             if status_at.elapsed() >= Duration::from_millis(250) {
                 let s = mix.stats();
+                let (current_groups, pcm_phase) = mix.pcm_status(apex_ring::qpc_now()?);
                 publish_event(
-                    json!({"event":"status","receivedGroups":s.received_groups,"validPackets":s.valid,"stalePackets":s.stale,"droppedSequence":s.skipped_seq,"overlapPackets":s.overlap,"renderedBlocks":s.emitted_blocks}),
+                    json!({"event":"status","receivedGroups":s.received_groups,"currentGroups":current_groups,"pcmPhase":pcm_phase,"validPackets":s.valid,"stalePackets":s.stale,"droppedSequence":s.skipped_seq,"overlapPackets":s.overlap,"renderedBlocks":s.emitted_blocks}),
                 )?;
                 status_at = Instant::now();
             }
@@ -728,7 +871,14 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
     drop(ring);
     mix.close();
     stop.store(true, Ordering::Release);
-    let _ = monitor.join();
+    let cleanup_ok = monitor.join().unwrap_or(false);
+    if !cleanup_ok {
+        let _ = publish_event(json!({"event":"cleanup-unknown"}));
+        let _ = publish_event(json!({"event":"error"}));
+        return Err(fail(
+            "provider state unknown; manually stop the trusted provider",
+        ));
+    }
     if result.is_ok() {
         publish_event(json!({"event":"stopped"}))?;
     } else {
@@ -865,6 +1015,114 @@ mod tests {
             methods
         })
     }
+    #[test]
+    fn actual_cancel_after_connect_disconnects_without_starting_capture() {
+        struct Cleanup(Child);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let owner = Peer::open(std::process::id(), None).unwrap();
+        let mut child = Cleanup(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "win::apex_provider_host::tests::synthetic_provider_host_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("BTH_SYNTHETIC_PROVIDER_GAME", owner.identity())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let (tx, rx) = mpsc::channel::<Value>();
+        let stdout = child.0.stdout.take().unwrap();
+        let reader = thread::spawn(move || {
+            for line in BufReader::new(stdout)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if let Some(i) = line.find('{')
+                    && let Ok(v) = serde_json::from_str(&line[i..])
+                    && tx.send(v).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let receive = |expected: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while let Ok(v) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                if v["event"] == expected {
+                    return v;
+                }
+            }
+            panic!("missing synthetic host phase {expected}")
+        };
+        let pipes = receive("pipes");
+        let adapter = mock_adapter(
+            pipes["control"].as_str().unwrap().to_owned(),
+            pipes["audio"].as_str().unwrap().to_owned(),
+        );
+        let peer = receive("peer");
+        assert_eq!(peer["identity"], owner.identity());
+        assert_eq!(peer["image"], owner.image);
+        writeln!(
+            child.0.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"cmd":"approve","identity":owner.identity()})
+        )
+        .unwrap();
+        receive("groups");
+        drop(child.0.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            if child.0.try_wait().unwrap().is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "synthetic relay did not stop");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let methods = adapter.join().unwrap();
+        assert_eq!(
+            methods,
+            ["GetInfo", "Connect", "GetAudioGroups", "Disconnect"]
+        );
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn actual_pipe_read_timeout_is_terminal_and_bounded() {
+        let sd = Descriptor::current().unwrap();
+        let name = format!("BTHaptics-Apex-{}-timeout", nonce().unwrap());
+        let pipe = Pipe::server(&name, true, &sd).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let peer = thread::spawn(move || {
+            let _client = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\{name}"))
+                .unwrap();
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+        });
+        pipe.connect(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        let start = Instant::now();
+        assert!(
+            pipe.read_exact(&mut [0; 1], start + Duration::from_millis(80))
+                .is_err()
+        );
+        assert!(start.elapsed() < Duration::from_millis(750));
+        assert!(pipe.1.load(Ordering::Acquire));
+        let _ = tx.send(());
+        peer.join().unwrap();
+    }
+
     #[test]
     fn actual_public_dual_pipes_group_mixing_software_only() {
         struct Cleanup(Child);

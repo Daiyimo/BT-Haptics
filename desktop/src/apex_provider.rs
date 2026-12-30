@@ -5,8 +5,12 @@ use super::*;
 use serde_json::json;
 use std::sync::Mutex;
 use std::{
-    io::BufRead,
-    process::{Child, ChildStdin, Stdio},
+    io::{BufRead, Write},
+    process::{Child, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender},
+    },
     thread,
     time::Instant,
 };
@@ -49,9 +53,15 @@ fn accept_event(status: &mut Value, event: Value) {
                 status["stage"] = json!("error");
             }
         }
-        ("peer", "waiting-peer") if event["identity"].as_str().is_some_and(valid_identity) => {
+        ("peer", "waiting-peer")
+            if event["identity"].as_str().is_some_and(valid_identity)
+                && event["image"].as_str().is_some_and(|v| {
+                    !v.is_empty() && v.len() <= 32767 && !v.chars().any(char::is_control)
+                }) =>
+        {
             status["stage"] = json!("approve-peer");
             status["peerIdentity"] = event["identity"].clone();
+            status["peerImage"] = event["image"].clone();
         }
         ("groups", "approving")
             if event["groups"]
@@ -70,13 +80,21 @@ fn accept_event(status: &mut Value, event: Value) {
                     .is_some_and(|s| s.starts_with(r"Local\BTHaptics-Apex-") && s.len() <= 127) =>
         {
             status["stage"] = json!("ready");
+            status["pcmPhase"] = json!("waiting");
             for key in ["mapping", "identity", "mode", "selectedGroupIds"] {
                 status[key] = event[key].clone();
             }
         }
         ("status", "ready") => {
+            if matches!(
+                event["pcmPhase"].as_str(),
+                Some("waiting" | "active" | "silent" | "expired")
+            ) {
+                status["pcmPhase"] = event["pcmPhase"].clone();
+            }
             for key in [
                 "receivedGroups",
+                "currentGroups",
                 "validPackets",
                 "stalePackets",
                 "droppedSequence",
@@ -87,6 +105,12 @@ fn accept_event(status: &mut Value, event: Value) {
                     status[key] = json!(n);
                 }
             }
+        }
+        ("cleanup-unknown", _) => {
+            status["cleanupUnknown"] = json!(true);
+            status["stage"] = json!("error");
+            status["mapping"] = Value::Null;
+            status["identity"] = Value::Null;
         }
         ("stopped", _) => {
             status["stage"] = json!("stopped");
@@ -102,8 +126,9 @@ fn accept_event(status: &mut Value, event: Value) {
     }
 }
 pub(crate) struct ProviderHost {
-    child: Child,
-    input: Option<ChildStdin>,
+    child: Option<Child>,
+    writer: Option<SyncSender<Vec<u8>>>,
+    cancel_writer: Arc<AtomicBool>,
     state: Arc<Mutex<Value>>,
 }
 impl ProviderHost {
@@ -119,9 +144,30 @@ impl ProviderHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let input = child.stdin.take();
+        let mut input = child.stdin.take();
         let stdout = child.stdout.take().context("分轨宿主输出不可用")?;
         let state = Arc::new(Mutex::new(fresh_state(&id, device)));
+        let (writer, rx) = mpsc::sync_channel::<Vec<u8>>(4);
+        let cancel_writer = Arc::new(AtomicBool::new(false));
+        let cancel = cancel_writer.clone();
+        let writer_state = state.clone();
+        thread::spawn(move || {
+            while let Ok(mut payload) = rx.recv() {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                let Some(input) = input.as_mut() else { break };
+                payload.push(b'\n');
+                if input.write_all(&payload).is_err() || input.flush().is_err() {
+                    let mut st = writer_state.lock().unwrap_or_else(|e| e.into_inner());
+                    st["stage"] = json!("error");
+                    st["mapping"] = Value::Null;
+                    st["identity"] = Value::Null;
+                    st["cleanupUnknown"] = json!(true);
+                    break;
+                }
+            }
+        });
         let copy = state.clone();
         thread::spawn(move || {
             let mut reader = std::io::BufReader::new(stdout);
@@ -140,15 +186,18 @@ impl ProviderHost {
                 accept_event(&mut copy.lock().unwrap_or_else(|e| e.into_inner()), v);
             }
             let mut s = copy.lock().unwrap_or_else(|e| e.into_inner());
-            if s["stage"] != "stopped" {
+            if s["stage"] == "stopping" && s["cleanupUnknown"] != true {
+                s["stage"] = json!("stopped");
+            } else if s["stage"] != "stopped" {
                 s["stage"] = json!("error");
             }
             s["mapping"] = Value::Null;
             s["identity"] = Value::Null;
         });
         Ok(Self {
-            child,
-            input,
+            child: Some(child),
+            writer: Some(writer),
+            cancel_writer,
             state,
         })
     }
@@ -159,25 +208,27 @@ impl ProviderHost {
         matches!(self.status()["stage"].as_str(), Some("stopped" | "error"))
     }
     fn send(&mut self, id: &str, stage: &str, next: &str, value: Value) -> Result<()> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        ensure!(
-            st["sessionId"] == id && st["stage"] == stage,
-            config::conflict("分轨宿主状态已变更。")
-        );
-        st["stage"] = json!(next);
-        let result = (|| -> Result<()> {
-            let input = self.input.as_mut().context("分轨宿主已关闭")?;
-            serde_json::to_writer(&mut *input, &value)?;
-            input.write_all(b"\n")?;
-            input.flush()?;
-            Ok(())
-        })();
-        if result.is_err() {
+        let payload = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            ensure!(
+                st["sessionId"] == id && st["stage"] == stage,
+                config::conflict("分轨宿主状态已变更。")
+            );
+            st["stage"] = json!(next);
+            serde_json::to_vec(&value)?
+        };
+        let sent = self
+            .writer
+            .as_ref()
+            .is_some_and(|writer| writer.try_send(payload).is_ok());
+        if !sent {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st["stage"] = json!("error");
             st["mapping"] = Value::Null;
             st["identity"] = Value::Null;
+            return Err(config::conflict("分轨宿主写队列已满或已关闭；不再重试。"));
         }
-        result
+        Ok(())
     }
     pub(crate) fn approve(&mut self, id: &str, identity: &str) -> Result<()> {
         ensure!(
@@ -219,26 +270,49 @@ impl ProviderHost {
         self.send(id, "ready", "ready", json!({"cmd":"bind"}))
     }
     pub(crate) fn stop(&mut self) {
-        // Only own relay child. Closing stdin also cancels waiting approvals.
-        let st = self.status();
-        if st["stage"] == "ready" {
-            let _ = self.send(
-                st["sessionId"].as_str().unwrap_or(""),
-                "ready",
-                "stopping",
-                json!({"cmd":"stop"}),
-            );
+        // Close own writer and discard outstanding queued commands. EOF
+        // cancels waiting approval/capture and runs bounded host cleanup.
+        if self.writer.is_none() {
+            return;
         }
-        self.input.take();
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while Instant::now() < deadline {
-            if self.child.try_wait().is_ok_and(|x| x.is_some()) {
-                return;
+        self.cancel_writer.store(true, Ordering::Release);
+        self.writer.take();
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !matches!(st["stage"].as_str(), Some("stopped" | "error")) {
+                st["stage"] = json!("stopping");
             }
-            thread::sleep(Duration::from_millis(20));
+            st["mapping"] = Value::Null;
+            st["identity"] = Value::Null;
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let state = self.state.clone();
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline {
+                if child.try_wait().is_ok_and(|x| x.is_some()) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                st["stage"] = json!("error");
+                st["mapping"] = Value::Null;
+                st["identity"] = Value::Null;
+                st["cleanupUnknown"] = json!(true);
+            }
+            let _ = child.kill();
+            let end = Instant::now() + Duration::from_millis(250);
+            while Instant::now() < end {
+                if child.try_wait().is_ok_and(|x| x.is_some()) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
     }
 }
 impl Drop for ProviderHost {
@@ -260,8 +334,12 @@ fn status_never_rearms_from_late_or_wrong_stage() {
         json!({"event":"pipes","control":"BTHaptics-Apex-x-control","audio":"BTHaptics-Apex-x-audio"}),
     );
     assert_eq!(s["stage"], "waiting-peer");
-    accept_event(&mut s, json!({"event":"peer","identity":"12:34"}));
+    accept_event(
+        &mut s,
+        json!({"event":"peer","identity":"12:34","image":"C:/synthetic.exe"}),
+    );
     assert_eq!(s["stage"], "approve-peer");
+    assert_eq!(s["peerImage"], "C:/synthetic.exe");
     accept_event(&mut s, json!({"event":"error"}));
     assert_eq!(s["stage"], "error");
     accept_event(&mut s, json!({"event":"peer","identity":"12:35"}));
@@ -269,13 +347,10 @@ fn status_never_rearms_from_late_or_wrong_stage() {
 }
 
 pub(crate) fn stop_matching(provider: &Mutex<Option<ProviderHost>>, id: &str) {
-    let old = {
-        let mut slot = provider.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.as_ref().is_some_and(|p| p.status()["sessionId"] == id) {
-            slot.take()
-        } else {
-            None
-        }
-    };
-    drop(old); // Do not hold the App manager lock during the bounded shutdown.
+    let mut slot = provider.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = slot.as_mut()
+        && p.status()["sessionId"] == id
+    {
+        p.stop();
+    }
 }
