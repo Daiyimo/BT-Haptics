@@ -852,7 +852,10 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(plain.devices()[0]["modelCode"], "KP40A");
+        let candidate = &plain.devices()[0];
+        assert_eq!(candidate["modelCode"], "PID-5127");
+        assert_eq!(candidate["modelIdentityUncertain"], true);
+        assert!(candidate["art"].is_null());
 
         // Residual slots: a sleeping receiver or an unknown device has its own hint.
         let mut sleeping = Scan::default();

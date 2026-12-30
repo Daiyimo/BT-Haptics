@@ -41,16 +41,16 @@ function localApex5Enabled(value) {
 }
 
 export function productImage(device, localArt = globalThis.document?.documentElement?.classList?.contains("local-art"), localApex5 = false) {
-  if (!device) return localArt ? "/device-kp70c.jpg" : "/kunpeng706d.png";
+  if (!device) return "/kunpeng706d.png";
   if (isApex5(device)) return localApex5Enabled(localApex5)
     ? "/apex5-local.png" : "/flydigi-apex5-generic.svg";
-  if (isFlydigi(device) || !isKnownBeitong(device)) return "/public-pad.svg";
+  if (device.modelIdentityUncertain || isFlydigi(device) || !isKnownBeitong(device)) return "/public-pad.svg";
   if (BEITONG_FACE_ART.test(device.art || "")) return "/" + device.art;
   const model = device.hardwareCapabilities?.model;
   const code = device.modelCode ?? model?.code;
   const explicit706d = (typeof code === "string" && code.toUpperCase() === "KP70C") ||
     device.art === "kunpeng706d.png";
-  if (explicit706d) return localArt ? "/device-kp70c.jpg" : "/kunpeng706d.png";
+  if (explicit706d) return "/kunpeng706d.png";
   // A known model without trusted art must not borrow the KP70C/706D image.
   return "/public-pad.svg";
 }

@@ -1135,8 +1135,7 @@ def check_706d_ui(page, base, check, out, native):
     check('connected product uses one photo with the direction pad and no placeholder',
           page.locator('#liveProduct img').is_visible()
           and not page.locator('#liveProduct .product-placeholder').count()
-          and page.locator('#liveProduct svg use[href="#kp70-dpad"]').is_visible()
-          == ('local-art' not in page.locator('html').get_attribute('class').split()))
+          and page.locator('#liveProduct svg use[href="#kp70-dpad"]').is_visible())
     check('basic hotplug retains previously explicit all-computer audio and motor control', page.locator('#setupMotorTest').is_enabled()
           and page.locator('#sessionButton').is_enabled() and '全电脑音频' in page.locator('#sessionButton').inner_text() and page.locator('#basicGain').is_visible())
     check('North rhythm with old implicit system and no process cannot start',page.evaluate("""async()=>{
@@ -1149,7 +1148,6 @@ def check_706d_ui(page, base, check, out, native):
         return result;
     }"""))
     page.locator('#guideOpen').click()
-    page.locator('#guideNext').click()
     check('connected device enables guided test', page.locator('#guideTest').is_enabled())
     page.locator('#guideSkip').click()
     link = page.locator('.project-link')
@@ -1935,7 +1933,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             check('first launch focuses tutorial over basic controls', page.locator('#quickGuide').is_visible()
                   and page.evaluate("document.activeElement.id === 'guideNext'") and not page.locator('#tuning').is_visible())
             page.locator('#quickGuide').screenshot(path=str(out / 'guide.png'))
-            for step in range(2, 5):
+            for step in range(2, 4):
                 page.locator('#guideNext').click()
                 check(f'guide step {step}', page.locator('#guideProgress').get_attribute('value') == str(step))
             page.locator('#guideNext').click()
@@ -2014,7 +2012,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                           and page.request.get(base + '/device-kp70c.jpg').status == 404)
                 else:
                     check('developer art remains an explicit local-only option',
-                          page.locator('#demoProductImage').get_attribute('src') == '/device-kp70c.jpg'
+                          page.locator('#demoProductImage').get_attribute('src') == '/kunpeng706d.png'
                           and page.request.get(base + '/device-kp70c.jpg').status == 200)
             else:
                 check('DualSense mode is disabled without device', ds.is_disabled())

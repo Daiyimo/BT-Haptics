@@ -90,7 +90,9 @@ fn main() {
             );
             "&[]".into()
         };
-        payloads += &format!("const {var}: (&str,&[u8])=({name:?},{source});\n");
+        // One static include_bytes per component; the tuple retains the
+        // existing MIME/name contract without embedding the payload twice.
+        payloads += &format!("static {var}: (&str,&[u8]) = ({name:?},{source});\n");
     }
     fs::write(out.join("bundle.rs"), payloads).unwrap();
 }

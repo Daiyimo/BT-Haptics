@@ -932,6 +932,8 @@ fn decide(
             "requiresRuntimeInfo": true,
             "continuousVerified": false
         });
+        device["channelCount"] = json!(if direct_ok { 2 } else { 0 });
+        device["independentAudioChannels"] = device["channelCount"].clone();
         if direct_ok {
             device["status"] = json!(
                 "有线直接 HID 双握把候选；短脉冲左右已真机验收，连续音频需主动启动校验固件。"
@@ -1204,7 +1206,7 @@ mod tests {
         assert_eq!(d["capabilities"]["gripAudio"], false);
         assert_eq!(d["capabilities"]["gripContinuous"], false);
         assert_eq!(d["capabilities"]["input"], true);
-        assert_eq!(d["channelCount"], 2);
+        assert_eq!(d["channelCount"], 0, "read-only candidate");
         assert_eq!(d["access"], "readonly");
         assert_eq!(d["candidate"], true);
         assert_eq!(d["outputVerified"], false);

@@ -323,12 +323,7 @@ function renderBasic(target, running, ds) {
   $("basicSave").disabled = $("saveProfile").disabled;
   $("basicReset").hidden = ds || !ready || running || (grip && response === (target?.nativeRhythm ? "rhythm" : "continuous"));
   $("basicReset").disabled = $("resetProfile").disabled || state.busy;
-  if ($("quickGuide").open) {
-    const step = $("guideProgress").value;
-    $("guideTest").disabled = !ready || $("setupMotorTest").hidden || $("setupMotorTest").disabled;
-    if (step <= 2) text("guideDevice", !target ? "等待手柄接入"
-      : step === 2 && $("guideTest").disabled && !state.motorTesting ? "当前无法单独测试，可继续" : target.name);
-  }
+  if ($("quickGuide").open) document.dispatchEvent(new Event("bth:guide"));
 }
 
 export function dsAudioStatus(session) {

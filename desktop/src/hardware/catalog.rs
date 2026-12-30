@@ -159,7 +159,8 @@ pub(super) fn flydigi_info(
         "outputVerified":false,
         "mappedPhysicalBindingVerified":mapped_verified,
         "mappedInput":mapped_evidence,
-        "shoulders":false,"channelCount":2,"direct":false,
+        "shoulders":false,"channelCount":0,"audioCandidateChannels":2,
+        "physicalFeedbackPositions":4,"direct":false,
         "nativeRhythm":false,"nativeButtons":false,"sharedTriggers":false,
         "linearEffects":false,"linear":false,"forceTriggers":false,
         // Profile shape only; this does not grant output.
@@ -255,6 +256,8 @@ pub(crate) fn mark_session_attached(device: &mut Value) {
         },
     );
     capabilities::mark_session_attached(device);
+    device["channelCount"] = json!(0);
+    device["independentAudioChannels"] = json!(0);
 }
 
 #[cfg(test)]
@@ -288,31 +291,40 @@ pub(super) fn info_with_facts(
 ) -> Value {
     let m = model(pid).expect("scanner only emits known controllers");
     let id = device_id(pid, path);
-    let code = product.unwrap_or(m.code);
+    let model_hint = format!("PID-{pid}");
+    let ambiguous_pid = product.is_none() && matches!(pid, "5125" | "5127" | "5145" | "5146");
+    let code = if ambiguous_pid {
+        &model_hint
+    } else {
+        product.unwrap_or(m.code)
+    };
     let face_pid = match code {
         "KP20A" if m.code != code => "5126",
         "KP40A" if m.code != code => "5125",
         _ => pid,
     };
-    let face = super::art::face(face_pid);
-    let art = if code == "KP70C" {
+
+    let face = if ambiguous_pid {
+        None
+    } else {
+        super::art::face(face_pid)
+    };
+    let art = if ambiguous_pid {
+        None
+    } else if code == "KP70C" {
         Some("kunpeng706d.png".to_owned())
     } else {
         face.as_ref().map(|_| format!("pad/{face_pid}"))
     };
-    let name = if code == "KP20A" {
+    let uncertain_name = format!("北通手柄（PID {pid}，型号待确认）");
+    let name = if ambiguous_pid {
+        &uncertain_name
+    } else if code == "KP20A" {
         "北通鲲鹏20 智控游戏手柄"
     } else {
         m.name
     };
     let shoulders = direct && m.six();
-    let count = if !direct {
-        2
-    } else if shoulders {
-        6
-    } else {
-        4
-    };
     let shared = direct
         && matches!(
             pid,
@@ -393,16 +405,23 @@ pub(super) fn info_with_facts(
             standby: facts.standby,
         },
     });
+    let count = hardware.audio.max_channels;
+    let independent = hardware
+        .audio
+        .positions
+        .iter()
+        .filter(|p| p.independent)
+        .count();
     json!({
         "pid":pid,"id":id,"path":path,"reportPath":report,"settingsKey":id,
         "name":name,"modelCode":code,"art":art,"face":face,
         "transport":transport,"access":if direct {"ready"} else {"grip"},
         "sessionAttached":false,"input":input,"shoulders":shoulders,
-        "channelCount":count,"direct":direct,"nativeRhythm":native,"nativeButtons":m.six(),
+        "channelCount":count,"independentAudioChannels":independent,"modelIdentityUncertain":ambiguous_pid,"direct":direct,"nativeRhythm":native,"nativeButtons":m.six(),
         "sharedTriggers":shared,"linearEffects":effects,"linear":linear,"forceTriggers":force,
         "dsBridge": ds_bridge(pid, path, direct, input, facts),
         "hardwareCapabilities": hardware,
-        "details":format!("{code}  ·  {count} 通道  ·  {label}"),"status":status
+        "details":format!("{code}  ·  {count} 可用音频通道  ·  {label}"),"status":status
     })
 }
 
@@ -461,7 +480,7 @@ mod tests {
             info("5127", "thispath", None, true, true, None)["id"]
         );
         let b = info("5173", "test", None, true, false, None);
-        assert_eq!(b["channelCount"], 6);
+        assert_eq!(b["channelCount"], 0, "no confirmed input or physical path");
         assert_eq!(b["forceTriggers"], true);
         assert_eq!(b["face"], Value::Null);
         assert_eq!(b["art"], "kunpeng706d.png");
@@ -748,11 +767,7 @@ mod tests {
             );
             assert_eq!(device["modelCode"], code, "{pid}");
             assert_eq!(device["dsBridge"]["policy"], policy, "{pid}");
-            assert_eq!(
-                device["channelCount"],
-                if policy == "S6" { 6 } else { 4 },
-                "{pid}"
-            );
+            assert_eq!(device["channelCount"], audio, "{pid}");
             assert_eq!(device["shoulders"], policy == "S6", "{pid}");
             assert_eq!(
                 device["forceTriggers"],
@@ -796,6 +811,11 @@ mod tests {
                 .count();
             assert_eq!(available, audio, "{pid}");
             assert_eq!(capabilities["audio"]["maxChannels"], audio, "{pid}");
+            assert_eq!(
+                device["independentAudioChannels"],
+                if policy == "R4" { 2 } else { audio },
+                "{pid}"
+            );
             assert_eq!(capabilities["dsp"]["nominalShape"], nominal, "{pid}");
             assert_eq!(capabilities["dsp"]["enabledOutput"], enabled, "{pid}");
         }

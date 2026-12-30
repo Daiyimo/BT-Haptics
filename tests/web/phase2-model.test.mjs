@@ -16,7 +16,7 @@ const apex = {
 
 test("only explicitly known models receive dedicated art; unknown and Flydigi fall back to neutral", () => {
   assert.equal(productImage(null), "/kunpeng706d.png");
-  assert.equal(productImage(null, true), "/device-kp70c.jpg");
+  assert.equal(productImage(null, true), "/kunpeng706d.png");
   assert.equal(isApex5(apex), true);
   assert.equal(productImage(apex), "/flydigi-apex5-generic.svg");
   assert.equal(productImage(apex, true), "/flydigi-apex5-generic.svg");
@@ -50,7 +50,7 @@ test("known Beitong models without trusted art use the neutral schematic instead
     input: true, nativeButtons: true, face: null
   };
   assert.equal(productImage(kp70c), "/kunpeng706d.png");
-  assert.equal(productImage(kp70c, true), "/device-kp70c.jpg");
+  assert.equal(productImage(kp70c, true), "/kunpeng706d.png");
   const legacy = nativeArt(kp70c);
   assert.equal(legacy.kind, "beitong");
   assert.equal(legacy.src, "/kunpeng706d.png");
