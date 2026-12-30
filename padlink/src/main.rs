@@ -3,6 +3,8 @@
 #[path = "../../engine/src/capability.rs"]
 mod capability;
 mod feedback;
+#[path = "../../engine/src/flydigi_ds.rs"]
+mod flydigi_ds;
 mod input;
 mod ipc;
 mod isolation;
