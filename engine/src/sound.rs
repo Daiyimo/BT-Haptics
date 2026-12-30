@@ -326,6 +326,13 @@ impl Sound {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn force_voice_unavailable(&mut self) {
+        if let Some(voice) = &mut self.voice {
+            voice.force_unavailable();
+        }
+    }
+
     pub fn reset_gap(&mut self) {
         self.count = 0;
         self.silent = 0;

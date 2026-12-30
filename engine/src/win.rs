@@ -14,6 +14,7 @@ mod ds_usb;
 mod flydigi;
 mod flydigi_direct;
 mod flydigi_force;
+mod flydigi_front;
 mod flydigi_mock;
 mod flydigi_raw;
 mod forza;

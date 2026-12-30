@@ -14,8 +14,9 @@ use super::direct_grip::{
     DirectGripOwnerFactory, DirectGripSession, GripSessionConfig, GripTarget, SessionGate,
     SessionState,
 };
+use super::flydigi_front::FlydigiFront;
 use super::ipc::{Handle, Session};
-use crate::dsp::{FlydigiLayers, GripStyle, Suppression};
+use crate::dsp::{FlydigiLayers, GripStyle};
 use std::{
     sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
@@ -206,8 +207,9 @@ pub(super) fn run(
         ))?;
         super::report::control("READY".into())?;
         let mut layers = FlydigiLayers::new(capture.rate());
-        let mut filter = Suppression::new(capture.rate());
-        let mut last_settings: Option<crate::protocol::Settings> = None;
+        layers.set_focus_effects(settings.focus_effects);
+        let mut front = FlydigiFront::new(capture.rate(), &settings, true);
+        let mut last_settings = settings;
         let mut last_capture = None;
         let mut endpoint_check = Instant::now() + super::ENDPOINT_CHECK_PERIOD;
         let mut report_at = Instant::now();
@@ -238,28 +240,54 @@ pub(super) fn run(
                     _ => return Err("FLYDIGI_DIRECT_ENDPOINT".into()),
                 }
             }
-            if last_settings.as_ref() != Some(&settings) {
+            if last_settings != settings {
                 layers.reset();
-                filter = Suppression::new(capture.rate());
+                layers.set_focus_effects(settings.focus_effects);
+                front.reset(&settings, true);
                 grip.invalidate_quantized(now);
-                last_settings = Some(settings);
+                last_settings = settings;
+                last_capture = None;
             }
             if last_capture
                 .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(50))
             {
                 layers.reset();
-                filter = Suppression::new(capture.rate());
+                layers.set_focus_effects(settings.focus_effects);
+                // A capture gap is a fresh conditioning generation, not a
+                // silent permanent bypass of the selected VAD/AGC.
+                front.reset(&settings, true);
                 grip.invalidate_quantized(now);
                 last_capture = None;
             }
+            if grip.state() != SessionState::Running {
+                break;
+            }
             let before_settings = settings;
             let input_gain = settings.playback_gain(generation, false);
+            let mut front_error = None;
+            let mut processed_frames = 0usize;
             let drained = capture
                 .drain(|frame| {
-                    let processed = filter.apply(frame, &before_settings);
-                    layers.push(frame, processed, input_gain, before_settings.grip);
+                    if front_error.is_some() {
+                        return;
+                    }
+                    match front.push(frame, &before_settings, |raw, processed, muted| {
+                        layers.push_protected(
+                            raw,
+                            processed,
+                            input_gain,
+                            before_settings.grip,
+                            muted,
+                        );
+                    }) {
+                        Ok(n) => processed_frames += n,
+                        Err(e) => front_error = Some(e),
+                    }
                 })
                 .map_err(|_| "FLYDIGI_DIRECT_CAPTURE")?;
+            if let Some(err) = front_error {
+                return Err(err.into());
+            }
             if session.wait_for_stop(0)? {
                 break;
             }
@@ -287,15 +315,17 @@ pub(super) fn run(
             // rather than a third independently-changing snapshot.
             let after_settings = settings;
             let fresh = if after_settings == before_settings {
-                if drained {
+                let fresh = drained && processed_frames > 0;
+                if fresh {
                     last_capture = Some(now);
                 }
-                drained
+                fresh
             } else {
                 layers.reset();
-                filter = Suppression::new(capture.rate());
+                layers.set_focus_effects(after_settings.focus_effects);
+                front.reset(&after_settings, true);
                 grip.invalidate_quantized(now);
-                last_settings = Some(after_settings);
+                last_settings = after_settings;
                 last_capture = None;
                 false
             };
@@ -322,6 +352,15 @@ pub(super) fn run(
                 report_at = now + super::REPORT_PERIOD;
                 let confirmed = grip.last_confirmed_output();
                 let pct = |v: u8| (u32::from(v) * 100 + 127) / 255;
+                let z = front.analysis();
+                super::report::level(format!(
+                    "SOUND {} {} {} {} {} 0",
+                    z.probability,
+                    z.protected,
+                    z.muted,
+                    z.gain_db,
+                    u8::from(z.unavailable)
+                ));
                 super::report::level(format!(
                     "STUDIO 1 {} 0 0 {} {} 0 0 0 0",
                     layers.level(),

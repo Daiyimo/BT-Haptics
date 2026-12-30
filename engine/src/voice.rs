@@ -166,6 +166,11 @@ impl Voice {
     }
 
     #[cfg(test)]
+    pub(crate) fn force_unavailable(&mut self) {
+        self.fail();
+    }
+
+    #[cfg(test)]
     pub fn force_speech(&mut self) {
         self.hold = 100;
     }

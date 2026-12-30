@@ -126,9 +126,19 @@ pub(crate) struct FlydigiLayers {
     rate: u32,
     bands: [[Band; BAND_COUNT]; 2],
     fast: [[f32; BAND_COUNT]; 2],
-    baseline: [[f32; 2]; 2],
+    baseline: [[f32; 3]; 2],
     e_low: [f32; 2],
     e_mid: [f32; 2],
+    e_high: [f32; 2],
+    duck: [f32; 2],
+    previous: [[f32; BAND_COUNT]; 2],
+    flux: [f32; 2],
+    occupancy: [f32; 2],
+    flatness: [f32; 2],
+    narrow: [f32; 2],
+    focus_effects: bool,
+    muted: [bool; 2],
+    release_bins: [u8; 2],
     env: [f32; 2],
     peaks: [[f32; 10]; 2],
     peak_slot: usize,
@@ -151,9 +161,19 @@ impl FlydigiLayers {
             rate: sample_rate.max(1),
             bands: [FREQUENCIES.map(|f| Band::new(f, rate)); 2],
             fast: [[0.0; BAND_COUNT]; 2],
-            baseline: [[0.0; 2]; 2],
+            baseline: [[0.0; 3]; 2],
             e_low: [0.0; 2],
             e_mid: [0.0; 2],
+            e_high: [0.0; 2],
+            duck: [1.0; 2],
+            previous: [[0.0; BAND_COUNT]; 2],
+            flux: [0.0; 2],
+            occupancy: [0.0; 2],
+            flatness: [0.0; 2],
+            narrow: [0.0; 2],
+            focus_effects: true,
+            muted: [false; 2],
+            release_bins: [0; 2],
             env: [0.0; 2],
             peaks: [[0.0; 10]; 2],
             peak_slot: 0,
@@ -180,19 +200,42 @@ impl FlydigiLayers {
             band.power = 0.0;
         }
         self.fast[side] = [0.0; BAND_COUNT];
-        self.baseline[side] = [0.0; 2];
+        self.baseline[side] = [0.0; 3];
         self.e_low[side] = 0.0;
         self.e_mid[side] = 0.0;
+        self.e_high[side] = 0.0;
+        self.duck[side] = 1.0;
+        self.previous[side] = [0.0; BAND_COUNT];
+        self.flux[side] = 0.0;
+        self.occupancy[side] = 0.0;
+        self.flatness[side] = 0.0;
+        self.narrow[side] = 0.0;
         self.env[side] = 0.0;
         self.peaks[side] = [0.0; 10];
     }
 
+    pub(crate) fn set_focus_effects(&mut self, focus: bool) {
+        self.focus_effects = focus;
+    }
+
+    #[cfg(test)]
     pub(crate) fn push(
         &mut self,
         raw: [f32; 2],
         processed: [f32; 2],
         input_gain: f32,
         tuning: [GripChannel; 2],
+    ) {
+        self.push_protected(raw, processed, input_gain, tuning, 0);
+    }
+
+    pub(crate) fn push_protected(
+        &mut self,
+        raw: [f32; 2],
+        processed: [f32; 2],
+        input_gain: f32,
+        tuning: [GripChannel; 2],
+        muted: u8,
     ) {
         let gain = if input_gain.is_finite() {
             input_gain.max(0.0)
@@ -209,6 +252,12 @@ impl FlydigiLayers {
         let power = (samples[0] * samples[0] + samples[1] * samples[1]) / 2.0;
         self.input_power += self.fast_attack * (power - self.input_power);
         for side in 0..2 {
+            let muted_now = muted & (1 << side) != 0;
+            if muted_now || self.muted[side] != muted_now {
+                self.peaks[side] = [0.0; 10];
+                self.release_bins[side] = 6;
+            }
+            self.muted[side] = muted_now;
             let raw_sample = if raw[side].is_finite() {
                 raw[side]
             } else {
@@ -221,7 +270,7 @@ impl FlydigiLayers {
                 self.silence[side] = self.silence_limit;
                 continue;
             }
-            if raw_sample.abs() <= 1e-6 {
+            if raw_sample.abs() <= 1e-6 || muted_now && samples[side].abs() <= 1e-6 {
                 if self.silence[side] < self.silence_limit {
                     self.silence[side] += 1;
                     if self.silence[side] == self.silence_limit {
@@ -268,31 +317,96 @@ impl FlydigiLayers {
                     * profile.sensitivity
             };
             let e_low = weighted(0..2);
-            let e_mid = weighted(2..BAND_COUNT);
+            let e_mid = weighted(2..4);
+            let e_high = weighted(4..BAND_COUNT);
             let env = weighted(0..BAND_COUNT);
             self.e_low[side] = e_low;
             self.e_mid[side] = e_mid;
+            self.e_high[side] = e_high;
             self.env[side] = env;
+            // Spectral features honor exactly the user's enabled EQ bands;
+            // disabled high frequency content cannot alter the low-band duck.
+            let bins: [f32; BAND_COUNT] =
+                std::array::from_fn(|i| (self.fast[side][i] * weights[i] * weights[i]).max(0.0));
+            let sum_power = bins.iter().sum::<f32>();
+            let sum_sqrt = bins.iter().map(|p| p.sqrt()).sum::<f32>();
+            let max_power = bins.iter().copied().fold(0.0f32, f32::max);
+            let enabled = weights.iter().filter(|w| **w > 0.0).count().max(1) as f32;
+            if sum_power > 1e-12 {
+                self.occupancy[side] = bins
+                    .iter()
+                    .filter(|p| **p > (0.08 * max_power).max(1e-10))
+                    .count() as f32
+                    / enabled;
+                let geo = bins
+                    .iter()
+                    .zip(weights)
+                    .filter(|(_, w)| *w > 0.0)
+                    .map(|(p, _)| (*p + 1e-12).ln())
+                    .sum::<f32>()
+                    / enabled;
+                self.flatness[side] = (geo.exp() / (sum_power / enabled + 1e-12)).clamp(0.0, 1.0);
+                self.narrow[side] = (max_power / sum_power).clamp(0.0, 1.0);
+            } else {
+                self.occupancy[side] = 0.0;
+                self.flatness[side] = 0.0;
+                self.narrow[side] = 0.0;
+            }
+            let positive = bins
+                .iter()
+                .zip(self.previous[side])
+                .map(|(p, prev)| (p.sqrt() - prev.max(0.0).sqrt()).max(0.0))
+                .sum::<f32>();
+            self.flux[side] = (positive / (sum_sqrt + 1e-6)).clamp(0.0, 1.0);
+            self.previous[side] = bins;
+            let tonal = (1.0 - self.flatness[side]) * (1.0 - self.occupancy[side]);
+            self.duck[side] = if self.focus_effects {
+                // Preserve low rolling/vehicle bed, attenuate sustained
+                // narrow peaks, and allow broadband positive flux to win.
+                1.0 - 0.27 * (1.0 - self.flux[side]) * self.narrow[side] * (0.55 + 0.45 * tonal)
+            } else {
+                1.0
+            };
             let gate = profile.threshold * 0.30;
             let floor = (0.004f32).max(profile.threshold * 0.18);
-            let mut a = [0.0f32; 2];
-            for (group, energy) in [e_low, e_mid].into_iter().enumerate() {
+            let mut a = [0.0f32; 3];
+            for (group, energy) in [e_low, e_mid, e_high].into_iter().enumerate() {
                 let baseline = self.baseline[side][group];
-                let innovation = (energy - 1.10 * baseline - floor).max(0.0);
+                let spectral_gate = if self.focus_effects {
+                    // A narrow onset is valid, but sustained narrow power is
+                    // not elevated into a second persistent transient layer.
+                    0.79 + 0.21 * self.flux[side]
+                } else {
+                    1.0
+                };
+                let innovation = (energy - 1.10 * baseline - floor).max(0.0) * spectral_gate;
                 let drive = (2.8 * innovation / (baseline + 0.08) + 0.8 * innovation).max(0.0);
                 // The initial prototype hard-clipped every strong innovation
                 // to the same event amplitude. An asymptotic knee preserves
                 // distinctions while still giving short onsets room over bed.
                 let attack = (drive / (0.65 + drive)).clamp(0.0, 1.0);
-                a[group] = if env <= gate { 0.0 } else { attack };
+                a[group] = if env <= gate || self.muted[side] || self.release_bins[side] > 0 {
+                    0.0
+                } else {
+                    attack
+                };
                 let coeff = if energy > baseline {
                     self.slow_attack
                 } else {
                     self.slow_release
                 };
-                self.baseline[side][group] += coeff * (energy - baseline);
+                if !self.muted[side] && self.release_bins[side] > 0 {
+                    // A classifier release is not a new impact: prime all
+                    // domains from the newly audible bed for one short hold.
+                    self.baseline[side][group] = energy;
+                } else {
+                    self.baseline[side][group] += coeff * (energy - baseline);
+                }
             }
-            self.peaks[side][self.peak_slot] = a[0].max(a[1]);
+            if !self.muted[side] {
+                self.release_bins[side] = self.release_bins[side].saturating_sub(1);
+            }
+            self.peaks[side][self.peak_slot] = a[0].max(a[1]).max(a[2]);
         }
         self.peak_slot = (self.peak_slot + 1) % self.peaks[0].len();
     }
@@ -354,7 +468,7 @@ impl FlydigiLayers {
                 0.0
             } else {
                 (bed_weight * gcap * low / (low + 0.12)).min(bed_limit * gcap)
-            };
+            } * self.duck[side];
             let level = (gcap * peak + bed * (1.0 - 0.6 * peak))
                 .round()
                 .clamp(0.0, gcap)
@@ -774,6 +888,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn spectral_focus_reduces_stationary_bed_but_keeps_low_band_control_and_cancellation_honest() {
+        let profile = [GripChannel::default(); 2];
+        let mut focused = FlydigiLayers::new(48_000);
+        let mut relaxed = FlydigiLayers::new(48_000);
+        relaxed.set_focus_effects(false);
+        for i in 0..96_000 {
+            let x = 0.5 * (TAU * 44.0 * i as f32 / 48_000.0).sin();
+            for dsp in [&mut focused, &mut relaxed] {
+                dsp.push([x, 0.0], [x, 0.0], 1.0, profile);
+            }
+            if (i + 1) % 2400 == 0 {
+                focused.consume_peaks();
+                relaxed.consume_peaks();
+            }
+        }
+        let a = focused.output(profile, 64, GripStyle::Clear);
+        let b = relaxed.output(profile, 64, GripStyle::Clear);
+        assert!(a[0] > 0 && a[0] < b[0], "stationary bed focus {a:?}/{b:?}");
+        assert_eq!([a[1], b[1]], [0, 0]);
+        assert!(focused.flatness[0] < 1.0 && focused.narrow[0] > 0.0 && focused.occupancy[0] > 0.0);
+        // A source-side exact cancellation is genuinely silence; no DSP
+        // can reconstruct a missing impact from zero-valued mixed samples.
+        focused.reset();
+        for i in 0..2400 {
+            let x = 0.5 * (TAU * 44.0 * i as f32 / 48_000.0).sin();
+            let opposing = -x;
+            let canceled = [x + opposing, 0.0];
+            focused.push(canceled, canceled, 1.0, profile);
+        }
+        assert_eq!(focused.output(profile, 64, GripStyle::Clear), [0, 0]);
+    }
+
+    #[test]
+    fn muted_side_preserves_only_measured_bed_and_never_recreates_a_peak_on_release() {
+        let mut dsp = FlydigiLayers::new(48_000);
+        let profile = [GripChannel::default(); 2];
+        for i in 0..2400 {
+            let x = 0.65 * (TAU * 80.0 * i as f32 / 48_000.0).sin();
+            dsp.push([x, 0.0], [x, 0.0], 1.0, profile);
+        }
+        assert!(dsp.output(profile, 64, GripStyle::Clear)[0] > 30);
+        for i in 0..7200 {
+            let x = 0.5 * (TAU * 80.0 * i as f32 / 48_000.0).sin();
+            dsp.push_protected([x, 0.0], [x, 0.0], 1.0, profile, 1);
+            let output = dsp.output(profile, 64, GripStyle::Clear);
+            assert!(
+                output[0] <= 12 && output[1] == 0,
+                "muted side can only carry actual bounded bed: {output:?}"
+            );
+        }
+        for i in 0..6 * 240 {
+            let x = 0.85 * (TAU * 99.0 * i as f32 / 48_000.0).sin();
+            dsp.push_protected([x, 0.0], [x, 0.0], 1.0, profile, 0);
+            assert!(
+                dsp.output(profile, 64, GripStyle::Clear)[0] <= 12,
+                "classifier release is not an onset"
+            );
+        }
+        // Fully suppressed raw activity must not keep a filter tail alive.
+        for _ in 0..2400 {
+            dsp.push_protected([0.4, 0.0], [0.0, 0.0], 1.0, profile, 1);
+        }
+        assert_eq!(dsp.output(profile, 64, GripStyle::Clear), [0, 0]);
     }
 
     #[test]
