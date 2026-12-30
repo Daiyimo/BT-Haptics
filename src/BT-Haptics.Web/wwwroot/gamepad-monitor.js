@@ -292,14 +292,19 @@ export function bindGamepadMonitor() {
     if (/(?:^|[^0-9a-f])[0-9a-f]{4}\s*[:&-]\s*[0-9a-f]{4}(?![0-9a-f])/i.test(id)) return false;
     return !/(?:20bc|37d7|045e|054c|beitong|betop|北通|flydigi|飞智|dualsense|playstation|sony)/i.test(id);
   }
-  function canUseGenericXInputTarget(target) {
+  function canUseGenericXInputTarget(target, observationOnly = false) {
     if (mode !== "native" || !target) return false;
     const current = state.devices.find(device => device.id === target.id);
+    // Read-only browser observation may continue for the unique selected
+    // Beitong audio/telemetry owner, but never infer an alias for a virtual
+    // DualSense session or authorize a motor call from this exception.
+    const audioOwner = observationOnly && nativeSessionActive &&
+      state.activeDevice?.id === current?.id && /^Rust · /.test(state.session?.engine || "");
     return !!current && current.id === state.selectedId &&
       state.devices.length === 1 && state.devices[0].id === current.id &&
       state.devices.filter(device => device.pid === current.pid).length === 1 &&
       M.isKnownBeitong(current) && !M.isFlydigi(current) &&
-      current.input === true && !current.sessionAttached && !nativeSessionActive &&
+      current.input === true && ((!current.sessionAttached && !nativeSessionActive) || audioOwner) &&
       current.access !== "readonly" && current.candidate !== true &&
       current.outputVerified !== false && current.verified !== false &&
       M.physicalBinding(current).mode !== "observation";
@@ -361,7 +366,7 @@ export function bindGamepadMonitor() {
     // closed for Flydigi and for any unverified/candidate target.
     if (M.isFlydigi(target))
       return "浏览器无法验证飞智 APEX 5 的物理容器与唯一 XInput 槽位；不通过浏览器发送震动。请使用本机身份验证后的双握把音频会话。";
-    if (target.access === "readonly" || target.candidate === true || target.outputVerified === false || target.input !== true)
+    if (target.access === "readonly" || target.candidate === true || target.outputVerified === false || target.input !== true || target.sessionAttached === true)
       return "目标设备尚未完成唯一物理身份验证；不通过浏览器发送震动。";
     return sourceIssueFor(target.id);
   }
@@ -445,10 +450,14 @@ export function bindGamepadMonitor() {
   }
   function updateDevices() {
     const list = pads();
-    const nextSignature = mode + state.devices.map(d => d.id + d.input).join() + list.map(pad => `${M.key(pad)}:${pad.mapping}:${pad.buttons.length}:${pad.axes.length}`).join("|");
+    const nextSignature = mode + nativeSessionActive + (state.activeDevice?.id || "") + (state.session?.engine || "") + state.devices.map(d => d.id + d.input).join() + list.map(pad => `${M.key(pad)}:${pad.mapping}:${pad.buttons.length}:${pad.axes.length}`).join("|");
     if (nextSignature === signature) return;
     signature = nextSignature;
     if (selected && !list.some(pad => M.key(pad) === selected)) {
+      selected = ""; selectedTargetId = ""; stopRumble(); reset();
+    }
+    if (mode === "native" && selectedTargetId && isGenericXInputPad(list.find(pad => M.key(pad) === selected)) &&
+        !canUseGenericXInputTarget(nativeTarget, true)) {
       selected = ""; selectedTargetId = ""; stopRumble(); reset();
     }
     if (!selected) {
@@ -461,7 +470,7 @@ export function bindGamepadMonitor() {
       // Chromium often exposes a single receiver only as "Xbox ... (XInput STANDARD GAMEPAD)".
       // Never bind a browser alias without an authoritative physical target.
       else if (list.length === 1 && (mode === "dualsense"
-        || (isGenericXInputPad(list[0]) && canUseGenericXInputTarget(nativeTarget)))) {
+        || (isGenericXInputPad(list[0]) && canUseGenericXInputTarget(nativeTarget, true)))) {
         selected = M.key(list[0]);
         selectedTargetId = mode === "native" ? (nativeTarget?.id || "") : "";
       }

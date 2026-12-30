@@ -160,7 +160,7 @@ function gamepadHarness() {
     navigator: { getGamepads: () => pads },
     performance: { now: () => clock.value },
     AbortController: globalThis.AbortController,
-    activeSession: () => false,
+    activeSession: (session = state.session) => !!session && !["stopped", "error"].includes(session.state),
     selectedDevice: () => null,
     selectDevice: async () => {},
     runMotorTest: async (...args) => { motorCalls.push(args); },
@@ -880,6 +880,38 @@ test("DualSense compatibility ignores a Flydigi native observation target", asyn
   assert.doesNotMatch(h.el("testLayoutHint").textContent, /飞智|未绑定/);
   assert.doesNotMatch(h.el("testRumbleHint").textContent, /飞智/);
   assert.equal(h.rumbleButtons[0].disabled, false);
+});
+
+test("unique running Beitong audio owner may observe generic mapped input, never rumble", async () => {
+  const h = gamepadHarness();
+  const paint = () => { h.clock.value += 25; h.runFrame(); };
+  const a = motorTarget({ id:"a", pid:"5174", nativeButtons:true, sessionAttached:true });
+  h.state.devices = [a];
+  h.state.selectedId = a.id;
+  h.state.profile = { sourceMode:"custom" };
+  h.state.savedSourceModes = { [a.id]:"custom" };
+  h.state.activeDevice = {id:a.id};
+  h.state.session = {state:"running", engine:"Rust · 六通道节奏"};
+  const pad = browserPad("5174", "Xbox Controller (XInput STANDARD GAMEPAD)");
+  pad.buttons[0] = {pressed:true,value:1};
+  h.pads.push(pad);
+  h.dispatch("bth:session", h.state.session);
+  h.dispatch("bth:device", a);
+  h.dispatch("visibilitychange");
+  paint();
+  assert.equal(h.el("testDeviceSelect").value, M.key(pad));
+  assert.equal(h.svg.buttons.some(b => b.classList.contains("pressed")), false);
+  assert.ok(h.rumbleButtons.every(button => button.disabled));
+  h.rumbleButtons[0].disabled = false;
+  h.click(h.rumbleButtons[0]);
+  await flush();
+  assert.equal(pad.effects.length, 0);
+
+  h.state.session = {state:"running", engine:"DualSense 桥接"};
+  h.dispatch("bth:session", h.state.session);
+  paint();
+  assert.equal(h.el("testDeviceSelect").value, "");
+  assert.ok(h.rumbleButtons.every(button => button.disabled));
 });
 
 test("browser generic XInput fallback requires a unique clean Beitong target and rejects explicit identity conflicts", async () => {
