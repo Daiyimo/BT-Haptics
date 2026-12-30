@@ -95,7 +95,7 @@ export function buildGameProfile(game, levels, current = {}, device = null) {
       sourceMode,
       flydigiInputSource: source,
       audioSourceExplicit: !concrete && source === "system" && current.audioSourceExplicit === true,
-      gamePreset: game.id,
+      gamePreset: null, // Flydigi templates are tuning only; keep the selected process across save.
       grip: true,
       audioGrip: true,
       gripGain: originalGain,
@@ -213,8 +213,8 @@ export function updateGameAvailability() {
   $("applyQuickMix").disabled = !!busy || !$("quickMix").value;
   $("gameHelp").textContent = !supported && !state.demo ? "连接支持直驱的鲲鹏手柄后可套用。"
     : state.demo ? "离线试调只更改演示参数。"
-    : liveMixIssue() || (activeSession() ? "套用后立即生效并保存，沿用当前音源。要更换采集的游戏进程，请停止后重新选择。"
-    : "节奏脉冲采集系统声音，自适应方案需选择游戏进程。套用后点击启动即可保存。");
+    : liveMixIssue() || (activeSession() ? "同音源的通用力度设置可实时调整。切换具体游戏或音源前请停止，再选择相应进程。"
+    : "选择游戏或音乐播放器进程后启动。需要听所有电脑声音时，手动勾选全电脑音频；独立适配器无数据时等待。");
   for (const button of $("gameCards").querySelectorAll("button")) {
     button.disabled = !!busy || (!state.demo && !supported);
   }

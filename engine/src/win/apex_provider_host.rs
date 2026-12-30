@@ -907,6 +907,12 @@ pub(crate) fn run(game_identity: &str, parent_identity: &str) -> Result<()> {
         buffer: Vec::new(),
         partial_since: None,
     };
+    // Active GetStatus is read-only and has a 2s protocol deadline. Once
+    // submitted, let its known response finish even if the relay is stopping;
+    // tearing it mid-frame poisons the pipe and prevents StopCapture/Disconnect.
+    // Global cancellation still stops the ring immediately and forbids any
+    // new RPC, while Connect/StartCapture above remain promptly cancellable.
+    control.pipe.2 = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     let healthy = Arc::new(AtomicBool::new(true));
     let producer_dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -915,7 +921,7 @@ pub(crate) fn run(game_identity: &str, parent_identity: &str) -> Result<()> {
     let thread_health = Arc::clone(&healthy);
     let monitor = std::thread::spawn(move || {
         let mut next = Instant::now() + Duration::from_secs(1);
-        while !thread_stop.load(Ordering::Acquire) {
+        while !thread_stop.load(Ordering::Acquire) && !control.cancel.load(Ordering::Acquire) {
             if Instant::now() >= next {
                 match control.call::<AdapterStatus>(
                     "GetStatus",
@@ -1066,7 +1072,11 @@ mod tests {
         }
         p
     }
-    fn mock_adapter(cn: String, an: String) -> thread::JoinHandle<Vec<String>> {
+    fn mock_adapter(
+        cn: String,
+        an: String,
+        status_started: Option<std::sync::mpsc::Sender<()>>,
+    ) -> thread::JoinHandle<Vec<String>> {
         thread::spawn(move || {
             let mut c = OpenOptions::new()
                 .read(true)
@@ -1108,6 +1118,7 @@ mod tests {
                         assert_eq!(req["params"]["groupIds"], json!(["parent", "right"]));
                         respond(&mut c, &req, status(true, true));
                         let mut pcm = a.take().unwrap();
+                        let slow_status = status_started.is_some();
                         writer = Some(thread::spawn(move || {
                             let freq = apex_ring::qpc_frequency().unwrap();
                             for i in 0..30u64 {
@@ -1125,10 +1136,20 @@ mod tests {
                                 }
                             }
                             // Keep this channel alive during healthy silence until StopCapture.
-                            thread::sleep(Duration::from_millis(700));
+                            thread::sleep(Duration::from_millis(if slow_status {
+                                1600
+                            } else {
+                                700
+                            }));
                         }));
                     }
-                    "GetStatus" => respond(&mut c, &req, status(true, true)),
+                    "GetStatus" => {
+                        if let Some(tx) = &status_started {
+                            let _ = tx.send(());
+                            thread::sleep(Duration::from_millis(1200));
+                        }
+                        respond(&mut c, &req, status(true, true))
+                    }
                     "StopCapture" => respond(&mut c, &req, status(true, false)),
                     "Disconnect" => {
                         respond(&mut c, &req, status(false, false));
@@ -1197,6 +1218,7 @@ mod tests {
         let adapter = mock_adapter(
             pipes["control"].as_str().unwrap().to_owned(),
             pipes["audio"].as_str().unwrap().to_owned(),
+            None,
         );
         let peer = receive("peer");
         assert_eq!(peer["identity"], owner.identity());
@@ -1303,9 +1325,11 @@ mod tests {
             panic!("missing host event {expected}")
         };
         let pipes = receive("pipes");
+        let (status_tx, status_rx) = std::sync::mpsc::channel();
         let adapter = mock_adapter(
             pipes["control"].as_str().unwrap().to_owned(),
             pipes["audio"].as_str().unwrap().to_owned(),
+            Some(status_tx),
         );
         let peer = receive("peer");
         assert_eq!(peer["identity"], owner.identity());
@@ -1353,6 +1377,8 @@ mod tests {
         let stats = receive("status");
         assert_eq!(stats["receivedGroups"], 2);
         assert!(stats["validPackets"].as_u64().unwrap() > 0);
+        status_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        // The provider has received GetStatus, but its valid reply is still pending.
         writeln!(child.0.stdin.as_mut().unwrap(), "{}", json!({"cmd":"stop"})).unwrap();
         receive("stopped");
         assert!(ring.poll().is_err());
@@ -1366,6 +1392,7 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         let methods = adapter.join().unwrap();
+        assert!(methods.contains(&"GetStatus".to_owned()));
         assert!(methods.ends_with(&["StopCapture".to_owned(), "Disconnect".to_owned()]));
         reader.join().unwrap();
     }
