@@ -13,6 +13,8 @@ mod direct_vendor;
 mod ds_usb;
 mod flydigi;
 mod flydigi_direct;
+mod flydigi_force;
+mod flydigi_raw;
 mod forza;
 mod hid_output;
 mod ipc;
@@ -85,6 +87,20 @@ fn dispatch() -> Result<()> {
         return match args.as_slice() {
             [_, path, container] => direct_vendor::preflight_cli(path, container),
             _ => Err("Usage: bt-haptics-engine --flydigi-grip-preflight-v1 <exact-hid-path> <container-hex>".into()),
+        };
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--flydigi-raw-observation-probe-v1")
+    {
+        return match args.as_slice() {
+            [_, path, container, flag] if flag == "--confirm-raw-observation" => {
+                flydigi_raw::run_cli(path, container)
+            }
+            _ => Err(
+                "Usage: bt-haptics-engine --flydigi-raw-observation-probe-v1 <exact-hid-path> <container-hex> --confirm-raw-observation"
+                    .into(),
+            ),
         };
     }
     if args

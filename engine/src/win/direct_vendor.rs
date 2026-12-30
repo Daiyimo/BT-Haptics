@@ -213,6 +213,35 @@ pub(super) fn build_grip_frame(level: GripLevel) -> [u8; REPORT_BYTES] {
     frame
 }
 
+pub(super) fn build_raw_transport_query() -> [u8; REPORT_BYTES] {
+    let mut frame = [0u8; REPORT_BYTES];
+    frame[0] = REPORT_ID_OUT;
+    frame[1] = MAGIC1;
+    frame[2] = MAGIC2;
+    frame[3] = 0x10;
+    frame[4] = 2;
+    frame[5] = 0x10 + 2;
+    frame
+}
+
+pub(super) fn build_raw_transport_set(raw: bool) -> [u8; REPORT_BYTES] {
+    let mut frame = [0u8; REPORT_BYTES];
+    frame[0] = REPORT_ID_OUT;
+    frame[1] = MAGIC1;
+    frame[2] = MAGIC2;
+    frame[3] = 0x11;
+    frame[4] = 7;
+    frame[5] = 0xff;
+    frame[6] = u8::from(raw);
+    frame[7] = 0xff;
+    frame[8] = 0xff;
+    frame[9] = 0xff;
+    frame[10] = frame[3..10]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    frame
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DeviceInfo {
     pub device_type: u8,
@@ -1180,6 +1209,7 @@ pub(super) struct DirectHidOwner {
     container: Container,
     _lock: ProbeLock,
     info_verified: bool,
+    raw_info_verified: bool,
 }
 
 impl DirectHidOwner {
@@ -1224,6 +1254,7 @@ impl DirectHidOwner {
             container,
             _lock: lock,
             info_verified: false,
+            raw_info_verified: false,
         })
     }
 
@@ -1236,6 +1267,7 @@ impl DirectHidOwner {
     /// exchange. No 0x12 frame is sent here.
     pub(super) fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
         self.info_verified = false;
+        self.raw_info_verified = false;
         self.revalidate()?;
         let handle = HANDLE(self.file.as_raw_handle());
         if !unsafe { HidD_FlushQueue(handle) } {
@@ -1265,6 +1297,7 @@ impl DirectHidOwner {
             if info_candidate(&frame) {
                 let info = parse_info(&frame)?;
                 self.info_verified = true;
+                self.raw_info_verified = info.device_type == 128 && info.firmware == [7, 0, 4, 5];
                 return Ok(info);
             }
         }
@@ -1314,6 +1347,82 @@ impl DirectHidOwner {
             WRITE_WAIT_MS,
             CANCEL_GRACE_MS,
         )
+    }
+
+    fn require_raw_owner(&self, restoring: bool) -> std::result::Result<(), ProbeError> {
+        if !self.raw_info_verified {
+            return Err(error(
+                "FLYDIGI_RAW_INFO_MODEL",
+                "exact raw INFO was not verified on this owner",
+            ));
+        }
+        if restoring {
+            // A second device or stale enumeration must not redirect cleanup.
+            // Only the original exclusive handle with exact descriptor may be
+            // used; never reopen. A disconnected handle correctly fails.
+            validate_handle(&self.file)
+        } else {
+            self.revalidate()
+        }
+    }
+
+    pub(super) fn write_raw_transport_query(
+        &mut self,
+        restoring: bool,
+    ) -> std::result::Result<(), ProbeError> {
+        self.require_raw_owner(restoring)?;
+        self.io.write(
+            HANDLE(self.file.as_raw_handle()),
+            &build_raw_transport_query(),
+            WRITE_WAIT_MS,
+            CANCEL_GRACE_MS,
+        )
+    }
+
+    pub(super) fn flush_input_queue(&mut self) -> std::result::Result<(), ProbeError> {
+        self.require_raw_owner(true)?;
+        if !unsafe { HidD_FlushQueue(HANDLE(self.file.as_raw_handle())) } {
+            return Err(error(
+                "FLYDIGI_RAW_QUEUE",
+                "could not clear preexisting report queue on the original handle",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn write_raw_transport_set(
+        &mut self,
+        raw: bool,
+        restoring: bool,
+    ) -> std::result::Result<(), ProbeError> {
+        self.require_raw_owner(restoring)?;
+        if restoring && raw {
+            return Err(error(
+                "FLYDIGI_RAW_RESTORE_MODE",
+                "restore may only clear our previously disabled raw flag",
+            ));
+        }
+        self.io.write(
+            HANDLE(self.file.as_raw_handle()),
+            &build_raw_transport_set(raw),
+            WRITE_WAIT_MS,
+            CANCEL_GRACE_MS,
+        )
+    }
+
+    pub(super) fn read_raw_transport_report(
+        &mut self,
+        wait: Duration,
+    ) -> std::result::Result<[u8; REPORT_BYTES], ProbeError> {
+        if !self.raw_info_verified {
+            return Err(error(
+                "FLYDIGI_RAW_INFO_MODEL",
+                "exact raw INFO was not verified on this owner",
+            ));
+        }
+        let ms = wait.as_millis().clamp(1, 100) as u32;
+        self.io
+            .read(HANDLE(self.file.as_raw_handle()), ms, CANCEL_GRACE_MS)
     }
 }
 

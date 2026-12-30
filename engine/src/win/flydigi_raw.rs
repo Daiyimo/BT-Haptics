@@ -1,0 +1,1017 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+//! Bounded, explicitly confirmed raw-observation probe for wired APEX 5.
+//!
+//! Protocol facts are independently implemented from OpenFlydigi
+//! `docs/research/steam.md` (MIT) at commit
+//! `94cb58e984a0718632a04d5b818b7b251edb47ca`: command 0x10 transport query,
+//! command 0x11 five-flag modification with 0xFF leave-alone bytes, raw flag
+//! index, checksum ranges and the 20-byte holder tag. It reuses the already
+//! verified `DirectHidOwner` lock/handle/metadata/INFO checks and the shared
+//! pure `flydigi_ds` decoder. It never sends 0x12, 0x51, 0x1C, USB/driver or
+//! NVM commands, and it never retries or rebinds another device.
+
+use super::direct_vendor::{DeviceInfo, DirectHidOwner, ProbeError};
+use crate::flydigi_ds::{Dpad, DsDecoded, decode_v2};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+use windows::core::BOOL;
+
+const RAW_QUERY_DEADLINE: Duration = Duration::from_millis(500);
+const RAW_OBSERVE_READ_SLICE: Duration = Duration::from_millis(100);
+static RAW_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn cancel_raw(event: u32) -> BOOL {
+    let recognized = matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT);
+    if recognized {
+        RAW_CANCELLED.store(true, Ordering::Release);
+    }
+    recognized.into()
+}
+
+struct RawCancelGuard;
+impl RawCancelGuard {
+    fn install() -> std::result::Result<Self, ProbeError> {
+        RAW_CANCELLED.store(false, Ordering::Release);
+        unsafe { SetConsoleCtrlHandler(Some(cancel_raw), true) }
+            .map_err(|e| error("FLYDIGI_RAW_CANCEL_HANDLER", e.to_string()))?;
+        Ok(Self)
+    }
+}
+impl Drop for RawCancelGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { SetConsoleCtrlHandler(Some(cancel_raw), false) };
+    }
+}
+
+fn error(code: &'static str, detail: impl Into<String>) -> ProbeError {
+    super::direct_vendor::session_error(code, detail)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RawTransportState {
+    pub controller_data: bool,
+    pub raw_data: bool,
+    pub keyboard: bool,
+    pub mouse: bool,
+    pub third_party: bool,
+    pub holder: String,
+}
+
+pub(super) trait RawTransport {
+    fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError>;
+    fn revalidate(&mut self) -> std::result::Result<(), ProbeError>;
+    fn flush_queue(&mut self) -> std::result::Result<(), ProbeError> {
+        Ok(())
+    }
+    fn write_query(&mut self) -> std::result::Result<(), ProbeError>;
+    fn write_set_raw(&mut self, raw: bool) -> std::result::Result<(), ProbeError>;
+    fn restore_query(&mut self) -> std::result::Result<(), ProbeError> {
+        self.write_query()
+    }
+    fn restore_raw(&mut self) -> std::result::Result<(), ProbeError> {
+        self.write_set_raw(false)
+    }
+    fn observation_ready(&mut self) {}
+    fn read_report(&mut self, wait: Duration) -> std::result::Result<[u8; 32], ProbeError>;
+    fn cancelled(&mut self) -> bool {
+        false
+    }
+}
+
+impl RawTransport for DirectHidOwner {
+    fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
+        DirectHidOwner::verify_info(self)
+    }
+
+    fn revalidate(&mut self) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::revalidate(self)
+    }
+
+    fn flush_queue(&mut self) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::flush_input_queue(self)
+    }
+
+    fn write_query(&mut self) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::write_raw_transport_query(self, false)
+    }
+
+    fn write_set_raw(&mut self, raw: bool) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::write_raw_transport_set(self, raw, false)
+    }
+
+    fn restore_query(&mut self) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::write_raw_transport_query(self, true)
+    }
+    fn restore_raw(&mut self) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::write_raw_transport_set(self, false, true)
+    }
+    fn observation_ready(&mut self) {
+        use std::io::Write as _;
+        println!("FLYDIGI_RAW_READY duration_ms=6000");
+        let _ = std::io::stdout().flush();
+    }
+    fn read_report(&mut self, wait: Duration) -> std::result::Result<[u8; 32], ProbeError> {
+        DirectHidOwner::read_raw_transport_report(self, wait)
+    }
+
+    fn cancelled(&mut self) -> bool {
+        RAW_CANCELLED.load(Ordering::Acquire)
+    }
+}
+
+/// Strict 32-byte command-16 reply. ACK success bytes are intentionally not
+/// inferred; only the report header, five 0/1 flags and bounded holder tag are
+/// accepted. The holder is printable ASCII, NUL-padded with no hidden suffix.
+pub(super) fn parse_transport_reply(
+    frame: &[u8; 32],
+) -> std::result::Result<RawTransportState, ProbeError> {
+    if frame[..4] != [0x04, 0x5a, 0xa5, 0x10] {
+        return Err(error(
+            "FLYDIGI_RAW_TRANSPORT_INVALID",
+            "not a 32-byte report 04/5A/A5 command-10 reply",
+        ));
+    }
+    let mut flags = [false; 5];
+    for (i, flag) in flags.iter_mut().enumerate() {
+        *flag = match frame[6 + i] {
+            0 => false,
+            1 => true,
+            _ => {
+                return Err(error(
+                    "FLYDIGI_RAW_TRANSPORT_INVALID",
+                    "transport flag is not 0 or 1",
+                ));
+            }
+        };
+    }
+    let holder_bytes = &frame[11..31];
+    let end = holder_bytes
+        .iter()
+        .position(|b| *b == 0)
+        .unwrap_or(holder_bytes.len());
+    if holder_bytes[end..].iter().any(|b| *b != 0)
+        || holder_bytes[..end]
+            .iter()
+            .any(|b| !(0x20..=0x7e).contains(b))
+    {
+        return Err(error(
+            "FLYDIGI_RAW_TRANSPORT_INVALID",
+            "holder tag is not bounded printable ASCII with NUL padding",
+        ));
+    }
+    let holder = std::str::from_utf8(&holder_bytes[..end])
+        .map_err(|_| error("FLYDIGI_RAW_TRANSPORT_INVALID", "holder is not ASCII"))?
+        .to_owned();
+    Ok(RawTransportState {
+        controller_data: flags[0],
+        raw_data: flags[1],
+        keyboard: flags[2],
+        mouse: flags[3],
+        third_party: flags[4],
+        holder,
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct RawObservationSummary {
+    pub valid_frames: u64,
+    pub elapsed_ms: u64,
+    pub frames_per_second: f64,
+    pub basic_buttons_seen: u16,
+    pub left_trigger_changed: bool,
+    pub right_trigger_changed: bool,
+    pub left_trigger_min: Option<u8>,
+    pub left_trigger_max: Option<u8>,
+    pub right_trigger_min: Option<u8>,
+    pub right_trigger_max: Option<u8>,
+    pub distinct_state_samples: u64,
+    pub left_only_frames: u64,
+    pub right_only_frames: u64,
+    pub both_trigger_frames: u64,
+    pub neutral_samples: u64,
+    pub axis_active_frames: [u64; 4],
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct RawProbeReport {
+    pub ok: bool,
+    pub raw_already_enabled: bool,
+    pub raw_changed: bool,
+    pub set_write_ok: bool,
+    pub readback_ok: bool,
+    pub observation: RawObservationSummary,
+    pub restore_attempted: bool,
+    pub restore_write_ok: bool,
+    pub restore_readback_ok: bool,
+    pub restore_uncertain: bool,
+    pub failure: Option<ProbeError>,
+}
+
+fn query_transport<T: RawTransport>(
+    transport: &mut T,
+    deadline: Instant,
+    restoring: bool,
+) -> std::result::Result<RawTransportState, ProbeError> {
+    if !restoring && transport.cancelled() {
+        return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
+    }
+    transport.flush_queue()?;
+    if restoring {
+        transport.restore_query()?;
+    } else {
+        transport.write_query()?;
+    }
+    loop {
+        if !restoring && transport.cancelled() {
+            return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(error(
+                "FLYDIGI_RAW_TRANSPORT_TIMEOUT",
+                "no fresh matching command-10 reply within the bounded wait",
+            ));
+        }
+        let wait = deadline
+            .saturating_duration_since(now)
+            .min(RAW_OBSERVE_READ_SLICE);
+        match transport.read_report(wait) {
+            Ok(frame) => {
+                if frame[..4] == [0x04, 0x5a, 0xa5, 0x10] {
+                    return parse_transport_reply(&frame);
+                }
+                // Ignore EF input, ACKs and unrelated reports; the bounded
+                // deadline prevents an old/unmatched stream from extending it.
+            }
+            Err(failure) if failure.code() == "FLYDIGI_GRIP_IO_TIMEOUT" => continue,
+            Err(failure) => return Err(failure),
+        }
+    }
+}
+
+fn basic_button_mask(decoded: &DsDecoded) -> u16 {
+    let b = decoded.buttons;
+    let mut mask = 0u16;
+    for (bit, pressed) in [
+        b.a,
+        b.b,
+        b.x,
+        b.y,
+        b.view,
+        b.menu,
+        b.left_shoulder,
+        b.right_shoulder,
+        b.left_stick,
+        b.right_stick,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if pressed {
+            mask |= 1 << bit;
+        }
+    }
+    let dpad = match decoded.dpad {
+        Dpad::Up => 1 << 10,
+        Dpad::UpRight => (1 << 10) | (1 << 11),
+        Dpad::Right => 1 << 11,
+        Dpad::DownRight => (1 << 11) | (1 << 12),
+        Dpad::Down => 1 << 12,
+        Dpad::DownLeft => (1 << 12) | (1 << 13),
+        Dpad::Left => 1 << 13,
+        Dpad::UpLeft => (1 << 13) | (1 << 10),
+        Dpad::Centered => 0,
+    };
+    mask | dpad
+}
+
+fn update_summary(
+    summary: &mut RawObservationSummary,
+    decoded: &DsDecoded,
+    last: &mut Option<([i16; 4], u16, u8, u8, Dpad)>,
+) {
+    let mask = basic_button_mask(decoded);
+    summary.valid_frames = summary.valid_frames.saturating_add(1);
+    summary.basic_buttons_seen |= mask;
+    summary.left_trigger_min = Some(
+        summary
+            .left_trigger_min
+            .map_or(decoded.left_trigger, |v| v.min(decoded.left_trigger)),
+    );
+    summary.left_trigger_max = Some(
+        summary
+            .left_trigger_max
+            .map_or(decoded.left_trigger, |v| v.max(decoded.left_trigger)),
+    );
+    summary.right_trigger_min = Some(
+        summary
+            .right_trigger_min
+            .map_or(decoded.right_trigger, |v| v.min(decoded.right_trigger)),
+    );
+    summary.right_trigger_max = Some(
+        summary
+            .right_trigger_max
+            .map_or(decoded.right_trigger, |v| v.max(decoded.right_trigger)),
+    );
+    summary.left_trigger_changed = summary.left_trigger_min != summary.left_trigger_max;
+    summary.right_trigger_changed = summary.right_trigger_min != summary.right_trigger_max;
+    // Small raw deadband avoids counting idle sensor jitter as an independent
+    // physical press. These counts still require the player's confirmation.
+    match (decoded.left_trigger > 8, decoded.right_trigger > 8) {
+        (true, false) => summary.left_only_frames = summary.left_only_frames.saturating_add(1),
+        (false, true) => summary.right_only_frames = summary.right_only_frames.saturating_add(1),
+        (true, true) => summary.both_trigger_frames = summary.both_trigger_frames.saturating_add(1),
+        _ => {}
+    }
+    for (i, axis) in decoded.axes_raw.into_iter().enumerate() {
+        if axis != 0 {
+            summary.axis_active_frames[i] = summary.axis_active_frames[i].saturating_add(1);
+        }
+    }
+    if decoded.axes_raw == [0; 4]
+        && mask == 0
+        && decoded.left_trigger == 0
+        && decoded.right_trigger == 0
+    {
+        summary.neutral_samples = summary.neutral_samples.saturating_add(1);
+    }
+    let state = (
+        decoded.axes_raw,
+        mask,
+        decoded.left_trigger,
+        decoded.right_trigger,
+        decoded.dpad,
+    );
+    if last.as_ref() != Some(&state) {
+        summary.distinct_state_samples = summary.distinct_state_samples.saturating_add(1);
+        *last = Some(state);
+    }
+}
+
+fn restore_original<T: RawTransport>(
+    transport: &mut T,
+    initial: &RawTransportState,
+    report: &mut RawProbeReport,
+) {
+    report.restore_attempted = true;
+    // Once a possible enable was attempted, cancellation may not suppress
+    // the single same-handle restoration or its bounded readback.
+    report.restore_write_ok = transport.restore_raw().is_ok();
+    match query_transport(transport, Instant::now() + RAW_QUERY_DEADLINE, true) {
+        Ok(state) => {
+            let same = state.controller_data == initial.controller_data
+                && state.raw_data == initial.raw_data
+                && state.keyboard == initial.keyboard
+                && state.mouse == initial.mouse
+                && state.third_party == initial.third_party
+                && state.holder.is_empty();
+            report.restore_readback_ok = same;
+            report.restore_uncertain = !same;
+        }
+        Err(_) => {
+            report.restore_readback_ok = false;
+            report.restore_uncertain = true;
+        }
+    }
+    if report.restore_uncertain {
+        report.ok = false;
+        if report.failure.is_none() {
+            report.failure = Some(error(
+                "FLYDIGI_RAW_RESTORE_UNCERTAIN",
+                "raw flag restore could not be verified on the original handle; do not retry or rebind automatically",
+            ));
+        }
+    }
+}
+
+pub(super) fn run_raw_observation<T: RawTransport>(
+    transport: &mut T,
+    observation: Duration,
+) -> RawProbeReport {
+    let mut report = RawProbeReport::default();
+    if transport.cancelled() {
+        report.failure = Some(error(
+            "FLYDIGI_RAW_CANCELLED",
+            "raw probe was cancelled before INFO",
+        ));
+        return report;
+    }
+    let observation = observation.min(Duration::from_secs(6));
+    let info = match transport.verify_info() {
+        Ok(info) => info,
+        Err(failure) => {
+            report.failure = Some(failure);
+            return report;
+        }
+    };
+    if info.device_type != 128 || info.firmware != [7, 0, 4, 5] {
+        report.failure = Some(error(
+            "FLYDIGI_RAW_INFO_MODEL",
+            "raw observation requires wired type 128 firmware 7.0.4.5",
+        ));
+        return report;
+    }
+    let initial = match query_transport(transport, Instant::now() + RAW_QUERY_DEADLINE, false) {
+        Ok(state) => state,
+        Err(failure) => {
+            report.failure = Some(failure);
+            return report;
+        }
+    };
+    if !initial.controller_data || initial.third_party || !initial.holder.is_empty() {
+        report.failure = Some(error(
+            "FLYDIGI_RAW_TRANSPORT_UNSAFE",
+            "controller_data must be enabled and third-party/holder must be clear",
+        ));
+        return report;
+    }
+    report.raw_already_enabled = initial.raw_data;
+    if initial.raw_data {
+        report.readback_ok = true;
+    } else {
+        if let Err(failure) = transport.revalidate() {
+            report.failure = Some(failure);
+            return report;
+        }
+        if transport.cancelled() {
+            report.failure = Some(error(
+                "FLYDIGI_RAW_CANCELLED",
+                "raw probe cancelled before enable",
+            ));
+            return report;
+        }
+        match transport.write_set_raw(true) {
+            Ok(()) => {
+                report.set_write_ok = true;
+                report.raw_changed = true;
+                match query_transport(transport, Instant::now() + RAW_QUERY_DEADLINE, false) {
+                    Ok(state) => {
+                        let same = state.controller_data == initial.controller_data
+                            && state.raw_data
+                            && state.keyboard == initial.keyboard
+                            && state.mouse == initial.mouse
+                            && state.third_party == initial.third_party
+                            && state.holder.is_empty();
+                        report.readback_ok = same;
+                        if !same {
+                            report.failure = Some(error(
+                                "FLYDIGI_RAW_READBACK_MISMATCH",
+                                "raw-enable readback changed other flags or failed to enable raw",
+                            ));
+                            if state.third_party || !state.holder.is_empty() {
+                                // A different controller owner appeared. Do
+                                // not change its raw route; report uncertain.
+                                report.restore_uncertain = true;
+                            } else {
+                                restore_original(transport, &initial, &mut report);
+                            }
+                            return report;
+                        }
+                    }
+                    Err(failure) => {
+                        report.failure = Some(failure);
+                        restore_original(transport, &initial, &mut report);
+                        return report;
+                    }
+                }
+            }
+            Err(failure) => {
+                report.failure = Some(failure);
+                report.raw_changed = true;
+                restore_original(transport, &initial, &mut report);
+                return report;
+            }
+        }
+    }
+
+    transport.observation_ready();
+    let started = Instant::now();
+    let mut recheck = started + Duration::from_millis(250);
+    let mut last = None;
+    loop {
+        if transport.cancelled() {
+            report.failure = Some(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
+            break;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= observation {
+            break;
+        }
+        if Instant::now() >= recheck {
+            if let Err(failure) = transport.revalidate() {
+                report.failure = Some(failure);
+                break;
+            }
+            recheck = Instant::now() + Duration::from_millis(250);
+        }
+        let wait = (observation - elapsed).min(RAW_OBSERVE_READ_SLICE);
+        match transport.read_report(wait) {
+            Ok(frame) => {
+                if frame[..4] == [0x04, 0x5a, 0xa5, 0xef]
+                    && let Some(decoded) = decode_v2(&frame)
+                {
+                    update_summary(&mut report.observation, &decoded, &mut last);
+                }
+            }
+            Err(failure) if failure.code() == "FLYDIGI_GRIP_IO_TIMEOUT" => continue,
+            Err(failure) => {
+                report.failure = Some(failure);
+                break;
+            }
+        }
+    }
+    let elapsed = started.elapsed();
+    report.observation.elapsed_ms = elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
+    report.observation.frames_per_second = if elapsed.is_zero() {
+        0.0
+    } else {
+        report.observation.valid_frames as f64 / elapsed.as_secs_f64()
+    };
+    if report.raw_changed {
+        restore_original(transport, &initial, &mut report);
+    }
+    if report.observation.valid_frames == 0 && report.failure.is_none() {
+        report.failure = Some(error(
+            "FLYDIGI_RAW_NO_INPUT",
+            "transport was checked but no valid raw input report arrived",
+        ));
+    }
+    report.ok = report.failure.is_none() && !report.restore_uncertain;
+    report
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+fn print_report(report: &RawProbeReport) {
+    println!("FLYDIGI_RAW_OBSERVATION_PROBE_V1");
+    println!("result={}", if report.ok { "OK" } else { "FAILED" });
+    println!("raw_already_enabled={}", yes_no(report.raw_already_enabled));
+    println!("raw_changed={}", yes_no(report.raw_changed));
+    println!("set_write_ok={}", yes_no(report.set_write_ok));
+    println!("readback_ok={}", yes_no(report.readback_ok));
+    println!("valid_frames={}", report.observation.valid_frames);
+    println!("elapsed_ms={}", report.observation.elapsed_ms);
+    println!("fresh_hz={:.1}", report.observation.frames_per_second);
+    println!(
+        "basic_buttons_seen={}",
+        report.observation.basic_buttons_seen
+    );
+    println!(
+        "left_trigger_changed={}",
+        yes_no(report.observation.left_trigger_changed)
+    );
+    println!(
+        "right_trigger_changed={}",
+        yes_no(report.observation.right_trigger_changed)
+    );
+    println!(
+        "distinct_state_samples={}",
+        report.observation.distinct_state_samples
+    );
+    println!("left_only_frames={}", report.observation.left_only_frames);
+    println!("right_only_frames={}", report.observation.right_only_frames);
+    println!(
+        "both_trigger_frames={}",
+        report.observation.both_trigger_frames
+    );
+    println!(
+        "left_trigger_min={:?} max={:?}",
+        report.observation.left_trigger_min, report.observation.left_trigger_max
+    );
+    println!(
+        "right_trigger_min={:?} max={:?}",
+        report.observation.right_trigger_min, report.observation.right_trigger_max
+    );
+    println!("neutral_samples={}", report.observation.neutral_samples);
+    println!(
+        "axis_active_frames={:?}",
+        report.observation.axis_active_frames
+    );
+    println!("restore_attempted={}", yes_no(report.restore_attempted));
+    println!("restore_write_ok={}", yes_no(report.restore_write_ok));
+    println!("restore_readback_ok={}", yes_no(report.restore_readback_ok));
+    println!("restore_uncertain={}", yes_no(report.restore_uncertain));
+    if let Some(failure) = &report.failure {
+        println!("failure={failure}");
+    }
+}
+
+/// Explicit-confirmation CLI entry. The caller must have matched
+/// `--confirm-raw-observation`; this function never rebinds or retries.
+pub(super) fn run_cli(path: &str, container: &str) -> super::Result<()> {
+    let _cancel = RawCancelGuard::install()?;
+    let mut owner = DirectHidOwner::acquire(path, container)?;
+    let report = run_raw_observation(&mut owner, Duration::from_secs(6));
+    print_report(&report);
+    if report.ok {
+        Ok(())
+    } else {
+        Err(report
+            .failure
+            .unwrap_or_else(|| error("FLYDIGI_RAW_FAILED", "raw observation failed"))
+            .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win::direct_vendor::{build_raw_transport_query, build_raw_transport_set};
+    use std::collections::VecDeque;
+
+    fn info() -> DeviceInfo {
+        DeviceInfo {
+            device_type: 128,
+            model: "Apex 5",
+            firmware: [7, 0, 4, 5],
+        }
+    }
+
+    fn transport_frame(
+        controller: bool,
+        raw: bool,
+        keyboard: bool,
+        mouse: bool,
+        third: bool,
+        holder: &str,
+    ) -> [u8; 32] {
+        let mut frame = [0u8; 32];
+        frame[..4].copy_from_slice(&[0x04, 0x5a, 0xa5, 0x10]);
+        frame[6] = u8::from(controller);
+        frame[7] = u8::from(raw);
+        frame[8] = u8::from(keyboard);
+        frame[9] = u8::from(mouse);
+        frame[10] = u8::from(third);
+        frame[11..11 + holder.len()].copy_from_slice(holder.as_bytes());
+        frame
+    }
+
+    fn ds_frame(raw12: u8, raw13: u8, lt: u8, rt: u8, axis: i16) -> [u8; 32] {
+        let mut frame = [0u8; 32];
+        frame[..4].copy_from_slice(&[0x04, 0x5a, 0xa5, 0xef]);
+        frame[4..6].copy_from_slice(&axis.to_le_bytes());
+        frame[6..8].copy_from_slice(&axis.to_le_bytes());
+        frame[8..10].copy_from_slice(&axis.to_le_bytes());
+        frame[10..12].copy_from_slice(&axis.to_le_bytes());
+        frame[12] = raw12;
+        frame[13] = raw13;
+        frame[16] = lt;
+        frame[17] = rt;
+        frame
+    }
+
+    struct FakeTransport {
+        info: DeviceInfo,
+        state: RawTransportState,
+        queue: VecDeque<[u8; 32]>,
+        observation: VecDeque<[u8; 32]>,
+        writes: Vec<[u8; 32]>,
+        flush_clears: bool,
+        fail_set: bool,
+        fail_restore: bool,
+        fail_read: bool,
+        fail_read_after: Option<usize>,
+        mismatch_after_set: bool,
+        cancel_after_reads: Option<usize>,
+        reads: usize,
+        cancelled: bool,
+        next_query_override: Option<[u8; 32]>,
+    }
+
+    impl FakeTransport {
+        fn new(state: RawTransportState) -> Self {
+            Self {
+                info: info(),
+                state,
+                queue: VecDeque::new(),
+                observation: VecDeque::new(),
+                writes: Vec::new(),
+                flush_clears: true,
+                fail_set: false,
+                fail_restore: false,
+                fail_read: false,
+                fail_read_after: None,
+                mismatch_after_set: false,
+                cancel_after_reads: None,
+                reads: 0,
+                cancelled: false,
+                next_query_override: None,
+            }
+        }
+    }
+
+    impl RawTransport for FakeTransport {
+        fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
+            Ok(self.info)
+        }
+        fn revalidate(&mut self) -> std::result::Result<(), ProbeError> {
+            Ok(())
+        }
+        fn flush_queue(&mut self) -> std::result::Result<(), ProbeError> {
+            if self.flush_clears {
+                self.queue.clear();
+            }
+            Ok(())
+        }
+        fn write_query(&mut self) -> std::result::Result<(), ProbeError> {
+            self.writes.push(build_raw_transport_query());
+            let frame = self.next_query_override.take().unwrap_or_else(|| {
+                transport_frame(
+                    self.state.controller_data,
+                    self.state.raw_data,
+                    self.state.keyboard,
+                    self.state.mouse,
+                    self.state.third_party,
+                    &self.state.holder,
+                )
+            });
+            self.queue.push_back(frame);
+            Ok(())
+        }
+        fn write_set_raw(&mut self, raw: bool) -> std::result::Result<(), ProbeError> {
+            self.writes.push(build_raw_transport_set(raw));
+            if raw {
+                if self.fail_set {
+                    // A timed-out write may still have reached the device.
+                    self.state.raw_data = true;
+                    return Err(error("MOCK_SET_WRITE", "set write timed out"));
+                }
+                self.state.raw_data = true;
+                if self.mismatch_after_set {
+                    self.state.keyboard = !self.state.keyboard;
+                }
+            } else if self.fail_restore {
+                return Err(error("MOCK_RESTORE", "restore write failed"));
+            } else {
+                self.state.raw_data = false;
+            }
+            Ok(())
+        }
+        fn read_report(&mut self, _wait: Duration) -> std::result::Result<[u8; 32], ProbeError> {
+            self.reads += 1;
+            if self.fail_read
+                || self
+                    .fail_read_after
+                    .is_some_and(|limit| self.reads >= limit)
+            {
+                return Err(error("MOCK_READ", "disconnected during read"));
+            }
+            if self
+                .cancel_after_reads
+                .is_some_and(|limit| self.reads >= limit)
+            {
+                self.cancelled = true;
+            }
+            if let Some(frame) = self.queue.pop_front() {
+                return Ok(frame);
+            }
+            if let Some(frame) = self.observation.pop_front() {
+                return Ok(frame);
+            }
+            Err(error("FLYDIGI_GRIP_IO_TIMEOUT", "no queued report"))
+        }
+        fn cancelled(&mut self) -> bool {
+            self.cancelled
+        }
+    }
+
+    fn safe_state() -> RawTransportState {
+        RawTransportState {
+            controller_data: true,
+            raw_data: false,
+            keyboard: true,
+            mouse: false,
+            third_party: false,
+            holder: String::new(),
+        }
+    }
+
+    #[test]
+    fn raw_transport_frames_and_reply_boundaries_are_exact() {
+        let query = build_raw_transport_query();
+        assert_eq!(&query[..6], &[0x03, 0x5a, 0xa5, 0x10, 2, 0x12]);
+        assert!(query[6..].iter().all(|b| *b == 0));
+        let set = build_raw_transport_set(true);
+        assert_eq!(
+            &set[..11],
+            &[0x03, 0x5a, 0xa5, 0x11, 7, 0xff, 1, 0xff, 0xff, 0xff, 0x15]
+        );
+        assert!(set[11..].iter().all(|b| *b == 0));
+        let restore = build_raw_transport_set(false);
+        assert_eq!(&restore[5..11], &[0xff, 0, 0xff, 0xff, 0xff, 0x14]);
+        let state =
+            parse_transport_reply(&transport_frame(true, true, true, false, false, "PC")).unwrap();
+        assert!(state.controller_data && state.raw_data && state.keyboard);
+        assert!(!state.mouse && !state.third_party && state.holder == "PC");
+        for bad in [
+            {
+                let mut f = transport_frame(true, false, false, false, false, "");
+                f[0] = 0x05;
+                f
+            },
+            {
+                let mut f = transport_frame(true, false, false, false, false, "");
+                f[3] = 0x01;
+                f
+            },
+            {
+                let mut f = transport_frame(true, false, false, false, false, "");
+                f[6] = 2;
+                f
+            },
+            {
+                let mut f = transport_frame(true, false, false, false, false, "");
+                f[10] = 0xff;
+                f
+            },
+            {
+                let mut f = transport_frame(true, false, false, false, false, "");
+                f[11] = 0x01;
+                f
+            },
+            {
+                let mut f = transport_frame(true, false, false, false, false, "");
+                f[11] = b'P';
+                f[12] = 0;
+                f[13] = b'X';
+                f
+            },
+        ] {
+            assert!(parse_transport_reply(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn raw_already_enabled_is_not_changed_and_summary_is_aggregate_only() {
+        let mut state = safe_state();
+        state.raw_data = true;
+        let mut fake = FakeTransport::new(state);
+        fake.observation.push_back(ds_frame(0x10, 0, 10, 0, 100));
+        fake.observation.push_back(ds_frame(0x10, 0, 20, 0, 200));
+        let report = run_raw_observation(&mut fake, Duration::from_millis(4));
+        assert!(report.ok, "{:?}", report.failure);
+        assert!(report.raw_already_enabled);
+        assert!(!report.raw_changed && !report.restore_attempted);
+        assert_eq!(report.observation.valid_frames, 2);
+        assert_eq!(report.observation.basic_buttons_seen & 1, 1);
+        assert!(report.observation.left_trigger_changed);
+        assert!(!report.observation.right_trigger_changed);
+        assert_eq!(report.observation.distinct_state_samples, 2);
+        assert_eq!(report.observation.axis_active_frames, [2, 2, 2, 2]);
+        assert!(fake.writes.iter().all(|f| f[3] == 0x10));
+        assert!(
+            !fake
+                .writes
+                .iter()
+                .any(|f| matches!(f[3], 0x11 | 0x12 | 0x51 | 0x1c))
+        );
+    }
+
+    #[test]
+    fn raw_off_enable_observe_restore_only_raw_and_preserve_other_flags() {
+        let mut fake = FakeTransport::new(safe_state());
+        fake.observation.push_back(ds_frame(0, 0, 0, 0, 0));
+        let report = run_raw_observation(&mut fake, Duration::from_millis(4));
+        assert!(report.ok, "{:?}", report.failure);
+        assert!(report.raw_changed && report.set_write_ok && report.readback_ok);
+        assert!(report.restore_attempted && report.restore_write_ok && report.restore_readback_ok);
+        assert!(!report.restore_uncertain);
+        assert_eq!(
+            fake.writes.iter().map(|f| f[3]).collect::<Vec<_>>(),
+            vec![0x10, 0x11, 0x10, 0x11, 0x10]
+        );
+        for set in [&fake.writes[1], &fake.writes[3]] {
+            assert_eq!(&set[5..10], &[0xff, set[6], 0xff, 0xff, 0xff]);
+        }
+        assert!(!fake.state.raw_data);
+        assert!(fake.state.controller_data && fake.state.keyboard);
+        assert!(!fake.state.mouse && !fake.state.third_party && fake.state.holder.is_empty());
+    }
+
+    #[test]
+    fn trigger_combinations_are_counted_separately_from_distinct_states() {
+        let mut state = safe_state();
+        state.raw_data = true;
+        let mut fake = FakeTransport::new(state);
+        for (lt, rt) in [(0, 0), (50, 0), (50, 0), (0, 60), (70, 80), (0, 0)] {
+            fake.observation.push_back(ds_frame(0, 0, lt, rt, 0));
+        }
+        let report = run_raw_observation(&mut fake, Duration::from_millis(4));
+        assert!(report.ok);
+        assert_eq!(report.observation.valid_frames, 6);
+        assert_eq!(report.observation.left_only_frames, 2);
+        assert_eq!(report.observation.right_only_frames, 1);
+        assert_eq!(report.observation.both_trigger_frames, 1);
+        assert_eq!(report.observation.left_trigger_max, Some(70));
+        assert_eq!(report.observation.right_trigger_max, Some(80));
+        assert_eq!(report.observation.distinct_state_samples, 5);
+        assert!(!report.restore_attempted);
+    }
+
+    #[test]
+    fn unsafe_initial_transport_fails_closed_before_any_set() {
+        for mutate in [
+            (|s: &mut RawTransportState| s.third_party = true) as fn(&mut RawTransportState),
+            |s| s.holder = "Steam".into(),
+            |s| s.controller_data = false,
+        ] {
+            let mut state = safe_state();
+            mutate(&mut state);
+            let mut fake = FakeTransport::new(state);
+            let report = run_raw_observation(&mut fake, Duration::from_millis(2));
+            assert!(!report.ok);
+            assert_eq!(fake.writes.len(), 1);
+            assert_eq!(fake.writes[0][3], 0x10);
+            assert!(!report.restore_attempted);
+        }
+    }
+
+    #[test]
+    fn set_write_uncertain_and_readback_mismatch_restore_same_owner_once() {
+        for mismatch in [false, true] {
+            let mut fake = FakeTransport::new(safe_state());
+            fake.fail_set = !mismatch;
+            fake.mismatch_after_set = mismatch;
+            let report = run_raw_observation(&mut fake, Duration::from_millis(2));
+            assert!(!report.ok);
+            assert!(report.raw_changed && report.restore_attempted);
+            if mismatch {
+                assert!(report.restore_write_ok);
+                assert!(!report.restore_readback_ok && report.restore_uncertain);
+            } else {
+                assert!(report.restore_write_ok && report.restore_readback_ok);
+                assert!(!report.restore_uncertain);
+            }
+            assert!(!fake.state.raw_data);
+            assert_eq!(fake.writes.iter().filter(|f| f[3] == 0x11).count(), 2);
+            assert_eq!(
+                fake.writes.iter().filter(|f| f[3] == 0x10).count(),
+                if mismatch { 3 } else { 2 }
+            );
+            assert_eq!(report.observation.valid_frames, 0);
+        }
+    }
+
+    #[test]
+    fn cancel_and_disconnect_restore_or_report_uncertain_without_retry_or_rebind() {
+        let mut fake = FakeTransport::new(safe_state());
+        fake.cancel_after_reads = Some(3);
+        let report = run_raw_observation(&mut fake, Duration::from_millis(20));
+        assert!(!report.ok);
+        assert!(report.raw_changed && report.restore_attempted);
+        assert!(report.restore_readback_ok && !report.restore_uncertain);
+        assert_eq!(
+            report.failure.as_ref().unwrap().code(),
+            "FLYDIGI_RAW_CANCELLED"
+        );
+        assert!(!fake.state.raw_data);
+
+        let mut fake = FakeTransport::new(safe_state());
+        fake.fail_restore = true;
+        let report = run_raw_observation(&mut fake, Duration::from_millis(2));
+        assert!(!report.ok);
+        assert!(report.restore_attempted && !report.restore_write_ok);
+        assert!(report.restore_uncertain);
+        assert!(fake.state.raw_data);
+        assert_eq!(fake.writes.iter().filter(|f| f[3] == 0x11).count(), 2);
+
+        let mut fake = FakeTransport::new(safe_state());
+        fake.fail_read_after = Some(3);
+        let report = run_raw_observation(&mut fake, Duration::from_millis(2));
+        assert!(!report.ok);
+        assert!(report.restore_attempted && report.restore_uncertain);
+        assert!(fake.writes.iter().any(|f| f[3] == 0x11));
+    }
+
+    #[test]
+    fn no_reports_is_not_a_fake_sample_and_old_or_unrelated_frames_are_ignored() {
+        let mut fake = FakeTransport::new(safe_state());
+        let report = run_raw_observation(&mut fake, Duration::from_millis(3));
+        assert!(!report.ok);
+        assert_eq!(
+            report.failure.as_ref().unwrap().code(),
+            "FLYDIGI_RAW_NO_INPUT"
+        );
+        assert_eq!(report.observation.valid_frames, 0);
+        assert_eq!(report.observation.distinct_state_samples, 0);
+        assert!(report.restore_readback_ok);
+
+        let mut fake = FakeTransport::new(safe_state());
+        fake.flush_clears = false;
+        fake.queue.push_back(ds_frame(0, 0, 0, 0, 0));
+        let mut ack = [0u8; 32];
+        ack[..4].copy_from_slice(&[0x04, 0x5a, 0xa5, 0x12]);
+        fake.queue.push_back(ack);
+        fake.observation.push_back(ds_frame(0, 0, 20, 0, 0));
+        let report = run_raw_observation(&mut fake, Duration::from_millis(2));
+        assert!(report.ok, "{:?}", report.failure);
+        assert_eq!(fake.writes[0][3], 0x10);
+        assert_eq!(fake.writes[1][3], 0x11);
+    }
+}
