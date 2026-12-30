@@ -954,4 +954,147 @@ mod tests {
             assert_eq!(two_xinput[0]["input"], false, "{pid}");
         }
     }
+
+    #[test]
+    fn hardware_capabilities_follow_discovery_evidence_without_promoting_fallback() {
+        let control = caps(0xff, 3, 0, 64);
+        let input = caps(1, 4, 64, 0);
+        let direct_path = r"\\?\hid#vid_20bc&pid_5174&mi_02#control";
+        let mut direct = Scan {
+            seen: true,
+            ..Scan::default()
+        };
+        direct.add(
+            direct_path.into(),
+            "5174",
+            &control,
+            true,
+            None,
+            Some([1; 16]),
+        );
+        let waiting = direct.devices_with(|_| 0);
+        assert_eq!(waiting[0]["input"], false);
+        assert_eq!(waiting[0]["dsBridge"]["reason"], "input_unavailable");
+        assert_eq!(
+            waiting[0]["hardwareCapabilities"]["audio"]["maxChannels"],
+            0
+        );
+        assert_eq!(
+            waiting[0]["hardwareCapabilities"]["output"]["reason"],
+            "input_unavailable"
+        );
+        assert_eq!(
+            waiting[0]["hardwareCapabilities"]["dsp"]["enabledOutput"],
+            "none"
+        );
+        let ready = direct.devices_with(|_| 1);
+        assert_eq!(ready[0]["input"], true);
+        assert_eq!(ready[0]["hardwareCapabilities"]["audio"]["maxChannels"], 6);
+        assert_eq!(
+            ready[0]["hardwareCapabilities"]["dsp"]["enabledOutput"],
+            "six"
+        );
+
+        // Standard game collection only: legacy fallback keeps grip-only audio
+        // and the new DTO must not promote shoulders or triggers.
+        for (pid, physical) in [("5191", 4), ("5126", 2)] {
+            let path = format!(r"\\?\hid#vid_20bc&pid_{pid}&mi_03#input");
+            let pad_path = path.clone();
+            let mut fallback = Scan {
+                seen: true,
+                ..Scan::default()
+            };
+            fallback.add(path, pid, &input, true, None, Some([1; 16]));
+            // Mirrors probe(): a standard game collection becomes a direct=false
+            // fallback item only when the control marker is absent.
+            fallback.items.push(Device {
+                path: pad_path,
+                pid,
+                direct: false,
+                product: None,
+                container: Some([1; 16]),
+            });
+            let devices = fallback.devices_with(|_| 1);
+            assert_eq!(devices.len(), 1, "{pid}");
+            let device = &devices[0];
+            assert_eq!(device["access"], "grip", "{pid}");
+            assert_eq!(device["direct"], false, "{pid}");
+            assert_eq!(device["channelCount"], 2, "{pid}");
+            assert_eq!(device["dsBridge"]["reason"], "control_unavailable", "{pid}");
+            let c = &device["hardwareCapabilities"];
+            assert_eq!(c["audio"]["maxChannels"], 2, "{pid}");
+            assert_eq!(c["dsp"]["enabledOutput"], "gripOnly", "{pid}");
+            assert_eq!(c["output"]["applicationEligible"], true, "{pid}");
+            assert_eq!(c["evidence"]["directControl"], false, "{pid}");
+            assert_eq!(c["evidence"]["controllerConnection"], "confirmed", "{pid}");
+            let present = c["physical"]["positions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|position| position["presence"] == "present")
+                .count();
+            assert_eq!(present, physical, "{pid}");
+            let available = c["audio"]["positions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|position| position["availability"] == "available")
+                .map(|position| position["id"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(available, vec!["leftGrip", "rightGrip"], "{pid}");
+            let no_input = fallback.devices_with(|_| 0);
+            assert_eq!(no_input[0]["input"], false, "{pid}");
+            assert_eq!(
+                no_input[0]["hardwareCapabilities"]["output"]["reason"], "control_unavailable",
+                "{pid}"
+            );
+            assert_eq!(
+                no_input[0]["hardwareCapabilities"]["audio"]["maxChannels"], 0,
+                "{pid}"
+            );
+        }
+
+        let mut duplicate = Scan {
+            seen: true,
+            ..Scan::default()
+        };
+        for suffix in ["a", "b"] {
+            duplicate.add(
+                format!(r"\\?\hid#vid_20bc&pid_5191&mi_02#{suffix}"),
+                "5191",
+                &control,
+                true,
+                None,
+                Some([suffix.as_bytes()[0]; 16]),
+            );
+        }
+        let devices = duplicate.devices_with(|_| 1);
+        assert_eq!(devices.len(), 2);
+        for device in &devices {
+            assert_eq!(device["dsBridge"]["reason"], "ambiguous_device");
+            let c = &device["hardwareCapabilities"];
+            assert_eq!(c["evidence"]["physicalBinding"], "ambiguous");
+            assert_eq!(c["evidence"]["controllerConnection"], "unknown");
+            assert_eq!(c["audio"]["maxChannels"], 0);
+            assert_eq!(c["output"]["applicationEligible"], false);
+            assert_eq!(c["output"]["reason"], "ambiguous_device");
+        }
+
+        let mut active = ready[0].clone();
+        crate::hardware::mark_session_attached(&mut active);
+        assert_eq!(active["sessionAttached"], true);
+        assert_eq!(
+            active["hardwareCapabilities"]["evidence"]["sessionAttached"],
+            true
+        );
+        assert_eq!(
+            active["hardwareCapabilities"]["output"]["applicationEligible"],
+            false
+        );
+        assert_eq!(
+            active["hardwareCapabilities"]["output"]["reason"],
+            "session_attached"
+        );
+        assert_eq!(active["hardwareCapabilities"]["audio"]["maxChannels"], 0);
+    }
 }

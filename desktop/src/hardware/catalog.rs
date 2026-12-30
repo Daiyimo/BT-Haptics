@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+use super::capabilities;
 use crate::capability;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -94,6 +95,7 @@ pub(super) fn flydigi_info(
     path: &str,
     report: Option<&str>,
     input: bool,
+    identity_ok: bool,
 ) -> Value {
     let id = flydigi_id(container);
     let status = if input {
@@ -101,6 +103,15 @@ pub(super) fn flydigi_info(
     } else {
         "设备候选：输入证据不足，禁止输出"
     };
+    let observed = capability::path_identity(path);
+    let observed_vendor = observed.map(|(vid, _)| format!("{vid:04X}"));
+    let observed_product = observed.map(|(_, pid)| format!("{pid:04X}"));
+    let hardware = capabilities::flydigi(
+        identity_ok,
+        input,
+        observed_vendor.as_deref(),
+        observed_product.as_deref(),
+    );
     json!({
         "pid":"2501","id":id,"path":path,"reportPath":report,"settingsKey":id,
         "brand":"flydigi","provider":"flydigi","vendorId":"37D7",
@@ -125,6 +136,7 @@ pub(super) fn flydigi_info(
             "vendorHidWrites":false,"vendorTriggers":false
         },
         "dsBridge": ds_bridge("2501", path, false, input, DsFacts::default()),
+        "hardwareCapabilities": hardware,
         "details":"APEX5 · 候选只读 · USB / 2.4G 未区分",
         "status":status
     })
@@ -204,6 +216,7 @@ pub(crate) fn mark_session_attached(device: &mut Value) {
             ..DsFacts::default()
         },
     );
+    capabilities::mark_session_attached(device);
 }
 
 #[cfg(test)]
@@ -311,6 +324,37 @@ pub(super) fn info_with_facts(
         _ if direct => "握把震动 · 扳机力反馈",
         _ => "仅握把震动（XInput）",
     };
+    let identity = if product.is_some() {
+        capabilities::IdentitySource::CatalogPidProductString
+    } else {
+        capabilities::IdentitySource::CatalogPid
+    };
+    let dto_transport = if receiver(pid) {
+        capabilities::Transport::Receiver
+    } else if pid == "5173" {
+        capabilities::Transport::Usb
+    } else {
+        capabilities::Transport::Unknown
+    };
+    let hardware = capabilities::beitong(capabilities::BeitongInput {
+        pid,
+        path,
+        code,
+        name,
+        identity,
+        receiver: receiver(pid),
+        transport: dto_transport,
+        direct,
+        input,
+        shared_triggers: shared,
+        native_buttons: m.six(),
+        facts: capabilities::Facts {
+            unique_physical: facts.unique_physical,
+            association_conflict: facts.association_conflict,
+            session_attached: facts.session_attached,
+            standby: facts.standby,
+        },
+    });
     json!({
         "pid":pid,"id":id,"path":path,"reportPath":report,"settingsKey":id,
         "name":name,"modelCode":code,"art":art,"face":face,
@@ -319,6 +363,7 @@ pub(super) fn info_with_facts(
         "channelCount":count,"direct":direct,"nativeRhythm":native,"nativeButtons":m.six(),
         "sharedTriggers":shared,"linearEffects":effects,"linear":linear,"forceTriggers":force,
         "dsBridge": ds_bridge(pid, path, direct, input, facts),
+        "hardwareCapabilities": hardware,
         "details":format!("{code}  ·  {count} 通道  ·  {label}"),"status":status
     })
 }
@@ -641,5 +686,245 @@ mod tests {
             }
         }
         assert_eq!(force, 16);
+    }
+
+    #[test]
+    fn hardware_capabilities_table_keeps_legacy_fields_compatible() {
+        for (pid, code, policy, physical, audio, nominal, enabled, transport) in [
+            ("5174", "KP70C", "S6", 6, 6, "six", "six", "receiver"),
+            ("5173", "KP70C", "S6", 6, 6, "six", "six", "usb"),
+            ("512F", "KP70A", "F4", 4, 4, "four", "four", "unknown"),
+            ("5133", "KP50B", "R4", 4, 4, "four", "four", "unknown"),
+            ("5158", "KP20D", "R4", 4, 4, "four", "four", "unknown"),
+            ("5126", "KP20A", "G4", 2, 2, "four", "gripOnly", "unknown"),
+        ] {
+            let path = path_for(pid);
+            let device = info_with_facts(
+                pid,
+                &path,
+                None,
+                true,
+                true,
+                Some(&path),
+                DsFacts::default(),
+            );
+            assert_eq!(device["modelCode"], code, "{pid}");
+            assert_eq!(device["dsBridge"]["policy"], policy, "{pid}");
+            assert_eq!(
+                device["channelCount"],
+                if policy == "S6" { 6 } else { 4 },
+                "{pid}"
+            );
+            assert_eq!(device["shoulders"], policy == "S6", "{pid}");
+            assert_eq!(
+                device["forceTriggers"],
+                matches!(policy, "S6" | "F4"),
+                "{pid}"
+            );
+            assert_eq!(device["direct"], true, "{pid}");
+            assert_eq!(device["access"], "ready", "{pid}");
+            assert_eq!(device["input"], true, "{pid}");
+            assert_eq!(device["sharedTriggers"], pid == "5158", "{pid}");
+            let capabilities = &device["hardwareCapabilities"];
+            assert_eq!(capabilities["version"], 1, "{pid}");
+            assert_eq!(capabilities["model"]["brand"], "beitong", "{pid}");
+            assert_eq!(capabilities["model"]["code"], code, "{pid}");
+            assert_eq!(capabilities["model"]["vendorId"], "20BC", "{pid}");
+            assert_eq!(capabilities["model"]["productId"], pid, "{pid}");
+            assert_eq!(capabilities["evidence"]["transport"], transport, "{pid}");
+            assert_eq!(
+                capabilities["evidence"]["controllerConnection"], "confirmed",
+                "{pid}"
+            );
+            assert_eq!(
+                capabilities["evidence"]["physicalBinding"], "unverified",
+                "{pid}"
+            );
+            assert_eq!(capabilities["output"]["applicationEligible"], true, "{pid}");
+            assert_eq!(capabilities["output"]["hardwareVerified"], false, "{pid}");
+            assert!(capabilities["output"]["reason"].is_null(), "{pid}");
+            let present = capabilities["physical"]["positions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|position| position["presence"] == "present")
+                .count();
+            assert_eq!(present, physical, "{pid}");
+            let available = capabilities["audio"]["positions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|position| position["availability"] == "available")
+                .count();
+            assert_eq!(available, audio, "{pid}");
+            assert_eq!(capabilities["audio"]["maxChannels"], audio, "{pid}");
+            assert_eq!(capabilities["dsp"]["nominalShape"], nominal, "{pid}");
+            assert_eq!(capabilities["dsp"]["enabledOutput"], enabled, "{pid}");
+        }
+    }
+
+    #[test]
+    fn hardware_capabilities_fallback_blocked_and_session_cases_are_conservative() {
+        let path = path_for("5174");
+        let fallback = info_with_facts(
+            "5174",
+            &path,
+            None,
+            false,
+            true,
+            Some(&path),
+            DsFacts::default(),
+        );
+        assert_eq!(fallback["access"], "grip");
+        assert_eq!(fallback["direct"], false);
+        assert_eq!(fallback["channelCount"], 2);
+        assert_eq!(fallback["hardwareCapabilities"]["audio"]["maxChannels"], 2);
+        assert_eq!(
+            fallback["hardwareCapabilities"]["dsp"]["nominalShape"],
+            "six"
+        );
+        assert_eq!(
+            fallback["hardwareCapabilities"]["dsp"]["enabledOutput"],
+            "gripOnly"
+        );
+        assert_eq!(
+            fallback["hardwareCapabilities"]["output"]["applicationEligible"],
+            true
+        );
+        let available = fallback["hardwareCapabilities"]["audio"]["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|position| position["availability"] == "available")
+            .map(|position| position["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            available,
+            vec!["leftGrip", "rightGrip"],
+            "non-direct fallback must never promote shoulders or triggers"
+        );
+
+        let waiting = info_with_facts(
+            "5174",
+            &path,
+            None,
+            true,
+            false,
+            Some(&path),
+            DsFacts::default(),
+        );
+        assert_eq!(waiting["dsBridge"]["reason"], "input_unavailable");
+        assert_eq!(waiting["hardwareCapabilities"]["audio"]["maxChannels"], 0);
+        assert_eq!(
+            waiting["hardwareCapabilities"]["output"]["reason"],
+            "input_unavailable"
+        );
+        assert_eq!(
+            waiting["hardwareCapabilities"]["dsp"]["enabledOutput"],
+            "none"
+        );
+        assert_eq!(
+            waiting["hardwareCapabilities"]["output"]["applicationEligible"],
+            false
+        );
+
+        let standby = info_with_facts(
+            "5174",
+            &path,
+            None,
+            true,
+            true,
+            Some(&path),
+            DsFacts {
+                standby: true,
+                ..DsFacts::default()
+            },
+        );
+        assert_eq!(standby["dsBridge"]["reason"], "standby");
+        assert_eq!(
+            standby["hardwareCapabilities"]["evidence"]["controllerConnection"],
+            "standby"
+        );
+        assert_eq!(standby["hardwareCapabilities"]["audio"]["maxChannels"], 0);
+        assert_eq!(
+            standby["hardwareCapabilities"]["output"]["reason"],
+            "standby"
+        );
+
+        let ambiguous = info_with_facts(
+            "5174",
+            &path,
+            None,
+            true,
+            true,
+            Some(&path),
+            DsFacts {
+                unique_physical: false,
+                ..DsFacts::default()
+            },
+        );
+        assert_eq!(ambiguous["dsBridge"]["reason"], "ambiguous_device");
+        assert_eq!(
+            ambiguous["hardwareCapabilities"]["evidence"]["physicalBinding"],
+            "ambiguous"
+        );
+        assert_eq!(ambiguous["hardwareCapabilities"]["audio"]["maxChannels"], 0);
+        assert_eq!(
+            ambiguous["hardwareCapabilities"]["output"]["reason"],
+            "ambiguous_device"
+        );
+
+        let collided_path = r"\\?\hid#vid_20dd&pid_5191&mi_02#fixture";
+        let collided = info_with_facts(
+            "5191",
+            collided_path,
+            None,
+            true,
+            true,
+            Some(collided_path),
+            DsFacts::default(),
+        );
+        assert_eq!(collided["modelCode"], "KP20EB");
+        assert_eq!(collided["dsBridge"]["eligible"], false);
+        assert_eq!(collided["dsBridge"]["reason"], "unsupported_product");
+        assert_eq!(
+            collided["hardwareCapabilities"]["model"]["brand"],
+            "unknown"
+        );
+        assert_eq!(collided["hardwareCapabilities"]["audio"]["maxChannels"], 0);
+        assert_eq!(
+            collided["hardwareCapabilities"]["output"]["reason"],
+            "unsupported_product"
+        );
+
+        let mut active = info_with_facts(
+            "5190",
+            &path_for("5190"),
+            None,
+            true,
+            true,
+            Some(&path_for("5190")),
+            DsFacts::default(),
+        );
+        mark_session_attached(&mut active);
+        assert_eq!(active["sessionAttached"], true);
+        assert_eq!(active["dsBridge"]["reason"], "session_attached");
+        assert_eq!(
+            active["hardwareCapabilities"]["evidence"]["sessionAttached"],
+            true
+        );
+        assert_eq!(
+            active["hardwareCapabilities"]["output"]["applicationEligible"],
+            false
+        );
+        assert_eq!(
+            active["hardwareCapabilities"]["output"]["reason"],
+            "session_attached"
+        );
+        assert_eq!(active["hardwareCapabilities"]["audio"]["maxChannels"], 0);
+        assert_eq!(
+            active["hardwareCapabilities"]["dsp"]["enabledOutput"],
+            "none"
+        );
     }
 }

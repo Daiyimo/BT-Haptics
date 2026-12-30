@@ -4,6 +4,7 @@
 //! here come from scan(), never from client-supplied JSON. The two HID paths
 //! belong to the process and are omitted from the HTTP representation.
 mod art;
+mod capabilities;
 mod catalog;
 mod discovery;
 mod flydigi;

@@ -3,6 +3,7 @@
 //! APEX 5 USB candidate discovery, read-only. A physical USB container and a
 //! matching XInput VID/PID slot are separate observations, not proof of binding.
 use super::{catalog, discovery, xinput};
+use crate::capability;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -252,7 +253,23 @@ fn decide(
             && !vendor.is_empty()
             && exact == 1;
         let path = vendor.first().map(|i| i.path.as_str()).unwrap_or("");
-        let mut device = catalog::flydigi_info(container, path, None, observed);
+        let usb_identity = nodes.is_some_and(|nodes| {
+            nodes.parents.iter().any(|(c, _)| c == container)
+                || nodes.mi00.iter().any(|(c, _)| c == container)
+        });
+        let path_identity = vendor.first().is_some_and(|interface| {
+            !interface.path.is_empty()
+                && interface.container == Some(*container)
+                && capability::path_identity(&interface.path) == Some((VENDOR, PRODUCT))
+                && mi_of(&interface.path) == Some(2)
+        });
+        let mut device = catalog::flydigi_info(
+            container,
+            path,
+            None,
+            observed,
+            usb_identity || path_identity,
+        );
         device["flydigiDiagnostics"] = json!({
             "usbParentPresent": parent_count == 1, "mi00Present": mi00_count == 1,
             "usbParentCount": parent_count, "mi00Count": mi00_count,
@@ -385,6 +402,46 @@ mod tests {
         assert_eq!(d["outputVerified"], false);
         assert_eq!(d["access"], "readonly");
         assert_eq!(d["capabilities"]["gripAudio"], false);
+        assert_eq!(d["capabilities"]["gripContinuous"], false);
+        assert_eq!(d["capabilities"]["input"], true);
+        assert_eq!(d["channelCount"], 2);
+        assert_eq!(d["access"], "readonly");
+        assert_eq!(d["candidate"], true);
+        assert_eq!(d["outputVerified"], false);
+        assert_eq!(d["settingsKey"], d["id"]);
+        let caps = &d["hardwareCapabilities"];
+        assert_eq!(caps["version"], 1);
+        assert_eq!(caps["model"]["brand"], "flydigi");
+        assert_eq!(caps["model"]["code"], "APEX5");
+        assert_eq!(caps["model"]["vendorId"], "37D7");
+        assert_eq!(caps["model"]["productId"], "2501");
+        assert_eq!(caps["model"]["identity"], "flydigiVendorPid");
+        assert_eq!(caps["evidence"]["inputObserved"], true);
+        assert_eq!(caps["evidence"]["controllerConnection"], "unknown");
+        assert_eq!(caps["evidence"]["physicalBinding"], "unverified");
+        assert_eq!(caps["evidence"]["transport"], "unknown");
+        assert_eq!(caps["output"]["applicationEligible"], false);
+        assert_eq!(caps["output"]["hardwareVerified"], false);
+        assert_eq!(caps["output"]["reason"], "readonly_candidate");
+        assert_eq!(caps["audio"]["maxChannels"], 0);
+        assert_eq!(caps["dsp"]["nominalShape"], "dualGripContinuous");
+        assert_eq!(caps["dsp"]["enabledOutput"], "none");
+        assert_eq!(caps["triggers"]["vibration"], "unknown");
+        assert_eq!(caps["triggers"]["mechanicalResistance"], "documentedIntent");
+        assert_eq!(caps["triggers"]["gamePulseEnabled"], false);
+        assert_eq!(caps["triggers"]["gamePulseDefaultEnabled"], false);
+        assert_eq!(caps["physical"]["positions"].as_array().unwrap().len(), 6);
+        assert_eq!(caps["physical"]["positions"][0]["id"], "leftShoulder");
+        assert_eq!(caps["physical"]["positions"][0]["presence"], "absent");
+        assert_eq!(caps["physical"]["positions"][2]["id"], "leftGrip");
+        assert_eq!(caps["physical"]["positions"][2]["presence"], "present");
+        assert_eq!(caps["physical"]["positions"][4]["id"], "leftTrigger");
+        assert_eq!(caps["physical"]["positions"][4]["presence"], "unknown");
+        assert_eq!(caps["native"]["input"], false);
+        assert_eq!(caps["native"]["rawM"], false);
+        assert_eq!(caps["native"]["gyro"], false);
+        assert_eq!(caps["native"]["dualSense"], false);
+        assert_eq!(caps["native"]["driver"], false);
         assert_eq!(d["flydigiDiagnostics"]["ffa0Collections"], 1);
         assert_eq!(d["flydigiDiagnostics"]["mi00Present"], true);
         assert_eq!(
@@ -399,6 +456,24 @@ mod tests {
             d["id"],
             decide(&[iface(2, other, 0xffa0, 1)], Some(&nodes(other)), &s)[0]["id"]
         );
+    }
+    #[test]
+    fn path_identity_uses_grouped_interface_evidence_without_extra_pnp_lookup() {
+        let a = c(1);
+        let devices = decide(&[iface(2, a, 0xffa0, 1)], None, &[]);
+        assert_eq!(devices.len(), 1);
+        let caps = &devices[0]["hardwareCapabilities"];
+        assert_eq!(caps["model"]["brand"], "flydigi");
+        assert_eq!(caps["model"]["code"], "APEX5");
+        assert_eq!(caps["model"]["vendorId"], "37D7");
+        assert_eq!(caps["model"]["productId"], "2501");
+        assert_eq!(caps["model"]["policy"], Value::Null);
+        assert_eq!(caps["evidence"]["inputObserved"], false);
+        assert_eq!(caps["evidence"]["physicalDevice"], "present");
+        assert_eq!(caps["evidence"]["physicalBinding"], "unverified");
+        assert_eq!(caps["output"]["applicationEligible"], false);
+        assert_eq!(caps["output"]["hardwareVerified"], false);
+        assert_eq!(caps["output"]["reason"], "readonly_candidate");
     }
     #[test]
     fn incomplete_or_ambiguous_evidence_still_shows_candidate_without_input() {
@@ -442,7 +517,90 @@ mod tests {
             assert!(!ds.is_empty());
             assert!(ds.iter().all(|d| d["inputObserved"] == false
                 && d["candidate"] == true
-                && d["outputVerified"] == false));
+                && d["outputVerified"] == false
+                && d["hardwareCapabilities"]["output"]["applicationEligible"] == false
+                && d["hardwareCapabilities"]["output"]["hardwareVerified"] == false
+                && d["hardwareCapabilities"]["audio"]["maxChannels"] == 0
+                && d["hardwareCapabilities"]["evidence"]["inputObserved"] == false));
         }
+        let a = c(1);
+        let observed = decide(
+            &[iface(2, a, 0xffa0, 1)],
+            Some(&nodes(a)),
+            &[slot(VENDOR, PRODUCT, true, 1)],
+        );
+        assert_eq!(
+            observed[0]["hardwareCapabilities"]["model"]["code"],
+            "APEX5"
+        );
+        assert_eq!(
+            observed[0]["hardwareCapabilities"]["evidence"]["inputObserved"],
+            true
+        );
+        assert_eq!(
+            observed[0]["hardwareCapabilities"]["output"]["applicationEligible"],
+            false
+        );
+        assert_eq!(
+            observed[0]["hardwareCapabilities"]["output"]["reason"],
+            "readonly_candidate"
+        );
+        assert_eq!(
+            observed[0]["hardwareCapabilities"]["triggers"]["mechanicalResistance"],
+            "documentedIntent"
+        );
+        // A valid USB parent still identifies the model, but without the FFA0
+        // collection input is not observed and output stays forbidden.
+        let usb_only = decide(&[], Some(&nodes(a)), &[slot(VENDOR, PRODUCT, true, 1)]);
+        assert_eq!(
+            usb_only[0]["hardwareCapabilities"]["model"]["code"],
+            "APEX5"
+        );
+        assert_eq!(
+            usb_only[0]["hardwareCapabilities"]["evidence"]["inputObserved"],
+            false
+        );
+        assert_eq!(
+            usb_only[0]["hardwareCapabilities"]["output"]["reason"],
+            "readonly_candidate"
+        );
+    }
+
+    #[test]
+    fn dto_rejects_vid_collision_and_never_authorizes_output() {
+        let a = c(1);
+        let other = c(2);
+        let mut forged = iface(2, a, 0xffa0, 1);
+        forged.path = r"\\?\hid#vid_20bc&pid_2501&mi_02&col01#x".into();
+        let devices = decide(
+            &[forged],
+            Some(&nodes(other)),
+            &[slot(VENDOR, PRODUCT, true, 1)],
+        );
+        assert_eq!(devices.len(), 2);
+        let d = &devices[0];
+        assert_eq!(d["hardwareCapabilities"]["model"]["brand"], "unknown");
+        assert_eq!(d["hardwareCapabilities"]["model"]["vendorId"], "20BC");
+        assert_eq!(d["hardwareCapabilities"]["model"]["productId"], "2501");
+        assert_eq!(
+            d["hardwareCapabilities"]["output"]["reason"],
+            "unsupported_product"
+        );
+        assert_eq!(d["hardwareCapabilities"]["audio"]["maxChannels"], 0);
+        assert_eq!(
+            d["hardwareCapabilities"]["output"]["applicationEligible"],
+            false
+        );
+        assert_eq!(
+            d["hardwareCapabilities"]["output"]["hardwareVerified"],
+            false
+        );
+        assert!(
+            d["hardwareCapabilities"]["physical"]["positions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|position| position["presence"] == "unknown")
+        );
     }
 }
