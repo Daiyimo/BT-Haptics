@@ -7,6 +7,7 @@ mod feedback;
 mod flydigi_ds;
 #[path = "../../engine/src/flydigi_ds_ipc.rs"]
 mod flydigi_ds_ipc;
+mod flydigi_fusion;
 mod flydigi_loopback;
 mod flydigi_mock;
 mod input;

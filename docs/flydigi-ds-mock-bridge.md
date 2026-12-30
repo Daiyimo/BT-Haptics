@@ -28,3 +28,11 @@ padlink --flydigi-ds-mock-loopback <verified-libVIIPER.dll> <bt-haptics-engine.e
 - 正式 DirectHidOwner 连续 raw 尚未接入。固定 6 秒 raw-only 真机 probe 需用户单独授权并确认占用，拒绝第三方接管；必须同一原始 owner 还原 transport flags 与读回。硬断线时恢复可能不确定，禁止自动重试或重绑。
 - 机械扳机仍仅纯编码与 fake lifecycle，不存在真实 force 测试入口。机械 effect 可持续，Normal 只能清除，不能保证还原未知原效果；需要前置验证与用户明确同意。
 - 真实虚拟 DS 仍需用户正常安装 USB/IP UDE/驱动，且物理输入与设备绑定需单独验证。未安装驱动、未改隔离规则。当前飞智 DS gate 继续关闭。
+
+## D：可恢复 raw 会话与原生反馈分离（仅软件验证）
+
+原有固定 raw observation probe 不扩展真机权限，不运行。增加独立泛型 RawSession：原有同一 transport handle、精确 INFO 与旗标、可能写过即记账，明确 competing holder 时不修改它；恢复前查询同一设备/所有权与其他旗标，原状态已恢复则不重复写，未知/失败标 restore-uncertain，终态/Drop 最多一次恢复。新的完整 EF32 及当地 seq/arrival，120ms stale，即使不停收到非EF报也不能续时；断开终止不重新绑定。只有 fake lifecycle 测试，不让真实 Web DS 模式解除闸门。
+
+实际 ASB type1 传统HID、type2 native energy、type3/4 后置感应PCM（speaker尾部排除）分别保留独立 freshness/sequence；Flydigi 预览 native-first，PCM新鲜零也是权威，过期才选energy/HID；明确同epoch补充最多20%幅值，取max非叠加，切来源先50ms软件零屏障且必须新帧，所有输出0..64；同epoch PCM反向/重复过期后也拒绝。静态wall仅提取独立有限机械意图（stroke≤192/resistance≤64），无强制、复杂pulse/触发振动映射，120ms失效，真实机械正常/有限Race仍未验证；已有fake机械生命周期≤400ms清已管理侧，不把预览当硬件。
+
+DSH请求 f9c3e9a9-00ac-4fd3-8746-325eb512a75a 部分软件后，Astra 补齐同owner恢复一次、stale非EF、独立力反馈与源世代，以及实际ASB帧的driverless loopback自测。原北通Feedback::grips/default不变。没有真实raw/0x51/设备、驱动/USBIP attach动作。实际飞智DS输入（独立LT/RT）、虚拟物理设备/游戏回传、机械、体感触摸仍需用户后续单独授权和验收。

@@ -201,9 +201,11 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         if next != expected.len() || disconnect_polls < 3 {
             return Err(format!("Flydigi mock loopback stages incomplete: {next}/{}; terminal polls={disconnect_polls}",expected.len()).into());
         }
+        crate::flydigi_fusion::software_feedback_selftest()
+            .map_err(|e| format!("Flydigi feedback software: {e}"))?;
         writeln!(
             io::stdout(),
-            "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls={disconnect_polls}"
+            "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls={disconnect_polls} native_feedback_roles=verified_fake zero_barriers=verified_fake"
         )?;
         Ok(())
     })();

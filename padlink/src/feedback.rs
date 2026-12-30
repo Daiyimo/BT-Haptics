@@ -321,6 +321,22 @@ pub struct Feedback {
     lightbar_conflicts: u64,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlydigiFeedbackSources {
+    /// Rear PCM type 3/4, already excluding the trailing speaker peaks.
+    pub pcm: Option<[u16; 2]>,
+    /// Native energy type 2.
+    pub energy: Option<[u16; 2]>,
+    /// Traditional ASB HID rumble type 1.
+    pub hid: Option<[u16; 2]>,
+    pub pcm_sequence: u32,
+    pub pcm_kind: u8,
+    pub at: [Option<Instant>; 3], // PCM, energy, HID, each independent
+    pub mechanical: [Option<crate::flydigi_fusion::ForceIntent>; 2],
+    pub mechanical_at: [Option<Instant>; 2],
+}
+
 impl Default for Feedback {
     fn default() -> Self {
         Self {
@@ -612,6 +628,39 @@ impl Feedback {
             .or_else(|| self.energy.read(now))
             .unwrap_or_default();
         [hid[0].max(audio[0]), hid[1].max(audio[1])]
+    }
+
+    #[allow(dead_code)]
+    pub fn flydigi_sources(&self, now: Instant) -> FlydigiFeedbackSources {
+        FlydigiFeedbackSources {
+            pcm: self.wave.read(now),
+            energy: self.energy.read(now),
+            hid: self.rumble.read(now),
+            pcm_sequence: self.sequence,
+            pcm_kind: self.kind,
+            at: [self.wave.at, self.energy.at, self.rumble.at],
+            mechanical_at: std::array::from_fn(|i| self.triggers[i].at),
+            mechanical: std::array::from_fn(|i| {
+                let t = &self.triggers[i];
+                let cmd = t.effect.command;
+                if !self.gate
+                    || !self.armed
+                    || self.flush
+                    || cmd[0] != 1
+                    || cmd[2] == 0
+                    || !t.at.is_some_and(|at| {
+                        now.checked_duration_since(at)
+                            .is_some_and(|age| age < Duration::from_millis(120))
+                    })
+                {
+                    return None;
+                }
+                Some(crate::flydigi_fusion::ForceIntent {
+                    stroke: cmd[1].min(192),
+                    resistance: cmd[2].min(64),
+                })
+            }),
+        }
     }
     pub fn levels(
         &mut self,
