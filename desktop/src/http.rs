@@ -238,6 +238,7 @@ fn public(mut d: Value) -> Value {
     if let Some(m) = d.as_object_mut() {
         m.remove("path");
         m.remove("reportPath");
+        m.remove("mappedPath");
     }
     d
 }
@@ -280,6 +281,12 @@ impl Studio {
             bail!("{issue}")
         }
         self.devices = devices;
+        let ids: Vec<String> = self
+            .devices
+            .iter()
+            .filter_map(|d| d["id"].as_str().map(str::to_owned))
+            .collect();
+        hardware::retain_mapped_input(&ids);
         hardware::observe(&self.devices);
         result["devices"] = Value::Array(self.devices.iter().cloned().map(public).collect());
         Ok(result)
@@ -610,6 +617,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let _device_io = app.claim_device();
             hardware::ensure_device_idle(request.device_id.as_deref().unwrap_or_default())?;
             hardware::forget_buttons(request.device_id.as_deref().unwrap_or_default());
+            hardware::forget_mapped_input(request.device_id.as_deref().unwrap_or_default());
             let mut studio = app.lock();
             studio.scan(app, false)?;
             let pid = request.pid.as_deref().unwrap_or_default();
@@ -703,7 +711,17 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let Some(id) = id else { return Ok(invalid()) };
             let d = device(pid, Some(id))?;
             if *action == "input" {
-                if d["sessionAttached"] == true
+                if d["mappedPhysicalBindingVerified"] == true
+                    && d["brand"] == "flydigi"
+                    && d["provider"] == "flydigi"
+                {
+                    if d["sessionAttached"] == true || app.session().active() {
+                        hardware::forget_mapped_input(id);
+                        Value::Null
+                    } else {
+                        hardware::mapped_input_read(&d)?
+                    }
+                } else if d["sessionAttached"] == true
                     || app
                         .lock()
                         .devices
@@ -1357,15 +1375,26 @@ mod tests {
     #[test]
     fn identity_and_privacy() {
         let mut studio = Studio::default();
-        studio
-            .devices
-            .push(json!({"id":"a","pid":"5173","path":"secret","reportPath":"secret"}));
+        studio.devices.push(json!({
+            "id":"a","pid":"5173","path":"secret","reportPath":"secret",
+            "mappedPath":r"\\?\hid#vid_37d7&pid_2501&ig_00#secret",
+            "containerId":"01".repeat(16),
+            "hardwareCapabilities":{"mappedInput":{"source":"ig00-hid-mapped","descriptor":null}}
+        }));
         studio.devices.push(json!({"id":"b","pid":"5173"}));
         assert!(studio.device("5173", None).is_err());
+        let exposed = public(studio.device("5173", Some("a")).unwrap());
         assert_eq!(
-            public(studio.device("5173", Some("a")).unwrap()),
-            json!({"pid":"5173","id":"a"})
+            exposed,
+            json!({
+                "pid":"5173","id":"a","containerId":"01".repeat(16),
+                "hardwareCapabilities":{"mappedInput":{"source":"ig00-hid-mapped","descriptor":null}}
+            })
         );
+        assert!(exposed.get("path").is_none());
+        assert!(exposed.get("reportPath").is_none());
+        assert!(exposed.get("mappedPath").is_none());
+        assert!(!exposed.to_string().contains("secret"));
     }
     fn test_app(root: &Path) -> Arc<App> {
         Arc::new(App {
@@ -1430,6 +1459,42 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .to_owned()
+    }
+    fn response_text(response: Response) -> String {
+        let bytes = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(axum::body::to_bytes(response.into_body(), usize::MAX))
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+    #[test]
+    fn mapped_input_route_denies_session_attached_and_keeps_legacy_identity() {
+        let root = env::temp_dir().join(format!("bt-http-mapped-{}", Uuid::new_v4().simple()));
+        fs::create_dir(&root).unwrap();
+        let app = test_app(&root);
+        let id = "a".repeat(64);
+        app.lock().devices.push(json!({
+            "pid":"2501","id":id,"brand":"flydigi","provider":"flydigi",
+            "access":"readonly","mappedPhysicalBindingVerified":true,
+            "sessionAttached":true,"outputVerified":false,
+            "mappedPath":r"\\?\hid#vid_37d7&pid_2501&ig_00#private"
+        }));
+        let response = call_response(
+            &app,
+            "GET",
+            &format!("/api/test/input/2501?deviceId={id}"),
+            "",
+            None,
+        );
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(response_text(response), "null");
+        // An unknown/old identity is still rejected; the mapped route never
+        // turns a browser alias into proof of a physical container.
+        let response = call_response(&app, "GET", "/api/test/input/2501?deviceId=wrong", "", None);
+        assert_ne!(response.status().as_u16(), 200);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn backup_errors_and_request_types_map_to_expected_status() -> Result<()> {

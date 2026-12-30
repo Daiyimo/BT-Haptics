@@ -73,7 +73,7 @@ impl<'a> Request<'a> {
         Ok(())
     }
 
-    pub fn wait(&mut self, millis: u32) -> Result<Option<&[u8]>> {
+    fn wait_bytes(&mut self, millis: u32) -> Result<Option<usize>> {
         unsafe {
             match WaitForSingleObject(self.signal.as_ref().unwrap().as_raw_handle(), millis) {
                 WAIT_TIMEOUT => return Ok(None),
@@ -84,7 +84,21 @@ impl<'a> Request<'a> {
             let ok = GetOverlappedResult(self.file.as_raw_handle(), self.op.get(), &mut got, 0);
             ensure!(ok != 0, "原生输入读取失败。");
             self.pending = false;
-            Ok(Some(&self.data[..(got as usize).min(self.data.len())]))
+            Ok(Some(got as usize))
+        }
+    }
+    pub fn wait(&mut self, millis: u32) -> Result<Option<&[u8]>> {
+        let got = self.wait_bytes(millis)?;
+        Ok(got.map(|got| &self.data[..got.min(self.data.len())]))
+    }
+    // Some HID collections expose an exact report length. Unlike wait(), this
+    // rejects a short or oversized kernel completion instead of truncating it.
+    pub fn wait_exact(&mut self, millis: u32) -> Result<Option<&[u8]>> {
+        let got = self.wait_bytes(millis)?;
+        match got {
+            Some(got) if got == self.data.len() => Ok(Some(&self.data[..got])),
+            Some(got) => bail!("原生输入报告长度不匹配（{got} 字节）。"),
+            None => Ok(None),
         }
     }
 }

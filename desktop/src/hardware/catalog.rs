@@ -96,9 +96,15 @@ pub(super) fn flydigi_info(
     report: Option<&str>,
     input: bool,
     identity_ok: bool,
+    mapped: capabilities::MappedInputEvidence,
+    receiver: bool,
 ) -> Value {
     let id = flydigi_id(container);
-    let status = if input {
+    let mapped_verified = mapped.mapped_physical_binding_verified;
+    let mapped_evidence = mapped;
+    let status = if mapped_verified {
+        "已绑定 IG00 固件映射只读输入（XInput 槽位仍未绑定，禁止输出）"
+    } else if input {
         "发现精确 XInput 槽位（仅只读观察，物理绑定未验证）"
     } else {
         "设备候选：输入证据不足，禁止输出"
@@ -106,11 +112,13 @@ pub(super) fn flydigi_info(
     let observed = capability::path_identity(path);
     let observed_vendor = observed.map(|(vid, _)| format!("{vid:04X}"));
     let observed_product = observed.map(|(_, pid)| format!("{pid:04X}"));
-    let hardware = capabilities::flydigi(
+    let hardware = capabilities::flydigi_with_mapped(
         identity_ok,
         input,
         observed_vendor.as_deref(),
         observed_product.as_deref(),
+        Some(mapped_evidence.clone()),
+        receiver,
     );
     json!({
         "pid":"2501","id":id,"path":path,"reportPath":report,"settingsKey":id,
@@ -118,9 +126,12 @@ pub(super) fn flydigi_info(
         "containerId":hex::encode_upper(container),
         "name":"飞智八爪鱼5（APEX 5）","modelCode":"APEX5",
         "art":"flydigi/apex5-generic","face":null,
-        "transport":"unknown","access":"readonly","sessionAttached":false,
+        "transport":if receiver {"receiver"} else {"unknown"},
+        "access":"readonly","sessionAttached":false,
         "input":input,"inputObserved":input,"verified":false,"candidate":true,
         "outputVerified":false,
+        "mappedPhysicalBindingVerified":mapped_verified,
+        "mappedInput":mapped_evidence,
         "shoulders":false,"channelCount":2,"direct":false,
         "nativeRhythm":false,"nativeButtons":false,"sharedTriggers":false,
         "linearEffects":false,"linear":false,"forceTriggers":false,
@@ -137,7 +148,15 @@ pub(super) fn flydigi_info(
         },
         "dsBridge": ds_bridge("2501", path, false, input, DsFacts::default()),
         "hardwareCapabilities": hardware,
-        "details":"APEX5 · 候选只读 · USB / 2.4G 未区分",
+        "details":if receiver && mapped_verified {
+            "APEX5 · IG00 固件映射只读 · 2.4G 接收端已识别（控制器唤醒未确认）"
+        } else if mapped_verified {
+            "APEX5 · IG00 固件映射只读（USB 接收端描述未确认，控制器唤醒未确认）"
+        } else if receiver {
+            "APEX5 · 2.4G 接收端已识别（IG00 映射未验证，控制器唤醒未确认）"
+        } else {
+            "APEX5 · 候选只读 · USB / 2.4G 未区分"
+        },
         "status":status
     })
 }

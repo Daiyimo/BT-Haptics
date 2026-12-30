@@ -234,6 +234,7 @@ pub fn observe(devices: &[Value]) {
             .filter_map(|device| device["id"].as_str().map(str::to_owned))
             .collect();
         super::native::retain_buttons(&ids);
+        super::mapped_input::retain(&ids);
         for device in devices {
             let Some(previous) = state.devices.iter().find(|old| old["id"] == device["id"]) else {
                 continue;
@@ -244,6 +245,17 @@ pub fn observe(devices: &[Value]) {
                 && let Some(id) = device["id"].as_str()
             {
                 super::native::forget_buttons(id);
+            }
+            if (previous["mappedPath"] != device["mappedPath"]
+                || previous["containerId"] != device["containerId"]
+                || previous["mappedPhysicalBindingVerified"]
+                    != device["mappedPhysicalBindingVerified"]
+                || previous["mappedInput"] != device["mappedInput"]
+                || previous["hardwareCapabilities"]["mappedInput"]
+                    != device["hardwareCapabilities"]["mappedInput"])
+                && let Some(id) = device["id"].as_str()
+            {
+                super::mapped_input::forget(id);
             }
         }
         // A real attach or same-device mode change grants one throttled

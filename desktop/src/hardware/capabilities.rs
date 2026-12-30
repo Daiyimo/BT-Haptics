@@ -5,6 +5,7 @@
 //! observed evidence separately from the legacy top-level device fields and
 //! never authorizes hardware writes on its own.
 
+use super::mapped_input::Descriptor;
 use crate::capability::{self, Capability, Policy, TriggerKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -280,6 +281,19 @@ pub(super) struct HardwareCapabilities {
     pub dsp: DspCapabilities,
     pub output: OutputCapabilities,
     pub native: NativeCapabilities,
+    /// Independent read-only evidence for the exact IG_00 mapped input path.
+    /// It never changes `physicalBinding`, which remains reserved for the
+    /// unverified XInput slot mapping.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mapped_input: Option<MappedInputEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MappedInputEvidence {
+    pub source: String,
+    pub mapped_physical_binding_verified: bool,
+    pub descriptor: Option<Descriptor>,
 }
 
 /// Facts gathered by discovery. `unique_physical` defaults to true so unit
@@ -402,6 +416,7 @@ fn unknown_capabilities(model: ModelIdentity) -> HardwareCapabilities {
             dual_sense: false,
             driver: false,
         },
+        mapped_input: None,
     }
 }
 
@@ -623,17 +638,37 @@ pub(super) fn beitong(input: BeitongInput<'_>) -> HardwareCapabilities {
             reason,
         },
         native,
+        mapped_input: None,
     }
 }
 
 /// Read-only APEX 5 candidate. Only exact 37D7:2501 identity with observed
 /// container evidence is recognized; physical binding and output remain
 /// unverified even when an XInput slot was observed.
+#[cfg(test)]
 pub(super) fn flydigi(
     identity_ok: bool,
     input: bool,
     observed_vendor: Option<&str>,
     observed_product: Option<&str>,
+) -> HardwareCapabilities {
+    flydigi_with_mapped(
+        identity_ok,
+        input,
+        observed_vendor,
+        observed_product,
+        None,
+        false,
+    )
+}
+
+pub(super) fn flydigi_with_mapped(
+    identity_ok: bool,
+    input: bool,
+    observed_vendor: Option<&str>,
+    observed_product: Option<&str>,
+    mapped_input: Option<MappedInputEvidence>,
+    receiver: bool,
 ) -> HardwareCapabilities {
     if !identity_ok {
         return unknown_capabilities(unknown_model(observed_vendor, observed_product));
@@ -674,9 +709,17 @@ pub(super) fn flydigi(
         model,
         evidence: Evidence {
             physical_device: Presence::Present,
-            receiver: Presence::Unknown,
+            receiver: if receiver {
+                Presence::Present
+            } else {
+                Presence::Unknown
+            },
             controller_connection: Connection::Unknown,
-            transport: Transport::Unknown,
+            transport: if receiver {
+                Transport::Receiver
+            } else {
+                Transport::Unknown
+            },
             input_observed: input,
             physical_binding: Binding::Unverified,
             direct_control: false,
@@ -715,6 +758,7 @@ pub(super) fn flydigi(
             dual_sense: false,
             driver: false,
         },
+        mapped_input,
     }
 }
 

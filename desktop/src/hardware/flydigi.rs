@@ -1,20 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-//! APEX 5 USB candidate discovery, read-only. A physical USB container and a
-//! matching XInput VID/PID slot are separate observations, not proof of binding.
-use super::{catalog, discovery, xinput};
+//! APEX 5 USB candidate discovery and exact IG_00 read-only mapping evidence.
+//! A physical USB container and a matching XInput VID/PID slot are separate
+//! observations, not proof of slot binding.
+use super::{
+    capabilities, catalog, discovery,
+    mapped_input::{self, Descriptor, MappedIdentity},
+    xinput,
+};
 use crate::capability;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use windows_sys::Win32::Devices::HumanInterfaceDevice::*;
+use windows_sys::Win32::Foundation::GENERIC_READ;
 
 pub(super) const VENDOR: u16 = 0x37d7;
 pub(super) const PRODUCT: u16 = 0x2501;
 pub(super) const PID: &str = "2501";
 const USB_PREFIX: &str = r"USB\VID_37D7&PID_2501";
+const HID_CLASS_GUID: &str = "#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 type Container = [u8; 16];
+const WIRELESS_BUS_DESCRIPTION: &str = "Flydigi APEX5 Wireless";
+
+fn valid_instance_tail(tail: &str) -> bool {
+    !tail.is_empty()
+        && tail
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'#' | b'\\' | b'/'))
+}
 
 pub(super) fn mi_of(path: &str) -> Option<u16> {
     let lower = path.to_ascii_lowercase();
@@ -44,7 +59,7 @@ pub(super) fn is_usb_parent(id: &str) -> bool {
     let upper = id.to_ascii_uppercase();
     upper
         .strip_prefix(USB_PREFIX)
-        .is_some_and(|rest| rest.starts_with('\\') && rest.len() > 1)
+        .is_some_and(|rest| rest.strip_prefix('\\').is_some_and(valid_instance_tail))
 }
 
 fn is_usb_mi00(id: &str) -> bool {
@@ -52,7 +67,52 @@ fn is_usb_mi00(id: &str) -> bool {
     upper
         .strip_prefix(USB_PREFIX)
         .and_then(|rest| rest.strip_prefix("&MI_00\\"))
-        .is_some_and(|tail| !tail.is_empty())
+        .is_some_and(valid_instance_tail)
+}
+
+fn is_usb_ig00(id: &str) -> bool {
+    let upper = id.to_ascii_uppercase();
+    upper
+        .strip_prefix(USB_PREFIX)
+        .and_then(|rest| rest.strip_prefix("&IG_00\\"))
+        .is_some_and(valid_instance_tail)
+}
+
+fn is_hid_ig00_pnp_id(id: &str) -> bool {
+    let upper = id.to_ascii_uppercase();
+    upper
+        .strip_prefix(r"HID\VID_37D7&PID_2501&IG_00\")
+        .is_some_and(valid_instance_tail)
+}
+
+// CM_Get_Device_Interface_ListW returns canonical HID interface names with the
+// HID class GUID suffix. Keep the exact VID/PID/IG_00 boundary and accept only
+// that one optional suffix (the suffix-less form remains useful for fixtures).
+fn ig00_instance(path: &str) -> Option<&str> {
+    const PREFIX: &str = r"\\?\hid#vid_37d7&pid_2501&ig_00#";
+    let lower = path.to_ascii_lowercase();
+    let rest = lower.strip_prefix(PREFIX)?;
+    let tail = if let Some(stripped) = rest.strip_suffix(HID_CLASS_GUID) {
+        stripped
+    } else if rest.contains('#') {
+        return None;
+    } else {
+        rest
+    };
+    if !valid_instance_tail(tail) {
+        return None;
+    }
+    let instance = path.get(PREFIX.len()..PREFIX.len() + tail.len())?;
+    valid_instance_tail(instance).then_some(instance)
+}
+
+pub(super) fn is_ig00_path(path: &str) -> bool {
+    ig00_instance(path).is_some()
+}
+
+fn hid_pnp_id(path: &str) -> Option<String> {
+    let instance = ig00_instance(path)?;
+    Some(format!(r"HID\VID_37D7&PID_2501&IG_00\{instance}"))
 }
 
 pub(super) fn parse_container(text: &str) -> Option<Container> {
@@ -85,7 +145,18 @@ struct HidCaps {
 }
 impl HidCaps {
     fn vendor_identity(self) -> bool {
-        self.page == 0xffa0 && self.input > 0
+        self.page == 0xffa0
+            && self.usage == 1
+            && self.input == 32
+            && self.output == 32
+            && self.feature == 0
+    }
+    fn ffee_diagnostic(self) -> bool {
+        self.page == 0xffee
+            && self.usage == 1
+            && self.input == 0
+            && self.output == 13
+            && self.feature == 0
     }
 }
 
@@ -114,7 +185,9 @@ fn caps(handle: &OwnedHandle) -> Option<HidCaps> {
 #[derive(Default)]
 struct UsbNodes {
     parents: Vec<(Container, String)>,
+    wireless_parents: Vec<(Container, String)>,
     mi00: Vec<(Container, String)>,
+    ig00: Vec<(Container, String)>,
     complete: bool,
 }
 fn usb_nodes() -> Option<UsbNodes> {
@@ -124,15 +197,30 @@ fn usb_nodes() -> Option<UsbNodes> {
         ..Default::default()
     };
     for id in ids {
-        let target = if is_usb_parent(&id) {
+        let parent = is_usb_parent(&id);
+        let target = if parent {
             &mut nodes.parents
         } else if is_usb_mi00(&id) {
             &mut nodes.mi00
+        } else if is_usb_ig00(&id) {
+            &mut nodes.ig00
         } else {
             continue;
         };
         if let Some(container) = discovery::container_id(&id) {
-            target.push((container, id));
+            target.push((container, id.clone()));
+            if parent
+                && discovery::pnp_node(&id).is_some_and(|node| {
+                    node.id.eq_ignore_ascii_case(&id)
+                        && node.present
+                        && node.started
+                        && node.bus_description.as_deref().is_some_and(|value| {
+                            value.trim().eq_ignore_ascii_case(WIRELESS_BUS_DESCRIPTION)
+                        })
+                })
+            {
+                nodes.wireless_parents.push((container, id));
+            }
         } else {
             nodes.complete = false;
         }
@@ -147,6 +235,162 @@ fn physical_present(container: &Container) -> bool {
             && nodes.parents[0].0 == *container
             && nodes.mi00.iter().filter(|(c, _)| c == container).count() == 1
     })
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct VerifiedIg00 {
+    pub identity: MappedIdentity,
+    pub descriptor: Descriptor,
+}
+
+fn valid_chain(nodes: &[discovery::PnpNode], container: Container) -> bool {
+    nodes.len() == 4
+        && nodes.iter().all(|node| {
+            node.container == Some(container)
+                && node.present
+                && node.started
+                && node.parent.is_some()
+        })
+        && nodes[0]
+            .parent
+            .as_deref()
+            .is_some_and(|parent| is_usb_ig00(parent) && parent.eq_ignore_ascii_case(&nodes[1].id))
+        && nodes[1]
+            .parent
+            .as_deref()
+            .is_some_and(|parent| is_usb_mi00(parent) && parent.eq_ignore_ascii_case(&nodes[2].id))
+        && nodes[2].parent.as_deref().is_some_and(|parent| {
+            is_usb_parent(parent) && parent.eq_ignore_ascii_case(&nodes[3].id)
+        })
+}
+
+// Strict physical chain: HID IG_00 -> USB IG_00 -> USB MI_00 -> USB composite.
+// Every node must be present/started, share the same nonzero container, and
+// the composite parent must report the exact Wireless receiver description.
+fn verify_ig00_impl(path: &str, full: bool) -> Option<VerifiedIg00> {
+    if !is_ig00_path(path) {
+        return None;
+    }
+    let hid_id = hid_pnp_id(path)?;
+    let hid = discovery::pnp_node(&hid_id)?;
+    if !is_hid_ig00_pnp_id(&hid.id) || !hid.id.eq_ignore_ascii_case(&hid_id) {
+        return None;
+    }
+    let usb_ig_id = hid.parent.as_deref()?;
+    if !is_usb_ig00(usb_ig_id) {
+        return None;
+    }
+    let usb_ig = discovery::pnp_node(usb_ig_id)?;
+    if !usb_ig.id.eq_ignore_ascii_case(usb_ig_id) || !is_usb_ig00(&usb_ig.id) {
+        return None;
+    }
+    let mi00_id = usb_ig.parent.as_deref()?;
+    if !is_usb_mi00(mi00_id) {
+        return None;
+    }
+    let mi00 = discovery::pnp_node(mi00_id)?;
+    if !mi00.id.eq_ignore_ascii_case(mi00_id) || !is_usb_mi00(&mi00.id) {
+        return None;
+    }
+    let usb_id = mi00.parent.as_deref()?;
+    if !is_usb_parent(usb_id) {
+        return None;
+    }
+    let usb = discovery::pnp_node(usb_id)?;
+    if !usb.id.eq_ignore_ascii_case(usb_id) || !is_usb_parent(&usb.id) {
+        return None;
+    }
+    let container = hid.container?;
+    if full {
+        let nodes = usb_nodes()?;
+        // The direct parent chain must be the same unique nodes found by the
+        // full USB enumeration, not merely another same-container device.
+        let listed = |entries: &[(Container, String)], id: &str| {
+            entries
+                .iter()
+                .filter(|(c, value)| *c == container && value.eq_ignore_ascii_case(id))
+                .count()
+                == 1
+        };
+        if !nodes.complete
+            || !listed(&nodes.parents, usb_id)
+            || !listed(&nodes.mi00, mi00_id)
+            || !listed(&nodes.ig00, usb_ig_id)
+            || nodes
+                .parents
+                .iter()
+                .filter(|(c, _)| *c == container)
+                .count()
+                != 1
+            || nodes.mi00.iter().filter(|(c, _)| *c == container).count() != 1
+            || nodes.ig00.iter().filter(|(c, _)| *c == container).count() != 1
+        {
+            return None;
+        }
+    }
+    if !valid_chain(&[hid.clone(), usb_ig, mi00, usb.clone()], container) {
+        return None;
+    }
+    if !usb
+        .bus_description
+        .as_deref()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(WIRELESS_BUS_DESCRIPTION))
+    {
+        return None;
+    }
+    if full {
+        let paths = discovery::hid_paths().ok()?;
+        let mut same_path = 0;
+        let mut same_container = 0;
+        for candidate in &paths {
+            if !is_ig00_path(candidate) {
+                continue;
+            }
+            if candidate.eq_ignore_ascii_case(path) {
+                same_path += 1;
+            }
+            if discovery::container(candidate) == Some(container) {
+                same_container += 1;
+            }
+        }
+        if same_path != 1 || same_container != 1 {
+            return None;
+        }
+    }
+    let handle = discovery::open(path, GENERIC_READ, false).ok()?;
+    if attributes(&handle) != Some((VENDOR, PRODUCT)) {
+        return None;
+    }
+    let descriptor = mapped_input::inspect_handle(&handle).ok()?;
+    if !mapped_input::valid_descriptor(&descriptor) {
+        return None;
+    }
+    Some(VerifiedIg00 {
+        identity: MappedIdentity {
+            device_id: catalog::flydigi_id(&container),
+            container,
+            path: path.to_ascii_lowercase(),
+            hid_instance: hid.id,
+            arrival: hid.arrival.or(usb.arrival),
+            usb_instance: usb.id,
+            usb_arrival: usb.arrival,
+            descriptor: descriptor.clone(),
+        },
+        descriptor,
+    })
+}
+
+// Actual reads and the probe use the full enumeration and uniqueness proof.
+// A short-lived cache hit may use this lighter CM-chain/arrival + live HID
+// metadata check instead of enumerating every USB node on the HTTP thread.
+// It never relaxes the typed path, direct parent, container, present/started,
+// bus-description, HID attribute, or descriptor checks.
+pub(super) fn verify_ig00(path: &str) -> Option<VerifiedIg00> {
+    verify_ig00_impl(path, true)
+}
+
+pub(super) fn verify_ig00_light(path: &str) -> Option<VerifiedIg00> {
+    verify_ig00_impl(path, false)
 }
 
 // This build has no direct physical-slot mapping, even if a caller supplies
@@ -194,6 +438,7 @@ struct Interface {
     container: Option<Container>,
     attributes: Option<(u16, u16)>,
     caps: Option<HidCaps>,
+    ig00: Option<VerifiedIg00>,
 }
 impl Interface {
     fn vendor_identity(&self) -> bool {
@@ -201,14 +446,27 @@ impl Interface {
             && self.attributes == Some((VENDOR, PRODUCT))
             && self.caps.is_some_and(HidCaps::vendor_identity)
     }
+    fn ffee_diagnostic(&self) -> bool {
+        self.mi == 2 && self.caps.is_some_and(HidCaps::ffee_diagnostic)
+    }
     fn diagnostic(&self) -> Value {
-        json!({"mi":format!("{:02X}", self.mi), "attributesMatch":self.attributes.map(|v| v == (VENDOR, PRODUCT)),
+        let mut value = json!({"mi":format!("{:02X}", self.mi), "attributesMatch":self.attributes.map(|v| v == (VENDOR, PRODUCT)),
             "usagePage":self.caps.map(|c| format!("{:04X}", c.page)),
             "usage":self.caps.map(|c| format!("{:04X}", c.usage)),
             "inputReportBytes":self.caps.map(|c| c.input),
             "outputReportBytes":self.caps.map(|c| c.output),
             "featureReportBytes":self.caps.map(|c| c.feature),
-            "vendorIdentity":self.vendor_identity()})
+            "vendorIdentity":self.vendor_identity(),
+            "ffeeDiagnosticOnly":self.ffee_diagnostic()});
+        if is_ig00_path(&self.path) {
+            value["interface"] = json!("IG00");
+            value["mappedDescriptorValid"] = json!(
+                self.ig00
+                    .as_ref()
+                    .is_some_and(|verified| mapped_input::valid_descriptor(&verified.descriptor))
+            );
+        }
+        value
     }
 }
 
@@ -228,6 +486,7 @@ fn decide(
     if let Some(nodes) = nodes {
         containers.extend(nodes.parents.iter().map(|(c, _)| *c));
         containers.extend(nodes.mi00.iter().map(|(c, _)| *c));
+        containers.extend(nodes.ig00.iter().map(|(c, _)| *c));
     }
     let exact = slots
         .iter()
@@ -242,6 +501,13 @@ fn decide(
             n.parents.iter().filter(|(c, _)| c == container).count()
         });
         let mi00_count = nodes.map_or(0, |n| n.mi00.iter().filter(|(c, _)| c == container).count());
+        let ig00_count = nodes.map_or(0, |n| n.ig00.iter().filter(|(c, _)| c == container).count());
+        let wireless_parent_count = nodes.map_or(0, |n| {
+            n.wireless_parents
+                .iter()
+                .filter(|(c, _)| c == container)
+                .count()
+        });
         let vendor: Vec<_> = group.iter().filter(|i| i.vendor_identity()).collect();
         // Additional MI02 collections with different usages are not evidence
         // against the correct FFA0 collection. MI00 is a PnP USB function, not
@@ -252,10 +518,48 @@ fn decide(
             && mi00_count == 1
             && !vendor.is_empty()
             && exact == 1;
+        let ig00_present = group.iter().filter(|i| is_ig00_path(&i.path)).count();
+        let ig00_verified: Vec<_> = group.iter().filter_map(|i| i.ig00.as_ref()).collect();
+        let ig00_path = group
+            .iter()
+            .find(|i| i.ig00.is_some())
+            .map(|i| i.path.as_str())
+            .unwrap_or("");
+        let mapped = nodes.is_some_and(|n| {
+            n.complete
+                && parent_count == 1
+                && mi00_count == 1
+                && ig00_count == 1
+                && ig00_present == 1
+                && ig00_verified.len() == 1
+                && ig00_verified[0].identity.container == *container
+                && ig00_verified[0].identity.device_id == catalog::flydigi_id(container)
+                && is_ig00_path(ig00_path)
+                && ig00_verified[0]
+                    .identity
+                    .path
+                    .eq_ignore_ascii_case(ig00_path)
+                && hid_pnp_id(ig00_path).is_some_and(|id| {
+                    id.eq_ignore_ascii_case(&ig00_verified[0].identity.hid_instance)
+                })
+                && mapped_input::valid_descriptor(&ig00_verified[0].descriptor)
+        });
+        let wireless_receiver =
+            nodes.is_some_and(|n| n.complete && parent_count == 1 && wireless_parent_count == 1);
+        // Only a unique online XInput slot is legacy `input/inputObserved`.
+        // Verified IG00 evidence is deliberately separate and never implies
+        // that a wireless controller is awake or that a slot is bound.
+        let input = observed;
+        let mapped_evidence = capabilities::MappedInputEvidence {
+            source: mapped_input::SOURCE.into(),
+            mapped_physical_binding_verified: mapped,
+            descriptor: mapped.then(|| ig00_verified[0].descriptor.clone()),
+        };
         let path = vendor.first().map(|i| i.path.as_str()).unwrap_or("");
         let usb_identity = nodes.is_some_and(|nodes| {
             nodes.parents.iter().any(|(c, _)| c == container)
                 || nodes.mi00.iter().any(|(c, _)| c == container)
+                || nodes.ig00.iter().any(|(c, _)| c == container)
         });
         let path_identity = vendor.first().is_some_and(|interface| {
             !interface.path.is_empty()
@@ -267,17 +571,31 @@ fn decide(
             container,
             path,
             None,
-            observed,
+            input,
             usb_identity || path_identity,
+            mapped_evidence,
+            wireless_receiver,
         );
+        device["mappedPath"] = json!(if mapped { ig00_path } else { "" });
+        let ffa0_count = vendor.len();
+        let ffee_count = group.iter().filter(|i| i.ffee_diagnostic()).count();
         device["flydigiDiagnostics"] = json!({
             "usbParentPresent": parent_count == 1, "mi00Present": mi00_count == 1,
             "usbParentCount": parent_count, "mi00Count": mi00_count,
+            "ig00Present": ig00_present == 1, "ig00Count": ig00_present,
+            "usbIg00Count": ig00_count,
             "usbEnumerationComplete": nodes.is_some_and(|n| n.complete),
-            "ffa0Collections": vendor.len(), "collections": group.iter().map(|i|i.diagnostic()).collect::<Vec<_>>(),
+            "ffa0Collections": ffa0_count, "ffeeDiagnosticCollections": ffee_count,
+            "collections": group.iter().map(|i|i.diagnostic()).collect::<Vec<_>>(),
             "xinputSlots": slots, "exactOnlineSlots": exact,
             "physicalBindingVerified": false, "outputVerified": false,
-            "connection":"usb-or-2.4g-unconfirmed"
+            "mappedPhysicalBindingVerified": mapped,
+            "wirelessReceiverPresent": wireless_receiver,
+            "controllerFreshSample": false,
+            "slotObservation": observed,
+            "xinputSlotBindingVerified": false,
+            "transport": if wireless_receiver {"receiver"} else {"unknown"},
+            "connection": if wireless_receiver {"receiver-present-controller-unconfirmed"} else {"usb-or-2.4g-unconfirmed"}
         });
         devices.push(device);
     }
@@ -288,6 +606,22 @@ pub(super) fn scan() -> Result<(Vec<Value>, Option<String>)> {
     let nodes = usb_nodes();
     let mut interfaces = Vec::new();
     for path in discovery::hid_paths().unwrap_or_default() {
+        if is_ig00_path(&path) {
+            let container = discovery::container(&path);
+            let handle = discovery::open(&path, GENERIC_READ, false).ok();
+            let attributes = handle.as_ref().and_then(attributes);
+            let caps = handle.as_ref().and_then(caps);
+            let ig00 = verify_ig00(&path);
+            interfaces.push(Interface {
+                path,
+                mi: 0,
+                container,
+                attributes,
+                caps,
+                ig00,
+            });
+            continue;
+        }
         let Some(mi) = mi_of(&path) else { continue };
         let container = discovery::container(&path);
         // Keyboard/mouse collection is recorded without opening it.
@@ -304,6 +638,7 @@ pub(super) fn scan() -> Result<(Vec<Value>, Option<String>)> {
             container,
             attributes,
             caps,
+            ig00: None,
         });
     }
     let slots = xinput::probe_slots();
@@ -313,7 +648,7 @@ pub(super) fn scan() -> Result<(Vec<Value>, Option<String>)> {
         || slots
             .iter()
             .any(|s| s.online && s.vendor == Some(VENDOR) && s.product == Some(PRODUCT));
-    let issue = seen.then(|| "飞智 APEX 5（37D7:2501）仅候选只读诊断：XInput 槽位与物理容器尚未直接绑定验证，禁止软件马达输出。".to_owned());
+    let issue = seen.then(|| "飞智 APEX 5（37D7:2501）只读诊断：IG00 固件映射不等同 XInput 槽位绑定，禁止软件马达输出。".to_owned());
     Ok((devices, issue))
 }
 
@@ -336,14 +671,21 @@ mod tests {
                 output: 32,
                 feature: 0,
             }),
+            ig00: None,
         }
     }
     fn nodes(container: Container) -> UsbNodes {
         UsbNodes {
             parents: vec![(container, r"USB\VID_37D7&PID_2501\abc".into())],
             mi00: vec![(container, r"USB\VID_37D7&PID_2501&MI_00\abc".into())],
+            ig00: vec![(container, r"USB\VID_37D7&PID_2501&IG_00\abc".into())],
+            wireless_parents: vec![],
             complete: true,
         }
+    }
+    fn wireless(mut nodes: UsbNodes) -> UsbNodes {
+        nodes.wireless_parents = nodes.parents.clone();
+        nodes
     }
     fn slot(vendor: u16, product: u16, online: bool, slot: u32) -> xinput::SlotProbe {
         xinput::SlotProbe {
@@ -376,10 +718,51 @@ mod tests {
         assert!(is_usb_parent(r"USB\VID_37D7&PID_2501\abc"));
         assert!(is_usb_mi00(r"USB\VID_37D7&PID_2501&MI_00\abc"));
         assert!(!is_usb_parent(r"USB\VID_37D7&PID_2501&MI_00\abc"));
+        assert!(!is_usb_parent(r"USB\VID_37D7&PID_2501"));
+        assert!(!is_usb_parent(r"USB\VID_37D7&PID_2501\abc\def"));
+        assert!(!is_usb_parent(r"ROOT\USB\VID_37D7&PID_2501\abc"));
+        assert!(!is_usb_parent(r"USB\VID_37D7&PID_2502\abc"));
         assert!(!is_usb_mi00(r"USB\VID_37D7&PID_2501&MI_01\abc"));
         assert!(!is_usb_mi00(r"USB\VID_20BC&PID_2501&MI_00\abc"));
         assert_eq!(parse_container(&"AB".repeat(16)), Some([0xab; 16]));
         assert_eq!(parse_container(&"00".repeat(16)), None);
+        let canonical =
+            r"\\?\HID#VID_37D7&PID_2501&IG_00#7&abc&0&0000#{4D1E55B2-F16F-11CF-88CB-001111000030}";
+        assert!(is_ig00_path(canonical));
+        // Match the HID interface class provided by Windows, not a guessed GUID.
+        let mut guid = windows_sys::core::GUID::from_u128(0);
+        unsafe { HidD_GetHidGuid(&mut guid) };
+        let suffix = format!(
+            "#{{{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}}}",
+            guid.data1,
+            guid.data2,
+            guid.data3,
+            guid.data4[0],
+            guid.data4[1],
+            guid.data4[2],
+            guid.data4[3],
+            guid.data4[4],
+            guid.data4[5],
+            guid.data4[6],
+            guid.data4[7]
+        );
+        assert_eq!(HID_CLASS_GUID, suffix);
+        assert_eq!(
+            hid_pnp_id(canonical).as_deref(),
+            Some(r"HID\VID_37D7&PID_2501&IG_00\7&abc&0&0000")
+        );
+        for path in [
+            r"\\?\hid#vid_37d7&pid_2501&ig_00#x#y",
+            r"\\?\hid#vid_37d7&pid_2501&ig_00#x#{00000000-0000-0000-0000-000000000000}",
+            r"\\?\hid#vid_37d7&pid_2501&ig_00#x\y",
+            r"\\?\hid#vid_37d7&pid_2501&ig_00#",
+            r"\\?\hid#vid_37d7&pid_2501&ig_00#x#{4D1E55B2-F16F-11CF-88CB-001111000030}extra",
+            r"\\?\hid#vid_37d7&pid_25010&ig_00#x",
+            r"\\?\hid#vid_20bc&pid_2501&ig_00#x",
+        ] {
+            assert!(!is_ig00_path(path), "{path}");
+            assert_eq!(hid_pnp_id(path), None, "{path}");
+        }
     }
     #[test]
     fn true_ffa0_and_mi00_distinguish_observation_from_binding() {
@@ -420,6 +803,7 @@ mod tests {
         assert_eq!(caps["evidence"]["controllerConnection"], "unknown");
         assert_eq!(caps["evidence"]["physicalBinding"], "unverified");
         assert_eq!(caps["evidence"]["transport"], "unknown");
+        assert_eq!(caps["evidence"]["receiver"], "unknown");
         assert_eq!(caps["output"]["applicationEligible"], false);
         assert_eq!(caps["output"]["hardwareVerified"], false);
         assert_eq!(caps["output"]["reason"], "readonly_candidate");
@@ -475,6 +859,259 @@ mod tests {
         assert_eq!(caps["output"]["hardwareVerified"], false);
         assert_eq!(caps["output"]["reason"], "readonly_candidate");
     }
+    #[test]
+    fn wireless_receiver_presence_is_independent_of_verified_mapped_input() {
+        let a = c(1);
+        let devices = decide(
+            &[iface(2, a, 0xffa0, 1)],
+            Some(&wireless(nodes(a))),
+            &[slot(VENDOR, PRODUCT, true, 1)],
+        );
+        let d = &devices[0];
+        let caps = &d["hardwareCapabilities"];
+        assert_eq!(caps["evidence"]["receiver"], "present");
+        assert_eq!(caps["evidence"]["transport"], "receiver");
+        // A receiver description never confirms that a wireless controller is
+        // awake, nor does it bind an XInput slot to this container.
+        assert_eq!(caps["evidence"]["controllerConnection"], "unknown");
+        assert_eq!(caps["evidence"]["physicalBinding"], "unverified");
+        assert_eq!(caps["evidence"]["inputObserved"], true);
+        assert_eq!(caps["mappedInput"]["mappedPhysicalBindingVerified"], false);
+        assert_eq!(caps["mappedInput"]["descriptor"], Value::Null);
+        assert_eq!(d["mappedPhysicalBindingVerified"], false);
+        assert_eq!(d["flydigiDiagnostics"]["wirelessReceiverPresent"], true);
+        assert_eq!(d["flydigiDiagnostics"]["controllerFreshSample"], false);
+        assert_eq!(caps["output"]["applicationEligible"], false);
+        assert_eq!(caps["output"]["hardwareVerified"], false);
+        assert_eq!(caps["native"]["input"], false);
+    }
+
+    fn mapped_iface(container: Container, instance: &str, descriptor: Descriptor) -> Interface {
+        let path = format!(r"\\?\hid#vid_37d7&pid_2501&ig_00#{instance}");
+        let usb_instance = r"USB\VID_37D7&PID_2501\abc".to_owned();
+        let identity = MappedIdentity {
+            device_id: catalog::flydigi_id(&container),
+            container,
+            path: path.to_ascii_lowercase(),
+            hid_instance: format!(r"HID\VID_37D7&PID_2501&IG_00\{instance}"),
+            usb_instance,
+            arrival: Some(1),
+            usb_arrival: Some(1),
+            descriptor: descriptor.clone(),
+        };
+        Interface {
+            path,
+            mi: 0,
+            container: Some(container),
+            attributes: Some((VENDOR, PRODUCT)),
+            caps: Some(HidCaps {
+                page: 1,
+                usage: 5,
+                input: 15,
+                output: 0,
+                feature: 0,
+            }),
+            ig00: Some(VerifiedIg00 {
+                identity,
+                descriptor,
+            }),
+        }
+    }
+
+    fn pnp(
+        id: &str,
+        parent: Option<&str>,
+        container: Container,
+        present: bool,
+        started: bool,
+    ) -> discovery::PnpNode {
+        discovery::PnpNode {
+            id: id.to_owned(),
+            container: Some(container),
+            present,
+            started,
+            parent: parent.map(str::to_owned),
+            bus_description: None,
+            arrival: Some(1),
+        }
+    }
+
+    #[test]
+    fn direct_hid_usb_parent_chain_must_be_present_started_and_same_container() {
+        let a = c(1);
+        const HID: &str = r"HID\VID_37D7&PID_2501&IG_00\x";
+        const USB_IG: &str = r"USB\VID_37D7&PID_2501&IG_00\x";
+        const MI00: &str = r"USB\VID_37D7&PID_2501&MI_00\x";
+        const USB: &str = r"USB\VID_37D7&PID_2501\x";
+        const ROOT: &str = r"USB\ROOT_HUB30\hub";
+        let valid = [
+            pnp(HID, Some(USB_IG), a, true, true),
+            pnp(USB_IG, Some(MI00), a, true, true),
+            pnp(MI00, Some(USB), a, true, true),
+            pnp(USB, Some(ROOT), a, true, true),
+        ];
+        assert!(valid_chain(&valid, a));
+        for mutate in [
+            (|n: &mut [discovery::PnpNode]| n[0].parent = Some(MI00.into()))
+                as fn(&mut [discovery::PnpNode]),
+            |n| n[1].parent = Some(USB.into()),
+            |n| n[2].parent = Some(USB_IG.into()),
+            |n| n[3].parent = None,
+            |n| n[0].parent = Some(r"USB\VID_37D7&PID_2501&IG_00\other".into()),
+            |n| n[1].parent = Some(r"USB\VID_37D7&PID_2501&MI_00\other".into()),
+            |n| n[2].parent = Some(r"USB\VID_37D7&PID_2501\other".into()),
+            |n| n[0].container = Some([2; 16]),
+            |n| n[1].present = false,
+            |n| n[2].started = false,
+            |n| n[3].started = false,
+        ] {
+            let mut bad = valid.clone();
+            mutate(&mut bad);
+            assert!(!valid_chain(&bad, a));
+        }
+        assert!(!valid_chain(&[], a));
+        assert!(!valid_chain(&valid[..3], a));
+    }
+
+    #[test]
+    fn verified_mapped_input_is_independent_per_container_and_never_output() {
+        let a = c(1);
+        let b = c(2);
+        let descriptor = mapped_input::expected_descriptor();
+        let mut nodes = UsbNodes {
+            parents: vec![
+                (a, r"USB\VID_37D7&PID_2501\abc".into()),
+                (b, r"USB\VID_37D7&PID_2501\def".into()),
+            ],
+            wireless_parents: vec![
+                (a, r"USB\VID_37D7&PID_2501\abc".into()),
+                (b, r"USB\VID_37D7&PID_2501\def".into()),
+            ],
+            mi00: vec![
+                (a, r"USB\VID_37D7&PID_2501&MI_00\abc".into()),
+                (b, r"USB\VID_37D7&PID_2501&MI_00\def".into()),
+            ],
+            ig00: vec![
+                (a, r"USB\VID_37D7&PID_2501&IG_00\abc".into()),
+                (b, r"USB\VID_37D7&PID_2501&IG_00\def".into()),
+            ],
+            complete: true,
+        };
+        nodes.parents.sort();
+        let devices = decide(
+            &[
+                mapped_iface(a, "one", descriptor.clone()),
+                mapped_iface(b, "two", descriptor),
+            ],
+            Some(&nodes),
+            &[],
+        );
+        assert_eq!(devices.len(), 2);
+        for device in &devices {
+            let caps = &device["hardwareCapabilities"];
+            assert_eq!(device["mappedPhysicalBindingVerified"], true);
+            assert_eq!(device["mappedInput"]["mappedPhysicalBindingVerified"], true);
+            assert_eq!(device["mappedInput"]["source"], mapped_input::SOURCE);
+            assert!(device["mappedInput"]["descriptor"].is_object());
+            // No XInput slot is online: mapped evidence is still independently
+            // readable, but legacy input/inputObserved must stay false.
+            assert_eq!(device["input"], false);
+            assert_eq!(device["inputObserved"], false);
+            assert_eq!(caps["mappedInput"], device["mappedInput"]);
+            assert_eq!(caps["mappedInput"]["mappedPhysicalBindingVerified"], true);
+            assert_eq!(caps["evidence"]["inputObserved"], false);
+            assert_eq!(caps["evidence"]["physicalBinding"], "unverified");
+            assert_eq!(caps["evidence"]["receiver"], "present");
+            assert_eq!(caps["evidence"]["transport"], "receiver");
+            assert_eq!(caps["evidence"]["controllerConnection"], "unknown");
+            assert_eq!(caps["output"]["applicationEligible"], false);
+            assert_eq!(caps["output"]["hardwareVerified"], false);
+            assert_eq!(caps["output"]["reason"], "readonly_candidate");
+            assert_eq!(caps["native"]["input"], false);
+            assert_eq!(device["flydigiDiagnostics"]["slotObservation"], false);
+            assert_eq!(device["flydigiDiagnostics"]["controllerFreshSample"], false);
+            assert_eq!(
+                device["flydigiDiagnostics"]["mappedPhysicalBindingVerified"],
+                true
+            );
+            assert_eq!(device["flydigiDiagnostics"]["exactOnlineSlots"], 0);
+            assert_eq!(device["access"], "readonly");
+            assert!(device["mappedPath"].as_str().is_some_and(is_ig00_path));
+        }
+        assert_ne!(devices[0]["id"], devices[1]["id"]);
+    }
+
+    #[test]
+    fn duplicate_collection_wrong_identity_bad_descriptor_and_incomplete_graph_fail_mapped() {
+        let a = c(1);
+        let descriptor = mapped_input::expected_descriptor();
+        let good = mapped_iface(a, "one", descriptor.clone());
+        let mut duplicate = nodes(a);
+        duplicate
+            .ig00
+            .push((a, r"USB\VID_37D7&PID_2501&IG_00\second".into()));
+        let duplicate_interfaces = [good.clone(), mapped_iface(a, "two", descriptor.clone())];
+        let plain = nodes(a);
+        for (interfaces, graph) in [
+            (&duplicate_interfaces[..], &duplicate),
+            (&duplicate_interfaces[..], &plain),
+        ] {
+            let devices = decide(interfaces, Some(graph), &[slot(VENDOR, PRODUCT, true, 1)]);
+            assert!(!devices.is_empty());
+            assert!(devices.iter().all(|d| {
+                d["mappedPhysicalBindingVerified"] == false
+                    && d["mappedInput"]["mappedPhysicalBindingVerified"] == false
+                    && d["mappedInput"]["descriptor"].is_null()
+                    && d["hardwareCapabilities"]["mappedInput"]["descriptor"].is_null()
+                    && d["mappedPath"] == ""
+                    && d["outputVerified"] == false
+                    && d["hardwareCapabilities"]["output"]["applicationEligible"] == false
+            }));
+        }
+        let mut wrong_container = good.clone();
+        wrong_container.ig00.as_mut().unwrap().identity.container = c(2);
+        let mut wrong_path = good.clone();
+        wrong_path.ig00.as_mut().unwrap().identity.path =
+            r"\\?\hid#vid_37d7&pid_2501&ig_00#other".into();
+        let mut bad_descriptor = good.clone();
+        bad_descriptor
+            .ig00
+            .as_mut()
+            .unwrap()
+            .descriptor
+            .input_report_bytes = 16;
+        let mut wrong_id = good.clone();
+        wrong_id.ig00.as_mut().unwrap().identity.device_id = "forged".into();
+        let mut incomplete = nodes(a);
+        incomplete.complete = false;
+        let mut duplicate_parent = nodes(a);
+        duplicate_parent
+            .parents
+            .push((a, r"USB\VID_37D7&PID_2501\second".into()));
+        for (interfaces, graph) in [
+            (vec![wrong_container], Some(&plain)),
+            (vec![wrong_path], Some(&plain)),
+            (vec![bad_descriptor], Some(&plain)),
+            (vec![wrong_id], Some(&plain)),
+            (vec![good.clone()], Some(&incomplete)),
+            (vec![good.clone()], Some(&duplicate_parent)),
+            (vec![good.clone()], None),
+        ] {
+            let devices = decide(&interfaces, graph, &[slot(VENDOR, PRODUCT, true, 1)]);
+            assert!(!devices.is_empty());
+            assert!(
+                devices
+                    .iter()
+                    .all(|d| d["mappedPhysicalBindingVerified"] == false
+                        && d["mappedInput"]["descriptor"].is_null()
+                        && d["mappedPath"] == ""
+                        && d["outputVerified"] == false
+                        && d["hardwareCapabilities"]["output"]["applicationEligible"] == false),
+                "{devices:?}"
+            );
+        }
+    }
+
     #[test]
     fn incomplete_or_ambiguous_evidence_still_shows_candidate_without_input() {
         let a = c(1);

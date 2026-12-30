@@ -9,7 +9,7 @@ use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::{
     Devices::{DeviceAndDriverInstallation::*, HumanInterfaceDevice::*, Properties::*},
-    Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+    Foundation::{DEVPROPKEY, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::*,
     System::Diagnostics::ToolHelp::*,
 };
@@ -195,7 +195,104 @@ pub fn supported(path: &str) -> Option<&'static str> {
     pid_for(path, r"\\?\hid#vid_20bc&pid_")
 }
 
-type Container = [u8; 16];
+pub(super) type Container = [u8; 16];
+
+#[derive(Clone, Debug)]
+pub(super) struct PnpNode {
+    pub id: String,
+    pub container: Option<Container>,
+    pub present: bool,
+    pub started: bool,
+    pub parent: Option<String>,
+    pub bus_description: Option<String>,
+    pub arrival: Option<u64>,
+}
+
+unsafe fn property(node: u32, key: *const DEVPROPKEY) -> Option<(DEVPROPTYPE, Vec<u8>)> {
+    let mut kind = 0;
+    let mut len = 0u32;
+    let status = unsafe { CM_Get_DevNode_PropertyW(node, key, &mut kind, null_mut(), &mut len, 0) };
+    if status != CR_BUFFER_SMALL || len == 0 || len > 4096 {
+        return None;
+    }
+    let mut data = vec![0u8; len as usize];
+    if unsafe { CM_Get_DevNode_PropertyW(node, key, &mut kind, data.as_mut_ptr(), &mut len, 0) }
+        != 0
+    {
+        return None;
+    }
+    Some((kind, data))
+}
+
+fn device_id(node: u32) -> Option<String> {
+    let mut len = 0u32;
+    if unsafe { CM_Get_Device_ID_Size(&mut len, node, 0) } != 0 || len == 0 || len > 32768 {
+        return None;
+    }
+    let mut data = vec![0u16; len as usize + 1];
+    if unsafe { CM_Get_Device_IDW(node, data.as_mut_ptr(), data.len() as u32, 0) } != 0 {
+        return None;
+    }
+    Some(from_wide(&data))
+}
+
+fn parent_id(node: u32) -> Option<String> {
+    let mut parent = 0u32;
+    if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
+        return None;
+    }
+    device_id(parent)
+}
+
+// Present/started state, direct parent, container and bus-reported identity
+// come from Configuration Manager. A HID path string alone is never treated as
+// proof of a physical USB chain.
+pub(super) fn pnp_node(id: &str) -> Option<PnpNode> {
+    let instance = wide(id);
+    let mut node = 0u32;
+    unsafe {
+        if CM_Locate_DevNodeW(&mut node, instance.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) != 0 {
+            return None;
+        }
+    }
+    let mut status = 0u32;
+    let mut problem = 0u32;
+    if unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) } != 0 {
+        return None;
+    }
+    let id = device_id(node)?;
+    let container = unsafe { property(node, &DEVPKEY_Device_ContainerId) }
+        .filter(|(kind, data)| *kind == DEVPROP_TYPE_GUID && data.len() == 16)
+        .and_then(|(_, data)| data.try_into().ok())
+        .filter(|container| *container != [0; 16]);
+    let bus_description = unsafe { property(node, &DEVPKEY_Device_BusReportedDeviceDesc) }
+        .filter(|(kind, data)| {
+            *kind == DEVPROP_TYPE_STRING && data.len() >= 2 && data.len() % 2 == 0
+        })
+        .map(|(_, data)| {
+            let utf16 = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
+                .collect::<Vec<_>>();
+            from_wide(&utf16)
+        });
+    let arrival = unsafe { property(node, &DEVPKEY_Device_LastArrivalDate) }
+        .filter(|(kind, data)| {
+            (*kind == DEVPROP_TYPE_UINT64 || *kind == DEVPROP_TYPE_FILETIME) && data.len() == 8
+        })
+        .map(|(_, data)| u64::from_le_bytes(data.try_into().unwrap()));
+    Some(PnpNode {
+        id,
+        container,
+        present: true,
+        started: status & DN_STARTED != 0 && problem == 0,
+        parent: parent_id(node),
+        bus_description,
+        arrival,
+    })
+}
 
 pub(super) fn container(path: &str) -> Option<Container> {
     let mut parts = path.strip_prefix(r"\\?\")?.split('#');

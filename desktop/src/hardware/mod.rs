@@ -9,6 +9,7 @@ mod catalog;
 mod discovery;
 mod flydigi;
 mod keep_awake;
+mod mapped_input;
 mod monitor;
 mod native;
 mod system;
@@ -29,6 +30,20 @@ pub(crate) fn hold_device_for_test(id: &str) -> native::TestHold {
 }
 pub use system::{drivers, fresh_drivers, login, preview_drivers, recover, set_login, usbip};
 pub use xinput::{can_grip, input};
+
+/// User-requested read-only IG00 mapped input. The HTTP layer chooses this
+/// only for devices whose strict mapped evidence was verified during scan.
+pub(crate) fn mapped_input_read(device: &Value) -> Result<Value> {
+    mapped_input::read(device)
+}
+
+pub(crate) fn forget_mapped_input(id: &str) {
+    mapped_input::forget(id);
+}
+
+pub(crate) fn retain_mapped_input(active: &[String]) {
+    mapped_input::retain(active);
+}
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
