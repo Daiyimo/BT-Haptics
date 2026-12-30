@@ -60,9 +60,10 @@ export function sanitizeProfileForDevice(profile, device) {
   const controls = capabilityControls(device);
   const route = audioRoute(device, profile);
   const next = { ...profile };
-  if (device?.brand === "flydigi" && device?.provider === "flydigi")
+  if (device?.brand === "flydigi" && device?.provider === "flydigi") {
     next.flydigiGripStyle = flydigiGripStyle(next.flydigiGripStyle);
-  else delete next.flydigiGripStyle;
+    next.adapterInput = false;
+  } else delete next.flydigiGripStyle;
   if (!controls.shoulders) {
     next.shoulder = false;
     next.shoulderPress = false;

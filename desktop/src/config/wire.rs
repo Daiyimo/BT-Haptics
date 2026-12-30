@@ -9,21 +9,25 @@ fn sound(p: &Profile) -> i32 {
     if p.grip_continuous && p.flydigi_grip_style == "rich" {
         flags |= 1 << 14;
     }
+    let option_bits = match p.voice_filter.as_str() {
+        "balanced" => 16,
+        "strict" => 32,
+        _ => 0,
+    } | i32::from(!p.impact_protection) << 6
+        | i32::from(p.harmonic_suppression) << 7
+        | i32::from(p.auto_gain) << 8
+        | i32::from(p.focus_effects) << 10;
+    if p.grip_continuous && p.audio_response == "continuous" {
+        // Only the exact Flydigi direct continuous route exposes the existing
+        // SoundOptions bits. Adapter input remains forbidden on this route.
+        return flags | option_bits;
+    }
     flags |= match p.audio_response.as_str() {
         "adaptive" => 2048,
         "rhythm" => 4096,
         _ => return flags,
     };
-    flags |= match p.voice_filter.as_str() {
-        "balanced" => 16,
-        "strict" => 32,
-        _ => 0,
-    };
-    flags |= i32::from(!p.impact_protection) << 6
-        | i32::from(p.harmonic_suppression) << 7
-        | i32::from(p.auto_gain) << 8
-        | i32::from(p.adapter_input) << 9
-        | i32::from(p.focus_effects) << 10;
+    flags |= option_bits | i32::from(p.adapter_input) << 9;
     if p.blending() {
         flags |= 8192 | p.adaptive_share << 16;
     }

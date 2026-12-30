@@ -250,10 +250,21 @@ export function renderSession(session) {
   const sound = !otherTarget && !state.serviceDisconnected && session.sound;
   const sides = ["无","左","右","双侧"];
   const sources = ["系统或进程","等待适配器 · 普通采集","独立音轨","原生触觉","端口占用 · 自动重试中"];
+  const flydigiSound = editableDevice()?.brand === "flydigi";
+  if (flydigiSound) {
+    const enabled = state.profile?.voiceFilter === "balanced" || state.profile?.voiceFilter === "strict"
+      || state.profile?.harmonicSuppression || state.profile?.autoGain;
+    $("soundStatus").textContent = !enabled ? "双握把分层包络 · 可选声音前端未启用"
+      : sound ? [sound.unavailable ? "语音模型不可用 · 已回退" : "声音前端运行中",
+          state.profile?.voiceFilter !== "off" ? "语音检测 " + sound.voice + "%" : "语音抑制关闭",
+          "保护 " + sides[sound.protected], "静音 " + sides[sound.muted], "自动增益 " + sound.gainDb + " dB"].join(" · ")
+        : "等待真实声音前端状态";
+  } else {
   $("soundStatus").textContent = sound
     ? [sources[sound.source], sound.unavailable ? "语音模型不可用，已放行" : "语音概率 " + sound.voice + "%",
         "保护 " + sides[sound.protected], "抑制 " + sides[sound.muted], "补偿 " + sound.gainDb + " dB"].join(" · ")
     : "本地识别对白，建议开启冲击保护。强力档可能减弱对白中的细小动作。";
+  }
   $("sessionTargetNotice").hidden = !otherTarget;
   $("sessionTargetNotice").textContent = otherTarget
     ? `${state.activeDevice.name} 正在运行。修改只保存到当前所选设备，停止按钮控制正在运行的手柄。`

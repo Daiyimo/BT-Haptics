@@ -480,7 +480,8 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
             status['session']=dict(state='running',running=True,workerActive=True,
                 sessionId='550e8400-e29b-41d4-a716-446655440000',engine='Rust · 飞智 APEX 5 双握把',
                 message='模拟运行',padBound=True,directGripRuntime='ready',directGripOwnerVerified=True,
-                directGripContinuousVerified=False,directGripMaxLevel=64)
+                directGripContinuousVerified=False,directGripMaxLevel=64,
+                sound=dict(voice=0,protected=0,muted=0,gainDb=0,unavailable=True,source=0))
             status['activeDevice']=device
             return route.fulfill(json={})
         if req.method=='POST' and path=='/api/session/stop':
@@ -506,16 +507,32 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         check('APEX5 legacy profile selects clear style without changing output ownership',
               page.locator('#flydigiGripStyle').input_value()=='clear'
               and page.locator('#flydigiGripStyle').is_enabled() and not writes)
+        check('APEX5 optional conditioning is visible, off by default and old adapter input is unavailable',
+              page.locator('#soundControls').is_visible()
+              and page.locator('#flydigiSoundHint').is_visible()
+              and page.locator('#voiceFilter').input_value()=='off'
+              and page.locator('#adapterInput').is_disabled())
         page.locator('#flydigiGripStyle').select_option('rich')
+        page.locator('#voiceFilter').select_option('balanced')
+        page.locator('#soundControls details summary').click()
+        page.locator('#harmonicSuppression').check()
+        page.locator('#autoGain').check()
         page.locator('#saveProfile').click()
         wait_until(page,"async () => {const {state}=await import('/state.js'); return state.profile.flydigiGripStyle==='rich' && !state.saving;}")
         check('APEX5 rich style saves via existing versioned profile route; no start',
               len(style_writes)==1 and style_writes[0][0].get('flydigiGripStyle')=='rich'
+              and style_writes[0][0].get('voiceFilter')=='balanced'
+              and style_writes[0][0].get('harmonicSuppression') is True
+              and style_writes[0][0].get('autoGain') is True
+              and style_writes[0][0].get('adapterInput') is False
               and style_writes[0][1]=='"fixture"' and not writes,repr(style_writes))
         page.reload()
         wait_until(page,"async () => {const {state}=await import('/state.js'); return state.profile?.flydigiGripStyle==='rich' && !state.loading;}")
-        check('APEX5 rich style persists through profile reload',
-              page.locator('#flydigiGripStyle').input_value()=='rich')
+        check('APEX5 rich style and optional conditioning persist through profile reload',
+              page.locator('#flydigiGripStyle').input_value()=='rich'
+              and page.locator('#voiceFilter').input_value()=='balanced'
+              and page.locator('#harmonicSuppression').is_checked()
+              and page.locator('#autoGain').is_checked())
         page.screenshot(path=str(out/'apex5-layer-style-rich.png'))
         page.evaluate("location.hash='#workspace'")
         page.locator('#sessionButton').click()
@@ -528,6 +545,9 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         wait_until(page,"document.querySelector('#flydigiGripStyle').disabled")
         check('APEX5 style selection is disabled while the verified mock session owns output',
               page.locator('#flydigiGripStyle').is_disabled() and len(style_writes)==1)
+        wait_until(page,"document.querySelector('#soundStatus')?.textContent.includes('不可用')")
+        check('APEX5 mock unavailable model reports real fallback state without claiming tracks',
+              '回退' in page.locator('#soundStatus').inner_text() and len(style_writes)==1)
         page.evaluate("location.hash='#workspace'")
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.state === 'stopped';}")

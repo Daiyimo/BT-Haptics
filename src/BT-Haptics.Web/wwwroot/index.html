@@ -415,6 +415,7 @@
               </div>
               <label class="check-row" title="节奏脉冲减弱持续歌声，保留鼓点。自适应模式还会减弱重复节拍。"><input type="checkbox" id="focusEffects" checked><span>音效优先 · 减少歌声与配乐误震</span></label>
               <p class="panel-hint" id="soundStatus"></p>
+              <p id="flydigiSoundHint" class="panel-hint" hidden>可选语音检测、谐波抑制与自动增益只处理当前音频触觉信号，不是真实音源分轨；未启用不增加前端处理，模型不可用时显示实际回退状态。手动增益保持原 dB 含义。</p>
               <details class="advanced-settings">
                 <summary>频谱、增益与独立音源</summary>
                 <div class="control-grid">
@@ -422,7 +423,7 @@
                   <label class="check-row"><input type="checkbox" id="autoGain"><span>自动增益 · ±6 dB</span></label>
                   <label class="check-row"><input type="checkbox" id="adapterInput"><span>允许本机游戏适配器</span></label>
                 </div>
-                <p class="panel-hint">启用适配器后，本机程序可通过 UDP 5301 发送音轨或六路触觉。仅在信任发送端时开启，断流后恢复普通采集。</p>
+                <p id="adapterInputHint" class="panel-hint">启用适配器后，本机程序可通过 UDP 5301 发送音轨或六路触觉。仅在信任发送端时开启，断流后恢复普通采集。</p>
               </details>
             </div>
             <div class="control-grid" id="adaptiveControls" hidden>

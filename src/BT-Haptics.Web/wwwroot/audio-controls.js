@@ -158,6 +158,7 @@ export function updateAudioResponseControls() {
   const racing = response === "forza";
   const blend = isBlending();
   const adaptive = response === "adaptive" || blend;
+  const directFlydigi = response === "continuous" && controls.caps.directGripEligible === true;
   $("audioBlend").hidden = !["rhythm", "adaptive"].includes(response);
   $("blendControl").hidden = !blend;
   $("blendHint").textContent = !blend ? "用同一份声音同时计算节拍与游戏冲击，按比例合成各通道的反馈。"
@@ -171,7 +172,12 @@ export function updateAudioResponseControls() {
   $("effectRack").hidden = !adaptive;
   $("effectControls").hidden = !adaptive && !racing;
   $("adaptiveControls").hidden = !adaptive;
-  $("soundControls").hidden = !["rhythm","adaptive"].includes(response);
+  $("soundControls").hidden = !(["rhythm","adaptive"].includes(response) || directFlydigi);
+  $("adapterInput").disabled = directFlydigi;
+  const adapterLabel = $("adapterInput").closest?.("label");
+  if (adapterLabel) adapterLabel.hidden = directFlydigi;
+  if ($("adapterInputHint")) $("adapterInputHint").hidden = directFlydigi;
+  if ($("flydigiSoundHint")) $("flydigiSoundHint").hidden = !directFlydigi;
   updateResistanceControls();
   $("triggerPressRow").hidden = response === "continuous" || !controls.triggers;
   const route = audioRoute(device, {

@@ -2229,3 +2229,41 @@ fn flydigi_grip_style_legacy_and_device_scoped_wire_roundtrip() -> Result<()> {
     assert!(validate(&rich).is_err());
     Ok(())
 }
+
+#[test]
+fn flydigi_sound_options_roundtrip_without_enabling_native_or_adapter_flags() -> Result<()> {
+    let dir = Sandbox::new();
+    let fly = flydigi_device(&"A".repeat(64));
+    let profile = normalize(
+        &fly,
+        json!({"audioResponse":"continuous","grip":true,"audioGrip":true,
+        "voiceFilter":"strict","harmonicSuppression":true,"autoGain":true,"impactProtection":false,
+        "focusEffects":true,"flydigiGripStyle":"rich","sourceMode":"custom"}),
+    );
+    let saved = write(&dir.0, &fly, "profile", profile.clone())?;
+    assert_eq!(read(&dir.0, &fly, "profile")?, saved);
+    let flags = word(&settings(&fly, &saved, 1, 0)?, SOUND_FLAGS);
+    assert_eq!(
+        flags & (32 | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 14)),
+        32 | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 14)
+    );
+    assert_eq!(flags & ((1 << 9) | (1 << 11) | (1 << 12) | (1 << 13)), 0);
+    let north = normalize(&device(), saved.clone());
+    assert_eq!(
+        word(&settings(&device(), &north, 1, 0)?, SOUND_FLAGS)
+            & ((1 << 6) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 14) | 32),
+        0
+    );
+    let mut bad = saved.clone();
+    bad["adapterInput"] = json!(true);
+    assert!(validate(&bad).is_err());
+    let defaults = normalize(
+        &fly,
+        json!({"audioResponse":"continuous","grip":true,"audioGrip":true}),
+    );
+    assert_eq!(
+        word(&settings(&fly, &defaults, 1, 0)?, SOUND_FLAGS) & (16 | 32 | (1 << 7) | (1 << 8)),
+        0
+    );
+    Ok(())
+}
