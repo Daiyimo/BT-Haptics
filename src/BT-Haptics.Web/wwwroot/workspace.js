@@ -10,6 +10,7 @@ import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio 
 import { $, activeSession, demoProfile, state } from "./state.js";
 import { renderSaveState, selectedDevice } from "./ui.js";
 import { productImage } from "./gamepad-model.js";
+import { hardwareCapabilities } from "./hardware-capabilities.js";
 
 let browsingSession = null;
 let statusRequest = 0;
@@ -57,6 +58,7 @@ export async function refreshDevices(event, background = false, activity = false
            d.name === previousDevices[i].name && d.input === previousDevices[i].input &&
            d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status &&
            JSON.stringify(d.dsBridge) === JSON.stringify(previousDevices[i].dsBridge) &&
+           JSON.stringify(d.hardwareCapabilities) === JSON.stringify(previousDevices[i].hardwareCapabilities) &&
            JSON.stringify(d.flydigiDiagnostics) === JSON.stringify(previousDevices[i].flydigiDiagnostics))))) return;
     state.devices = scan.devices;
     state.scanIssue = scan.issue;
@@ -150,6 +152,7 @@ function renderDevices() {
     return;
   }
   for (const device of state.devices) {
+    const capabilities = hardwareCapabilities(device);
     const button = document.createElement("button");
     button.type = "button";
     button.className = "device-row";
@@ -176,7 +179,7 @@ function renderDevices() {
     const unit = sameModel.length > 1 ? ` · 设备 ${sameModel.indexOf(device) + 1}` : "";
     const transport = device.transport === "receiver" ? "USB 接收器" : device.transport === "bluetooth" ? "蓝牙" : device.transport === "usb" ? "USB" : "";
     select.add(new Option(`${device.name} · ${transport || device.modelCode || "HID"}${unit}`, device.id));
-    meta.textContent = [device.modelCode, transport, device.channelCount && device.channelCount + " 通道"].filter(Boolean).join(" · ");
+    meta.textContent = [device.modelCode, transport, capabilities.meta].filter(Boolean).join(" · ");
     button.title = device.name + unit;
     name.textContent = (unit ? "设备 " + (sameModel.indexOf(device) + 1) + " · " : "") + device.name.replace(/^北通/, "");
     button.title = name.textContent + " · " + meta.textContent;
@@ -210,7 +213,7 @@ function renderDevices() {
       for (const row of [battery, profileRate, rate, serial]) row.hidden = true;
       const capability = document.createElement("div");
       capability.className = "device-capability-note";
-      capability.textContent = "飞智 APEX 5：候选只读，物理绑定未验证，禁止应用马达输出；可查看 XInput 槽位与 HID 描述符。";
+      capability.textContent = capabilities.note;
       item.append(button, battery, profileRate, rate, serial, capability);
     } else {
       item.append(button, battery, profileRate, rate, serial);
@@ -362,6 +365,14 @@ function renderDevicePresentation(device) {
   document.documentElement.classList.toggle("grip-only", device?.gripContinuous === true);
   document.documentElement.classList.toggle("rumble-triggers", !!device?.linear);
   $("deviceDetails").textContent = device ? device.status : state.scanIssue || "接上手柄或接收器后，点击刷新检测。";
+  const capabilities = hardwareCapabilities(device);
+  const capabilitySummary = $("deviceCapabilities");
+  if (capabilitySummary) {
+    capabilitySummary.hidden = !device;
+    capabilitySummary.textContent = device ? capabilities.summary : "";
+    capabilitySummary.dataset.source = capabilities.source;
+    capabilitySummary.dataset.trusted = String(capabilities.trusted);
+  }
   const evidence = $("flydigiEvidence");
   const evidenceText = $("flydigiEvidenceText");
   if (evidence && evidenceText) {

@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+// Pure presentation helper for the versioned hardwareCapabilities DTO.
+// Fallback, unrecognized versions and forged/inconsistent DTOs never authorize
+// output; they only keep the older device fields displayable.
+
+const POSITION_IDS = [
+  "leftShoulder", "rightShoulder", "leftGrip", "rightGrip", "leftTrigger", "rightTrigger"
+];
+const POSITION_KINDS = ["shoulder", "shoulder", "grip", "grip", "trigger", "trigger"];
+const POSITION_LABELS = {
+  leftShoulder: "左肩", rightShoulder: "右肩",
+  leftGrip: "左握把", rightGrip: "右握把",
+  leftTrigger: "左扳机", rightTrigger: "右扳机"
+};
+const PRESENCE = new Set(["present", "absent", "unknown"]);
+const AVAILABILITY = new Set(["available", "unavailable", "unknown"]);
+const EFFECT = new Set(["vibration", "force", "none", "unknown"]);
+const POLICIES = ["S6", "F4", "R4", "G4"];
+const REASONS = new Set([
+  "unsupported_product", "session_attached", "ambiguous_device",
+  "control_unavailable", "input_unavailable", "standby", "readonly_candidate"
+]);
+const REASON_LABELS = {
+  unsupported_product: "当前型号无可用能力表",
+  session_attached: "会话占用",
+  ambiguous_device: "设备关联不唯一",
+  control_unavailable: "控制接口不可用",
+  input_unavailable: "输入未就绪",
+  standby: "手柄待机",
+  readonly_candidate: "只读候选，禁止应用输出"
+};
+const SHAPE_LABELS = {
+  six: "标称六通道", four: "标称四通道",
+  dualGripContinuous: "双握把连续", unknown: "标称未知"
+};
+const OUTPUT_LABELS = {
+  none: "当前无软件输出", six: "当前六位置", four: "当前四位置",
+  gripOnly: "当前仅握把 2 位置", unknown: "输出未知"
+};
+
+const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const bool = value => typeof value === "boolean";
+const nullableString = value => value === null || typeof value === "string";
+const oneOf = (value, values) => values.includes(value);
+
+function validV1(raw) {
+  if (!object(raw) || raw.version !== 1) return false;
+  const { model, evidence, physical, audio, triggers, dsp, output, native } = raw;
+  if (![model, evidence, physical, audio, triggers, dsp, output, native].every(object)) return false;
+  if (!oneOf(model.brand, ["beitong", "flydigi", "unknown"])) return false;
+  if (!oneOf(model.identity, ["catalogPid", "catalogPidProductString", "flydigiVendorPid", "unknown"])) return false;
+  if (![model.code, model.name, model.vendorId, model.productId].every(nullableString)) return false;
+  if (!(model.policy === null || oneOf(model.policy, POLICIES))) return false;
+  if (model.brand === "unknown") {
+    if (model.code !== null || model.identity !== "unknown" || model.policy !== null) return false;
+  } else {
+    if (typeof model.code !== "string" || !model.code) return false;
+    if (model.brand === "beitong" && !["catalogPid", "catalogPidProductString"].includes(model.identity)) return false;
+    if (model.brand === "flydigi" && model.identity !== "flydigiVendorPid") return false;
+    if (model.brand === "flydigi" && model.policy !== null) return false;
+    if (typeof model.vendorId !== "string" || typeof model.productId !== "string") return false;
+  }
+  if (!oneOf(evidence.physicalDevice, [...PRESENCE]) || !oneOf(evidence.receiver, [...PRESENCE])) return false;
+  if (!oneOf(evidence.controllerConnection, ["confirmed", "standby", "unknown"])) return false;
+  if (!oneOf(evidence.transport, ["usb", "receiver", "unknown"])) return false;
+  if (!bool(evidence.inputObserved) || !bool(evidence.directControl) ||
+      !bool(evidence.sessionAttached) || !bool(evidence.hardwareVerified)) return false;
+  // Version 1 of this phase never claims verified binding or hardware output.
+  if (!oneOf(evidence.physicalBinding, ["unverified", "ambiguous"])) return false;
+  if (evidence.hardwareVerified !== false) return false;
+
+  if (!Array.isArray(physical.positions) || physical.positions.length !== 6) return false;
+  for (let i = 0; i < 6; i += 1) {
+    const position = physical.positions[i];
+    if (!object(position) || position.id !== POSITION_IDS[i] || position.kind !== POSITION_KINDS[i] ||
+        !PRESENCE.has(position.presence)) return false;
+  }
+  if (!Array.isArray(audio.positions) || audio.positions.length !== 6) return false;
+  if (!Number.isInteger(audio.maxChannels) || audio.maxChannels < 0 || audio.maxChannels > 6) return false;
+  if (!oneOf(audio.relation, ["independent", "shared", "unknown"])) return false;
+  for (let i = 0; i < 6; i += 1) {
+    const position = audio.positions[i];
+    if (!object(position) || position.id !== POSITION_IDS[i] || position.kind !== POSITION_KINDS[i]) return false;
+    if (!AVAILABILITY.has(position.availability) || !bool(position.independent) ||
+        !EFFECT.has(position.effect)) return false;
+    if (position.availability === "available" && physical.positions[i].presence !== "present") return false;
+  }
+  if (!oneOf(triggers.vibration, ["none", "shared", "unknown"]) ||
+      !oneOf(triggers.mechanicalResistance, ["supported", "documentedIntent", "none", "unknown"])) return false;
+  if (![triggers.sharedTriggers, triggers.gamePulseCandidate, triggers.gamePulseEnabled,
+      triggers.gamePulseDefaultEnabled].every(bool)) return false;
+  if (triggers.gamePulseDefaultEnabled !== false) return false;
+  if (triggers.gamePulseEnabled && !triggers.gamePulseCandidate) return false;
+  if (triggers.mechanicalResistance === "supported" && triggers.vibration !== "none") return false;
+  if ((audio.relation === "shared") !== (triggers.vibration === "shared")) return false;
+  if (triggers.vibration === "shared" && triggers.mechanicalResistance !== "none") return false;
+  if (triggers.gamePulseCandidate && audio.relation !== "shared") return false;
+
+  if (!oneOf(dsp.nominalShape, ["six", "four", "dualGripContinuous", "unknown"])) return false;
+  if (!oneOf(dsp.enabledOutput, ["none", "six", "four", "gripOnly"])) return false;
+  if (model.brand === "beitong") {
+    if (model.policy === null) {
+      if (dsp.nominalShape !== "unknown" || dsp.enabledOutput !== "none" ||
+          output.applicationEligible || audio.maxChannels !== 0 || audio.relation !== "unknown" ||
+          physical.positions.some(position => position.presence !== "unknown") ||
+          audio.positions.some(position => position.availability !== "unavailable" ||
+            position.independent || position.effect !== "unknown") ||
+          triggers.vibration !== "unknown" || triggers.mechanicalResistance !== "unknown" ||
+          triggers.sharedTriggers || triggers.gamePulseCandidate || triggers.gamePulseEnabled ||
+          Object.values(native).some(Boolean)) return false;
+    } else {
+      // Validate the small shared S6/F4/R4/G4 policy contract, not a PID table.
+      // A coherent forged body with matching outer G4 identity must never turn
+      // a two-grip model into six controllable positions.
+      const six = model.policy === "S6", force = six || model.policy === "F4";
+      const shared = model.policy === "R4", gripOnly = model.policy === "G4";
+      if (dsp.nominalShape !== (six ? "six" : "four") ||
+          audio.relation !== (shared ? "shared" : "independent") ||
+          triggers.vibration !== (shared ? "shared" : "none") ||
+          triggers.mechanicalResistance !== (force ? "supported" : "none") ||
+          triggers.gamePulseCandidate !== shared || (!shared && triggers.sharedTriggers)) return false;
+      for (let i = 0; i < physical.positions.length; i += 1) {
+        const kind = POSITION_KINDS[i];
+        const present = kind === "grip" || (kind === "shoulder" ? six : !gripOnly);
+        const available = output.applicationEligible && present &&
+          (evidence.directControl || kind === "grip");
+        const effect = kind !== "trigger" ? "vibration" : force ? "force" : shared ? "vibration" : "none";
+        const independent = available && !(shared && kind === "trigger");
+        if (physical.positions[i].presence !== (present ? "present" : "absent") ||
+            audio.positions[i].availability !== (available ? "available" : "unavailable") ||
+            audio.positions[i].effect !== effect || audio.positions[i].independent !== independent) return false;
+      }
+    }
+  }
+  if (!bool(output.applicationEligible) || !bool(output.hardwareVerified)) return false;
+  if (output.hardwareVerified !== false) return false;
+  if (output.reason !== null && !REASONS.has(output.reason)) return false;
+  if (output.applicationEligible !== (output.reason === null)) return false;
+  if (!["input", "rawM", "gyro", "dualSense", "driver"].every(key => bool(native[key]))) return false;
+  if (native.rawM && !native.input) return false;
+  if ((native.gyro || native.driver) && !native.dualSense) return false;
+
+  const available = audio.positions.filter(position => position.availability === "available").length;
+  if (audio.maxChannels !== available) return false;
+  const expectedMax = { none: 0, six: 6, four: 4, gripOnly: 2 }[dsp.enabledOutput];
+  if (expectedMax !== audio.maxChannels) return false;
+  if (available > 0 && audio.relation === "unknown") return false;
+  if (audio.positions.some(position =>
+    position.availability === "available" && !evidence.directControl && position.kind !== "grip")) return false;
+  if (audio.positions.some(position =>
+    position.availability === "available" && position.kind === "trigger" &&
+    position.independent !== (audio.relation === "independent"))) return false;
+
+  if (!output.applicationEligible) {
+    if (audio.maxChannels !== 0 || dsp.enabledOutput !== "none") return false;
+    if (audio.positions.some(position => position.availability === "available")) return false;
+  } else {
+    if (!evidence.inputObserved || evidence.sessionAttached ||
+        evidence.controllerConnection !== "confirmed") return false;
+    if (evidence.physicalBinding === "ambiguous" || audio.maxChannels === 0) return false;
+  }
+  if (evidence.sessionAttached && (output.applicationEligible || audio.maxChannels > 0)) return false;
+  if (evidence.controllerConnection === "standby" && (output.applicationEligible || audio.maxChannels > 0)) return false;
+  if (evidence.physicalBinding === "ambiguous" && (output.applicationEligible || audio.maxChannels > 0)) return false;
+
+  if (model.brand === "unknown") {
+    if (output.applicationEligible || output.reason !== "unsupported_product" || audio.maxChannels > 0) return false;
+    if (physical.positions.some(position => position.presence !== "unknown")) return false;
+    if (evidence.physicalDevice !== "unknown" || evidence.receiver !== "unknown" ||
+        evidence.controllerConnection !== "unknown" || evidence.transport !== "unknown" ||
+        evidence.inputObserved || evidence.directControl || evidence.physicalBinding !== "unverified") return false;
+    if (audio.relation !== "unknown" ||
+        audio.positions.some(position => position.availability !== "unavailable" ||
+          position.independent || position.effect !== "unknown")) return false;
+    if (triggers.vibration !== "unknown" || triggers.mechanicalResistance !== "unknown" ||
+        triggers.sharedTriggers || triggers.gamePulseCandidate || triggers.gamePulseEnabled) return false;
+    if (dsp.nominalShape !== "unknown" || dsp.enabledOutput !== "none") return false;
+    if (Object.values(native).some(Boolean)) return false;
+  }
+  if (model.brand === "flydigi") {
+    if (model.code !== "APEX5" || model.vendorId !== "37D7" || model.productId !== "2501") return false;
+    if (output.applicationEligible || audio.maxChannels > 0 || audio.relation !== "unknown" ||
+        dsp.enabledOutput !== "none" || dsp.nominalShape !== "dualGripContinuous") return false;
+    if (output.reason !== "readonly_candidate" || evidence.directControl ||
+        evidence.physicalDevice !== "present" || evidence.receiver !== "unknown" ||
+        evidence.controllerConnection !== "unknown" || evidence.transport !== "unknown" ||
+        evidence.physicalBinding !== "unverified") return false;
+    if (physical.positions.map(position => position.presence).join(",") !==
+        "absent,absent,present,present,unknown,unknown") return false;
+    if (audio.positions.some(position => position.availability !== "unavailable" ||
+        position.independent || position.effect !== "none")) return false;
+    if (triggers.vibration !== "unknown" || triggers.mechanicalResistance !== "documentedIntent" ||
+        triggers.sharedTriggers || triggers.gamePulseCandidate || triggers.gamePulseEnabled) return false;
+    if (Object.values(native).some(Boolean)) return false;
+  }
+  return true;
+}
+
+// The DTO is only trusted when the enclosing device agrees with its identity
+// and guards. Full HTTP payloads intentionally omit paths, so no path check is
+// performed here. Unknown-brand DTOs remain displayable but never authorize.
+function validEnvelope(raw, device) {
+  if (!object(device)) return false;
+  const { model, evidence, output } = raw;
+  const lower = value => typeof value === "string" ? value.toLowerCase() : null;
+  const brand = lower(device.brand);
+  const provider = lower(device.provider);
+  if (brand !== null && brand !== "beitong" && brand !== "flydigi") return false;
+  if (provider !== null && provider !== "beitong" && provider !== "flydigi") return false;
+  if (typeof device.pid !== "string" || !device.pid) return false;
+  const devicePid = device.pid.toUpperCase();
+  if (model.productId !== null && devicePid !== model.productId.toUpperCase()) return false;
+  if (device.vendorId !== undefined && device.vendorId !== null &&
+      (typeof device.vendorId !== "string" ||
+        (model.vendorId !== null && device.vendorId.toUpperCase() !== model.vendorId.toUpperCase()))) return false;
+  const readonlyGuard = brand === "flydigi" || provider === "flydigi" ||
+    device.access === "readonly" || device.candidate === true || device.outputVerified === false;
+
+  if (model.brand === "flydigi") {
+    if (brand !== "flydigi" || provider !== "flydigi" || device.access !== "readonly" ||
+        device.candidate !== true || device.outputVerified !== false ||
+        devicePid !== "2501" || typeof device.vendorId !== "string" ||
+        device.vendorId.toUpperCase() !== "37D7" || device.modelCode !== "APEX5") return false;
+    if (typeof device.direct === "boolean" && device.direct !== evidence.directControl) return false;
+    if (typeof device.input === "boolean" && device.input !== evidence.inputObserved) return false;
+    if (typeof device.sessionAttached === "boolean" &&
+        device.sessionAttached !== evidence.sessionAttached) return false;
+  } else if (model.brand === "beitong") {
+    if (readonlyGuard || brand === "flydigi" || provider === "flydigi") return false;
+    if (model.vendorId !== "20BC" || model.productId === null || devicePid !== model.productId.toUpperCase()) return false;
+    if (typeof device.modelCode !== "string" || device.modelCode !== model.code) return false;
+    if (device.access !== undefined && device.access !== null &&
+        device.access !== "ready" && device.access !== "grip") return false;
+    if (typeof device.direct === "boolean" && device.direct !== evidence.directControl) return false;
+    if (typeof device.input === "boolean" && device.input !== evidence.inputObserved) return false;
+    if (typeof device.sessionAttached === "boolean" &&
+        device.sessionAttached !== evidence.sessionAttached) return false;
+    if (device.access === "ready" && !evidence.directControl) return false;
+    if (device.access === "grip" && evidence.directControl) return false;
+  } else if (readonlyGuard) {
+    return false;
+  }
+
+  if (device.dsBridge !== undefined && device.dsBridge !== null) {
+    const bridge = device.dsBridge;
+    if (!object(bridge) || bridge.version !== 1 || !(bridge.policy === null || oneOf(bridge.policy, POLICIES))) return false;
+    if (bridge.policy !== model.policy) return false;
+    if (bridge.eligible !== undefined && !bool(bridge.eligible)) return false;
+    if (bridge.eligible === true && !output.applicationEligible) return false;
+  } else if (output.applicationEligible) {
+    return false;
+  }
+
+  if (output.applicationEligible) {
+    if (model.brand !== "beitong" || model.productId === null || devicePid !== model.productId.toUpperCase()) return false;
+    if (device.input !== true || device.sessionAttached !== false || device.direct !== evidence.directControl) return false;
+    if (device.access !== (evidence.directControl ? "ready" : "grip")) return false;
+    if (!object(device.dsBridge) || device.dsBridge.version !== 1 ||
+        device.dsBridge.policy !== model.policy) return false;
+    if (evidence.directControl && device.dsBridge.eligible !== true) return false;
+  }
+  return true;
+}
+
+function legacy(device, source) {
+  const flydigi = device?.brand === "flydigi" || device?.provider === "flydigi";
+  const readOnly = flydigi || device?.access === "readonly" || device?.candidate === true || device?.outputVerified === false;
+  const channelCount = Number.isInteger(device?.channelCount) ? device.channelCount : null;
+  const legacyText = channelCount === null ? "能力未声明" : `${channelCount} 通道（旧版声明）`;
+  const invalid = source === "unrecognized";
+  const note = flydigi
+    ? "飞智 APEX 5：只读候选，禁止应用马达输出；物理绑定未验证。"
+    : readOnly ? "只读设备候选，型号或反馈位置待确认，禁止应用输出。"
+    : invalid
+      ? "设备能力声明无法识别，已按旧版信息展示；不授权任何输出。"
+      : "旧版设备信息：未提供版本化能力声明，不授权任何输出。";
+  const summary = flydigi
+    ? "物理 2（握把，旧版）· 可控 0 · 只读候选"
+    : readOnly ? "只读候选 · 物理位置待确认 · 可控 0" : `${legacyText} · 能力待升级`;
+  return {
+    trusted: false, source, version: null,
+    model: null, evidence: null, physical: null, audio: null, triggers: null, dsp: null, output: null, native: null,
+    counts: { physical: null, available: null, maxChannels: channelCount },
+    outputEligible: false, hardwareVerified: false, pending: true,
+    meta: flydigi ? "只读 · 物理 2 / 可控 0（旧版）" : readOnly ? "只读 · 型号待确认 / 可控 0" : legacyText,
+    physicalText: flydigi ? "物理：双握把（旧版声明）" : "物理位置：未声明（旧版）",
+    audioText: readOnly ? "可控音频：0（只读候选）" : channelCount === null ? "音频能力未声明" : `旧版声明 ${channelCount} 通道`,
+    pendingText: "待确认：能力声明未升级",
+    triggerText: "扳机能力未声明",
+    dspText: "标称与当前输出未声明",
+    summary: invalid && !flydigi ? `${summary} · 声明无效` : summary,
+    note
+  };
+}
+
+export function hardwareCapabilities(device) {
+  const raw = device?.hardwareCapabilities;
+  if (raw === undefined || raw === null) return legacy(device, "legacy");
+  if (!validV1(raw) || !validEnvelope(raw, device)) return legacy(device, "unrecognized");
+
+  const physical = raw.physical.positions;
+  const audio = raw.audio.positions;
+  const present = physical.filter(position => position.presence === "present");
+  const available = audio.filter(position => position.availability === "available");
+  const unknown = physical.filter(position => position.presence === "unknown").length;
+  const counts = { physical: present.length, available: available.length, maxChannels: raw.audio.maxChannels };
+  const presentLabels = present.map(position => POSITION_LABELS[position.id]);
+  const availableLabels = available.map(position => POSITION_LABELS[position.id]);
+  const triggerText = raw.triggers.mechanicalResistance === "supported"
+    ? "扳机力反馈"
+    : raw.triggers.mechanicalResistance === "documentedIntent"
+      ? "扳机阻力意图（未验证）"
+      : raw.triggers.vibration === "shared"
+        ? "扳机振动（同包，无真实阻力）"
+        : raw.triggers.vibration === "none"
+          ? "无扳机音频"
+          : "扳机能力未知";
+  const pending = [];
+  const sessionAttached = raw.evidence.sessionAttached;
+  const relationLabel = { independent: "独立", shared: "同包/脉冲", unknown: "关系未知" }[raw.audio.relation];
+  if (raw.output.reason) pending.push(REASON_LABELS[raw.output.reason]);
+  if (raw.evidence.controllerConnection === "standby") {
+    if (raw.output.reason !== "standby") pending.push("手柄待机");
+  } else if (raw.evidence.controllerConnection !== "confirmed") {
+    pending.push("连接未确认");
+  }
+  if (raw.evidence.sessionAttached && raw.output.reason !== "session_attached") pending.push("会话占用");
+  if (raw.evidence.physicalBinding === "ambiguous") pending.push("物理绑定不唯一");
+  else pending.push("物理绑定未验证");
+  if (!raw.output.hardwareVerified) pending.push("待真机核验");
+  if (raw.model.brand === "beitong" && !raw.evidence.directControl) {
+    pending.push(counts.available > 0 ? "非直连回退：仅握把" : "非直连且无可用握把音频");
+  }
+  if (raw.dsp.enabledOutput === "gripOnly") pending.push("仅握把音频");
+  const pendingText = `待确认：${pending.join("、")}`;
+  const physicalText = `物理 ${counts.physical} 位置（${presentLabels.join("、") || "未确认"}${unknown ? `；${unknown} 位置未确认` : ""}）`;
+  const audioText = sessionAttached
+    ? `新会话可用音频 ${counts.available} 位置（当前会话占用，不代表型号无音频；${relationLabel}）`
+    : `可控音频 ${counts.available} 位置（${availableLabels.join("、") || "无"}；${relationLabel}）`;
+  const dspText = `${SHAPE_LABELS[raw.dsp.nominalShape]} → ${OUTPUT_LABELS[raw.dsp.enabledOutput]}`;
+  const note = raw.model.brand === "flydigi"
+    ? "飞智 APEX 5：只读候选，禁止应用马达输出；物理绑定未验证。"
+    : raw.output.reason
+      ? `${REASON_LABELS[raw.output.reason]}；${pendingText}。`
+      : !raw.evidence.directControl
+        ? `非直连回退：仅握把 ${counts.available} 位置可控；物理绑定与真机输出待核验。`
+        : raw.audio.relation === "shared"
+          ? "扳机与握把同包，扳机仅为振动/脉冲，无真实阻力；物理绑定与真机输出待核验。"
+          : raw.dsp.nominalShape === "four" && raw.dsp.enabledOutput === "gripOnly"
+            ? `标称四通道，实际仅握把 ${counts.available} 位置可控；旧版通道数不代表可控位置。`
+            : `物理 ${counts.physical} 位置，当前可控 ${counts.available} 位置；物理绑定与真机输出待核验。`;
+  return {
+    trusted: true, source: "v1", version: 1,
+    model: raw.model, evidence: raw.evidence, physical: raw.physical, audio: raw.audio,
+    triggers: raw.triggers, dsp: raw.dsp, output: raw.output, native: raw.native,
+    counts,
+    outputEligible: raw.output.applicationEligible === true,
+    hardwareVerified: raw.output.hardwareVerified === true,
+    pending: pending.length > 0,
+    meta: raw.model.brand === "flydigi"
+      ? `只读 · 物理 ${counts.physical} / 可控 0`
+      : `物理 ${counts.physical} / ${sessionAttached ? "新会话可控" : "可控"} ${counts.available}${raw.audio.relation === "shared" ? " · 同包" : ""}${raw.dsp.enabledOutput === "gripOnly" ? " · 仅握把" : ""}`,
+    physicalText, audioText, pendingText, triggerText, dspText,
+    summary: `${physicalText}；${audioText}；${triggerText}；${dspText}；${pendingText}`,
+    note
+  };
+}

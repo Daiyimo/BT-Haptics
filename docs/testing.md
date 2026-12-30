@@ -70,6 +70,20 @@ python -m py_compile tests/e2e/webui_e2e.py
 
 `engine/src/capability.rs` 与 `tests/fixtures/dualsense-auto-routing.matrix.json` 固定 50 个鲲鹏 PID 的 S6/F4/R4/G4 策略和 12 组报文向量；测试把 JSON 当独立预期值，生产代码不读取该文件。运行 `./tools/build-engine.ps1` 后依次执行 `cargo fmt --manifest-path engine/Cargo.toml --all -- --check`、`cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings`、`cargo test --locked --manifest-path engine/Cargo.toml`、`cargo test --locked --manifest-path padlink/Cargo.toml`、`cargo test --locked --manifest-path desktop/Cargo.toml --features full`、`node --test "tests/web/*.test.mjs"`、`python tests/test_source_pack.py` 和 `git diff --check`。这些用例覆盖能力表与 DTO、路径/PID 边界、隔离与伪造能力拒绝、R4 合包释放/重试/限速与预算、G4 零写入、S6 等价输出、配置兼容与热保存预检；不连接物理 HID、不操作驱动或游戏。详细逐项状态见 [DualSense 自动路由验证记录](dualsense-auto-routing-verification.md)。
 
+### 设备能力 DTO v1 离线回归
+
+`hardwareCapabilities` 的字段和语义见[设备能力 DTO v1](device-capabilities.md)。本阶段用例只读取静态能力表、构造 mock 设备对象和 fake DOM：
+
+```powershell
+cargo test --locked --manifest-path desktop/Cargo.toml hardware::
+cargo test --locked --manifest-path desktop/Cargo.toml --features full hardware::
+node --test --test-isolation=none tests/web/hardware-capabilities.test.mjs tests/web/workspace.test.mjs
+```
+
+Rust 用例显式覆盖 S6 5174/5173、F4 512F、R4 5133/5158、G4 5126、PG01A 无能力表、未知/非法路径/VID 冲突、非直连回退、无输入、待机、歧义、会话占用，以及 APEX 5 只读候选和输入观察；同时断言 v1 序列化（含 `model.policy`）、接收器未知语义、既有顶层字段与 `dsBridge` 保持兼容，以及飞智 `decide` 仅用分组接口证据的 fake-case。Node 用例覆盖纯辅助的可信/旧版/未识别回退、外层设备身份与守卫一致性、伪造或矛盾 DTO 拒绝、非直连零音频与会话占用措辞，以及 fake DOM 下的设备列表、选中型号摘要和只读提示。
+
+这些用例不启动引擎、不打开真实 HID、不调用真实 XInput 或马达写入、不访问物理 APEX 5、不运行驱动/HidHide，也不启动浏览器 E2E。测试通过只证明能力声明、兼容性和展示逻辑；不代表任何型号或单台设备已完成真机输出验证。受限沙箱中若全量桌面测试因临时目录的 `ReplaceFileW` 权限失败，应区分环境限制与逻辑失败，不修改全局环境或权限。
+
 ### 前端
 
 ```powershell

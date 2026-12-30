@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { sessionRateStatus } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
+import { hardwareCapabilities } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
+import { g4 as g4Capabilities, apex as apexCapabilities } from "./hardware-capabilities-fixtures.mjs";
 
 const code = readFileSync(new URL("../../src/BT-Haptics.Web/wwwroot/workspace.js", import.meta.url), "utf8");
 
@@ -348,13 +350,16 @@ function deviceCardHarness({ request = () => { throw new Error("device card test
     activeSession: () => false,
     selectedDevice: () => state.devices.find(device => device.id === state.selectedId) || null,
     resetFormatScan() {}, renderSession() {}, renderDsChecks() {},
+    updateModeAvailability() {},
+    CustomEvent: class {},
+    hardwareCapabilities,
     setTimeout, clearTimeout,
     request,
     toast() {}
   };
   const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
   const workspace = runInContext(
-    source + "\n({ renderDevices, renderDeviceReadings, loadReportRate, bindReportRate })",
+    source + "\n({ renderDevices, renderDeviceReadings, loadReportRate, bindReportRate, renderDevicePresentation })",
     createContext(sandbox), { filename: "workspace.js" });
   return { state, elements, workspace, listeners };
 }
@@ -489,6 +494,56 @@ test("device cards show verified profile rates from each device's cache without 
   assert.doesNotMatch(rate.querySelector(".input-rate-note").textContent, /约 1 秒/);
   assert.match(rate.title, /约 1 秒窗口/);
   assert.match(rate.title, /不是配置档位/);
+});
+
+test("device cards and selected status show versioned capabilities with legacy fallback", () => {
+  const { state, elements, workspace } = deviceCardHarness();
+  const g4 = {
+    id: "g4", pid: "5126", name: "北通鲲鹏20 智控游戏手柄", modelCode: "KP20A", art: "pad/test",
+    input: true, direct: true, sessionAttached: false, access: "ready", transport: "unknown", channelCount: 4,
+    dsBridge: { version: 1, policy: "G4", eligible: true, reason: null },
+    hardwareCapabilities: g4Capabilities()
+  };
+  const apex = {
+    id: "apex", pid: "2501", name: "飞智八爪鱼5（APEX 5）", modelCode: "APEX5", brand: "flydigi",
+    provider: "flydigi", vendorId: "37D7", art: "flydigi/apex5-generic", input: true,
+    direct: false, sessionAttached: false, access: "readonly", channelCount: 2,
+    candidate: true, outputVerified: false,
+    dsBridge: { version: 1, policy: null, eligible: false, reason: "unsupported_product" },
+    hardwareCapabilities: apexCapabilities()
+  };
+  const legacy = {
+    id: "legacy", pid: "5174", name: "北通鲲鹏70", modelCode: "KP70C", art: "pad/test",
+    input: true, access: "ready", channelCount: 4
+  };
+  state.devices = [g4, apex, legacy];
+  state.selectedId = g4.id;
+  workspace.renderDevices();
+  const items = elements.get("deviceList").children.filter(child => child.className === "device-item");
+  const meta = item => {
+    const button = item.children.find(child => child.className === "device-row");
+    const copy = button.children.find(child => child.className === "device-copy");
+    return copy.children.find(child => child.className === "device-meta");
+  };
+  assert.match(meta(items[0]).textContent, /物理 2 \/ 可控 2 · 仅握把/);
+  assert.doesNotMatch(meta(items[0]).textContent, /4 通道/);
+  assert.match(meta(items[1]).textContent, /只读 · 物理 2 \/ 可控 0/);
+  assert.match(meta(items[2]).textContent, /4 通道（旧版声明）/);
+  const apexNote = items[1].children.find(child => child.className === "device-capability-note");
+  assert.equal(apexNote.textContent, "飞智 APEX 5：只读候选，禁止应用马达输出；物理绑定未验证。");
+  workspace.renderDevicePresentation(g4);
+  assert.equal(elements.get("deviceCapabilities").hidden, false);
+  assert.match(elements.get("deviceCapabilities").textContent, /标称四通道 → 当前仅握把 2 位置/);
+  assert.equal(elements.get("deviceCapabilities").dataset.source, "v1");
+  assert.equal(elements.get("deviceCapabilities").dataset.trusted, "true");
+  workspace.renderDevicePresentation(apex);
+  assert.match(elements.get("deviceCapabilities").textContent, /只读候选，禁止应用输出/);
+  workspace.renderDevicePresentation(legacy);
+  assert.match(elements.get("deviceCapabilities").textContent, /能力待升级/);
+  assert.equal(elements.get("deviceCapabilities").dataset.source, "legacy");
+  assert.equal(elements.get("deviceCapabilities").dataset.trusted, "false");
+  workspace.renderDevicePresentation(null);
+  assert.equal(elements.get("deviceCapabilities").hidden, true);
 });
 
 test("device card report rates refresh after confirmed GET/PUT and old cached values never enable writing", async () => {
@@ -673,7 +728,8 @@ function configurationHarness() {
     usesGameAudio: () => false,
     loadOptions: async () => {},
     productImage: () => "",
-    isFlydigi: () => false
+    isFlydigi: () => false,
+    hardwareCapabilities
   };
   const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
   const workspace = runInContext(

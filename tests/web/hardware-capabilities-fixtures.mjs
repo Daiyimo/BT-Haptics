@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Offline DTO fixtures mirroring desktop/src/hardware/capabilities.rs v1 output.
+const physical = presence => ({
+  positions: [
+    { id: "leftShoulder", kind: "shoulder", presence: presence("shoulder") },
+    { id: "rightShoulder", kind: "shoulder", presence: presence("shoulder") },
+    { id: "leftGrip", kind: "grip", presence: presence("grip") },
+    { id: "rightGrip", kind: "grip", presence: presence("grip") },
+    { id: "leftTrigger", kind: "trigger", presence: presence("trigger") },
+    { id: "rightTrigger", kind: "trigger", presence: presence("trigger") }
+  ]
+});
+
+export const audio = (available, independent, effect) => ({
+  maxChannels: 0,
+  relation: "unknown",
+  positions: [
+    { id: "leftShoulder", kind: "shoulder", availability: available("shoulder"), independent: independent("shoulder"), effect: effect("shoulder") },
+    { id: "rightShoulder", kind: "shoulder", availability: available("shoulder"), independent: independent("shoulder"), effect: effect("shoulder") },
+    { id: "leftGrip", kind: "grip", availability: available("grip"), independent: independent("grip"), effect: effect("grip") },
+    { id: "rightGrip", kind: "grip", availability: available("grip"), independent: independent("grip"), effect: effect("grip") },
+    { id: "leftTrigger", kind: "trigger", availability: available("trigger"), independent: independent("trigger"), effect: effect("trigger") },
+    { id: "rightTrigger", kind: "trigger", availability: available("trigger"), independent: independent("trigger"), effect: effect("trigger") }
+  ]
+});
+
+export function s6() {
+  return {
+    version: 1,
+    model: { brand: "beitong", code: "KP70C", name: "北通鲲鹏70 6D升级款", vendorId: "20BC", productId: "5174", identity: "catalogPid", policy: "S6" },
+    evidence: {
+      physicalDevice: "present", receiver: "present", controllerConnection: "confirmed", transport: "receiver",
+      inputObserved: true, physicalBinding: "unverified", directControl: true, sessionAttached: false, hardwareVerified: false
+    },
+    physical: physical(() => "present"),
+    audio: { ...audio(() => "available", () => true, kind => kind === "trigger" ? "force" : "vibration"), maxChannels: 6, relation: "independent" },
+    triggers: { vibration: "none", mechanicalResistance: "supported", sharedTriggers: false, gamePulseCandidate: false, gamePulseEnabled: false, gamePulseDefaultEnabled: false },
+    dsp: { nominalShape: "six", enabledOutput: "six" },
+    output: { applicationEligible: true, hardwareVerified: false, reason: null },
+    native: { input: true, rawM: true, gyro: true, dualSense: true, driver: true }
+  };
+}
+
+export function g4() {
+  const d = s6();
+  d.model = { ...d.model, code: "KP20A", name: "北通鲲鹏20 智控游戏手柄", productId: "5126", policy: "G4" };
+  d.evidence = { ...d.evidence, receiver: "unknown", transport: "unknown" };
+  d.physical = physical(kind => kind === "grip" ? "present" : "absent");
+  d.audio = {
+    ...audio(kind => kind === "grip" ? "available" : "unavailable", kind => kind === "grip", kind => kind === "trigger" ? "none" : "vibration"),
+    maxChannels: 2, relation: "independent"
+  };
+  d.triggers = { ...d.triggers, vibration: "none", mechanicalResistance: "none" };
+  d.dsp = { nominalShape: "four", enabledOutput: "gripOnly" };
+  d.native = { input: false, rawM: false, gyro: false, dualSense: true, driver: false };
+  return d;
+}
+
+export function r4() {
+  const d = s6();
+  d.model = { ...d.model, code: "KP20D", name: "北通鲲鹏20 绝尘白", productId: "5158", policy: "R4" };
+  d.evidence = { ...d.evidence, receiver: "unknown", transport: "unknown" };
+  d.physical = physical(kind => kind === "shoulder" ? "absent" : "present");
+  d.audio = {
+    ...audio(kind => kind === "shoulder" ? "unavailable" : "available", kind => kind === "grip", () => "vibration"),
+    maxChannels: 4, relation: "shared"
+  };
+  d.triggers = { vibration: "shared", mechanicalResistance: "none", sharedTriggers: true, gamePulseCandidate: true, gamePulseEnabled: false, gamePulseDefaultEnabled: false };
+  d.dsp = { nominalShape: "four", enabledOutput: "four" };
+  d.native = { input: false, rawM: false, gyro: false, dualSense: true, driver: false };
+  return d;
+}
+
+export function apex() {
+  const d = s6();
+  d.model = { brand: "flydigi", code: "APEX5", name: "飞智八爪鱼5（APEX 5）", vendorId: "37D7", productId: "2501", identity: "flydigiVendorPid", policy: null };
+  d.evidence = {
+    physicalDevice: "present", receiver: "unknown", controllerConnection: "unknown", transport: "unknown",
+    inputObserved: true, physicalBinding: "unverified", directControl: false, sessionAttached: false, hardwareVerified: false
+  };
+  d.physical = physical(kind => kind === "shoulder" ? "absent" : kind === "grip" ? "present" : "unknown");
+  d.audio = { ...audio(() => "unavailable", () => false, () => "none"), maxChannels: 0, relation: "unknown" };
+  d.triggers = { vibration: "unknown", mechanicalResistance: "documentedIntent", sharedTriggers: false, gamePulseCandidate: false, gamePulseEnabled: false, gamePulseDefaultEnabled: false };
+  d.dsp = { nominalShape: "dualGripContinuous", enabledOutput: "none" };
+  d.output = { applicationEligible: false, hardwareVerified: false, reason: "readonly_candidate" };
+  d.native = { input: false, rawM: false, gyro: false, dualSense: false, driver: false };
+  return d;
+}
+
+// Enclosing device fixture for the Web helper. The HTTP device payload has no
+// paths, so only the fields available to the browser are modeled here.
+export function deviceFor(dto, overrides = {}) {
+  const flydigi = dto.model.brand === "flydigi";
+  const base = {
+    pid: dto.model.productId,
+    modelCode: dto.model.code,
+    input: dto.evidence.inputObserved,
+    direct: dto.evidence.directControl,
+    sessionAttached: dto.evidence.sessionAttached,
+    access: flydigi ? "readonly" : dto.evidence.directControl ? "ready" : "grip",
+    dsBridge: {
+      version: 1, policy: dto.model.policy,
+      eligible: dto.output.applicationEligible && dto.evidence.directControl,
+      reason: dto.output.reason
+    },
+    hardwareCapabilities: dto
+  };
+  if (flydigi) {
+    base.brand = "flydigi";
+    base.provider = "flydigi";
+    base.vendorId = "37D7";
+    base.candidate = true;
+    base.outputVerified = false;
+  }
+  return { ...base, ...overrides };
+}

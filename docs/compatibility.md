@@ -28,6 +28,16 @@ Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID �
 
 飞智 APEX 5 作为独立只读候选 provider，精确识别 37D7:2501 的 USB 父设备、MI00 同容器 PnP 功能和 MI02 FFA0 HID 属性，并记录 XInput 四槽。物理槽位与容器尚未直接绑定，故所有应用主动输出都关闭；标准按键/摇杆/LT/RT 仅为未绑定观察。蓝牙别名、其他型号及跨品牌 PID 不绑定、不输出。独立配置使用飞智品牌和容器键，不读取北通旧配置。在已确认物理绑定前，双握把音频仅可模拟验证，独立扳机、体感、M 键、DS、HidHide、UDP 和其他厂商功能均未开放。详见[飞智 APEX 5 Phase 2 离线适配记录](flydigi-apex5-phase2.md)。
 
+### 设备能力 DTO v1（Phase 1，2026-12-30）
+
+桌面设备 API 在既有顶层字段之外新增 `hardwareCapabilities`（camelCase，`version: 1`），用于把“物理位置”“当前可控的软件音频位置”“标称能力”“实际启用输出”和“待核验证据”分开。它由精确型号身份、共享能力表 `engine/src/capability.rs`（含显式 `model.policy`）和当次枚举证据推导，不按共用 PID、旧 `channelCount` 或标称形状猜测；旧顶层字段、`dsBridge`、选择、来源模式、马达路由和配置默认值保持不变，能力声明本身不授权写入。
+
+- S6 仅在直连、输入唯一且就绪时声明六位置可用；F4 声明四位置；R4 声明四位置但标记同包/脉冲限制、无真实阻力，游戏脉冲默认关闭；G4 只声明双握把两个可控位置，不声明音频扳机或阻力。
+- 非直连回退只保留已证明的握把两个位置，不提升肩部或扳机。未知/无能力表的型号、路径不匹配、VID 冲突、歧义、待机、无输入和会话占用均按保守结果输出。
+- 飞智 APEX 5 仅在精确 37D7:2501 证据下识别为只读候选：物理双握把与阻力意图分开记录，软件音频 0、物理绑定未验证、`applicationEligible=false`。不推断额外 VCM。
+- Web 展示辅助同时核对 DTO 与外层设备身份/守卫（`pid`、`modelCode`、`direct`、`input`、`sessionAttached`、`access`、`brand/provider`、`dsBridge` 版本与策略）；显式只读/候选/`outputVerified=false` 的飞智包装不能借北通 DTO 获得正输出，伪造或矛盾声明回退为未识别且零输出。HTTP 无路径，浏览器不要求路径。
+- 完整 schema、字段语义、型号矩阵和测试边界见[设备能力 DTO v1](device-capabilities.md)。
+
 ### DualSense 桥接自动识别（2026-12-28）
 
 同一安装包和同一入口不再要求用户选择 4D 或 6D。Windows 上先按固定 VID `20BC` 与 PID 查静态策略，再用实时枚举确认可写控制接口、唯一 XInput 输入、物理实例和容器关联；型号识别只读，不用试震或写设置判断通道。能力表见 [device capability](../engine/src/capability.rs)，测试预期见 [PID 能力矩阵](specs/dualsense-auto-routing.matrix.json)。
@@ -89,6 +99,7 @@ Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID �
 - Rust 单元测试、格式与 clippy。
 - Rust 配置、API 边界、启动令牌与错误处理测试；会话停止清理与退出路径回归测试。
 - DualSense 自动路由能力表、`dsBridge` DTO、隔离/伪造能力拒绝、热保存所有权预检、R4 合包调度与 12 组 JSON 报文向量测试。
+- 设备能力 DTO v1 的序列化、旧顶层字段兼容、S6/F4/R4/G4/APEX 5/PG01A/未知与阻断证据矩阵，以及 Web 纯辅助的可信/回退/伪造输入测试（全部离线）。
 - KP70C 回报率配置请求编码、写入校验和、独占 HID 预约与 HTTP 路由测试。
 - 飞智 APEX 5 只读身份、候选/重复/虚拟/键鼠/别名负例、独立配置键、连续双握把 fake 输出、失联/迁移/slot 复用/零值原则与浏览器 fail-closed 测试。
 - 前端纯逻辑测试。

@@ -23,6 +23,7 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 - `token.js`：从启动 URL 片段捕获访问令牌，写入 `sessionStorage` 并清理地址栏
 - `routing.js`：hash 路由
 - `workspace.js`：设备、音频源、会话状态与页面刷新
+- `hardware-capabilities.js`：设备能力 DTO v1 的纯展示归一化、一致性校验与旧版回退；仅用于设备列表和选中型号摘要，不参与选择或马达路由
 - `profile.js`：参数表单与配置持久化
 - `presets.js`：预设管理
 - `dualsense.js`：桥接状态与播放格式检查
@@ -36,6 +37,7 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 ### 设备和会话
 
 - `hardware/` 枚举 HID 接口，匹配 XInput，监测输入和驱动状态。HTTP 响应会移除设备路径。
+- `hardware/capabilities.rs` 从精确型号身份、共享能力表和当次枚举证据生成 `hardwareCapabilities` v1；它与旧顶层字段并存，不改变既有门禁，也不授权硬件写入。
 - `http.rs` 在同一把锁内验证配置版本并提交。设备启动前重新扫描，避免把旧选择用于不同的手柄。
 - `config/` 负责旧格式解析、预设合并、原子替换及备份。它与引擎共用 `engine/src/settings.rs` 中的偏移量。
 - `session.rs` 通过命名内存映射和事件与引擎通信。监视线程独立处理心跳、状态和输出，确认进程退出后释放设备。停止超时会终止子进程并在界面显示错误。
