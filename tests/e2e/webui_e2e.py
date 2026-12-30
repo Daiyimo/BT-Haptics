@@ -165,7 +165,7 @@ def check_browser_rumble(browser, base, token, check, issues):
     page = browser.new_page()
     attach(page, issues)
     device = dict(id='rumble-fixture', settingsKey='rumble-fixture', pid='5174', modelCode='RUMBLE',
-                  name='北通浏览器震动测试', art='pad/5174', transport='usb', channelCount=6,
+                  name='北通浏览器震动测试', art='kunpeng706d.png', transport='usb', channelCount=6,
                   details='RUMBLE · 20BC:5174', input=True, access='ready', shoulders=True, direct=True,
                   nativeRhythm=False, nativeButtons=False, forceTriggers=False,
                   verified=True, candidate=False,
@@ -241,8 +241,13 @@ def check_browser_rumble(browser, base, token, check, issues):
     check('empty device list disables browser rumble',
           page.locator('[data-test-rumble="left"]').is_disabled()
           and '无法确认浏览器震动目标' in page.locator('#testRumbleHint').inner_text())
-    page.evaluate("document.querySelector('[data-test-rumble=\"both\"]').disabled = false")
-    both.click()
+    # Bypass only the UI-disabled flag so the runtime target guard must reject the event.
+    # Enable and dispatch in one JS turn: the 25ms render loop cannot intervene.
+    both.evaluate("""button => {
+        button.disabled = false;
+        try { button.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true})); }
+        finally { button.disabled = true; }
+    }""")
     page.wait_for_timeout(100)
     check('empty device list click sends no pulse', page.evaluate('pulses') == [[0.5, 400]])
 
@@ -258,8 +263,13 @@ def check_browser_rumble(browser, base, token, check, issues):
     wait_until(page, "document.querySelector('[data-test-rumble=\"both\"]').disabled")
     check('unknown browser target disables rumble',
           '无法确认浏览器震动目标' in page.locator('#testRumbleHint').inner_text())
-    page.evaluate("document.querySelector('[data-test-rumble=\"both\"]').disabled = false")
-    both.click()
+    # Bypass only the UI-disabled flag so the runtime target guard must reject the event.
+    # Enable and dispatch in one JS turn: the 25ms render loop cannot intervene.
+    both.evaluate("""button => {
+        button.disabled = false;
+        try { button.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true})); }
+        finally { button.disabled = true; }
+    }""")
     page.wait_for_timeout(100)
     check('unknown browser target click sends no pulse', page.evaluate('pulses') == [[0.5, 400]])
 
