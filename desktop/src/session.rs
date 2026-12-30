@@ -25,7 +25,7 @@ pub(super) fn field<'a>(v: &'a Value, name: &str) -> &'a str {
 fn idle() -> Value {
     json!({"state":"stopped","message":"","engine":"音频引擎 · 自动选择","running":false,"padBound":false,"dialogueUnavailable":false,
  "playbackEndpoint":"","playbackEndpointName":"","playbackGainPending":false,"playbackGeneration":0,"playbackGain":0,
- "playbackRevision":null,"inputLevel":0,"shoulderLeft":0,"shoulderRight":0,"gripLeft":0,"gripRight":0,
+ "playbackRevision":null,"sourceMode":"custom","inputLevel":0,"shoulderLeft":0,"shoulderRight":0,"gripLeft":0,"gripRight":0,
  "triggerLeft":0,"triggerRight":0,"triggerState":"左 待机  ·  右 待机","history":[],"sessionId":null,
  "outputRefreshRateHz":null,"virtualReportRateHz":null,"historyDurationSeconds":0,"dualSenseStage":null,
  "dualSenseAudioWarning":false,"workerActive":false,"diagnostics":null,"diagnosticsV1":null,"sound":null,"lightbar":null,"dualSenseIsolation":false})
@@ -88,6 +88,9 @@ struct Run {
     diag_feedback: [(u8, &'static str, bool); 2],
 }
 fn label(device: &Value, p: &Value) -> &'static str {
+    if device["brand"] == "flydigi" {
+        return "Rust · 飞智 APEX 5 双握把音频";
+    }
     match field(p, "audioResponse") {
         "adaptive" => "Rust · 自适应游戏触觉",
         "forza" => "Rust · FH5 遥测",
@@ -95,6 +98,26 @@ fn label(device: &Value, p: &Value) -> &'static str {
         "rhythm" => "Rust · 四通道节奏",
         _ => "Rust · XInput",
     }
+}
+
+// The Flydigi worker is a separate engine entry: it carries the physical
+// container explicitly and never receives the Betong native/rhythm flags.
+fn flydigi_worker_args(
+    name: &str,
+    host: &str,
+    pid: &str,
+    path: &str,
+    container: &str,
+) -> Vec<String> {
+    vec![
+        "--studio-calibration".into(),
+        name.into(),
+        host.into(),
+        pid.into(),
+        path.into(),
+        "--flydigi-grip".into(),
+        container.into(),
+    ]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -445,6 +468,9 @@ impl Session {
         } else {
             Mode::Native
         };
+        if mode == Mode::Audio {
+            config::start_guard(&device, &profile)?;
+        }
         let isolated =
             mode == Mode::Native && (app.opt.isolated || request["isolatePhysical"] == true);
         if mode == Mode::Native
@@ -459,6 +485,9 @@ impl Session {
         status["state"] = json!("starting");
         status["message"] = json!("正在启动触觉会话…");
         status["dualSenseIsolation"] = json!(isolated);
+        if mode == Mode::Audio {
+            status["sourceMode"] = json!(config::source_mode(&profile));
+        }
         let pid = field(&device, "pid");
         let path = field(&device, "path");
         let host = std::process::id().to_string();
@@ -468,18 +497,51 @@ impl Session {
             config::validate(&profile)?;
             let response = field(&profile, "audioResponse");
             let native = matches!(response, "adaptive" | "rhythm" | "forza");
+            let flydigi = device["brand"] == "flydigi";
             ensure!(
                 !native || device["nativeRhythm"] == true,
                 config::invalid("所选响应方式需要支持原生振动的鲲鹏手柄。")
             );
             ensure!(
+                !flydigi || (!native && response == "continuous"),
+                config::invalid(
+                    "飞智 APEX 5 仅支持双握把连续音频；节奏、自适应、遥测与全感模式均不可用。"
+                )
+            );
+            ensure!(
                 native || hardware::can_grip(&device, &profile),
                 "连续模式需要唯一匹配的 XInput 手柄。"
             );
-            let name = format!("KP70Studio_{}", id.simple());
+            let name = if flydigi {
+                format!("APEX5Studio_{}", id.simple())
+            } else {
+                format!("KP70Studio_{}", id.simple())
+            };
             let mut cmd = hidden(engine());
-            cmd.args(["--studio-calibration", &name, &host, pid, path]);
-            if response == "adaptive" {
+            if flydigi {
+                ensure!(
+                    pid.eq_ignore_ascii_case("2501")
+                        && device["provider"] == "flydigi"
+                        && device["gripContinuous"] == true
+                        && device["access"] == "grip"
+                        && device["input"] == true,
+                    config::invalid("飞智 APEX 5 身份或能力声明无效，请重新检测手柄。")
+                );
+                let container = device["containerId"]
+                    .as_str()
+                    .filter(|value| {
+                        value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .context("飞智 APEX 5 缺少稳定的物理容器标识，已拒绝启动。")?;
+                ensure!(
+                    request["audioProcessId"].is_null(),
+                    config::conflict("飞智 APEX 5 双握把会话不支持游戏进程原生音频源。")
+                );
+                cmd.args(flydigi_worker_args(&name, &host, pid, path, container));
+            } else {
+                cmd.args(["--studio-calibration", &name, &host, pid, path]);
+            }
+            if !flydigi && response == "adaptive" {
                 let process = field(request, "audioProcessId");
                 if !(process.len() <= 32
                     && process.split_once(':').is_some_and(|(a, b)| {
@@ -489,7 +551,7 @@ impl Session {
                     return Err(config::invalid("请先选择正在播放声音的游戏进程。"));
                 }
                 cmd.args(["--adaptive-process", process]);
-            } else {
+            } else if !flydigi {
                 if !request["audioProcessId"].is_null() {
                     return Err(config::conflict("音频响应方式已切换，请重新选择音源。"));
                 }
@@ -740,6 +802,10 @@ impl Session {
                             && (a != "adaptive" || r.profile["gamePreset"] == body["gamePreset"])),
                     "请先停止触觉输出再切换响应方式或游戏。"
                 );
+                ensure!(
+                    config::source_mode(&r.profile) == config::source_mode(&body),
+                    "请先停止触觉输出再切换来源模式。"
+                );
             }
             Target {
                 shared: shared.clone(),
@@ -777,6 +843,7 @@ impl Session {
         if run.mode == Mode::Audio {
             run.flags = config::audio_flags(&run.device, &run.profile)?;
             run.status["engine"] = json!(label(&run.device, &saved));
+            run.status["sourceMode"] = json!(config::source_mode(&saved));
             refresh_gain(&mut run.status, &run.endpoint, &saved, &run.gains, false);
         }
         publish(run)?;
@@ -856,7 +923,11 @@ impl Run {
             return;
         }
         if line.contains("CLEAR_UNCONFIRMED") {
-            self.failure = "未确认手柄退振和释放扳机，请重新连接。".into()
+            self.failure = if self.device["brand"] == "flydigi" {
+                "未确认飞智手柄马达已停止，请重新连接。".into()
+            } else {
+                "未确认手柄退振和释放扳机，请重新连接。".into()
+            }
         }
         if self.stop_at.is_some() {
             return;
@@ -914,7 +985,7 @@ impl Run {
                 self.diag_feedback = [(0, "none", false); 2];
                 self.endpoint.clear();
                 let before = std::mem::replace(&mut self.status, idle());
-                for k in ["sessionId", "engine", "workerActive"] {
+                for k in ["sessionId", "engine", "workerActive", "sourceMode"] {
                     self.status[k] = before[k].clone()
                 }
                 self.status["state"] = json!("reconnecting");
@@ -1490,6 +1561,17 @@ mod tests {
     fn device() -> Value {
         json!({"pid":"5173","id":"a".repeat(64),"path":"fixture","shoulders":true,"direct":true})
     }
+    fn flydigi_device() -> Value {
+        let id = "f".repeat(64);
+        json!({
+            "pid":"2501","id":id,"settingsKey":id,
+            "path":r"\\?\hid#vid_37d7&pid_2501&mi_00#fixture",
+            "brand":"flydigi","provider":"flydigi","vendorId":"37D7",
+            "containerId":"11111111111111111111111111111111","gripContinuous":true,
+            "input":true,"access":"grip","direct":false,"shoulders":false,
+            "nativeRhythm":false,"channelCount":2,"modelCode":"APEX5"
+        })
+    }
     fn fake_session(id: &str) -> (Session, Arc<Mutex<Run>>) {
         let name = format!(
             r"Local\BTHaptics.Test.{}.{}",
@@ -1966,6 +2048,172 @@ mod tests {
         let error = session.start(&app, &request, device, profile).unwrap_err();
         assert_eq!(config::error_status(&error), Some(412), "{error}");
         assert!(!session.active());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pure_source_mode_never_starts_a_worker() {
+        let _ = ENGINE_PATH.set(PathBuf::from("engine-fixture"));
+        let root = sandbox();
+        let app = App {
+            root: root.clone(),
+            opt: Launch::default(),
+            build: String::new(),
+            secret: String::new(),
+            warning: None,
+            visits: AtomicUsize::new(0),
+            studio: Mutex::default(),
+            operation: Mutex::default(),
+            probe: Mutex::default(),
+            audio_list: Mutex::default(),
+            device_io: Mutex::default(),
+            keep_awake: Default::default(),
+            closing: Default::default(),
+            session: Default::default(),
+        };
+        let id = "a".repeat(64);
+        let device = json!({"pid":"5173","id":id,"path":"fixture","input":true,
+            "shoulders":true,"direct":true,"nativeRhythm":true,"forceTriggers":true});
+        let profile = json!({"sourceMode":"pure","audioResponse":"rhythm",
+            "grip":true,"audioGrip":true});
+        let request = json!({"mode":"audio","pid":"5173","deviceId":id});
+        let mut session = Session::default();
+        let error = session.start(&app, &request, device, profile).unwrap_err();
+        assert!(error.to_string().contains("纯净模式"), "{error}");
+        assert!(!session.active());
+        assert_eq!(session.status()["workerActive"], false);
+        assert_eq!(session.status()["state"], "stopped");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn flydigi_worker_args_are_continuous_and_never_native_or_betong() {
+        let args = flydigi_worker_args(
+            "APEX5Studio_1",
+            "1234",
+            "2501",
+            r"\\?\hid#vid_37d7&pid_2501&mi_00#x",
+            "11111111111111111111111111111111",
+        );
+        assert_eq!(args[0], "--studio-calibration");
+        assert_eq!(args[5], "--flydigi-grip");
+        assert_eq!(args[6], "11111111111111111111111111111111");
+        for forbidden in ["--native-rhythm", "--adaptive-process", "--forza-horizon-5"] {
+            assert!(!args.iter().any(|arg| arg == forbidden), "{forbidden}");
+        }
+        assert_eq!(
+            label(&flydigi_device(), &json!({})),
+            "Rust · 飞智 APEX 5 双握把音频"
+        );
+        assert!(
+            ds_device_error(&flydigi_device(), false)
+                .unwrap()
+                .contains("DS 输出")
+        );
+    }
+
+    #[test]
+    fn flydigi_native_and_unverified_start_are_rejected_before_spawn() {
+        let _ = ENGINE_PATH.set(PathBuf::from("engine-fixture"));
+        let root = sandbox();
+        let app = test_app(&root);
+        let device = flydigi_device();
+        let id = device["id"].clone();
+        // Native/DS is rejected by the capability table, not the UI.
+        let mut session = Session::default();
+        let error = session
+            .start(
+                &app,
+                &json!({"mode":"native","pid":"2501","deviceId":id}),
+                device.clone(),
+                json!({"sourceMode":"deep","audioResponse":"continuous","grip":true,
+                    "audioGrip":true,"gripContinuous":true,"shoulder":false,"trigger":false}),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("DS 输出"), "{error}");
+        assert!(!session.active());
+        // Audio start requires live physical-container and exact-slot
+        // confirmation. A fixture with no real device must fail before spawn.
+        let profile = config::normalize(
+            &device,
+            json!({"sourceMode":"deep","audioResponse":"rhythm","grip":true,
+                "audioGrip":true,"shoulder":true,"trigger":true}),
+        );
+        assert_eq!(profile["audioResponse"], "continuous");
+        assert_eq!(profile["sourceMode"], "deep");
+        let error = session
+            .start(
+                &app,
+                &json!({"mode":"audio","pid":"2501","deviceId":id}),
+                device,
+                profile,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("XInput"), "{error}");
+        assert!(!session.active());
+        assert_eq!(session.status()["workerActive"], false);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn active_audio_session_rejects_source_mode_change_while_saving() {
+        let root = sandbox();
+        let (session, shared) = fake_session("source-mode-guard");
+        let id = "a".repeat(64);
+        {
+            let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+            r.mode = Mode::Audio;
+            r.profile = json!({"audioResponse":"rhythm","sourceMode":"custom",
+                "grip":true,"audioGrip":true});
+        }
+        let device = device();
+        let error = session
+            .save(
+                &root,
+                &device,
+                "profile",
+                json!({"audioResponse":"rhythm","sourceMode":"pure",
+                    "grip":true,"audioGrip":true}),
+                Some(&id),
+                None,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("来源模式"), "{error}");
+        assert_eq!(
+            shared.lock().unwrap_or_else(|e| e.into_inner()).profile["sourceMode"],
+            "custom"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn active_audio_session_rejects_enabling_adapter_under_explicit_mode() {
+        let root = sandbox();
+        let (session, shared) = fake_session("adapter-guard");
+        let id = "a".repeat(64);
+        {
+            let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+            r.mode = Mode::Audio;
+            r.profile = json!({"audioResponse":"rhythm","sourceMode":"deep",
+                "grip":true,"audioGrip":true,"adapterInput":false});
+        }
+        let device = device();
+        let error = session
+            .save(
+                &root,
+                &device,
+                "profile",
+                json!({"audioResponse":"rhythm","sourceMode":"deep",
+                    "grip":true,"audioGrip":true,"adapterInput":true}),
+                Some(&id),
+                None,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("适配器"), "{error}");
+        let run = shared.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(run.profile["sourceMode"], "deep");
+        assert_eq!(run.profile["adapterInput"], false);
+        drop(run);
         fs::remove_dir_all(root).unwrap();
     }
 

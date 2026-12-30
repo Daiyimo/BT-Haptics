@@ -20,6 +20,15 @@ impl Drop for Sandbox {
 fn device() -> Value {
     json!({"pid":"5173","direct":true,"nativeRhythm":true,"shoulders":true,"modelCode":"KP70C","name":"鲲鹏"})
 }
+fn flydigi_device(id: &str) -> Value {
+    json!({
+        "pid":"2501","id":id,"settingsKey":id,"path":r"\\?\hid#vid_37d7&pid_2501&mi_00#fixture",
+        "brand":"flydigi","provider":"flydigi","vendorId":"37D7",
+        "containerId":"11111111111111111111111111111111","gripContinuous":true,
+        "input":true,"access":"grip","direct":false,"shoulders":false,"nativeRhythm":false,
+        "channelCount":2,"modelCode":"APEX5","name":"飞智八爪鱼5（APEX 5）"
+    })
+}
 fn word(bytes: &[u8], offset: usize) -> i32 {
     i32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
@@ -1221,5 +1230,657 @@ fn malformed_audio_never_becomes_a_silent_frame_and_pid_case_preserves_identity(
         paths.own,
         Path::new("fixtures").join(format!("516D-{id}.json"))
     );
+    Ok(())
+}
+
+#[test]
+fn source_mode_legacy_golden_and_default_are_custom() -> Result<()> {
+    let d = device();
+    let legacy: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/haptics-legacy-profile.json"
+    ))?;
+    let normalized = normalize(&d, legacy.clone());
+    assert_eq!(normalized["sourceMode"], "custom");
+    for (key, value) in legacy.as_object().unwrap() {
+        assert_eq!(&normalized[key], value, "legacy field changed: {key}");
+    }
+    let mut explicit = legacy.clone();
+    explicit["sourceMode"] = json!("custom");
+    assert_eq!(
+        settings(&d, &legacy, 11, -3)?,
+        settings(&d, &explicit, 11, -3)?,
+        "the new field must not change the legacy wire"
+    );
+    let fresh = defaults(&d)["profile"].clone();
+    assert_eq!(fresh["sourceMode"], "custom");
+    let legacy_default: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/haptics-legacy-default.json"
+    ))?;
+    let normalized_default = normalize(&d, legacy_default.clone());
+    assert_eq!(normalized_default["sourceMode"], "custom");
+    for (key, value) in legacy_default.as_object().unwrap() {
+        assert_eq!(
+            &normalized_default[key], value,
+            "legacy default field changed: {key}"
+        );
+        assert_eq!(&fresh[key], value, "factory default field changed: {key}");
+    }
+    assert_eq!(fresh["audioResponse"], "rhythm");
+    assert_eq!(fresh["voiceFilter"], "balanced");
+    assert_eq!(fresh["gripGain"], 52);
+    assert_eq!(fresh["trigger"], true);
+    assert_eq!(
+        normalize(&d, json!({"sourceMode": "unknown"}))["sourceMode"],
+        "custom"
+    );
+    assert_eq!(
+        normalize(&d, json!({"sourceMode": null}))["sourceMode"],
+        "custom"
+    );
+    let deep = normalize(
+        &d,
+        json!({"SourceMode": "deep", "audioResponse": "rhythm", "grip": true, "audioGrip": true}),
+    );
+    assert_eq!(deep["sourceMode"], "deep");
+    validate(&deep)?;
+    Ok(())
+}
+
+#[test]
+fn source_mode_round_trips_per_device_and_rotates_the_backup() -> Result<()> {
+    let dir = Sandbox::new();
+    let root = &dir.0;
+    let mut first = device();
+    first["id"] = json!("A".repeat(64));
+    first["path"] = json!(r"\\?\hid#vid_20bc&pid_5173&mi_01#first");
+    let mut second = first.clone();
+    second["id"] = json!("B".repeat(64));
+    second["path"] = json!(r"\\?\hid#vid_20bc&pid_5173&mi_01#second");
+    let deep = json!({"sourceMode":"deep","audioResponse":"rhythm","grip":true,
+        "audioGrip":true,"trigger":true});
+    let pure = json!({"sourceMode":"pure","audioResponse":"continuous","grip":true,
+        "audioGrip":true,"shoulder":false});
+    let first_saved = write(root, &first, "profile", deep)?;
+    write(root, &second, "profile", pure)?;
+    assert_eq!(read(root, &first, "profile")?, first_saved);
+    assert_eq!(read(root, &second, "profile")?["sourceMode"], "pure");
+    write(
+        root,
+        &first,
+        "profile",
+        json!({"sourceMode":"pure","audioResponse":"rhythm","grip":true,"audioGrip":true}),
+    )?;
+    assert_eq!(backup(root, &first, "audio")?["sourceMode"], "deep");
+    assert_eq!(read(root, &first, "profile")?["sourceMode"], "pure");
+    assert_eq!(read(root, &second, "profile")?["sourceMode"], "pure");
+    Ok(())
+}
+
+#[test]
+fn source_mode_validation_guards_deep_full_and_pure() -> Result<()> {
+    let dir = Sandbox::new();
+    let d = device();
+    for (name, profile) in [
+        (
+            "deep continuous",
+            json!({"sourceMode":"deep","audioResponse":"continuous","grip":true,"audioGrip":true}),
+        ),
+        (
+            "deep silent",
+            json!({"sourceMode":"deep","audioResponse":"rhythm","grip":false,"shoulder":false,
+                "trigger":false,"adaptiveTriggers":false,"audioGrip":true}),
+        ),
+        (
+            "deep native grip",
+            json!({"sourceMode":"deep","audioResponse":"rhythm","grip":true,"audioGrip":false,
+                "shoulder":true,"trigger":false}),
+        ),
+        (
+            "full audio grip",
+            json!({"sourceMode":"full","audioResponse":"rhythm","grip":true,"audioGrip":true,
+                "shoulder":true}),
+        ),
+        (
+            "full no accent",
+            json!({"sourceMode":"full","audioResponse":"rhythm","grip":true,"audioGrip":false,
+                "shoulder":false,"trigger":false,"adaptiveTriggers":false}),
+        ),
+        (
+            "full no grip",
+            json!({"sourceMode":"full","audioResponse":"rhythm","grip":false,"audioGrip":false,
+                "shoulder":true,"trigger":false}),
+        ),
+    ] {
+        assert!(write(&dir.0, &d, "profile", profile).is_err(), "{name}");
+    }
+    let full = json!({"sourceMode":"full","audioResponse":"rhythm","grip":true,
+        "audioGrip":false,"shoulder":false,"trigger":true});
+    let saved = write(&dir.0, &d, "profile", full.clone())?;
+    assert_eq!(saved["sourceMode"], "full");
+    let bytes = settings(&d, &saved, 0, 0)?;
+    assert_eq!(word(&bytes, GRIP), 0);
+    assert_eq!(word(&bytes, SHOULDER), 0);
+    assert_eq!(word(&bytes, TRIGGER), 1);
+    let deep = json!({"sourceMode":"deep","audioResponse":"rhythm","grip":true,
+        "audioGrip":true,"trigger":true});
+    let bytes = settings(&d, &deep, 0, 0)?;
+    assert_eq!(word(&bytes, GRIP), 1);
+    assert_eq!(word(&bytes, TRIGGER), 1);
+
+    let s6 = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
+        "shoulders":true,
+        "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
+            "shoulders":true,"triggerKind":"force"}});
+    assert!(start_guard(&s6, &full).is_ok());
+    let f4 = json!({"pid":"515f","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
+        "shoulders":false,
+        "dsBridge":{"version":1,"policy":"F4","eligible":true,"reason":null,
+            "shoulders":false,"triggerKind":"force"}});
+    assert!(start_guard(&f4, &full).is_ok());
+    let shoulder_only = json!({"sourceMode":"full","audioResponse":"rhythm","grip":true,
+        "audioGrip":false,"shoulder":true,"trigger":false});
+    assert!(
+        start_guard(&f4, &shoulder_only)
+            .unwrap_err()
+            .to_string()
+            .contains("不会自动开启")
+    );
+    let deep_shoulder_only = json!({"sourceMode":"deep","audioResponse":"rhythm",
+        "grip":false,"audioGrip":true,"shoulder":true,"trigger":false});
+    assert!(
+        start_guard(&f4, &deep_shoulder_only)
+            .unwrap_err()
+            .to_string()
+            .contains("不会自动开启")
+    );
+    let r4 = json!({"pid":"5191","forceTriggers":false,"nativeRhythm":true,"input":true,
+        "linear":true,"dsBridge":{"policy":"R4"}});
+    assert!(
+        start_guard(&r4, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("R4")
+    );
+    let g4 = json!({"pid":"5126","forceTriggers":false,"nativeRhythm":true,"input":true,
+        "linear":true,"dsBridge":{"policy":"G4"}});
+    assert!(
+        start_guard(&g4, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("G4")
+    );
+    let linear = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
+        "shoulders":true,"linear":true,
+        "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
+            "shoulders":true,"triggerKind":"force"}});
+    assert!(
+        start_guard(&linear, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("shared linear")
+    );
+    let mut shared = s6.clone();
+    shared["sharedTriggers"] = json!(true);
+    assert!(
+        start_guard(&shared, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("共用扳机")
+    );
+    let mut unknown_policy = s6.clone();
+    unknown_policy["dsBridge"]["policy"] = Value::Null;
+    assert!(
+        start_guard(&unknown_policy, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("policy")
+    );
+    let mut missing_bridge = s6.clone();
+    missing_bridge
+        .as_object_mut()
+        .expect("S6 fixture is an object")
+        .remove("dsBridge");
+    assert!(
+        start_guard(&missing_bridge, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("policy")
+    );
+    let mut unknown_version = s6.clone();
+    unknown_version["dsBridge"]["version"] = json!(2);
+    assert!(
+        start_guard(&unknown_version, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("版本")
+    );
+    let mut unverified = s6.clone();
+    unverified["dsBridge"]["eligible"] = json!(false);
+    assert!(
+        start_guard(&unverified, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("唯一在线")
+    );
+    let mut conflict = s6.clone();
+    conflict["shoulders"] = json!(false);
+    assert!(
+        start_guard(&conflict, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("冲突")
+    );
+    let mut no_force = s6.clone();
+    no_force["forceTriggers"] = json!(false);
+    assert!(
+        start_guard(&no_force, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("forceTriggers")
+    );
+    let mut no_direct = s6.clone();
+    no_direct["direct"] = json!(false);
+    assert!(
+        start_guard(&no_direct, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("独立直通")
+    );
+    let mut no_native = s6.clone();
+    no_native["nativeRhythm"] = json!(false);
+    assert!(
+        start_guard(&no_native, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("原生音频")
+    );
+    let no_input = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":false,
+        "direct":true,"shoulders":true,
+        "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
+            "shoulders":true,"triggerKind":"force"}});
+    assert!(
+        start_guard(&no_input, &full)
+            .unwrap_err()
+            .to_string()
+            .contains("XInput")
+    );
+    let pure = json!({"sourceMode":"pure","audioResponse":"rhythm","grip":true,"audioGrip":true});
+    assert!(
+        start_guard(&s6, &pure)
+            .unwrap_err()
+            .to_string()
+            .contains("纯净模式")
+    );
+    let non_native = json!({"pid":"5191","forceTriggers":false,"nativeRhythm":false,"input":true});
+    assert!(
+        start_guard(&non_native, &deep)
+            .unwrap_err()
+            .to_string()
+            .contains("深感模式")
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_source_modes_reject_external_adapter_everywhere() -> Result<()> {
+    let dir = Sandbox::new();
+    let d = device();
+    let s6 = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":true,"direct":true,
+        "shoulders":true,
+        "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
+            "shoulders":true,"triggerKind":"force"}});
+    let profiles = [
+        (
+            "deep",
+            json!({"sourceMode":"deep","audioResponse":"rhythm","grip":true,"audioGrip":true,
+                "shoulder":false,"trigger":false,"adapterInput":true}),
+        ),
+        (
+            "full",
+            json!({"sourceMode":"full","audioResponse":"rhythm","grip":true,"audioGrip":false,
+                "shoulder":false,"trigger":true,"adapterInput":true}),
+        ),
+        (
+            "pure",
+            json!({"sourceMode":"pure","audioResponse":"continuous","grip":true,"audioGrip":true,
+                "shoulder":false,"trigger":false,"adapterInput":true}),
+        ),
+    ];
+    for (name, profile) in &profiles {
+        let error = validate(profile).unwrap_err().to_string();
+        assert!(error.contains("适配器"), "{name}: {error}");
+        let error = start_guard(&s6, profile).unwrap_err().to_string();
+        assert!(error.contains("适配器"), "{name}: {error}");
+        let error = settings(&d, profile, 0, 0).unwrap_err().to_string();
+        assert!(error.contains("适配器"), "{name}: {error}");
+        assert!(
+            write(&dir.0, &d, "profile", profile.clone()).is_err(),
+            "{name}"
+        );
+    }
+    // Legacy custom profiles keep the loopback adapter and its wire bit.
+    let custom = json!({"sourceMode":"custom","audioResponse":"rhythm","grip":true,
+        "audioGrip":true,"shoulder":false,"trigger":true,"adapterInput":true});
+    validate(&custom)?;
+    start_guard(&s6, &custom)?;
+    let bytes = settings(&d, &custom, 0, 0)?;
+    assert_eq!((word(&bytes, SOUND_FLAGS) >> 9) & 1, 1);
+    let off = json!({"sourceMode":"deep","audioResponse":"rhythm","grip":true,
+        "audioGrip":true,"trigger":false,"adapterInput":false});
+    validate(&off)?;
+    let bytes = settings(&d, &off, 0, 0)?;
+    assert_eq!((word(&bytes, SOUND_FLAGS) >> 9) & 1, 0);
+    Ok(())
+}
+
+#[test]
+fn migrated_continuous_dialogue_bgm_profiles_save_as_deep_and_full() -> Result<()> {
+    let dir = Sandbox::new();
+    let d = device();
+    let old = json!({
+        "audioResponse":"continuous","grip":true,"audioGrip":true,"shoulder":false,"trigger":false,
+        "dialogueStrength":60,"dialogue":true,"bgm":true,"gripBgm":true,"shoulderBgm":true,
+        "gripGain":37,"shoulderGain":23,"gripThreshold":7,"shoulderThreshold":11,
+        "triggerThreshold":41,
+        "previousChannels":{"shoulder":true,"grip":true,"audioGrip":true,"trigger":true,
+            "triggerPress":true}
+    });
+    let saved_old = write(&dir.0, &d, "profile", old)?;
+    assert_eq!(saved_old["dialogueStrength"], 60);
+    assert_eq!(saved_old["bgm"], true);
+    let cleared = json!({
+        "audioResponse":"rhythm","dialogueStrength":0,"dialogue":false,"bgm":false,
+        "gripBgm":false,"shoulderBgm":false,"previousChannels":null,
+        "gripGain":37,"shoulderGain":23,"gripThreshold":7,"shoulderThreshold":11,
+        "triggerThreshold":41
+    });
+    let mut deep = cleared.clone();
+    deep["sourceMode"] = json!("deep");
+    deep["grip"] = json!(true);
+    deep["audioGrip"] = json!(true);
+    deep["mixGrip"] = json!(false);
+    deep["shoulder"] = json!(false);
+    deep["trigger"] = json!(true);
+    deep["triggerPress"] = json!(true);
+    let saved_deep = write(&dir.0, &d, "profile", deep)?;
+    assert_eq!(saved_deep["sourceMode"], "deep");
+    assert_eq!(saved_deep["dialogueStrength"], 0);
+    assert_eq!(saved_deep["bgm"], false);
+    assert_eq!(saved_deep["gripGain"], 37);
+    assert_eq!(saved_deep["triggerThreshold"], 41);
+    assert!(saved_deep["previousChannels"].is_null());
+
+    let mut full = cleared;
+    full["sourceMode"] = json!("full");
+    full["grip"] = json!(true);
+    full["audioGrip"] = json!(false);
+    full["mixGrip"] = json!(true);
+    full["shoulder"] = json!(false);
+    full["trigger"] = json!(true);
+    full["triggerPress"] = json!(true);
+    let saved_full = write(&dir.0, &d, "profile", full)?;
+    assert_eq!(saved_full["sourceMode"], "full");
+    assert_eq!(saved_full["dialogueStrength"], 0);
+    assert_eq!(saved_full["bgm"], false);
+    assert_eq!(saved_full["gripGain"], 37);
+    assert_eq!(saved_full["shoulderGain"], 23);
+    assert_eq!(saved_full["triggerThreshold"], 41);
+    assert!(saved_full["previousChannels"].is_null());
+    Ok(())
+}
+
+#[test]
+fn full_source_guard_rejects_unverified_capabilities_without_storage() {
+    let full = json!({"sourceMode":"full","audioResponse":"rhythm","grip":true,
+        "audioGrip":false,"shoulder":false,"trigger":true});
+    let s6 = json!({"pid":"5173","forceTriggers":true,"nativeRhythm":true,"input":true,
+        "direct":true,"shoulders":true,
+        "dsBridge":{"version":1,"policy":"S6","eligible":true,"reason":null,
+            "shoulders":true,"triggerKind":"force"}});
+    let f4 = json!({"pid":"515f","forceTriggers":true,"nativeRhythm":true,"input":true,
+        "direct":true,"shoulders":false,
+        "dsBridge":{"version":1,"policy":"F4","eligible":true,"reason":null,
+            "shoulders":false,"triggerKind":"force"}});
+    assert!(start_guard(&s6, &full).is_ok());
+    assert!(start_guard(&f4, &full).is_ok());
+    let check = |name: &str, device: Value, expected: &str| {
+        let error = start_guard(&device, &full)
+            .expect_err("unverified full device must be rejected")
+            .to_string();
+        assert!(error.contains(expected), "{name}: {error}");
+    };
+    let mut device = s6.clone();
+    device["dsBridge"]["policy"] = Value::Null;
+    check("unknown policy", device, "policy");
+    let mut device = s6.clone();
+    device
+        .as_object_mut()
+        .expect("S6 fixture is an object")
+        .remove("dsBridge");
+    check("missing bridge", device, "policy");
+    let mut device = s6.clone();
+    device["dsBridge"]["version"] = json!(2);
+    check("unknown version", device, "版本");
+    let mut device = s6.clone();
+    device["dsBridge"]["eligible"] = json!(false);
+    check("unverified target", device, "唯一在线");
+    let mut device = s6.clone();
+    device["linear"] = json!(true);
+    check("linear under S6", device, "shared linear");
+    let mut device = s6.clone();
+    device["sharedTriggers"] = json!(true);
+    check("shared triggers", device, "共用扳机");
+    let mut device = s6.clone();
+    device["shoulders"] = json!(false);
+    check("shoulder conflict", device, "冲突");
+    let mut device = s6.clone();
+    device["dsBridge"]["shoulders"] = json!(false);
+    check("bridge shoulder conflict", device, "冲突");
+    let mut device = s6.clone();
+    device["dsBridge"]["triggerKind"] = json!("shared");
+    check("bridge trigger kind conflict", device, "冲突");
+    let mut device = s6.clone();
+    device["dsBridge"]["reason"] = json!("another target is active");
+    check("bridge reason must be empty", device, "唯一在线");
+    let mut device = s6.clone();
+    device["dsBridge"]
+        .as_object_mut()
+        .expect("bridge fixture is an object")
+        .remove("reason");
+    check("bridge reason must be present", device, "唯一在线");
+    let mut device = s6.clone();
+    device["dsBridge"]["policy"] = json!("X6");
+    check("unrecognized policy", device, "policy");
+    let mut device = s6.clone();
+    device["forceTriggers"] = json!(false);
+    check("missing force", device, "forceTriggers");
+    let mut device = s6.clone();
+    device["direct"] = json!(false);
+    check("missing direct", device, "独立直通");
+    let mut device = s6.clone();
+    device["nativeRhythm"] = json!(false);
+    check("missing native", device, "原生音频");
+    let mut device = s6.clone();
+    device["input"] = json!(false);
+    check("missing input", device, "XInput");
+    check(
+        "R4",
+        json!({"pid":"5191","forceTriggers":false,"nativeRhythm":true,"input":true,
+            "linear":true,"dsBridge":{"policy":"R4"}}),
+        "R4",
+    );
+    check(
+        "G4",
+        json!({"pid":"5126","forceTriggers":false,"nativeRhythm":true,"input":true,
+            "linear":true,"dsBridge":{"policy":"G4"}}),
+        "G4",
+    );
+}
+
+#[test]
+fn grip_compatible_resets_audio_source_modes_but_never_leaves_pure() -> Result<()> {
+    let d = device();
+    let full = json!({"sourceMode":"full","audioResponse":"rhythm","grip":true,"audioGrip":false,
+        "shoulder":true,"trigger":true});
+    let next = grip_compatible(&d, &full)?;
+    assert_eq!(next["sourceMode"], "custom");
+    validate(&next)?;
+    let pure = json!({"sourceMode":"pure","audioResponse":"continuous","grip":true,
+        "audioGrip":true,"shoulder":false});
+    let error = grip_compatible(&d, &pure).unwrap_err();
+    assert!(error.to_string().contains("纯净模式"));
+    assert_eq!(pure["sourceMode"], "pure");
+    Ok(())
+}
+
+#[test]
+fn flydigi_apex5_deep_is_continuous_grip_only_and_full_native_are_rejected() -> Result<()> {
+    let id = "A".repeat(64);
+    let d = flydigi_device(&id);
+    let defaults = super::defaults(&d)["profile"].clone();
+    assert_eq!(defaults["grip"], true);
+    assert_eq!(defaults["audioGrip"], true);
+    assert_eq!(defaults["audioResponse"], "continuous");
+    assert_eq!(defaults["shoulder"], false);
+    assert_eq!(defaults["trigger"], false);
+    assert_eq!(defaults["gripContinuous"], true);
+    assert_eq!(defaults["sourceMode"], "custom");
+
+    let deep = json!({"sourceMode":"deep","audioResponse":"rhythm","grip":true,"audioGrip":true,
+        "shoulder":true,"trigger":true,"adaptiveTriggers":true,"adapterInput":false});
+    let normalized = normalize(&d, deep);
+    assert_eq!(normalized["audioResponse"], "continuous");
+    assert_eq!(normalized["shoulder"], false);
+    assert_eq!(normalized["trigger"], false);
+    assert_eq!(normalized["adaptiveTriggers"], false);
+    validate(&normalized)?;
+    assert!(
+        start_guard(&d, &normalized)
+            .unwrap_err()
+            .to_string()
+            .contains("XInput")
+    );
+    let bytes = settings(&d, &normalized, 0, 0)?;
+    assert_eq!(word(&bytes, GRIP), 1);
+    assert_eq!(word(&bytes, SHOULDER), 0);
+    assert_eq!(word(&bytes, TRIGGER), 0);
+    // A closed grip output is never switched on by normalization or start.
+    let closed = json!({"sourceMode":"deep","audioResponse":"continuous","grip":false,
+        "audioGrip":false,"shoulder":false,"trigger":false,"adapterInput":false});
+    let normalized_closed = normalize(&d, closed.clone());
+    assert_eq!(normalized_closed["grip"], false);
+    assert_eq!(normalized_closed["audioGrip"], false);
+    assert!(validate(&normalized_closed).is_err());
+    assert!(start_guard(&d, &closed).is_err());
+    // Custom/pure may save with the grip closed, but start still requires an
+    // explicitly enabled output route; adapter input is never accepted.
+    let custom_closed = json!({"sourceMode":"custom","audioResponse":"continuous","grip":false,
+        "audioGrip":false,"shoulder":false,"trigger":false,"gripContinuous":true});
+    validate(&custom_closed)?;
+    let adapter = json!({"sourceMode":"custom","audioResponse":"continuous","grip":true,
+        "audioGrip":true,"shoulder":false,"trigger":false,"gripContinuous":true,
+        "adapterInput":true});
+    assert!(
+        validate(&adapter)
+            .unwrap_err()
+            .to_string()
+            .contains("适配器")
+    );
+
+    // Raw deep profiles cannot smuggle rhythm/adaptive onto the grip provider.
+    let raw = json!({"sourceMode":"deep","audioResponse":"rhythm","grip":true,"audioGrip":true,
+        "gripContinuous":true,"shoulder":false,"trigger":false,"adapterInput":false});
+    assert!(
+        validate(&raw)
+            .unwrap_err()
+            .to_string()
+            .contains("连续握把音频")
+    );
+    // Full and native/full-sense routes remain unsupported.
+    let full = json!({"sourceMode":"full","audioResponse":"continuous","grip":true,
+        "audioGrip":true,"gripContinuous":true,"shoulder":false,"trigger":false});
+    assert!(validate(&full).unwrap_err().to_string().contains("全感"));
+    assert!(start_guard(&d, &full).is_err());
+    let rhythm = json!({"audioResponse":"rhythm","grip":true,"audioGrip":true,
+        "gripContinuous":true,"shoulder":false,"trigger":false});
+    assert!(validate(&rhythm).is_err());
+    // Pure is allowed and still starts no worker at the guard layer.
+    let pure = json!({"sourceMode":"pure","audioResponse":"continuous","grip":true,
+        "audioGrip":true,"gripContinuous":true,"shoulder":false,"trigger":false});
+    validate(&pure)?;
+    assert!(start_guard(&d, &pure).is_err());
+    // Deep continuous without the Flydigi capability remains rejected.
+    let betong = device();
+    let fake = json!({"sourceMode":"deep","audioResponse":"continuous","grip":true,
+        "audioGrip":true,"shoulder":false,"trigger":false});
+    assert!(start_guard(&betong, &fake).is_err());
+    Ok(())
+}
+
+#[test]
+fn flydigi_profiles_are_per_physical_device_and_do_not_touch_betong_keys() -> Result<()> {
+    let dir = Sandbox::new();
+    let a = flydigi_device(&"A".repeat(64));
+    let b = flydigi_device(&"B".repeat(64));
+    let profile = super::defaults(&a)["profile"].clone();
+    let mut unrelated = profile.clone();
+    unrelated["gripGain"] = json!(1);
+    fs::write(dir.0.join("2501.json"), serde_json::to_vec(&unrelated)?)?;
+    fs::write(dir.0.join("profile.json"), serde_json::to_vec(&unrelated)?)?;
+    fs::write(dir.0.join("2501.json.bak"), serde_json::to_vec(&unrelated)?)?;
+    fs::write(
+        dir.0.join("profile.json.bak"),
+        serde_json::to_vec(&unrelated)?,
+    )?;
+    assert_eq!(
+        read(&dir.0, &a, "profile")?["gripGain"],
+        profile["gripGain"]
+    );
+    assert_eq!(
+        read(&dir.0, &b, "profile")?["gripGain"],
+        profile["gripGain"]
+    );
+    write(&dir.0, &a, "profile", profile.clone())?;
+    write(&dir.0, &b, "profile", profile)?;
+    assert!(
+        dir.0
+            .join(format!("flydigi-37D7-2501-{}.json", "A".repeat(64)))
+            .is_file()
+    );
+    assert!(
+        dir.0
+            .join(format!("flydigi-37D7-2501-{}.json", "B".repeat(64)))
+            .is_file()
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(dir.0.join("2501.json"))?)?,
+        unrelated
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(dir.0.join("profile.json"))?)?,
+        unrelated
+    );
+    let read_a = read(&dir.0, &a, "profile")?;
+    assert_eq!(read_a["gripContinuous"], true);
+    assert_eq!(read_a["sourceMode"], "custom");
+
+    // Existing Betong per-device and legacy model keys are unchanged.
+    let betong = device();
+    let betong_path = format!(r"\\?\hid#vid_20bc&pid_5173&mi_02#{}", "fixture");
+    let mut betong = betong;
+    betong["id"] = json!("C".repeat(64));
+    betong["path"] = json!(betong_path);
+    write(
+        &dir.0,
+        &betong,
+        "profile",
+        super::defaults(&betong)["profile"].clone(),
+    )?;
+    assert!(
+        dir.0
+            .join(format!("5173-{}.json", "C".repeat(64)))
+            .is_file()
+    );
+    assert!(!dir.0.join("5173.json").exists());
     Ok(())
 }

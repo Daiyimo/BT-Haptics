@@ -241,6 +241,19 @@ fn public(mut d: Value) -> Value {
     }
     d
 }
+fn motor_test_guard(profile: &Value) -> Result<()> {
+    ensure!(
+        config::source_mode(profile) != "pure",
+        "纯净模式不发送测试震动；请在游戏内测试，或先切换到其他来源模式。"
+    );
+    Ok(())
+}
+fn session_start_guard(device: &Value, ds: bool, profile: &Value) -> Result<()> {
+    if !ds {
+        config::start_guard(device, profile)?;
+    }
+    Ok(())
+}
 impl Studio {
     pub(crate) fn scan(&mut self, app: &App, display: bool) -> Result<Value> {
         let mut result = if display {
@@ -632,6 +645,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             if tag != etag(&profile) {
                 return Ok(stale());
             }
+            session_start_guard(&d, ds, &profile)?;
             let body = json!({
                 "pid": request.pid,
                 "mode": request.mode,
@@ -681,6 +695,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             studio.scan(app, false)?;
             let d = studio.device(field(&body, "pid"), Some(field(&body, "deviceId")))?;
             drop(studio);
+            motor_test_guard(&config::read(root, &d, "profile")?)?;
             hardware::motor(&d, channel as i32)?;
             json!({"ok":true,"message":"测试指令已完成，请以实际手感确认通道。"})
         }
@@ -1075,6 +1090,30 @@ mod tests {
         assert_eq!(error["error"], "会话已结束。");
         fs::remove_file(root.join("isolation.json.bak"))?;
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn pure_source_mode_blocks_motor_test() -> Result<()> {
+        let error = motor_test_guard(&json!({"sourceMode":"pure"})).unwrap_err();
+        assert!(error.to_string().contains("纯净模式不发送测试震动"));
+        motor_test_guard(&json!({"sourceMode":"custom"}))?;
+        motor_test_guard(&json!({"sourceMode":"full"}))?;
+        Ok(())
+    }
+    #[test]
+    fn pure_source_mode_blocks_http_session_start_before_the_session_owner() -> Result<()> {
+        let device = json!({"pid":"5173","id":"a","path":"fixture","input":true,
+            "shoulders":true,"direct":true,"nativeRhythm":true,"forceTriggers":true,
+            "dsBridge":{"policy":"S6"}});
+        let pure = json!({"sourceMode":"pure","audioResponse":"rhythm",
+            "grip":true,"audioGrip":true});
+        let error = session_start_guard(&device, false, &pure).unwrap_err();
+        assert!(error.to_string().contains("纯净模式"), "{error}");
+        let custom = json!({"sourceMode":"custom","audioResponse":"rhythm",
+            "grip":true,"audioGrip":true});
+        session_start_guard(&device, false, &custom)?;
+        // DualSense has its own profile and does not use sourceMode.
+        session_start_guard(&device, true, &pure)?;
         Ok(())
     }
     #[test]

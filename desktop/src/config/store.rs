@@ -169,23 +169,38 @@ impl Paths {
             pid.len() == 4 && pid.bytes().all(|c| c.is_ascii_hexdigit()),
             invalid_data("无效的设备型号。")
         );
-        let model = root.join(format!("{pid}{suffix}"));
-        let own = if supported(device["path"].as_str().unwrap_or("")) == Some(pid) {
+        let flydigi = device["brand"] == "flydigi"
+            && device["provider"] == "flydigi"
+            && device["vendorId"] == "37D7"
+            && pid == "2501";
+        let mut model = root.join(format!("{pid}{suffix}"));
+        let own = if supported(device["path"].as_str().unwrap_or("")) == Some(pid) || flydigi {
             let id = device["id"].as_str().unwrap_or("");
             ensure!(
                 id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()),
                 invalid_data("无效的设备标识。")
             );
-            root.join(format!("{pid}-{id}{suffix}"))
+            if flydigi {
+                // No PID-only, compatible-model or legacy backup inheritance.
+                let own = root.join(format!("flydigi-37D7-{pid}-{id}{suffix}"));
+                model = own.clone();
+                own
+            } else {
+                root.join(format!("{pid}-{id}{suffix}"))
+            }
         } else {
             model.clone()
         };
-        let others = compatible_pids(pid)
-            .iter()
-            .filter(|p| !p.eq_ignore_ascii_case(pid))
-            .map(|p| root.join(format!("{p}{suffix}")))
-            .collect();
-        let legacy = (kind == Kind::Profile).then(|| root.join("profile.json"));
+        let others = if flydigi {
+            vec![]
+        } else {
+            compatible_pids(pid)
+                .iter()
+                .filter(|p| !p.eq_ignore_ascii_case(pid))
+                .map(|p| root.join(format!("{p}{suffix}")))
+                .collect()
+        };
+        let legacy = (!flydigi && kind == Kind::Profile).then(|| root.join("profile.json"));
         Ok(Self {
             kind,
             own,

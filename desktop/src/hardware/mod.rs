@@ -6,6 +6,7 @@
 mod art;
 mod catalog;
 mod discovery;
+mod flydigi;
 mod keep_awake;
 mod monitor;
 mod native;

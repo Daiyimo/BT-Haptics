@@ -19,6 +19,14 @@ struct Identity {
 }
 type Identify = unsafe extern "system" fn(u32, u32, u32, *mut Identity) -> u32;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SlotProbe {
+    pub slot: u32,
+    pub online: bool,
+    pub vendor: Option<u16>,
+    pub product: Option<u16>,
+}
+
 fn identify(slot: u32) -> Option<(u16, u16)> {
     let mut id = Identity::default();
     unsafe {
@@ -32,9 +40,28 @@ fn identify(slot: u32) -> Option<(u16, u16)> {
         (read(1, slot, 0, &mut id) == 0).then_some((id.vendor, id.product))
     }
 }
+
+// Read-only four-slot evidence. XInputGetCapabilitiesEx may still answer for a
+// stale slot, so online state and the reported identity are recorded separately.
+pub(super) fn probe_slots() -> Vec<SlotProbe> {
+    (0..4)
+        .map(|slot| {
+            let (vendor, product) = identify(slot)
+                .map(|(vendor, product)| (Some(vendor), Some(product)))
+                .unwrap_or((None, None));
+            SlotProbe {
+                slot,
+                online: read_state(slot).is_some(),
+                vendor,
+                product,
+            }
+        })
+        .collect()
+}
 // Test input must sample the slot before checking identity. A disconnected
 // slot can still report capabilities and must not shadow a connected pad.
-fn single_match<T>(
+fn single_match_for<T>(
+    vendor: u16,
     pid: &str,
     mut read: impl FnMut(u32) -> Option<T>,
     mut identity: impl FnMut(u32) -> Option<(u16, u16)>,
@@ -42,9 +69,17 @@ fn single_match<T>(
     let product = u16::from_str_radix(pid, 16).ok()?;
     let mut matching = (0..4).filter_map(|slot| {
         let sample = read(slot)?;
-        (identity(slot) == Some((0x20bc, product))).then_some(sample)
+        (identity(slot) == Some((vendor, product))).then_some(sample)
     });
     matching.next().filter(|_| matching.next().is_none())
+}
+
+fn single_match<T>(
+    pid: &str,
+    read: impl FnMut(u32) -> Option<T>,
+    identity: impl FnMut(u32) -> Option<(u16, u16)>,
+) -> Option<T> {
+    single_match_for(0x20bc, pid, read, identity)
 }
 
 fn read_state(slot: u32) -> Option<XINPUT_GAMEPAD> {
@@ -81,11 +116,45 @@ fn count_with(
         .count()
 }
 
+#[cfg(test)]
+fn count_for_with(
+    vendor: u16,
+    pid: &str,
+    mut read: impl FnMut(u32) -> Option<XINPUT_GAMEPAD>,
+    mut identity: impl FnMut(u32) -> Option<(u16, u16)>,
+) -> usize {
+    let Some(product) = u16::from_str_radix(pid, 16).ok() else {
+        return 0;
+    };
+    (0..4)
+        .filter(|&slot| read(slot).is_some() && identity(slot) == Some((vendor, product)))
+        .count()
+}
+
 pub(super) fn count(pid: &str) -> usize {
     count_with(pid, read_state, identify)
 }
 
+pub(super) fn unique_for(vendor: u16, pid: &str) -> bool {
+    single_match_for(vendor, pid, read_state, identify).is_some()
+}
+
 pub fn can_grip(device: &Value, profile: &Value) -> bool {
+    if device["brand"] == "flydigi" {
+        // This build does not establish which physical container owns an XInput
+        // slot. The unique tuple and unique container only prove coexistence.
+        // Keep the real output path closed even if a JSON field is forged.
+        return super::flydigi::output_verified(device)
+            && device["input"] == true
+            && device["gripContinuous"] == true
+            && profile["audioResponse"] == "continuous"
+            && profile["grip"] == true
+            && profile["audioGrip"] == true
+            && profile["shoulder"] == false
+            && profile["trigger"] == false
+            && super::flydigi::identity_matches(device)
+            && unique_for(super::flydigi::VENDOR, super::flydigi::PID);
+    }
     device["input"] == true
         && profile["grip"] == true
         && profile["audioGrip"] == true
@@ -100,8 +169,33 @@ pub fn input(device: &Value) -> Result<Value> {
     if device["sessionAttached"] == true {
         return Ok(Value::Null);
     }
-    Ok(single_match(field(device, "pid"), read_state, identify)
-        .map_or(Value::Null, |pad| decode(field(device, "id"), pad)))
+    let sample = if device["brand"] == "flydigi" {
+        // The candidate's input flag is the read-only observation decision. Do
+        // not let a later HTTP call bypass a failed MI00/PnP/slot check.
+        if device["input"] != true || device["access"] != "readonly" {
+            return Ok(Value::Null);
+        }
+        if !super::flydigi::identity_matches(device) {
+            return Ok(Value::Null);
+        }
+        single_match_for(
+            super::flydigi::VENDOR,
+            super::flydigi::PID,
+            read_state,
+            identify,
+        )
+    } else {
+        single_match(field(device, "pid"), read_state, identify)
+    };
+    Ok(sample.map_or(Value::Null, |pad| {
+        let mut report = decode(field(device, "id"), pad);
+        if device["brand"] == "flydigi" {
+            report["source"] = json!("xinput-observation");
+            report["physicalBindingVerified"] = json!(false);
+            report["outputVerified"] = json!(false);
+        }
+        report
+    }))
 }
 
 pub(super) fn diagram_bits(low: u16) -> u16 {
@@ -233,6 +327,44 @@ mod tests {
         assert_eq!(
             count_with("bad", |_| Some(XINPUT_GAMEPAD::default()), identity),
             0
+        );
+    }
+    #[test]
+    fn flydigi_requires_exact_vendor_and_product_on_one_online_slot() {
+        let identity = |slot: u32| match slot {
+            0 => Some((0x37d7, 0x2501)),
+            1 => Some((0x045e, 0x02e0)),
+            2 => Some((0x37d7, 0x2502)),
+            _ => Some((0x20bc, 0x2501)),
+        };
+        assert_eq!(single_match_for(0x37d7, "2501", Some, identity), Some(0));
+        // BT alias 045E:02E0, sibling PIDs, Betong 20BC:2501 and slot 0 guesses
+        // are all rejected even though one of them shares a product number.
+        assert_eq!(single_match_for(0x045e, "02e0", Some, identity), Some(1));
+        assert_eq!(single_match_for(0x20bc, "2501", Some, identity), Some(3));
+        assert_eq!(single_match_for(0x37d7, "2502", Some, identity), Some(2));
+        assert_eq!(single_match_for(0x37d7, "02e0", Some, identity), None);
+        assert_eq!(
+            count_for_with(
+                0x37d7,
+                "2501",
+                |_| Some(XINPUT_GAMEPAD::default()),
+                identity
+            ),
+            1
+        );
+        let both = |slot: u32| match slot {
+            0 | 3 => Some((0x37d7, 0x2501)),
+            _ => None,
+        };
+        assert_eq!(
+            count_for_with(0x37d7, "2501", |_| Some(XINPUT_GAMEPAD::default()), both),
+            2
+        );
+        assert_eq!(single_match_for(0x37d7, "2501", Some, both), None);
+        assert_eq!(
+            single_match_for(0x37d7, "2501", |_| None::<u32>, both),
+            None
         );
     }
 }

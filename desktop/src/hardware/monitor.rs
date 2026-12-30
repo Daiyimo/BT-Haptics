@@ -451,7 +451,12 @@ fn run() {
             let path = if inputs.iter().any(|i| i.pid == pid) {
                 discovery::match_input(&inputs, pid, discovery::container(field(d, "path")), unique)
             } else {
-                d["reportPath"].as_str()
+                // Only the already verified BeiTong HID input may be opened
+                // for rate monitoring. Flydigi's vendor HID collections are
+                // enumeration-only evidence and must never be opened here.
+                d["reportPath"]
+                    .as_str()
+                    .filter(|path| discovery::supported(path) == Some(pid))
             };
             if readers
                 .get(id)

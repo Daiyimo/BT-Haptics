@@ -197,6 +197,7 @@ fn canonicalize(value: &mut Value, scope: Scope) -> Result<()> {
                     | "theme"
                     | "closeAction"
                     | "audioResponse"
+                    | "sourceMode"
                     | "adaptiveGripCurve"
                     | "voiceFilter"
             ) {
@@ -357,6 +358,110 @@ pub fn normalize(device: &Value, profile: Value) -> Value {
 pub fn validate(profile: &Value) -> Result<()> {
     serde_json::from_value::<Profile>(profile.clone())?.validate()
 }
+pub fn source_mode(profile: &Value) -> &str {
+    match profile["sourceMode"].as_str() {
+        Some(mode @ ("deep" | "pure" | "full")) => mode,
+        _ => "custom",
+    }
+}
+fn full_device_issue(device: &Value) -> Option<String> {
+    let bridge = &device["dsBridge"];
+    let policy = bridge["policy"].as_str();
+    let issue: Option<String> = match policy {
+        Some("R4") => Some(
+            "R4 的握把与扳机共用传统震动指令（0x16），无法让游戏独占握把并同时由音频驱动肩/扳机。"
+                .into(),
+        ),
+        Some("G4") => Some("G4 没有独立肩/扳机音频位置，无法实现全感分区协同。".into()),
+        Some("S6" | "F4") => None,
+        _ => Some(
+            "全感模式仅支持已验证独立所有权的 S6/F4（forceTriggers）设备；未知或缺失的 policy 不会放行。"
+                .into(),
+        ),
+    };
+    if let Some(issue) = issue {
+        return Some(issue);
+    }
+    if bridge["version"] != 1 {
+        return Some("设备能力声明版本未知，无法确认全感模式的独立所有权。".into());
+    }
+    if device["linear"] == true || device["sharedTriggers"] == true {
+        return Some(
+            "当前设备为 shared linear 或共用扳机指令，游戏震动与扳机共用指令，无法实现全感分区协同。"
+                .into(),
+        );
+    }
+    if device["forceTriggers"] != true {
+        return Some("全感模式仅支持已验证独立所有权的 S6/F4（forceTriggers）设备。".into());
+    }
+    if device["input"] != true {
+        return Some("全感模式需要唯一匹配的物理 XInput 输入，游戏才能直通握把。".into());
+    }
+    if device["direct"] != true {
+        return Some("全感模式需要可独立直通握把与音频位置的设备能力。".into());
+    }
+    if device["nativeRhythm"] != true {
+        return Some("全感模式需要支持原生音频驱动的鲲鹏手柄。".into());
+    }
+    let expected_shoulders = policy == Some("S6");
+    if device["shoulders"] != expected_shoulders
+        || bridge["shoulders"] != expected_shoulders
+        || bridge["triggerKind"] != "force"
+    {
+        return Some("设备能力与 S6/F4 独立所有权声明冲突，无法使用全感模式。".into());
+    }
+    if bridge["eligible"] != true || bridge.get("reason") != Some(&Value::Null) {
+        return Some("全感模式需要已证实唯一在线、未占用且可用的物理手柄目标。".into());
+    }
+    None
+}
+// Session-start guard shared by HTTP and the session owner. Pure mode is a
+// promise not to create a worker, so it must fail before any spawn or output.
+pub fn start_guard(device: &Value, profile: &Value) -> Result<()> {
+    let p = normalized_profile(device, profile.clone())?;
+    ensure!(
+        p.source_mode == "custom" || !p.adapter_input,
+        "显式来源模式只使用本机音频（系统混音或选定游戏进程），不能启用外部适配器输入；请关闭「允许本机游戏适配器」或切回自定义来源。"
+    );
+    if p.source_mode == "pure" {
+        bail!(
+            "纯净模式仅使用游戏物理 XInput 直通；本应用不会启动音频、合成或输出工作线程，请在游戏内开启震动。"
+        );
+    }
+    if device["brand"] == "flydigi" || device["provider"] == "flydigi" {
+        bail!("飞智 APEX 5 XInput 槽位和物理容器绑定未验证：仅只读诊断，禁止应用马达输出。");
+    }
+    if p.source_mode == "full"
+        && let Some(issue) = full_device_issue(device)
+    {
+        bail!("{issue}");
+    }
+    if p.source_mode == "deep" && device["nativeRhythm"] != true && device["gripContinuous"] != true
+    {
+        bail!("深感模式需要支持原生音频直驱的鲲鹏手柄。");
+    }
+    p.validate()?;
+    if p.source_mode == "deep" && device["gripContinuous"] == true {
+        ensure!(
+            p.audio_response == "continuous" && p.grip && p.audio_grip && !p.shoulder && !p.trigger,
+            "飞智 APEX 5 深感模式仅支持双握把连续音频；请重新应用深感或切回自定义。"
+        );
+    }
+    let shoulder = device["shoulders"] == true && p.shoulder;
+    let trigger = device["direct"] == true && p.active_trigger();
+    if p.source_mode == "deep" {
+        ensure!(
+            shoulder || (p.grip && p.audio_grip) || trigger,
+            "深感模式需要至少一个设备支持的已启用音频输出通道；不会自动开启已关闭的通道。"
+        );
+    } else if p.source_mode == "full" {
+        ensure!(
+            shoulder || trigger,
+            "全感模式需要至少一个设备支持的已启用肩键或扳机音频位置；不会自动开启已关闭的通道。"
+        );
+    }
+    Ok(())
+}
 pub fn dualsense(mut body: Value) -> Result<Value> {
     canonicalize(&mut body, Scope::DualSense)?;
     Ok(json!(
@@ -368,7 +473,17 @@ pub fn dualsense(mut body: Value) -> Result<Value> {
 // press-gated or game-preset selections can be restored later.
 pub fn grip_compatible(device: &Value, profile: &Value) -> Result<Value> {
     let mut p = normalized_profile(device, profile.clone())?;
-    if p.audio_response != "continuous" || p.shoulder || p.trigger || !p.grip || !p.audio_grip {
+    ensure!(
+        p.source_mode != "pure",
+        "纯净模式是独立保存的来源选择；请先切换到自定义来源并保存，再使用仅双握把兼容模式。"
+    );
+    if p.audio_response != "continuous"
+        || p.shoulder
+        || p.trigger
+        || !p.grip
+        || !p.audio_grip
+        || p.source_mode != "custom"
+    {
         p.previous_channels = Some(profile::Switches {
             shoulder: p.shoulder,
             grip: p.grip,
@@ -388,6 +503,7 @@ pub fn grip_compatible(device: &Value, profile: &Value) -> Result<Value> {
     p.adaptive_resistance = false;
     p.grip = true;
     p.audio_grip = true;
+    p.source_mode = "custom".into();
     p.blend_enabled = false;
     p.game_preset = None;
     p.dialogue = false;
@@ -467,6 +583,12 @@ pub fn audio_flags(device: &Value, profile: &Value) -> Result<(bool, bool, bool)
 }
 pub fn settings(device: &Value, profile: &Value, generation: i32, gain: i32) -> Result<Vec<u8>> {
     let p = normalized_profile(device, profile.clone())?;
+    // Defense in depth: even a caller that skipped validate/start_guard must
+    // never hand the engine an explicit mode with the loopback adapter bit set.
+    ensure!(
+        p.source_mode == "custom" || !p.adapter_input,
+        "显式来源模式只使用本机音频（系统混音或选定游戏进程），不能启用外部适配器输入。"
+    );
     Ok(wire::encode(device.into(), &p, generation, gain))
 }
 

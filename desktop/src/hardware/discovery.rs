@@ -199,12 +199,14 @@ type Container = [u8; 16];
 
 pub(super) fn container(path: &str) -> Option<Container> {
     let mut parts = path.strip_prefix(r"\\?\")?.split('#');
-    let instance = wide(&format!(
-        "{}\\{}\\{}",
-        parts.next()?,
-        parts.next()?,
-        parts.next()?
-    ));
+    let instance = format!("{}\\{}\\{}", parts.next()?, parts.next()?, parts.next()?);
+    container_id(&instance)
+}
+
+// Read the physical container of a PnP device instance (USB parent or HID
+// collection). Missing, zero and non-GUID values are never treated as identity.
+pub(super) fn container_id(device_id: &str) -> Option<Container> {
+    let instance = wide(device_id);
     let (mut node, mut kind, mut len, mut id) = (0, 0, 16, [0u8; 16]);
     unsafe {
         if CM_Locate_DevNodeW(&mut node, instance.as_ptr(), 0) != 0
@@ -398,7 +400,7 @@ impl Scan {
     }
 }
 
-fn hid_paths() -> Result<Vec<String>> {
+pub(super) fn hid_paths() -> Result<Vec<String>> {
     let mut guid = GUID::from_u128(0);
     unsafe { HidD_GetHidGuid(&mut guid) };
     enumerate(Some(guid))
@@ -464,8 +466,16 @@ fn probe() -> Result<Value> {
             });
         }
     }
-    let devices = scan.devices();
-    let issue = scan.issue();
+    let mut devices = scan.devices();
+    let (flydigi, flydigi_issue) = super::flydigi::scan()?;
+    devices.extend(flydigi);
+    // A read-only Flydigi candidate must not make a working BeiTong
+    // device's global scan fail. Candidate status stays on its own card.
+    let issue = if devices.is_empty() {
+        flydigi_issue.or_else(|| scan.issue().map(str::to_owned))
+    } else {
+        None
+    };
     Ok(json!({"devices":devices,"issue":issue}))
 }
 

@@ -37,6 +37,7 @@ record!(Profile {
     mix_grip: bool = false,
     triggers: Option<Overrides> = None,
     audio_response: String = "continuous".into(),
+    source_mode: String = "custom".into(),
     adaptive_triggers: bool = false,
     adaptive_grip_curve: String = "linear".into(),
     adaptive_shoulder_echo: bool = false,
@@ -50,6 +51,7 @@ record!(Profile {
     harmonic_suppression: bool = false,
     auto_gain: bool = false,
     adapter_input: bool = false,
+    grip_continuous: bool = false,
     focus_effects: bool = true,
     blend_enabled: bool = false,
     adaptive_share: i32 = 50
@@ -177,6 +179,7 @@ pub(super) struct Device {
     pub shoulders: bool,
     pub linear: bool,
     pub linear_effects: bool,
+    pub grip_continuous: bool,
 }
 impl From<&Value> for Device {
     fn from(d: &Value) -> Self {
@@ -186,6 +189,7 @@ impl From<&Value> for Device {
             shoulders: d["shoulders"] == true,
             linear: d["linear"] == true,
             linear_effects: d["linearEffects"] == true,
+            grip_continuous: d["brand"] == "flydigi" && d["gripContinuous"] == true,
         }
     }
 }
@@ -240,6 +244,28 @@ impl Profile {
     }
 
     pub fn normalize(&mut self, d: Device) {
+        self.grip_continuous = d.grip_continuous;
+        if d.grip_continuous {
+            // APEX 5 evidence only covers the two XInput grip motors driven by
+            // the already verified continuous WASAPI/GripDsp path. Never carry
+            // native/rhythm/adaptive channels into this provider.
+            self.audio_response = "continuous".into();
+            self.adaptive_triggers = false;
+            self.adaptive_resistance = false;
+            self.trigger_press = false;
+            self.shoulder_press = false;
+            self.trigger = false;
+            self.shoulder = false;
+            self.adaptive_share = 0;
+            self.blend_enabled = false;
+            self.game_preset = None;
+            self.dialogue = false;
+            self.dialogue_strength = Some(0);
+            self.bgm = Some(false);
+            self.grip_bgm = false;
+            self.shoulder_bgm = false;
+            self.low_latency_dialogue = false;
+        }
         let force = d.direct && !d.linear;
         self.adaptive_share = self.adaptive_share.clamp(0, 100);
         self.shoulder &= d.shoulders;
@@ -255,6 +281,12 @@ impl Profile {
             "rhythm" | "adaptive" | "forza"
         ) {
             self.audio_response = "continuous".into();
+        }
+        if !matches!(
+            self.source_mode.as_str(),
+            "custom" | "deep" | "pure" | "full"
+        ) {
+            self.source_mode = "custom".into();
         }
         if !matches!(self.voice_filter.as_str(), "balanced" | "strict") {
             self.voice_filter = "off".into();
@@ -350,6 +382,12 @@ impl Profile {
 
     pub fn restore(&mut self, d: Device) {
         self.normalize(d);
+        if d.grip_continuous {
+            // Do not turn a closed grip output on merely because the device
+            // only has grips. Deep mode and start guards require an explicit
+            // grip + audio-grip route; validation refuses a closed one.
+            return;
+        }
         if !d.direct {
             self.audio_response = "continuous".into();
             self.adaptive_triggers = false;
@@ -384,6 +422,53 @@ impl Profile {
         self.bgm.unwrap_or(self.grip_bgm || self.shoulder_bgm)
     }
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            matches!(
+                self.source_mode.as_str(),
+                "custom" | "deep" | "pure" | "full"
+            ),
+            super::invalid_data("未知的触觉来源模式。")
+        );
+        // Explicit source modes promise a local audio source (or no worker at
+        // all for pure). The loopback adapter can outrank WASAPI/DSP in the
+        // engine, so it must never be enabled for those modes.
+        ensure!(
+            self.source_mode == "custom" || !self.adapter_input,
+            super::invalid_data(
+                "显式来源模式只使用本机音频（系统混音或选定游戏进程），不能启用外部适配器输入；请关闭「允许本机游戏适配器」或切回自定义来源。"
+            )
+        );
+        if self.grip_continuous {
+            ensure!(
+                !self.adapter_input,
+                super::invalid_data("飞智 APEX 5 仅使用本机音频，不支持外部适配器输入。")
+            );
+            ensure!(
+                self.audio_response == "continuous",
+                super::invalid_data(
+                    "飞智 APEX 5 仅支持连续握把音频，不能使用节奏、自适应或遥测等原生响应。"
+                )
+            );
+            ensure!(
+                !self.shoulder
+                    && !self.shoulder_press
+                    && !self.trigger
+                    && !self.trigger_press
+                    && !self.adaptive_triggers,
+                super::invalid_data(
+                    "飞智 APEX 5 仅支持双握把音频：不支持肩键、扳机或自适应扳机通道。"
+                )
+            );
+            ensure!(
+                self.source_mode != "full",
+                super::invalid_data("飞智 APEX 5 仅支持双握把连续音频，暂不支持全感分区协同模式。")
+            );
+            ensure!(
+                self.source_mode != "deep" || self.grip_only(),
+                super::invalid_data("飞智 APEX 5 深感模式需要音频握把输出。")
+            );
+            return Ok(());
+        }
         if self.audio_response == "continuous" {
             ensure!(
                 self.grip_only(),
@@ -394,6 +479,43 @@ impl Profile {
                 self.dialogue_level() == 0 && !self.bgm_enabled(),
                 super::invalid_data("对白频段和背景声抑制仅适用于连续模式。")
             );
+        }
+        match self.source_mode.as_str() {
+            "deep" => {
+                ensure!(
+                    matches!(self.audio_response.as_str(), "rhythm" | "adaptive"),
+                    super::invalid_data(
+                        "深感模式需要节奏脉冲或自适应音频来源，不能使用连续或遥测响应。"
+                    )
+                );
+                ensure!(
+                    !self.grip || self.audio_grip,
+                    super::invalid_data("深感模式由音频驱动握把；请切回音频握把或关闭握把。")
+                );
+                ensure!(
+                    self.shoulder || (self.grip && self.audio_grip) || self.active_trigger(),
+                    super::invalid_data(
+                        "深感模式需要至少一个已启用的音频输出通道；不会自动开启已关闭的通道。"
+                    )
+                );
+            }
+            "full" => {
+                ensure!(
+                    matches!(self.audio_response.as_str(), "rhythm" | "adaptive"),
+                    super::invalid_data("全感模式需要节奏脉冲或自适应音频来源。")
+                );
+                ensure!(
+                    self.grip && !self.audio_grip,
+                    super::invalid_data("全感模式需要游戏直通握把（握把开启、音频握把关闭）。")
+                );
+                ensure!(
+                    self.shoulder || self.active_trigger(),
+                    super::invalid_data(
+                        "全感模式需要至少一个已启用的肩键或扳机音频位置；不会自动开启已关闭的通道。"
+                    )
+                );
+            }
+            _ => {}
         }
         Ok(())
     }

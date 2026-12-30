@@ -1,0 +1,22 @@
+{
+  "audioResponse": "rhythm",
+  "shoulder": true,
+  "shoulderGain": 42,
+  "grip": true,
+  "audioGrip": true,
+  "trigger": true,
+  "base": 0,
+  "kick": 16,
+  "start": 3,
+  "frequency": 20,
+  "sensitivity": 100,
+  "gripGain": 52,
+  "triggerPress": true,
+  "adaptiveTriggers": false,
+  "triggerThreshold": 14,
+  "voiceFilter": "balanced",
+  "impactProtection": true,
+  "focusEffects": true,
+  "adaptiveGripCurve": "linear",
+  "adaptiveResistance": false
+}

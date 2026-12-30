@@ -80,6 +80,56 @@ pub(super) fn device_id(pid: &str, path: &str) -> String {
     hex::encode_upper(Sha256::digest(format!("{pid}\0{}", path.to_uppercase())))
 }
 
+// Flydigi APEX 5 uses a stable physical-container key, never the HID path or a
+// shared model/PID file. The 20BC Betong keys above are intentionally untouched.
+pub(super) fn flydigi_id(container: &[u8; 16]) -> String {
+    hex::encode_upper(Sha256::digest(format!(
+        "37D7:2501\0{}",
+        hex::encode_upper(container)
+    )))
+}
+
+pub(super) fn flydigi_info(
+    container: &[u8; 16],
+    path: &str,
+    report: Option<&str>,
+    input: bool,
+) -> Value {
+    let id = flydigi_id(container);
+    let status = if input {
+        "发现精确 XInput 槽位（仅只读观察，物理绑定未验证）"
+    } else {
+        "设备候选：输入证据不足，禁止输出"
+    };
+    json!({
+        "pid":"2501","id":id,"path":path,"reportPath":report,"settingsKey":id,
+        "brand":"flydigi","provider":"flydigi","vendorId":"37D7",
+        "containerId":hex::encode_upper(container),
+        "name":"飞智八爪鱼5（APEX 5）","modelCode":"APEX5",
+        "art":"flydigi/apex5-generic","face":null,
+        "transport":"unknown","access":"readonly","sessionAttached":false,
+        "input":input,"inputObserved":input,"verified":false,"candidate":true,
+        "outputVerified":false,
+        "shoulders":false,"channelCount":2,"direct":false,
+        "nativeRhythm":false,"nativeButtons":false,"sharedTriggers":false,
+        "linearEffects":false,"linear":false,"forceTriggers":false,
+        // Profile shape only; this does not grant output.
+        "gripContinuous":true,
+        "battery":false,"reportRate":false,"keepAwake":false,"motion":false,
+        "rawM":false,"hidHide":false,"vendorHidWrites":false,
+        "capabilities":{
+            "input":input,"gripAudio":false,"gripContinuous":false,"shoulders":false,
+            "independentTriggers":false,"nativeButtons":false,"nativeRhythm":false,
+            "motion":false,"forceTriggers":false,"rawM":false,"battery":false,
+            "reportRate":false,"keepAwake":false,"dsBridge":false,"hidHide":false,
+            "vendorHidWrites":false,"vendorTriggers":false
+        },
+        "dsBridge": ds_bridge("2501", path, false, input, DsFacts::default()),
+        "details":"APEX5 · 候选只读 · USB / 2.4G 未区分",
+        "status":status
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct DsFacts {
     pub unique_physical: bool,
@@ -558,5 +608,38 @@ mod tests {
         assert_eq!(active["dsBridge"]["policy"], "R4");
         assert_eq!(active["dsBridge"]["eligible"], false);
         assert_eq!(active["dsBridge"]["reason"], "session_attached");
+    }
+
+    #[test]
+    fn every_force_pid_is_s6_or_f4_without_shared_linear() {
+        let mut force = 0;
+        for model in MODELS {
+            for pid in model.pids {
+                let path = path_for(pid);
+                let device = info_with_facts(
+                    pid,
+                    &path,
+                    None,
+                    true,
+                    true,
+                    Some(&path),
+                    DsFacts::default(),
+                );
+                if device["forceTriggers"] != true {
+                    continue;
+                }
+                force += 1;
+                assert!(
+                    matches!(device["dsBridge"]["policy"].as_str(), Some("S6" | "F4")),
+                    "{pid}: {:?}",
+                    device["dsBridge"]["policy"]
+                );
+                assert_eq!(device["linear"], false, "{pid}");
+                assert_eq!(device["sharedTriggers"], false, "{pid}");
+                assert_eq!(device["dsBridge"]["triggerKind"], "force", "{pid}");
+                assert_eq!(device["dsBridge"]["eligible"], true, "{pid}");
+            }
+        }
+        assert_eq!(force, 16);
     }
 }
