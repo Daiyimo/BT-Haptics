@@ -84,6 +84,8 @@ python -m py_compile tests/e2e/webui_e2e.py
 
 原始输入与机械/DS 离线范围：`engine/src/win/flydigi_raw.rs` fake transport 覆盖 0x10/0x11 精确帧/checksum、32B 回复/五 flag/holder 严格边界、raw 已开启不改、set/readback 失败恢复、取消/断线不确定、旧/无关回复忽略、无报告和仅原 handle 恢复；`engine/src/win/flydigi_force.rs` 覆盖 typed 0x51 Normal/Race 低阻限幅、side/模式拒绝与 fake cleanup；PadLink `input` 覆盖标准 DS 按键/方向/独立 LT/RT/轴夹紧、M/Home 不映射、provider stale/disconnect 中性 ASB。全部使用 fake/mock，未运行探针、虚拟设备、驱动或真实机械/DS 输出。
 
+Flydigi DS mock-only 桥另见 [DS mock 软件桥](flydigi-ds-mock-bridge.md)：共享 ABI 的 schema/seq/stale/wrap 测试、Engine 固定脚本 mock producer、PadLink 实际 shared-map 消费与 driverless `attach=false` 软件 loopback 自测。该自测仅在验证过 SHA256 的 libVIIPER.dll 下运行，不运行 `--attach`/`--preview`/`--web-native-v1`，不读取 HID/XInput、不创建虚拟 USB 挂载、不修改 Desktop DS gate。
+
 ### 有线握把 direct_vendor 一次性探针
 
 `engine/src/win/direct_vendor.rs` 的单测只使用 fake transport，不打开真实 HID、不运行 CLI、不发送任何输出。覆盖严格 info/grip typed 帧、Apex 5 SKU/有线/固件校验、HID report descriptor 的 input04/output03 caps、路径/父链/容器/bus/唯一性、16 位高字节转换、50ms pacer/零优先/watchdog，以及预归零、左右低幅 200ms、失败/取消/身份变化/断开时同 handle 归零和不确定状态。自动化不执行真实入口 `--flydigi-grip-probe-v1 <exact-hid-path> <container-hex> --confirm-wired-low-pulse`；独立用户授权的有线7.0.4.5左右短脉冲实际通过，连续音频仍未验；风险、紧急拔线和后续 DS/机械扳机计划见 [有线握把探针](flydigi-grip-probe.md)。
