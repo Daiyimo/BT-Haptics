@@ -981,7 +981,10 @@ export function bindGamepadMonitor() {
     pollInputs();
     applyNativeArtwork();
     updateModeLabels();
-    renderNativeMotors();
+    // Paint the newly selected native target and clear old marks atomically.
+    // Do not wait a frame with the previous sample on the replacement image.
+    if (mode === "native") render(currentPad());
+    else renderNativeMotors();
   });
   document.addEventListener("bth:session", event => {
     const active = activeSession(event.detail);

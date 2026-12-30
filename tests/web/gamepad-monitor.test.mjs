@@ -761,6 +761,18 @@ test("fresh strictly bound IG00 sample lights only the mapped APEX 5 diagram and
   assert.match(h.el("testDeviceName").textContent, /IG00 固件映射只读样本/);
   assert.equal(h.rumbleButtons[0].disabled, true);
   assert.equal(h.rumbleButtons[1].disabled, true);
+
+  // Hot-unplug must clear the previous physical marks in the same device event,
+  // not only after the next animation frame paints a different model.
+  h.state.devices = [];
+  h.state.selectedId = "";
+  h.dispatch("bth:device", null);
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.equal(h.el("testZTrigger").hidden, true);
+  assert.match(h.el("testModeLabel").textContent, /706D PREVIEW/);
+  assert.equal(h.nativeButtons.every(button => button.disabled), true);
 });
 
 test("expired mapped sample clears the diagram, Z and identity state without zero filling", async () => {

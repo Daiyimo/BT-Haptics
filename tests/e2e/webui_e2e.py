@@ -611,17 +611,23 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
     scan['devices'] = []
     page.evaluate("async () => { const { refreshDevices } = await import('/workspace.js'); "
                   "await refreshDevices(null, true); }")
+    preview_name = '北通鲲鹏70 6D · 未连接预览／默认示意'
     wait_until(page, "document.querySelector('#testController .test-native-art image')"
-                     "?.getAttribute('href') === '/kunpeng706d.png'")
+                     "?.getAttribute('href') === '/kunpeng706d.png' "
+                     f"&& document.querySelector('#testDeviceName')?.textContent === {json.dumps(preview_name)} "
+                     "&& !document.querySelector('#testController .test-native-art .pressed, "
+                     "#testController .test-native-art .tested')")
     check('APEX5 disconnect restores the unlit 706D preview',
-          page.locator('#testDeviceName').inner_text() == '北通鲲鹏70 6D · 未连接预览／默认示意'
+          page.locator('#testDeviceName').inner_text() == preview_name
           and page.locator('#testController .test-native-art .pressed, '
                            '#testController .test-native-art .tested').count() == 0)
     scan['devices'] = [device]
     page.evaluate("async () => { const { refreshDevices } = await import('/workspace.js'); "
                   "await refreshDevices(null, true); }")
     wait_until(page, f"document.querySelector('#testController .test-native-art image')"
-                     f"?.getAttribute('href') === {json.dumps(artwork)}")
+                     f"?.getAttribute('href') === {json.dumps(artwork)} "
+                     f"&& document.querySelector('#deviceImage')?.getAttribute('src') === {json.dumps(artwork)} "
+                     f"&& document.querySelector('.device-icon img')?.getAttribute('src') === {json.dumps(artwork)}")
     check('APEX5 reconnect restores the shared APEX5 artwork',
           page.locator('#testController .test-native-art image').get_attribute('href') == artwork
           and page.locator('#deviceImage').get_attribute('src') == artwork
