@@ -8,6 +8,7 @@ macro_rules! telemetry {
 mod adapter;
 mod audio;
 mod bridge;
+mod direct_grip;
 mod direct_vendor;
 mod ds_usb;
 mod flydigi;

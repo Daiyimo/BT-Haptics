@@ -67,6 +67,7 @@ const INPUT_REPORT_ID: u8 = 0x04;
 const OUTPUT_REPORT_ID: u8 = 0x03;
 
 pub(super) const LOW_LEVEL: u8 = 26;
+pub(super) const MAX_SESSION_LEVEL: u8 = 64;
 pub(super) const PULSE: Duration = Duration::from_millis(200);
 pub(super) const GAP: Duration = Duration::from_millis(100);
 pub(super) const MIN_WRITE_GAP: Duration = Duration::from_millis(50);
@@ -146,6 +147,10 @@ impl std::error::Error for ProbeError {}
 
 fn error(code: &'static str, detail: impl Into<String>) -> ProbeError {
     ProbeError::new(code, detail)
+}
+
+pub(super) fn session_error(code: &'static str, detail: impl Into<String>) -> ProbeError {
+    error(code, detail)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1163,6 +1168,153 @@ struct Win32Probe {
     io: OverlappedIo,
     path: String,
     container: Container,
+}
+
+/// Reusable exclusive owner for a future continuous grip session. It holds the
+/// original handle and the same cross-process probe/session lock; it never
+/// reopens a path, never uses XInput, and exposes only typed info/grip writes.
+pub(super) struct DirectHidOwner {
+    file: File,
+    io: OverlappedIo,
+    path: String,
+    container: Container,
+    _lock: ProbeLock,
+    info_verified: bool,
+}
+
+impl DirectHidOwner {
+    pub(super) fn acquire(
+        path: &str,
+        container_hex: &str,
+    ) -> std::result::Result<Self, ProbeError> {
+        let container = parse_container_hex(container_hex).ok_or_else(|| {
+            error(
+                "FLYDIGI_GRIP_CONTAINER",
+                "container must be 32 hex characters and nonzero",
+            )
+        })?;
+        let _ = canonical_hid_pnp_id(path).ok_or_else(|| {
+            error(
+                "FLYDIGI_GRIP_PATH",
+                "path must be the exact 37D7:2501 MI_02&COL01 HID interface",
+            )
+        })?;
+        let lock = ProbeLock::acquire()?;
+        validate_cm_target(path, &container)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OVERLAPPED.0)
+            .open(path)
+            .map_err(|e| {
+                error(
+                    "FLYDIGI_GRIP_OPEN",
+                    format!(
+                        "cannot open the HID interface exclusively ({e}); exit old BT-Haptics, Flydigi Space Station, Steam, or other owners first; no forced takeover"
+                    ),
+                )
+            })?;
+        let io = OverlappedIo::new()?;
+        validate_handle(&file)?;
+        Ok(Self {
+            file,
+            io,
+            path: path.to_owned(),
+            container,
+            _lock: lock,
+            info_verified: false,
+        })
+    }
+
+    pub(super) fn revalidate(&self) -> std::result::Result<(), ProbeError> {
+        validate_cm_target(&self.path, &self.container)?;
+        validate_handle(&self.file)
+    }
+
+    /// Verify the original owner and complete one strictly parsed typed info
+    /// exchange. No 0x12 frame is sent here.
+    pub(super) fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
+        self.info_verified = false;
+        self.revalidate()?;
+        let handle = HANDLE(self.file.as_raw_handle());
+        if !unsafe { HidD_FlushQueue(handle) } {
+            return Err(error(
+                "FLYDIGI_GRIP_INFO_QUEUE",
+                "could not clear preexisting report queue",
+            ));
+        }
+        self.io.write(
+            handle,
+            &build_info_request(),
+            WRITE_WAIT_MS,
+            CANCEL_GRACE_MS,
+        )?;
+        let begun = Instant::now();
+        for _ in 0..MAX_INFO_FRAMES {
+            let left =
+                Duration::from_millis(u64::from(INFO_WAIT_MS)).saturating_sub(begun.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            let frame = self.io.read(
+                handle,
+                left.as_millis().max(1).min(u128::from(INFO_WAIT_MS)) as u32,
+                CANCEL_GRACE_MS,
+            )?;
+            if info_candidate(&frame) {
+                let info = parse_info(&frame)?;
+                self.info_verified = true;
+                return Ok(info);
+            }
+        }
+        Err(error(
+            "FLYDIGI_GRIP_INFO_TIMEOUT",
+            "no matching fresh info within bounded time/frame count; no grip write sent",
+        ))
+    }
+
+    /// Typed 0x12 grip write only, with the formal-session 64/255 hard cap.
+    pub(super) fn write_grip(&mut self, level: GripLevel) -> std::result::Result<(), ProbeError> {
+        if !self.info_verified {
+            return Err(error(
+                "FLYDIGI_GRIP_SESSION_INFO",
+                "strict INFO not verified on this owner",
+            ));
+        }
+        // The owner itself fails closed, even if a future caller skips its session-level check.
+        self.revalidate()?;
+        if level.left > MAX_SESSION_LEVEL || level.right > MAX_SESSION_LEVEL {
+            return Err(error(
+                "FLYDIGI_GRIP_SESSION_LEVEL",
+                "formal session grip level exceeds the 64/255 hard cap",
+            ));
+        }
+        self.io.write(
+            HANDLE(self.file.as_raw_handle()),
+            &build_grip_frame(level),
+            WRITE_WAIT_MS,
+            CANCEL_GRACE_MS,
+        )
+    }
+
+    /// Emergency zero on the already-owned original handle. It never reopens
+    /// or selects another path, and never sends an info/other command.
+    pub(super) fn emergency_zero(&mut self) -> std::result::Result<(), ProbeError> {
+        if !self.info_verified {
+            return Err(error(
+                "FLYDIGI_GRIP_SESSION_INFO",
+                "strict INFO not verified on this owner",
+            ));
+        }
+        validate_handle(&self.file)?;
+        self.io.write(
+            HANDLE(self.file.as_raw_handle()),
+            &build_grip_frame(GripLevel::ZERO),
+            WRITE_WAIT_MS,
+            CANCEL_GRACE_MS,
+        )
+    }
 }
 
 impl Win32Probe {

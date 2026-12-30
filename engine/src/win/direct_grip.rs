@@ -1,0 +1,988 @@
+#![allow(dead_code)]
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+//! Offline-integration core for a future continuous direct-HID APEX 5 grip
+//! session. This module is intentionally NOT wired into the existing
+//! `win/flydigi.rs` worker or any CLI/host path. The old XInput-gated worker
+//! remains hard-refused until a later explicitly reviewed integration.
+//!
+//! The core reuses `direct_vendor::DirectHidOwner` for exclusive handle/lock
+//! ownership, strict typed metadata/INFO verification and typed 0x12 frames.
+//! It adds only a bounded session state machine, a 64/255 hard cap, a 20 Hz
+//! pacing floor, audio/host freshness watchdogs, and explicit dirty/zero
+//! reporting. It never creates an owner for pure/no-grip/stopped sessions and
+//! never reconnects another path.
+
+use super::direct_vendor::{
+    DeviceInfo, DirectHidOwner, GripLevel, MAX_SESSION_LEVEL, ProbeError, grip_dsp_to_levels,
+};
+use std::time::{Duration, Instant};
+
+const MAX_RATE_HZ: u32 = 20;
+const MIN_SESSION_GAP: Duration = Duration::from_millis(50);
+const DEFAULT_AUDIO_STALE_AFTER: Duration = Duration::from_millis(250);
+const DEFAULT_HOST_STALE_AFTER: Duration = Duration::from_secs(1);
+const IDENTITY_RECHECK: Duration = Duration::from_millis(250);
+
+pub(super) trait OutputTransport {
+    fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError>;
+    fn revalidate(&mut self) -> std::result::Result<(), ProbeError>;
+    fn write_grip(
+        &mut self,
+        level: GripLevel,
+        now: Instant,
+    ) -> std::result::Result<Instant, ProbeError>;
+    fn emergency_zero(&mut self) -> std::result::Result<(), ProbeError>;
+}
+
+impl OutputTransport for DirectHidOwner {
+    fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
+        DirectHidOwner::verify_info(self)
+    }
+
+    fn revalidate(&mut self) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::revalidate(self)
+    }
+
+    fn write_grip(
+        &mut self,
+        level: GripLevel,
+        now: Instant,
+    ) -> std::result::Result<Instant, ProbeError> {
+        DirectHidOwner::write_grip(self, level)?;
+        Ok(Instant::now().max(now)) // Pace from actual transfer completion, not scheduled start.
+    }
+
+    fn emergency_zero(&mut self) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::emergency_zero(self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct GripTarget {
+    pub path: String,
+    pub container_hex: String,
+}
+
+pub(super) trait GripOwnerFactory {
+    type Owner: OutputTransport;
+    fn open(&mut self, target: &GripTarget) -> std::result::Result<Self::Owner, ProbeError>;
+}
+
+/// Real factory for a later integration point. It is deliberately not called
+/// by any current worker/CLI; using it requires the host to establish the
+/// normal audio/parent/lease/name lifecycle and pass an allowing SessionGate.
+pub(super) struct DirectGripOwnerFactory;
+
+impl GripOwnerFactory for DirectGripOwnerFactory {
+    type Owner = DirectHidOwner;
+
+    fn open(&mut self, target: &GripTarget) -> std::result::Result<Self::Owner, ProbeError> {
+        DirectHidOwner::acquire(&target.path, &target.container_hex)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SessionGate {
+    pub audio_started: bool,
+    pub grip_enabled: bool,
+    pub source_pure: bool,
+    pub session_name_valid: bool,
+    pub parent_alive: bool,
+    pub host_lease_valid: bool,
+    pub endpoint_generation: u64,
+}
+
+impl SessionGate {
+    pub(super) fn allows_grip(self) -> bool {
+        self.audio_started
+            && self.grip_enabled
+            && !self.source_pure
+            && self.session_name_valid
+            && self.parent_alive
+            && self.host_lease_valid
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GripSessionConfig {
+    pub max_level: u8,
+    pub min_write_gap: Duration,
+    pub audio_stale_after: Duration,
+    pub host_stale_after: Duration,
+}
+
+impl Default for GripSessionConfig {
+    fn default() -> Self {
+        Self {
+            max_level: MAX_SESSION_LEVEL,
+            min_write_gap: MIN_SESSION_GAP,
+            audio_stale_after: DEFAULT_AUDIO_STALE_AFTER,
+            host_stale_after: DEFAULT_HOST_STALE_AFTER,
+        }
+    }
+}
+
+impl GripSessionConfig {
+    fn effective_max_level(self) -> u8 {
+        self.max_level.min(MAX_SESSION_LEVEL)
+    }
+
+    fn effective_gap(self) -> Duration {
+        self.min_write_gap.max(MIN_SESSION_GAP)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionState {
+    Running,
+    Stopped,
+    Faulted,
+}
+
+pub(super) struct DirectGripSession<O: OutputTransport> {
+    owner: O,
+    gate: SessionGate,
+    config: GripSessionConfig,
+    state: SessionState,
+    info: DeviceInfo,
+    desired: Option<GripLevel>,
+    last_write_at: Option<Instant>,
+    last_validation_at: Instant,
+    last_confirmed_output: GripLevel,
+    possible_dirty: bool,
+    last_audio_at: Option<Instant>,
+    last_host_at: Option<Instant>,
+    fault: Option<ProbeError>,
+    zero_failure: Option<ProbeError>,
+    zero_write_success: bool,
+    zero_uncertain: bool,
+}
+
+impl<O: OutputTransport> DirectGripSession<O> {
+    pub(super) fn start_with_factory<F: GripOwnerFactory<Owner = O>>(
+        factory: &mut F,
+        target: GripTarget,
+        gate: SessionGate,
+        config: GripSessionConfig,
+        now: Instant,
+    ) -> std::result::Result<Self, ProbeError> {
+        if !gate.allows_grip() {
+            return Err(error(
+                "FLYDIGI_GRIP_SESSION_GATE",
+                "pure/no-grip/stopped/parent-invalid host gate: owner was not opened",
+            ));
+        }
+        let owner = factory.open(&target)?;
+        Self::start_with_owner(owner, gate, config, now)
+    }
+
+    pub(super) fn start_with_owner(
+        mut owner: O,
+        gate: SessionGate,
+        config: GripSessionConfig,
+        now: Instant,
+    ) -> std::result::Result<Self, ProbeError> {
+        if !gate.allows_grip() {
+            return Err(error(
+                "FLYDIGI_GRIP_SESSION_GATE",
+                "host gate does not allow a grip session",
+            ));
+        }
+        // Exact typed INFO 0x01 and owner identity must succeed before this
+        // session can expose any 0x12 write path.
+        let info = owner.verify_info()?;
+        // A probe may identify other legacy SKUs/versions, but production
+        // continuous sessions are limited to the exact model/firmware whose
+        // left/right output has been physically confirmed by the owner.
+        if info.device_type != 128 || info.firmware != [7, 0, 4, 5] {
+            return Err(error(
+                "FLYDIGI_GRIP_SESSION_FIRMWARE",
+                "continuous grip is limited to the verified wired Apex 5 type 128 firmware 7.0.4.5",
+            ));
+        }
+        Ok(Self {
+            owner,
+            gate,
+            config,
+            state: SessionState::Running,
+            info,
+            desired: None,
+            last_write_at: None,
+            last_validation_at: now,
+            last_confirmed_output: GripLevel::ZERO,
+            possible_dirty: false,
+            last_audio_at: None,
+            last_host_at: Some(now),
+            fault: None,
+            zero_failure: None,
+            zero_write_success: false,
+            zero_uncertain: false,
+        })
+    }
+
+    pub(super) fn state(&self) -> SessionState {
+        self.state
+    }
+
+    pub(super) fn owner(&self) -> &O {
+        &self.owner
+    }
+
+    pub(super) fn info(&self) -> DeviceInfo {
+        self.info
+    }
+
+    pub(super) fn last_confirmed_output(&self) -> GripLevel {
+        self.last_confirmed_output
+    }
+
+    pub(super) fn possible_dirty(&self) -> bool {
+        self.possible_dirty
+    }
+
+    pub(super) fn zero_write_success(&self) -> bool {
+        self.zero_write_success
+    }
+
+    pub(super) fn zero_uncertain(&self) -> bool {
+        self.zero_uncertain
+    }
+
+    pub(super) fn zero_ack_confirmed(&self) -> bool {
+        // This bounded path never reads/assumes a grip ACK or physical feel.
+        false
+    }
+
+    pub(super) fn user_feel_verified(&self) -> bool {
+        false
+    }
+
+    pub(super) fn fault(&self) -> Option<&ProbeError> {
+        self.fault.as_ref()
+    }
+
+    pub(super) fn zero_failure(&self) -> Option<&ProbeError> {
+        self.zero_failure.as_ref()
+    }
+
+    pub(super) fn host_heartbeat(&mut self, now: Instant) {
+        self.last_host_at = Some(now);
+    }
+
+    pub(super) fn update_gate(&mut self, now: Instant, gate: SessionGate) {
+        let endpoint_changed = gate.endpoint_generation != self.gate.endpoint_generation;
+        self.gate = gate;
+        if self.state == SessionState::Running && (endpoint_changed || !gate.allows_grip()) {
+            self.stop(now);
+        }
+    }
+
+    /// Feed the latest audio-derived grip value. `fresh` must reflect a new
+    /// host/audio update, not a repeated stale value. Values are high-byte
+    /// mapped and hard-capped; there is no automatic gain multiplication.
+    pub(super) fn on_audio(&mut self, now: Instant, left: u16, right: u16, fresh: bool) {
+        if self.state != SessionState::Running {
+            return;
+        }
+        if !self.gate.allows_grip() {
+            self.stop(now);
+            return;
+        }
+        if !fresh {
+            // A missing capture packet is not fresh audio. Do not extend the
+            // watchdog or terminate a healthy owner; a sustained gap zeros it.
+            self.tick(now);
+            return;
+        }
+        self.last_audio_at = Some(now);
+        let raw = grip_dsp_to_levels(left, right);
+        let max = self.config.effective_max_level();
+        self.desired = Some(GripLevel::new(raw.left.min(max), raw.right.min(max)));
+        self.tick(now);
+    }
+
+    /// Periodic worker tick. Stable audio keeps the watchdog alive through
+    /// `last_audio_at`/`last_host_at`; last-sent age never by itself turns off
+    /// a healthy continuous session. A missing fresh audio/host heartbeat does.
+    pub(super) fn tick(&mut self, now: Instant) {
+        if self.state != SessionState::Running {
+            return;
+        }
+        if !self.gate.allows_grip() {
+            self.stop(now);
+            return;
+        }
+        if self.last_host_at.is_some_and(|at| {
+            now.saturating_duration_since(at)
+                >= self.config.host_stale_after.min(DEFAULT_HOST_STALE_AFTER)
+        }) {
+            self.stop(now);
+            return;
+        }
+        if self.last_audio_at.is_some_and(|at| {
+            now.saturating_duration_since(at)
+                >= self.config.audio_stale_after.min(DEFAULT_AUDIO_STALE_AFTER)
+        }) {
+            // Silence/paused capture is not a new physical owner. Clear once
+            // and wait for fresh audio on the original still-verified handle.
+            self.last_audio_at = None;
+            self.desired = None;
+            self.neutralize(now);
+        }
+        if self.state != SessionState::Running {
+            return;
+        }
+        if now.saturating_duration_since(self.last_validation_at) >= IDENTITY_RECHECK {
+            if let Err(failure) = self.owner.revalidate() {
+                self.fault_and_zero(failure);
+                return;
+            }
+            self.last_validation_at = now;
+        }
+        let Some(desired) = self.desired else {
+            return;
+        };
+        if self
+            .last_write_at
+            .is_some_and(|at| now.saturating_duration_since(at) < self.config.effective_gap())
+        {
+            // Latest desired remains single-slot; there is no backlog.
+            return;
+        }
+        if desired == self.last_confirmed_output {
+            self.desired = None;
+            return;
+        }
+        if let Err(failure) = self.owner.revalidate() {
+            self.fault_and_zero(failure);
+            return;
+        }
+        self.last_validation_at = now;
+        let nonzero = !desired.is_zero();
+        if nonzero {
+            self.zero_write_success = false;
+            // Set before the write attempt: a timeout/error may already have
+            // reached the device and must remain visible to stop/fault logic.
+            self.possible_dirty = true;
+        }
+        match self.owner.write_grip(desired, now) {
+            Ok(completed) => {
+                self.last_write_at = Some(completed.max(now));
+                self.last_confirmed_output = desired;
+                if desired.is_zero() {
+                    self.possible_dirty = false;
+                    self.zero_write_success = true;
+                    self.zero_uncertain = false;
+                } else {
+                    self.possible_dirty = true;
+                }
+                self.desired = None;
+            }
+            Err(failure) => self.fault_and_zero(failure),
+        }
+    }
+
+    /// Explicit stop: zero immediately if the session is possibly dirty or
+    /// last-confirmed non-zero. Normal zero uses revalidation; if that fails,
+    /// exactly one emergency zero is attempted on the already-owned handle.
+    /// No path is reopened and no other device is selected.
+    pub(super) fn stop(&mut self, now: Instant) {
+        if self.state != SessionState::Running {
+            return;
+        }
+        self.desired = None;
+        self.neutralize(now);
+        if self.state == SessionState::Running {
+            self.state = SessionState::Stopped;
+        }
+    }
+
+    // Silence or stop: clear only if this owner may have driven motors.
+    fn neutralize(&mut self, now: Instant) {
+        if !self.possible_dirty && self.last_confirmed_output.is_zero() {
+            return;
+        }
+        let result = if self.owner.revalidate().is_ok() {
+            self.owner.write_grip(GripLevel::ZERO, now)
+        } else {
+            self.owner.emergency_zero().map(|_| now)
+        };
+        match result {
+            Ok(completed) => {
+                self.last_write_at = Some(completed.max(now));
+                self.last_confirmed_output = GripLevel::ZERO;
+                self.possible_dirty = false;
+                self.zero_write_success = true;
+                self.zero_uncertain = false;
+            }
+            Err(failure) => {
+                self.possible_dirty = true;
+                self.zero_write_success = false;
+                self.zero_uncertain = true;
+                self.zero_failure = Some(failure.clone());
+                self.fault = Some(failure);
+                self.state = SessionState::Faulted;
+            }
+        }
+    }
+
+    fn fault_and_zero(&mut self, failure: ProbeError) {
+        self.desired = None;
+        self.fault = Some(failure);
+        let needs_zero = self.possible_dirty || !self.last_confirmed_output.is_zero();
+        self.state = SessionState::Faulted;
+        if !needs_zero {
+            self.zero_uncertain = false;
+            return;
+        }
+        // Exactly one emergency zero on the original handle. Do not retry and
+        // do not fall back to another path or handle.
+        match self.owner.emergency_zero() {
+            Ok(()) => {
+                self.last_confirmed_output = GripLevel::ZERO;
+                self.possible_dirty = false;
+                self.zero_write_success = true;
+                self.zero_uncertain = false;
+            }
+            Err(zero_failure) => {
+                self.possible_dirty = true;
+                self.zero_write_success = false;
+                self.zero_uncertain = true;
+                self.zero_failure = Some(zero_failure);
+            }
+        }
+    }
+}
+
+impl<O: OutputTransport> Drop for DirectGripSession<O> {
+    fn drop(&mut self) {
+        // Explicit stop is primary. A forgotten/early-returning live session
+        // gets exactly one original-handle zero attempt, never a rebind/retry.
+        if self.state == SessionState::Running && self.possible_dirty {
+            self.state = SessionState::Faulted;
+            if self.owner.emergency_zero().is_err() {
+                eprintln!(
+                    "FLYDIGI_GRIP_DROP_ZERO_UNCONFIRMED: disconnect or power off the original controller"
+                );
+            }
+        }
+    }
+}
+
+fn error(code: &'static str, detail: impl Into<String>) -> ProbeError {
+    super::direct_vendor::session_error(code, detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win::direct_vendor::session_error;
+
+    fn valid_info() -> DeviceInfo {
+        DeviceInfo {
+            device_type: 128,
+            model: "Apex 5",
+            firmware: [7, 0, 4, 5],
+        }
+    }
+
+    fn target() -> GripTarget {
+        GripTarget {
+            path: r"\\?\hid#vid_37d7&pid_2501&mi_02&col01#test".into(),
+            container_hex: "11".repeat(16),
+        }
+    }
+
+    fn gate() -> SessionGate {
+        SessionGate {
+            audio_started: true,
+            grip_enabled: true,
+            source_pure: false,
+            session_name_valid: true,
+            parent_alive: true,
+            host_lease_valid: true,
+            endpoint_generation: 7,
+        }
+    }
+
+    #[derive(Clone)]
+    struct FakeOwner {
+        info: std::result::Result<DeviceInfo, ProbeError>,
+        verify_calls: usize,
+        revalidate_calls: usize,
+        fail_revalidate_at: Option<usize>,
+        writes: Vec<GripLevel>,
+        fail_write_at: Option<usize>,
+        emergency_calls: usize,
+        fail_emergency: bool,
+        transfer_time: Duration,
+        emergency_seen: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl FakeOwner {
+        fn new() -> Self {
+            Self {
+                info: Ok(valid_info()),
+                verify_calls: 0,
+                revalidate_calls: 0,
+                fail_revalidate_at: None,
+                writes: Vec::new(),
+                fail_write_at: None,
+                emergency_calls: 0,
+                fail_emergency: false,
+                transfer_time: Duration::ZERO,
+                emergency_seen: Default::default(),
+            }
+        }
+    }
+
+    impl OutputTransport for FakeOwner {
+        fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
+            self.verify_calls += 1;
+            self.info.clone()
+        }
+
+        fn revalidate(&mut self) -> std::result::Result<(), ProbeError> {
+            self.revalidate_calls += 1;
+            if self.fail_revalidate_at == Some(self.revalidate_calls) {
+                Err(session_error("MOCK_IDENTITY", "owner identity changed"))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn write_grip(
+            &mut self,
+            level: GripLevel,
+            now: Instant,
+        ) -> std::result::Result<Instant, ProbeError> {
+            self.writes.push(level);
+            if self.fail_write_at == Some(self.writes.len()) {
+                Err(session_error(
+                    "MOCK_WRITE",
+                    "write timed out after possible output",
+                ))
+            } else {
+                Ok(now + self.transfer_time)
+            }
+        }
+
+        fn emergency_zero(&mut self) -> std::result::Result<(), ProbeError> {
+            self.emergency_calls += 1;
+            self.emergency_seen.set(self.emergency_seen.get() + 1);
+            if self.fail_emergency {
+                Err(session_error("MOCK_ZERO", "zero failed on original handle"))
+            } else {
+                self.writes.push(GripLevel::ZERO);
+                Ok(())
+            }
+        }
+    }
+
+    struct FakeFactory {
+        owner: Option<FakeOwner>,
+        calls: usize,
+    }
+
+    impl FakeFactory {
+        fn new(owner: FakeOwner) -> Self {
+            Self {
+                owner: Some(owner),
+                calls: 0,
+            }
+        }
+    }
+
+    impl GripOwnerFactory for FakeFactory {
+        type Owner = FakeOwner;
+
+        fn open(&mut self, _target: &GripTarget) -> std::result::Result<FakeOwner, ProbeError> {
+            self.calls += 1;
+            self.owner
+                .take()
+                .ok_or_else(|| session_error("MOCK_OPEN", "no owner available"))
+        }
+    }
+
+    fn start(
+        owner: FakeOwner,
+        gate: SessionGate,
+        config: GripSessionConfig,
+        now: Instant,
+    ) -> (DirectGripSession<FakeOwner>, FakeFactory) {
+        let mut factory = FakeFactory::new(owner);
+        let session =
+            DirectGripSession::start_with_factory(&mut factory, target(), gate, config, now)
+                .unwrap();
+        (session, factory)
+    }
+
+    #[test]
+    fn gate_refuses_owner_open_and_verify_when_pure_no_grip_stopped_or_parent_invalid() {
+        let mut cases = Vec::new();
+        for mutate in [
+            (|g: &mut SessionGate| g.audio_started = false) as fn(&mut SessionGate),
+            |g| g.grip_enabled = false,
+            |g| g.source_pure = true,
+            |g| g.session_name_valid = false,
+            |g| g.parent_alive = false,
+            |g| g.host_lease_valid = false,
+        ] {
+            let mut g = gate();
+            mutate(&mut g);
+            cases.push(g);
+        }
+        for g in cases {
+            let mut factory = FakeFactory::new(FakeOwner::new());
+            let result = DirectGripSession::start_with_factory(
+                &mut factory,
+                target(),
+                g,
+                GripSessionConfig::default(),
+                Instant::now(),
+            );
+            assert_eq!(result.err().unwrap().code(), "FLYDIGI_GRIP_SESSION_GATE");
+            assert_eq!(factory.calls, 0, "no real owner may be opened before gate");
+        }
+        let owner = FakeOwner::new();
+        let mut g = gate();
+        g.source_pure = true;
+        let result = DirectGripSession::start_with_owner(
+            owner.clone(),
+            g,
+            GripSessionConfig::default(),
+            Instant::now(),
+        );
+        assert!(result.is_err());
+        assert_eq!(owner.verify_calls, 0);
+    }
+
+    #[test]
+    fn start_requires_verified_info_and_sends_no_grip_before_audio() {
+        let now = Instant::now();
+        let mut owner = FakeOwner::new();
+        owner.info = Err(session_error(
+            "FLYDIGI_GRIP_INFO_FIRMWARE",
+            "unsupported firmware",
+        ));
+        let mut factory = FakeFactory::new(owner);
+        let result = DirectGripSession::start_with_factory(
+            &mut factory,
+            target(),
+            gate(),
+            GripSessionConfig::default(),
+            now,
+        );
+        assert_eq!(result.err().unwrap().code(), "FLYDIGI_GRIP_INFO_FIRMWARE");
+        assert_eq!(factory.calls, 1);
+        assert!(factory.owner.is_none());
+        // The failed owner was dropped by start; no session/0x12 exists.
+        let (session, factory) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+        assert_eq!(session.state(), SessionState::Running);
+        assert_eq!(session.info().firmware_text(), "7.0.4.5");
+        assert_eq!(session.owner().verify_calls, 1);
+        assert!(session.owner().writes.is_empty());
+        assert_eq!(factory.calls, 1);
+    }
+
+    #[test]
+    fn continuous_requires_exact_hardware_validated_model_and_firmware() {
+        for (sku, fw) in [
+            (129, [7, 0, 4, 5]),
+            (128, [7, 0, 4, 6]),
+            (128, [9, 0, 7, 6]),
+        ] {
+            let mut owner = FakeOwner::new();
+            owner.info = Ok(DeviceInfo {
+                device_type: sku,
+                model: "Apex 5",
+                firmware: fw,
+            });
+            let mut factory = FakeFactory::new(owner);
+            let session = DirectGripSession::start_with_factory(
+                &mut factory,
+                target(),
+                gate(),
+                GripSessionConfig::default(),
+                Instant::now(),
+            );
+            assert_eq!(
+                session.err().unwrap().code(),
+                "FLYDIGI_GRIP_SESSION_FIRMWARE"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_is_high_byte_mapped_hard_capped_20hz_and_only_latest_value_is_sent() {
+        let now = Instant::now();
+        let config = GripSessionConfig {
+            max_level: 255,
+            min_write_gap: Duration::from_millis(1),
+            ..GripSessionConfig::default()
+        };
+        assert_eq!(config.effective_max_level(), 64);
+        assert_eq!(config.effective_gap(), MIN_SESSION_GAP);
+        let (mut session, _) = start(FakeOwner::new(), gate(), config, now);
+        session.host_heartbeat(now);
+        session.on_audio(now, 0xffff, 0x8000, true);
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 64)],
+            "high-byte conversion then 64/255 hard cap"
+        );
+        // Two newer values inside the 50ms window are not queued.
+        session.on_audio(now + Duration::from_millis(10), 0x4000, 0, true);
+        session.on_audio(now + Duration::from_millis(20), 0, 0x4000, true);
+        assert_eq!(session.owner().writes.len(), 1);
+        session.tick(now + Duration::from_millis(49));
+        assert_eq!(session.owner().writes.len(), 1);
+        session.tick(now + Duration::from_millis(50));
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 64), GripLevel::new(0, 64)],
+            "only the latest value is emitted, not the intermediate 64,0"
+        );
+        // Duplicate latest value is merged, not resent.
+        session.on_audio(now + Duration::from_millis(60), 0, 0x4000, true);
+        session.tick(now + Duration::from_millis(100));
+        session.tick(now + Duration::from_millis(200));
+        assert_eq!(session.owner().writes.len(), 2);
+        assert!(session.last_confirmed_output() == GripLevel::new(0, 64));
+    }
+
+    #[test]
+    fn stable_audio_is_not_turned_off_by_last_sent_age_but_stale_audio_is() {
+        let now = Instant::now();
+        let (mut session, _) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+        for ms in [0u64, 100, 200, 300, 400] {
+            let at = now + Duration::from_millis(ms);
+            session.host_heartbeat(at);
+            session.on_audio(at, 0x4000, 0, true);
+            session.tick(at);
+        }
+        assert_eq!(session.state(), SessionState::Running);
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 0)],
+            "stable duplicate audio must not produce periodic zeros"
+        );
+        session.tick(now + Duration::from_millis(700));
+        assert_eq!(session.state(), SessionState::Running);
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+        );
+        assert!(!session.possible_dirty());
+        assert!(session.zero_write_success());
+        assert!(!session.zero_uncertain());
+        assert!(!session.zero_ack_confirmed());
+        assert!(!session.user_feel_verified());
+        session.on_audio(now + Duration::from_millis(800), 0x4000, 0, true);
+        assert_eq!(session.state(), SessionState::Running);
+        assert!(
+            !session.zero_write_success(),
+            "new nonzero invalidates past zero status"
+        );
+        assert_eq!(session.owner().writes.last(), Some(&GripLevel::new(64, 0)));
+    }
+
+    #[test]
+    fn stop_prioritizes_zero_and_is_idempotent_without_duplicate_writes() {
+        let now = Instant::now();
+        let (mut session, _) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+        session.on_audio(now, 0x4000, 0, true);
+        session.stop(now + Duration::from_millis(10));
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+        );
+        assert_eq!(session.state(), SessionState::Stopped);
+        assert!(session.zero_write_success());
+        assert!(!session.possible_dirty());
+        session.stop(now + Duration::from_millis(20));
+        session.tick(now + Duration::from_millis(30));
+        assert_eq!(session.owner().writes.len(), 2);
+        // A session that never wrote non-zero must not send a gratuitous zero.
+        let (mut idle, _) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+        idle.stop(now);
+        assert!(idle.owner().writes.is_empty());
+        assert_eq!(idle.state(), SessionState::Stopped);
+    }
+
+    #[test]
+    fn non_zero_write_failure_marks_dirty_and_attempts_one_emergency_zero_then_faults() {
+        let now = Instant::now();
+        let mut owner = FakeOwner::new();
+        owner.fail_write_at = Some(1);
+        let (mut session, _) = start(owner, gate(), GripSessionConfig::default(), now);
+        session.on_audio(now, 0x4000, 0, true);
+        assert_eq!(session.state(), SessionState::Faulted);
+        assert_eq!(session.owner().emergency_calls, 1);
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+        );
+        assert!(!session.possible_dirty());
+        assert!(session.zero_write_success());
+        assert!(!session.zero_uncertain());
+        assert!(!session.zero_ack_confirmed());
+        assert_eq!(session.fault().unwrap().code(), "MOCK_WRITE");
+        session.on_audio(now + Duration::from_millis(100), 0, 0x4000, true);
+        session.tick(now + Duration::from_millis(200));
+        session.stop(now + Duration::from_millis(300));
+        assert_eq!(session.owner().writes.len(), 2);
+        assert_eq!(session.owner().emergency_calls, 1);
+    }
+
+    #[test]
+    fn emergency_zero_failure_is_terminal_uncertain_and_never_retried() {
+        let now = Instant::now();
+        let mut owner = FakeOwner::new();
+        owner.fail_write_at = Some(1);
+        owner.fail_emergency = true;
+        let (mut session, _) = start(owner, gate(), GripSessionConfig::default(), now);
+        session.on_audio(now, 0x4000, 0, true);
+        assert_eq!(session.state(), SessionState::Faulted);
+        assert!(session.possible_dirty());
+        assert!(session.zero_uncertain());
+        assert!(!session.zero_write_success());
+        assert_eq!(session.owner().emergency_calls, 1);
+        assert_eq!(session.fault().unwrap().code(), "MOCK_WRITE");
+        assert_eq!(session.zero_failure().unwrap().code(), "MOCK_ZERO");
+        session.stop(now + Duration::from_millis(100));
+        session.tick(now + Duration::from_millis(200));
+        assert_eq!(session.owner().emergency_calls, 1);
+        assert_eq!(session.owner().writes.len(), 1);
+    }
+
+    #[test]
+    fn identity_change_before_write_only_zeroes_if_dirty_and_never_reopens() {
+        let now = Instant::now();
+        let mut owner = FakeOwner::new();
+        owner.fail_revalidate_at = Some(2);
+        let (mut session, factory) = start(owner, gate(), GripSessionConfig::default(), now);
+        session.host_heartbeat(now);
+        session.on_audio(now, 0x4000, 0, true);
+        assert_eq!(session.owner().writes, vec![GripLevel::new(64, 0)]);
+        session.on_audio(now + Duration::from_millis(60), 0, 0x4000, true);
+        assert_eq!(session.state(), SessionState::Faulted);
+        assert_eq!(session.owner().emergency_calls, 1);
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+        );
+        assert_eq!(session.fault().unwrap().code(), "MOCK_IDENTITY");
+        assert_eq!(factory.calls, 1, "core never opens a replacement owner");
+        session.tick(now + Duration::from_millis(120));
+        assert_eq!(session.owner().emergency_calls, 1);
+        // Identity failure before any non-zero write must not send a zero.
+        let mut fresh = FakeOwner::new();
+        fresh.fail_revalidate_at = Some(1);
+        let (mut session, factory) = start(fresh, gate(), GripSessionConfig::default(), now);
+        session.on_audio(now, 0x4000, 0, true);
+        assert_eq!(session.state(), SessionState::Faulted);
+        assert!(session.owner().writes.is_empty());
+        assert_eq!(session.owner().emergency_calls, 0);
+        assert_eq!(factory.calls, 1);
+    }
+
+    #[test]
+    fn disconnect_zero_failure_is_uncertain_and_does_not_retry() {
+        let now = Instant::now();
+        let mut owner = FakeOwner::new();
+        owner.fail_revalidate_at = Some(2);
+        owner.fail_emergency = true;
+        let (mut session, factory) = start(owner, gate(), GripSessionConfig::default(), now);
+        session.on_audio(now, 0x4000, 0, true);
+        session.stop(now + Duration::from_millis(100));
+        assert_eq!(session.state(), SessionState::Faulted);
+        assert!(session.possible_dirty());
+        assert!(session.zero_uncertain());
+        assert!(!session.zero_write_success());
+        assert_eq!(session.owner().emergency_calls, 1);
+        assert_eq!(session.owner().writes.len(), 1);
+        assert_eq!(factory.calls, 1);
+        session.stop(now + Duration::from_millis(200));
+        session.tick(now + Duration::from_millis(300));
+        assert_eq!(session.owner().emergency_calls, 1);
+    }
+
+    #[test]
+    fn gate_pure_disabled_parent_host_endpoint_and_stale_audio_stop_with_zero() {
+        let now = Instant::now();
+        let cases = [
+            (|g: &mut SessionGate| g.audio_started = false) as fn(&mut SessionGate),
+            |g| g.grip_enabled = false,
+            |g| g.source_pure = true,
+            |g| g.parent_alive = false,
+            |g| g.host_lease_valid = false,
+            |g| g.endpoint_generation += 1,
+        ];
+        for mutate in cases {
+            let (mut session, _) =
+                start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+            session.host_heartbeat(now);
+            session.on_audio(now, 0x4000, 0, true);
+            let mut next_gate = gate();
+            mutate(&mut next_gate);
+            session.update_gate(now + Duration::from_millis(60), next_gate);
+            assert_eq!(session.state(), SessionState::Stopped);
+            assert_eq!(
+                session.owner().writes,
+                vec![GripLevel::new(64, 0), GripLevel::ZERO]
+            );
+        }
+        // A single missing capture packet is normal; sustained gap clears once.
+        let (mut session, _) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+        session.on_audio(now, 0x4000, 0, true);
+        session.on_audio(now + Duration::from_millis(60), 0, 0, false);
+        assert_eq!(session.state(), SessionState::Running);
+        assert_eq!(session.owner().writes.len(), 1);
+        session.tick(now + Duration::from_millis(250));
+        assert_eq!(session.state(), SessionState::Running);
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+        );
+        // Host freshness watchdog also stops and zeroes.
+        let (mut session, _) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+        session.host_heartbeat(now);
+        session.on_audio(now, 0x4000, 0, true);
+        session.tick(now + Duration::from_millis(1001));
+        assert_eq!(session.state(), SessionState::Stopped);
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 0), GripLevel::ZERO]
+        );
+    }
+    #[test]
+    fn stable_nonzero_rechecks_identity_and_does_not_rebind() {
+        let now = Instant::now();
+        let mut owner = FakeOwner::new();
+        owner.fail_revalidate_at = Some(2);
+        let (mut session, factory) = start(owner, gate(), GripSessionConfig::default(), now);
+        session.on_audio(now, 0x4000, 0, true);
+        session.host_heartbeat(now + Duration::from_millis(250));
+        session.on_audio(now + Duration::from_millis(250), 0x4000, 0, true);
+        assert_eq!(session.state(), SessionState::Faulted);
+        assert_eq!(session.owner().emergency_calls, 1);
+        assert_eq!(factory.calls, 1);
+    }
+    #[test]
+    fn write_pacing_starts_at_completion_and_live_drop_zeros_once() {
+        let now = Instant::now();
+        let mut owner = FakeOwner::new();
+        owner.transfer_time = Duration::from_millis(30);
+        let emergency = owner.emergency_seen.clone();
+        let (mut session, _) = start(owner, gate(), GripSessionConfig::default(), now);
+        session.on_audio(now, 0x4000, 0, true);
+        session.on_audio(now + Duration::from_millis(50), 0, 0x4000, true);
+        assert_eq!(session.owner().writes.len(), 1);
+        session.tick(now + Duration::from_millis(80));
+        assert_eq!(session.owner().writes.len(), 2);
+        drop(session);
+        assert_eq!(emergency.get(), 1);
+    }
+}
