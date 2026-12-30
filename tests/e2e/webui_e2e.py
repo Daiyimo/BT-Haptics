@@ -398,7 +398,7 @@ def check_browser_rumble(browser, base, token, check, issues):
 
 def check_apex5_mapped_ui(browser, base, token, check, issues):
     """Offline APEX 5 mapped-input fixture; every API call is intercepted."""
-    page = browser.new_page()
+    page = new_page(browser, token)
     attach(page, issues)
     page.add_init_script("navigator.getGamepads = () => []")
     mapped = mapped_input_fixture(
