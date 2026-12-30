@@ -78,9 +78,11 @@ python -m py_compile tests/e2e/webui_e2e.py
 
 这些用例仍全部使用 fake/fixture，不运行真实探针、HID、XInput、浏览器或输出。覆盖实测 descriptor（按钮 ReportCount=1/BitField=0x0002、XY link=1、Rx/Ry link=2、Z link=3、Hat link=0/BitField=0x0042）、中立 Hat 0..15、15 字节/Report ID 0、采样完成时刻与 50ms 预取、超时 TTL、descriptor/arrival/组号/路径代际、同 PID 多容器且 XInput slot 为 0、IG_00..IG_0F 严格同组链、IG_02 有线与 IG_00 无线、未知/跨组/两组同容器负例、`inputObserved` 仅 slot 观察、四物理反馈位置与零音频输出、Web 动态 IG_0x 标签/组校验/旧高亮清除、显式 APEX5 标准浏览器观察层、北通 M-only 与 DS 独立。显式 ignored 探针只编译不运行；真机手工清单见 [APEX 5 Phase 4](flydigi-apex5-phase4.md#手工验收清单尚未由本轮真机执行)。
 
+`engine/src/win/direct_grip.rs` 的 fake `OutputTransport` 用例覆盖正式会话门控（纯模式/无握把/未启动不创建 owner）、严格 INFO 前置、64/255 硬限幅、20 Hz 与最新值合并、稳定音频 freshness、stop 零优先、写失败/断线后的单次归零与终态 uncertain。`engine/src/flydigi_ds.rs` 的纯解析用例同时由 engine 与 PadLink 编译，覆盖 32B `04 5A A5 EF`、i16::MIN 保留、Y 派生方向、按钮/方向/独立扳机/IMU 原始偏移、Dpad 多互斥中性、stale 中性和非法帧拒绝。所有用例均为离线 mock/fixture，不打开真实 HID、不发送任何真实握把/DS/扳机命令；旧 `win/flydigi.rs` 真实 worker 仍保持拒绝。
+
 ### 有线握把 direct_vendor 一次性探针
 
-`engine/src/win/direct_vendor.rs` 的单测只使用 fake transport，不打开真实 HID、不运行 CLI、不发送任何输出。覆盖严格 info/grip typed 帧、Apex 5 SKU/有线/固件校验、HID report descriptor 的 input04/output03 caps、路径/父链/容器/bus/唯一性、16 位高字节转换、50ms pacer/零优先/watchdog，以及预归零、左右低幅 200ms、失败/取消/身份变化/断开时同 handle 归零和不确定状态。真实入口 `--flydigi-grip-probe-v1 <exact-hid-path> <container-hex> --confirm-wired-low-pulse` 本轮未执行，真实输出为 **NO**；风险、紧急拔线和后续 DS/机械扳机计划见 [有线握把探针](flydigi-grip-probe.md)。
+`engine/src/win/direct_vendor.rs` 的单测只使用 fake transport，不打开真实 HID、不运行 CLI、不发送任何输出。覆盖严格 info/grip typed 帧、Apex 5 SKU/有线/固件校验、HID report descriptor 的 input04/output03 caps、路径/父链/容器/bus/唯一性、16 位高字节转换、50ms pacer/零优先/watchdog，以及预归零、左右低幅 200ms、失败/取消/身份变化/断开时同 handle 归零和不确定状态。自动化不执行真实入口 `--flydigi-grip-probe-v1 <exact-hid-path> <container-hex> --confirm-wired-low-pulse`；独立用户授权的有线7.0.4.5左右短脉冲实际通过，连续音频仍未验；风险、紧急拔线和后续 DS/机械扳机计划见 [有线握把探针](flydigi-grip-probe.md)。
 
 ### Phase 2 热插拔与共享型号图离线回归
 

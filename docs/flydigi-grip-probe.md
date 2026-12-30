@@ -52,10 +52,24 @@ bt-haptics-engine --flydigi-grip-probe-v1 `
 - 正常结束时报告 `zero_write_success=yes`、`zero_uncertain=no`，仍需要用户目视/手感确认。失败时 `output_may_have_occurred=yes` 表示可能已经发出过非零脉冲；`zero_uncertain=yes` 表示最后一次归零写未被确认，存在马达仍转动的物理风险。
 - **紧急处置：** 若探针异常退出、设备在非零脉冲期间失联、归零失败或无法确认停止，立即手动拔下 USB 数据线/接收器或让手柄断电；不要等待软件重试。正常低幅脉冲的强度很低，但不同固件/马达的物理停止时间未由本项目验证。
 - 运行前关闭旧 BT-Haptics worker、飞智空间站、Steam 等可能占用同一 HID 的软件；探针不会强制关闭它们。不要在用户正在使用手柄或播放器时运行。
-- 本轮没有运行真实 CLI、ignored 探针、真实 HID 或任何马达输出；`direct_vendor` 的 15 个单测全部使用 fake transport，真实输出必须记为 **NO**。
+- 自动化单测全部使用 fake transport，不运行真实 CLI 或 HID。独立用户授权真机短脉冲见下。
+
+## 正式连续握把会话核心（未接入）
+
+`engine/src/win/direct_grip.rs` 提供下一阶段可复用的 `DirectGripSession`/`OutputTransport`/`GripOwnerFactory` 核心；它**没有**接入 `win/flydigi.rs`、CLI 或 Web/host，因此现有真实 worker 仍保持 `FLYDIGI_OUTPUT_UNVERIFIED` 硬拒绝。
+
+- 正式 owner 复用 `direct_vendor::DirectHidOwner`：同一跨进程专用锁、独占原 handle、相同 PnP/容器/BusReportedDeviceDesc、HIDP typed caps、唯一性、严格 INFO `0x01` 校验；正式连续会话另外限制已真机验证的标准款 type 128、固件 `7.0.4.5`，不把可识别的其他SKU/版本直接开放。`verify_info` 成功前不创建任何 `0x12` 写入路径。
+- `SessionGate` 要求音频已启动、握把设置开启、非纯净模式、正常 session name、父进程存活、host lease 有效；门控不通过时不会调用 `GripOwnerFactory::open`，也不会持续写零。正式入口需由 host 先建立正常 session name/parent lease/audio settings 生命周期，再调用 `start_with_factory`；本轮没有解除任何旧 gate。
+- 音频值经 `grip_dsp_to_levels` 高字节映射并硬限制在 `64/255`（25%），配置不能抬高；最小写入间隔从实际完成时刻计算，硬限制为 50 ms（20 次/s），显式退振优先。只有单个最新 desired 槽，重复值合并、无积压；稳定音频靠 `last_audio_at`/`last_host_at` 的 freshness watchdog 保持，不会因 `last_sent` 超过 200 ms 而周期性归零。音频 stale 不超过250 ms、host stale 不超过1 s。任何稳定输出也每250ms复验物理身份。短暂无音频包不是会话结束；超过音频stale即归零并仅在同一owner上等待新鲜音频，不重新绑定。
+- `last_confirmed_output` 只在写入返回成功后更新；`possible_dirty` 在任何非零写尝试之前置位（超时/错误也可能已输出）。stop、设置关闭、纯净模式、父进程/lease 失效、端点 generation 变化、音频断流/暂停、身份变化或写错误都只对原 owner 做一次归零；不确定时进入终态 `Faulted` 并报告 `zero_uncertain`，不静默重试、不重开、不选择其他 path。`zero_ack_confirmed` 与 `user_feel_verified` 固定为 false；新非零尝试清除过去的zero成功状态。显式停止为主，Drop仅对仍dirty的活跃原owner一次紧急零化。
+- fake `OutputTransport` 测试覆盖：纯/无握把/未启动不打开 owner、INFO 失败无非零、高字节限幅、20 Hz 与最新值合并、稳定音频不误关、stop 零优先、写失败/超时后的单次归零、断连归零失败、owner/身份变化、端点切换和 host/audio freshness。所有单测均为 mock，不创建真实 HID 或输出。
 
 ## 后续整合边界
 
-- 当前没有正式连续音频 session 入口；`GripPacer` 仅提供纯离线的 50 ms 节流、重复值合并、零优先、单待发槽和 200 ms watchdog 语义，供后续 session 接入。
-- DS 兼容与机械扳机不在本轮实写范围。后续可先做纯离线协议 fixtures：SDL V2 32 字节 raw `04 5A A5 EF`（独立 LT/RT 原始偏移 16/17，axes 4/6/8/10，buttons 12/13/14/15，gyro 18/20/22，accel 24/26/28）和机械 `0x51` 的 Normal0/Race1 typed encoder/单侧归零。它们不会自动启用 raw/takeover，不尝试 mode 4/5 或 `0x52`，也不会把 IG 合并 Z 猜成独立 LT/RT；机械效果具有持久性，必须另行授权、回归和人工确认。
+- 当前没有正式连续音频 session 入口；后续集成点是把 `DirectGripSession` 放进正常 host/audio worker 生命周期，并保留旧 `FLYDIGI_OUTPUT_UNVERIFIED` gate 直到明确批准。已完成真实低幅单侧短脉冲，正式接入仍需连续音频、拔线停止、长时间watchdog及用户恢复流程验收。
+- DS 兼容与机械扳机仍不在实写范围。纯离线 V2 decoder 已见 [飞智 DS V2 纯解析](flydigi-ds-v2.md)；`0x10` transport flags、机械 `0x51` Normal0/Race1 typed encoder/单侧归零仍为后续计划，不发送 raw enable/takeover、不尝试 mode 4/5 或 `0x52`，不把 IG 合并 Z 猜成独立 LT/RT；机械效果具有持久性，必须另行授权、回归和人工确认。
 - 正式 session 接入前仍需验证真实物理手感、断电/拔线后的停止时间、长期 watchdog、与桌面 host 的生命周期和用户手动恢复流程；本轮不声称这些已经验证。
+
+## 独立真机短脉冲验收（2026-12-30）
+
+实际唯一有线 APEX5 `37D7:2501`、固件 `7.0.4.5`、MI02 COL01/FFA0:0001 通过零权限 metadata 预检。用户独立授权各次10%/200ms试验，所有左/右及归零写成功，无误发或自动重试；短间隔初次感知不清，第三次确认实感，第四次确认完全停止。用户再授权仅增加间隔至2秒，隔离实验从 `057ee66` 构建，SHA-256 `73ACFF1EA6FA615E897CD4865C9414E045CD7DA489BC21C6E45A07CC79CD5555`，真实过程2507ms，16:02:53用户明确确认左右单侧分别震动。故已验证**当前有线/固件的独立左右短脉冲**；不宣称连续音频、无线、机械扳机、DS或此次具体物理停止延迟已验。没有读取握把ACK，因此归零发送成功与物理手感分别记录。自动化仍只用mock，不发真机指令。
