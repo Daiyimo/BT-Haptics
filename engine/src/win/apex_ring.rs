@@ -162,6 +162,14 @@ fn load_f32(base: *const u8, offset: usize) -> f32 {
     f32::from_bits(load_u32(base, offset))
 }
 
+/// Fresh contiguous PCM and the original timestamp of its oldest sample.
+#[derive(Default)]
+pub(crate) struct TimedPcm {
+    pub frames: Vec<[f32; 2]>,
+    pub oldest_tick: Option<u64>,
+    pub discontinuity: bool,
+}
+
 pub(crate) struct ApexRing {
     _mapping: HANDLE,
     view: MEMORY_MAPPED_VIEW_ADDRESS,
@@ -173,6 +181,7 @@ pub(crate) struct ApexRing {
     cursor: i32,
     attached_tick: u64,
     last_tick: u64,
+    last_end_sample: Option<u64>,
     sid: Vec<u8>,
     checked_at: Instant,
     closed: bool,
@@ -290,6 +299,7 @@ impl ApexRing {
             cursor,
             attached_tick,
             last_tick: 0,
+            last_end_sample: None,
             sid,
             checked_at: Instant::now(),
             closed: false,
@@ -341,7 +351,7 @@ impl ApexRing {
         "apex-realtime-mix".into()
     }
 
-    fn poll_inner(&mut self) -> Result<Vec<[f32; 2]>, ApexError> {
+    fn poll_inner(&mut self) -> Result<TimedPcm, ApexError> {
         self.header_valid()?;
         if self.checked_at.elapsed() >= Duration::from_secs(1) {
             self.check_identity()?;
@@ -351,26 +361,36 @@ impl ApexRing {
         let writes = load_i32(base, 80);
         let delta = (writes as u32).wrapping_sub(self.cursor as u32);
         if delta == 0 {
-            return Ok(Vec::new());
+            return Ok(TimedPcm::default());
         }
         if delta > i32::MAX as u32 {
             return Err(ApexError::protocol("published counter reversed"));
         }
         if delta > SLOTS as u32 {
             self.cursor = writes;
-            return Ok(Vec::new());
+            return Ok(TimedPcm {
+                discontinuity: true,
+                ..Default::default()
+            });
         }
         let mut cursor = if delta > MAX_SLOTS_PER_POLL {
             writes.wrapping_sub(MAX_SLOTS_PER_POLL as i32)
         } else {
             self.cursor
         };
-        let mut output = Vec::new();
+        let mut output = TimedPcm {
+            discontinuity: delta > MAX_SLOTS_PER_POLL,
+            ..Default::default()
+        };
         let mut last_tick = self.last_tick;
+        let mut last_end_sample = self.last_end_sample;
         while cursor != writes {
             let slot = base.wrapping_add(FIRST_STREAM + (cursor as u32 as usize % SLOTS) * STRIDE);
             let seq = load_i32(slot, 0);
             if seq & 1 != 0 {
+                output.frames.clear();
+                output.oldest_tick = None;
+                output.discontinuity = true;
                 cursor = cursor.wrapping_add(1);
                 continue;
             }
@@ -393,6 +413,9 @@ impl ApexRing {
             let distance = (published as u32).wrapping_sub(cursor as u32);
             if seq != seq_after || seq_after & 1 != 0 || distance == 0 || distance > SLOTS as u32 {
                 // Writer overtook this slot. Do not retry old data.
+                output.frames.clear();
+                output.oldest_tick = None;
+                output.discontinuity = true;
                 cursor = cursor.wrapping_add(1);
                 continue;
             }
@@ -406,6 +429,9 @@ impl ApexRing {
             if tick < self.attached_tick
                 || now - tick > self.qpc_freq.saturating_mul(FRESH_MS) / 1000
             {
+                output.frames.clear();
+                output.oldest_tick = None;
+                output.discontinuity = true;
                 cursor = cursor.wrapping_add(1);
                 continue;
             }
@@ -419,10 +445,44 @@ impl ApexRing {
                 }
                 *pair = pair.map(|v| v.clamp(-1., 1.));
             }
-            output.extend(block);
-            if output.len() > MAX_FRESH_FRAMES {
-                let extra = output.len() - MAX_FRESH_FRAMES;
-                output.drain(..extra);
+            let start_sample = u64::try_from(
+                (tick as u128 * RATE as u128 + self.qpc_freq as u128 / 2) / self.qpc_freq as u128,
+            )
+            .map_err(|_| ApexError::protocol("sample range"))?;
+            let end_sample = start_sample
+                .checked_add(frames as u64)
+                .ok_or_else(|| ApexError::protocol("sample range"))?;
+            if last_end_sample.is_some_and(|end| end_sample <= end) {
+                cursor = cursor.wrapping_add(1);
+                continue;
+            }
+            if let Some(end) = last_end_sample
+                && start_sample < end
+            {
+                let overlap = usize::try_from(end - start_sample).unwrap_or(usize::MAX);
+                if overlap >= block.len() {
+                    cursor = cursor.wrapping_add(1);
+                    continue;
+                }
+                block.drain(..overlap);
+            }
+            if last_end_sample.is_some_and(|end| start_sample > end) {
+                output.frames.clear();
+                output.oldest_tick = None;
+                output.discontinuity = true;
+            }
+            // Convert only the accepted time interval. Quantization can round the
+            // timestamp forward by <1 sample; the original first tick is safer.
+            if output.oldest_tick.is_none() {
+                output.oldest_tick = Some(tick);
+            }
+            output.frames.extend(block);
+            last_end_sample = Some(end_sample);
+            if output.frames.len() > MAX_FRESH_FRAMES {
+                let extra = output.frames.len() - MAX_FRESH_FRAMES;
+                output.frames.drain(..extra);
+                output.discontinuity = true;
+                // Keep the conservative original tick rather than extend freshness.
             }
             cursor = cursor.wrapping_add(1);
         }
@@ -431,15 +491,32 @@ impl ApexRing {
         self.header_valid()?;
         self.cursor = writes;
         self.last_tick = last_tick;
+        self.last_end_sample = last_end_sample;
         Ok(output)
     }
 
-    pub(crate) fn poll(&mut self) -> Result<Vec<[f32; 2]>, ApexError> {
+    pub(crate) fn poll_timed(&mut self) -> Result<TimedPcm, ApexError> {
         let r = self.poll_inner();
         if r.is_err() {
             self.closed = true;
         }
         r
+    }
+
+    pub(crate) fn age(&self, tick: u64) -> Result<Duration, ApexError> {
+        let now = qpc_now()?;
+        let elapsed = now
+            .checked_sub(tick)
+            .ok_or_else(|| ApexError::protocol("future sample"))?;
+        Ok(Duration::from_nanos(
+            u64::try_from(u128::from(elapsed) * 1_000_000_000 / u128::from(self.qpc_freq))
+                .map_err(|_| ApexError::protocol("sample age"))?,
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poll(&mut self) -> Result<Vec<[f32; 2]>, ApexError> {
+        Ok(self.poll_timed()?.frames)
     }
 }
 
@@ -580,8 +657,10 @@ mod tests {
         assert!(r.poll().unwrap().is_empty());
         m.publish(2, qpc_now().unwrap() - m.freq / 8, [0.9, 0.9]);
         assert!(r.poll().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(1));
         m.publish(3, qpc_now().unwrap(), [2., -2.]);
         assert_eq!(r.poll().unwrap(), [[1., -1.]; 2]);
+        std::thread::sleep(Duration::from_millis(1));
         m.publish(4, qpc_now().unwrap(), [f32::NAN, 0.]);
         assert!(r.poll().is_err());
         m.publish(5, qpc_now().unwrap(), [0.5, 0.5]);
@@ -600,6 +679,7 @@ mod tests {
         m.put32(offset, 1);
         m.put32(80, 66);
         assert!(r.poll().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(1));
         m.publish(66, qpc_now().unwrap(), [0.3, 0.4]);
         assert_eq!(r.poll().unwrap(), [[0.3, 0.4]; 2]);
         m.put32(16, 0);
@@ -608,6 +688,29 @@ mod tests {
         m.beat();
         assert!(r.poll().is_err());
     }
+    #[test]
+    fn same_tick_scoped_duplicate_and_partial_overlap_are_not_replayed() {
+        let m = Mock::new();
+        let mut r = m.open();
+        let tick = qpc_now().unwrap();
+        m.publish(0, tick, [0.1, 0.2]);
+        m.publish(1, tick, [0.1, 0.2]);
+        m.publish(2, tick, [0.3, 0.4]);
+        let first = r.poll_timed().unwrap();
+        assert_eq!(first.frames, [[0.1, 0.2]; 2]);
+        assert_eq!(first.oldest_tick, Some(tick));
+        std::thread::sleep(Duration::from_millis(1));
+        m.publish(
+            3,
+            tick + (m.freq + u64::from(RATE) / 2) / u64::from(RATE),
+            [0.3, 0.4],
+        );
+        let second = r.poll_timed().unwrap();
+        assert_eq!(second.frames, [[0.3, 0.4]; 1]);
+        assert!(r.age(second.oldest_tick.unwrap()).unwrap() < Duration::from_millis(75));
+        assert!(r.poll_timed().unwrap().frames.is_empty());
+    }
+
     #[test]
     #[ignore = "only invoked with a synthetic child mapping by the parent test"]
     fn synthetic_ring_child() {

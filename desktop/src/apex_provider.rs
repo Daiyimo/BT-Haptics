@@ -195,11 +195,11 @@ impl ProviderHost {
         ensure!(
             matches!(mode, "independent" | "whole")
                 && !ids.is_empty()
-                && ids.len() <= 64
+                && ids.len() <= 8
                 && ids
                     .iter()
                     .all(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)),
-            config::invalid("请选择有效真实PCM分组。")
+            config::invalid("请选择 1 至 8 个有效真实PCM分组。")
         );
         let status = self.status();
         let groups = status["groups"].as_array().context("分组不可用")?;

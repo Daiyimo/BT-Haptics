@@ -56,7 +56,7 @@ use windows::{
     core::{BOOL, PCWSTR},
 };
 const MAX_JSON: usize = 4 * 1024 * 1024;
-const AUDIO_LIMIT: usize = 64 * 1024;
+const AUDIO_LIMIT: usize = 256 * 1024;
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -454,7 +454,7 @@ struct AudioStream {
 }
 impl AudioStream {
     fn poll(&mut self, mix: &mut Mixer) -> Result<()> {
-        let available = self.pipe.available()?.min(16 * 1024);
+        let available = self.pipe.available()?.min(64 * 1024);
         if available > 0 {
             if self.buffer.len() + available > AUDIO_LIMIT {
                 return Err(fail("PCM backlog"));
@@ -627,7 +627,10 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
         return Err(fail("StartCapture returned invalid state"));
     }
     let mut ring = RingWriter::new(format!(r"Local\{key}-mix"), &sd, start_tick)?;
-    let mut mix = Mixer::new(table, selected, ring.freq, start_tick).map_err(fail)?;
+    // Both modes admit the same 2048-frame V1 block; direct external rings are unaffected.
+    let playout_ms = 50;
+    let mut mix = Mixer::new_with_playout(table, selected, ring.freq, start_tick, playout_ms)
+        .map_err(fail)?;
     let mut audio = AudioStream {
         pipe: audio,
         buffer: Vec::new(),
@@ -947,7 +950,9 @@ mod tests {
         let mut paired = false;
         while Instant::now() < deadline && !paired {
             for p in ring.poll().unwrap() {
-                if (p[0] - 0.25).abs() < 1e-6 && (p[1] - 0.5).abs() < 1e-6 {
+                if (p[0] - (0.25f32 / 2f32.sqrt()).tanh()).abs() < 1e-6
+                    && (p[1] - (0.5f32 / 2f32.sqrt()).tanh()).abs() < 1e-6
+                {
                     paired = true;
                 }
             }
@@ -955,7 +960,7 @@ mod tests {
         }
         assert!(
             paired,
-            "actual two independent selected PCM groups must make exact left/right mix"
+            "actual two selected independent PCM groups must make the documented headroom mix"
         );
         let stats = receive("status");
         assert_eq!(stats["receivedGroups"], 2);

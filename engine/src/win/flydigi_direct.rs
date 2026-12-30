@@ -35,6 +35,13 @@ pub(super) enum FlydigiSource {
     Telemetry(super::forza_telemetry::Format, u16, u16),
 }
 
+const APEX_MAX_SOURCE_AGE: Duration = Duration::from_millis(110);
+
+fn source_fresh(source_at: Instant, now: Instant) -> bool {
+    now.checked_duration_since(source_at)
+        .is_some_and(|age| age < APEX_MAX_SOURCE_AGE)
+}
+
 enum ActiveCapture {
     Wasapi(super::audio::Capture, u8),
     Ring(ApexRing),
@@ -72,14 +79,7 @@ impl ActiveCapture {
             Self::Wasapi(c, 2) => c.drain_rear(&mut process),
             Self::Wasapi(c, _) => c.drain(&mut process),
             Self::Telemetry(_) => Err("Telemetry is not PCM".into()),
-            Self::Ring(r) => {
-                let frames = r.poll()?;
-                let fresh = !frames.is_empty();
-                for frame in frames {
-                    process(frame);
-                }
-                Ok(fresh)
-            }
+            Self::Ring(_) => Err("Ring requires original source timing".into()),
         }
     }
 }
@@ -445,6 +445,10 @@ pub(super) fn run(
         let mut front = FlydigiFront::new(active.rate(), &settings, true);
         let mut last_settings = settings;
         let mut last_capture = None;
+        // Oldest source sample in the not-yet-consumed output window. A
+        // newer packet may refresh capture but never extend an older peak.
+        let mut pending_source_at: Option<Instant> = None;
+        let mut last_source_at: Option<Instant> = None;
         let mut endpoint_check = Instant::now() + super::ENDPOINT_CHECK_PERIOD;
         let mut report_at = Instant::now();
         let mut rate_started = Instant::now();
@@ -510,6 +514,8 @@ pub(super) fn run(
                 grip.invalidate_quantized(now);
                 last_settings = settings;
                 last_capture = None;
+                pending_source_at = None;
+                last_source_at = None;
             }
             if last_capture
                 .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(50))
@@ -521,10 +527,36 @@ pub(super) fn run(
                 front.reset(&settings, true);
                 grip.invalidate_quantized(now);
                 last_capture = None;
+                pending_source_at = None;
+                last_source_at = None;
             }
             if grip.state() != SessionState::Running {
                 break;
             }
+            let ring_batch = if let ActiveCapture::Ring(ring) = &mut active {
+                let block = ring.poll_timed().map_err(|_| "FLYDIGI_DIRECT_APEX_RING")?;
+                let age_reference = Instant::now();
+                let source_at = block
+                    .oldest_tick
+                    .map(|tick| ring.age(tick))
+                    .transpose()
+                    .map_err(|_| "FLYDIGI_DIRECT_APEX_RING")?
+                    .and_then(|age| age_reference.checked_sub(age));
+                if block.discontinuity
+                    || pending_source_at.is_some_and(|at| !source_fresh(at, Instant::now()))
+                {
+                    layers.reset();
+                    layers.set_focus_effects(settings.focus_effects);
+                    front.reset(&settings, true);
+                    grip.invalidate_quantized(Instant::now());
+                    pending_source_at = None;
+                    last_source_at = None;
+                    last_capture = None;
+                }
+                Some((block.frames, source_at))
+            } else {
+                None
+            };
             let before_settings = settings;
             let input_gain = settings.playback_gain(generation, false);
             let mut front_error = None;
@@ -540,13 +572,23 @@ pub(super) fn run(
                     Err(e) => front_error = Some(e),
                 }
             };
-            let drained = active.drain(&mut process_frame).map_err(|_| {
-                if matches!(&active, ActiveCapture::Ring(_)) {
-                    "FLYDIGI_DIRECT_APEX_RING"
+            let (drained, sampled_at) = if let Some((frames, at)) = ring_batch {
+                if let Some(at) = at.filter(|at| source_fresh(*at, Instant::now())) {
+                    for frame in frames {
+                        process_frame(frame);
+                    }
+                    (true, Some(at))
                 } else {
-                    "FLYDIGI_DIRECT_CAPTURE"
+                    (false, None)
                 }
-            })?;
+            } else {
+                (
+                    active
+                        .drain(&mut process_frame)
+                        .map_err(|_| "FLYDIGI_DIRECT_CAPTURE")?,
+                    None,
+                )
+            };
             if let Some(err) = front_error {
                 return Err(err.into());
             }
@@ -581,6 +623,12 @@ pub(super) fn run(
                 if fresh {
                     last_capture = Some(now);
                 }
+                // Retain the oldest age even for a partial conditioning block
+                // that produced no sample yet; its later completion isn't fresh.
+                if let Some(at) = sampled_at {
+                    last_source_at = Some(at);
+                    pending_source_at = Some(pending_source_at.map_or(at, |old| old.min(at)));
+                }
                 fresh
             } else {
                 layers.reset();
@@ -589,6 +637,8 @@ pub(super) fn run(
                 grip.invalidate_quantized(now);
                 last_settings = after_settings;
                 last_capture = None;
+                pending_source_at = None;
+                last_source_at = None;
                 false
             };
             let style = if after_settings.sound.flydigi_rich {
@@ -596,13 +646,20 @@ pub(super) fn run(
             } else {
                 GripStyle::Clear
             };
+            let source_at = pending_source_at.or(last_source_at);
+            let source_expired = matches!(&active, ActiveCapture::Ring(_))
+                && source_at.is_none_or(|at| !source_fresh(at, now));
             let levels = layers.output_with_age(
                 after_settings.grip,
                 super::direct_vendor::MAX_SESSION_LEVEL,
                 style,
-                last_capture.map_or(Duration::from_millis(50), |at| {
-                    now.saturating_duration_since(at)
-                }),
+                if source_expired {
+                    Duration::from_millis(50)
+                } else {
+                    last_capture.map_or(Duration::from_millis(50), |at| {
+                        now.saturating_duration_since(at)
+                    })
+                },
             );
             let expected_generation = snapshot.endpoint_generation;
             let expected_settings = after_settings;
@@ -614,7 +671,8 @@ pub(super) fn run(
                     return false;
                 }
                 if let ActiveCapture::Ring(ring) = &active
-                    && ring.check_identity().is_err()
+                    && (ring.check_identity().is_err()
+                        || source_at.is_none_or(|at| !source_fresh(at, Instant::now())))
                 {
                     return false;
                 }
@@ -630,6 +688,7 @@ pub(super) fn run(
             };
             if grip.on_quantized_authorized(now, levels[0], levels[1], fresh, &mut authorize) {
                 layers.consume_peaks();
+                pending_source_at = None;
             }
             if grip.state() != SessionState::Running {
                 break;
@@ -680,4 +739,18 @@ pub(super) fn run(
         return Err(fault.clone().into());
     }
     run_result
+}
+
+#[cfg(test)]
+mod source_age_tests {
+    use super::*;
+    #[test]
+    fn absolute_source_window_not_extended_by_latest_arrival() {
+        let t = Instant::now();
+        let old = t.checked_sub(Duration::from_millis(100)).unwrap();
+        assert!(source_fresh(old, t));
+        assert!(!source_fresh(old, t + Duration::from_millis(10)));
+        assert!(source_fresh(t, t + Duration::from_millis(10)));
+        assert!(!source_fresh(t + Duration::from_millis(1), t));
+    }
 }

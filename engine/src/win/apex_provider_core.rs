@@ -3,10 +3,10 @@
 //! Independently implemented public ApexAudio V1 (MIT, fc6a7af).
 //! Pure validation and real timestamp-aligned host mix; never opens a game.
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 pub const RATE: u32 = 48000;
 const MAX_GROUPS: usize = 2000;
-const MAX_SELECTED: usize = 64;
+const MAX_SELECTED: usize = 8;
 const MAX_WINDOW: usize = 4800;
 const BLOCK: usize = 480;
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -200,15 +200,26 @@ pub struct Mixer {
     last_tick: Vec<Option<u64>>,
     last_end: Vec<u64>,
     received: HashSet<usize>,
-    samples: BTreeMap<u64, [f32; 2]>,
+    samples: Vec<Option<(u64, [f32; 2])>>,
     freq: u64,
+    playout_samples: u64,
     next: u64,
     started: u64,
     stats: MixStats,
     closed: bool,
 }
 impl Mixer {
+    #[allow(dead_code)]
     pub fn new(table: GroupTable, selected: Vec<usize>, freq: u64, start: u64) -> R<Self> {
+        Self::new_with_playout(table, selected, freq, start, 50)
+    }
+    pub fn new_with_playout(
+        table: GroupTable,
+        selected: Vec<usize>,
+        freq: u64,
+        start: u64,
+        playout_ms: u32,
+    ) -> R<Self> {
         if freq == 0
             || selected.is_empty()
             || selected.len() > MAX_SELECTED
@@ -226,8 +237,9 @@ impl Mixer {
             last_tick: vec![None; n],
             last_end: vec![0; n],
             received: HashSet::new(),
-            samples: BTreeMap::new(),
+            samples: vec![None; MAX_WINDOW],
             freq,
+            playout_samples: u64::from(playout_ms) * u64::from(RATE) / 1000,
             next: frame,
             started: start,
             stats: MixStats::default(),
@@ -239,7 +251,7 @@ impl Mixer {
     }
     pub fn close(&mut self) {
         self.closed = true;
-        self.samples.clear()
+        self.samples.fill(None)
     }
     fn ingest_inner(&mut self, h: AudioHeader, payload: &[u8], now: u64) -> R<()> {
         if self.closed {
@@ -250,6 +262,9 @@ impl Mixer {
             || payload.len() != h.payload_bytes()
         {
             return Err("unknown/non PCM group or wrong payload");
+        }
+        if !self.selected.contains(&h.group) {
+            return Err("unselected PCM group on audio pipe");
         }
         if let Some(last) = self.last_seq {
             if h.seq <= last {
@@ -282,9 +297,6 @@ impl Mixer {
             self.stats.overlap += 1
         }
         self.last_end[h.group] = self.last_end[h.group].max(end);
-        if !self.selected.contains(&h.group) {
-            return Ok(());
-        }
         self.received.insert(h.group);
         self.stats.received_groups = self.received.len();
         for i in from..end {
@@ -296,7 +308,11 @@ impl Mixer {
             let l = i16::from_le_bytes(payload[off..off + 2].try_into().unwrap()) as f32 / 32768.;
             let r =
                 i16::from_le_bytes(payload[off + 2..off + 4].try_into().unwrap()) as f32 / 32768.;
-            let dst = self.samples.entry(i).or_insert([0.; 2]);
+            let slot = &mut self.samples[(i % MAX_WINDOW as u64) as usize];
+            if slot.is_none_or(|(tag, _)| tag != i) {
+                *slot = Some((i, [0.; 2]));
+            }
+            let (_, dst) = slot.as_mut().unwrap();
             dst[0] += l;
             dst[1] += r;
         }
@@ -315,10 +331,10 @@ impl Mixer {
             return Err("closed epoch");
         }
         let current = sample_at(now, self.freq)?;
-        let deadline = current.saturating_sub(960); // 20ms jitter, real timestamps
+        let deadline = current.saturating_sub(self.playout_samples);
         if deadline.saturating_sub(self.next) > MAX_WINDOW as u64 {
             self.next = deadline.saturating_sub(BLOCK as u64);
-            self.samples.clear();
+            self.samples.fill(None);
             self.stats.stale += 1;
         }
         if self.next.saturating_add(BLOCK as u64) > deadline {
@@ -326,13 +342,20 @@ impl Mixer {
         }
         let start = self.next;
         let mut out = [[0.; 2]; BLOCK];
+        let selected_count = self.selected.len();
         for (i, dst) in out.iter_mut().enumerate() {
-            if let Some(s) = self.samples.remove(&(self.next + i as u64)) {
-                *dst = s.map(|x| x.clamp(-1., 1.));
+            let index = self.next + i as u64;
+            let slot = &mut self.samples[(index % MAX_WINDOW as u64) as usize];
+            if let Some((_, s)) = slot.take().filter(|(tag, _)| *tag == index) {
+                *dst = if selected_count <= 1 {
+                    s.map(|x| x.clamp(-1., 1.))
+                } else {
+                    let headroom = 1.0 / (selected_count as f32).sqrt();
+                    s.map(|x| (x * headroom).tanh())
+                };
             }
         }
         self.next += BLOCK as u64;
-        self.samples.retain(|&i, _| i >= self.next);
         self.stats.emitted_blocks += 1;
         let tick = u64::try_from((start as u128 * self.freq as u128) / RATE as u128)
             .map_err(|_| "QPC range")?;
@@ -349,7 +372,8 @@ fn sample_at(tick: u64, freq: u64) -> R<u64> {
     if freq == 0 {
         return Err("QPC frequency");
     }
-    u64::try_from((tick as u128 * RATE as u128) / freq as u128).map_err(|_| "QPC range")
+    u64::try_from((tick as u128 * RATE as u128 + freq as u128 / 2) / freq as u128)
+        .map_err(|_| "QPC range")
 }
 #[cfg(test)]
 mod tests {
@@ -444,21 +468,14 @@ mod tests {
             10480,
         )
         .unwrap();
-        m.ingest(
-            AudioHeader {
-                group: 2,
-                frames: 480,
-                tick: 10000,
-                seq: 2,
-            },
-            &pcm(32767, 32767, 480),
-            10480,
-        )
-        .unwrap();
-        let b = m.render(11440).unwrap().unwrap();
-        assert_eq!(b[0], [0.25, 0.5]);
-        assert!(b.iter().all(|&s| s == [0.25, 0.5]));
-        let b = m.render(11920).unwrap().unwrap();
+        let b = m.render(12880).unwrap().unwrap();
+        assert!((b[0][0] - 0.175).abs() < 0.002);
+        assert!((b[0][1] - 0.340).abs() < 0.002);
+        assert!(
+            b.iter()
+                .all(|&s| (s[0] - b[0][0]).abs() < 0.0001 && (s[1] - b[0][1]).abs() < 0.0001)
+        );
+        let b = m.render(13360).unwrap().unwrap();
         assert!(b.iter().all(|&s| s == [0., 0.]));
         assert_eq!(m.stats().received_groups, 2);
         assert!(
@@ -474,6 +491,137 @@ mod tests {
             )
             .is_err()
         );
-        assert!(m.render(12400).is_err());
+        assert!(m.render(13840).is_err());
+    }
+    #[test]
+    fn independent_playout_keeps_full_2048_frame_block_and_rejects_unselected_or_over_limit() {
+        let t = GroupTable::new(vec![
+            group("L", None, false),
+            group("R", None, false),
+            group("unselected", None, false),
+        ])
+        .unwrap();
+        let mut m = Mixer::new_with_playout(t, vec![0, 1], 48000, 10000, 50).unwrap();
+        // Reproduce an actual consumer ticking before a maximum-size V1
+        // packet can arrive: a 20ms playout has already discarded 960 frames.
+        for elapsed_ms in 0..43 {
+            assert!(m.render_timed(10000 + elapsed_ms * 48).unwrap().is_none());
+        }
+        m.ingest(
+            AudioHeader {
+                group: 0,
+                frames: 2048,
+                tick: 10000,
+                seq: 0,
+            },
+            &pcm(8192, 0, 2048),
+            12064,
+        )
+        .unwrap();
+        let mut nonzero = 0usize;
+        // Another independent group may arrive at the same original time but
+        // later in the pipe. Both must appear in their correct stereo window.
+        m.ingest(
+            AudioHeader {
+                group: 1,
+                frames: 2048,
+                tick: 10000,
+                seq: 1,
+            },
+            &pcm(0, 16384, 2048),
+            10000 + 49 * 48,
+        )
+        .unwrap();
+        for elapsed_ms in 43..101 {
+            while let Some((_, block)) = m.render_timed(10000 + elapsed_ms * 48).unwrap() {
+                for sample in block {
+                    if sample != [0., 0.] {
+                        assert!((sample[0] - (0.25f32 / 2f32.sqrt()).tanh()).abs() < 1e-6);
+                        assert!((sample[1] - (0.5f32 / 2f32.sqrt()).tanh()).abs() < 1e-6);
+                        nonzero += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            nonzero, 2048,
+            "full block remains at the 50ms bounded playout"
+        );
+        let unselected = m.ingest(
+            AudioHeader {
+                group: 2,
+                frames: 480,
+                tick: 20000,
+                seq: 2,
+            },
+            &pcm(0, 0, 480),
+            30000,
+        );
+        assert!(unselected.is_err(), "non-subscribed PCM must fail closed");
+        let many = (0..29)
+            .map(|i| group(&format!("g{i}"), None, false))
+            .collect();
+        let table = GroupTable::new(many).unwrap();
+        let ids: Vec<_> = (0..29).map(|i| format!("g{i}")).collect();
+        assert!(table.select(&caps(), Mode::Independent, &ids).is_err());
+        assert!(table.select(&caps(), Mode::Independent, &ids[..9]).is_err());
+        assert_eq!(
+            table
+                .select(&caps(), Mode::Independent, &ids[..8])
+                .unwrap()
+                .len(),
+            8
+        );
+    }
+
+    #[test]
+    fn eight_groups_bounded_soft_mix_and_single_group_preserved() {
+        let table = || {
+            GroupTable::new(
+                (0..8)
+                    .map(|i| group(&format!("g{i}"), None, false))
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let level = |input: i16| {
+            let mut m = Mixer::new(table(), (0..8).collect(), 48000, 10000).unwrap();
+            for i in 0..8 {
+                m.ingest(
+                    AudioHeader {
+                        group: i,
+                        frames: 480,
+                        tick: 10000,
+                        seq: i as u64,
+                    },
+                    &pcm(input, 0, 480),
+                    10480,
+                )
+                .unwrap();
+            }
+            let b = m.render(12880).unwrap().unwrap();
+            assert!(b.iter().all(|sample| sample[0] <= 1. && sample[1] == 0.));
+            b[0][0]
+        };
+        assert!(level(19660) < level(24576));
+        let mut m = Mixer::new(table(), vec![0], 48000, 10000).unwrap();
+        m.ingest(
+            AudioHeader {
+                group: 0,
+                frames: 480,
+                tick: 10000,
+                seq: 0,
+            },
+            &pcm(24576, -16384, 480),
+            10480,
+        )
+        .unwrap();
+        assert!(
+            m.render(12880)
+                .unwrap()
+                .unwrap()
+                .iter()
+                .all(|s| *s == [0.75, -0.5])
+        );
     }
 }

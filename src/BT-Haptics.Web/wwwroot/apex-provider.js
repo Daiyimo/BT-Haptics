@@ -76,6 +76,7 @@ export function bindApexProvider(){
   if(!sameDevice()||stage()!=="select-groups")return;
   const ids=Array.from(el("apexProviderGroupList").querySelectorAll("input:checked"),x=>x.dataset.groupId);
   if(!ids.length){toast("请选择明确真实 PCM 组。",true);return;}
+  if(ids.length>8){toast("最多选择 8 个真实 PCM 分组。",true);return;}
   command("select",{sessionId:snapshot.sessionId,mode:el("apexProviderMixMode").value,groupIds:ids});
  });
  el("apexProviderUse").addEventListener("click",()=>{
