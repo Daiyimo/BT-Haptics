@@ -8,6 +8,7 @@ macro_rules! telemetry {
 mod adapter;
 mod audio;
 mod bridge;
+mod direct_vendor;
 mod ds_usb;
 mod flydigi;
 mod forza;
@@ -50,6 +51,28 @@ fn product(text: &str) -> Result<u16> {
 
 fn dispatch() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--flydigi-grip-preflight-v1")
+    {
+        return match args.as_slice() {
+            [_, path, container] => direct_vendor::preflight_cli(path, container),
+            _ => Err("Usage: bt-haptics-engine --flydigi-grip-preflight-v1 <exact-hid-path> <container-hex>".into()),
+        };
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--flydigi-grip-probe-v1")
+    {
+        return match args.as_slice() {
+            [_, path, container, flag] if flag == "--confirm-wired-low-pulse" => {
+                direct_vendor::run_cli(path, container)
+            }
+            _ => Err(
+                "Usage: bt-haptics-engine --flydigi-grip-probe-v1 <exact-hid-path> <container-hex> --confirm-wired-low-pulse".into(),
+            ),
+        };
+    }
     if let [cmd, path, mode] = args.as_slice()
         && cmd == "--ds-usb-v1"
     {
