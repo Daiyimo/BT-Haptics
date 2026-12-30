@@ -357,6 +357,13 @@ export function bindEvents() {
     select.value = tile.dataset.response;
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  $("flydigiGripStyle")?.addEventListener("change", () => {
+    if (activeSession() || state.loading || !state.profile) {
+      applyProfileToForm();
+      return;
+    }
+    markDirty("audio");
+  });
   $("audioResponse").addEventListener("change", () => {
     const response = $("audioResponse").value;
     // Read the switches using the old mode, especially the two trigger toggles.

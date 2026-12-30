@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-import { loadChannel, readProfileFromForm } from "./channels.js";
+import { flydigiGripStyleAvailable, loadChannel, readProfileFromForm } from "./channels.js";
 import { applyDsDecision, currentDsDecision } from "./dualsense.js";
 import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
 import { applySourceMode, sourceModeDescription, sourceModeLabel, sourceModeOf, sourceModeStartBlocker, validateSourceProfile } from "./source-modes.js";
 import { $, activeSession, state } from "./state.js";
 import { renderTriggerTuning } from "./trigger-tuning.js";
 import { editableDevice, selectedDevice } from "./ui.js";
+
+export function updateFlydigiGripStyleControl(device = editableDevice()) {
+  const row = $("flydigiGripStyleRow");
+  const select = $("flydigiGripStyle");
+  if (!row || !select) return;
+  const supported = flydigiGripStyleAvailable(device) && $("audioResponse").value === "continuous";
+  row.hidden = !supported;
+  select.disabled = !supported || activeSession() || state.loading || state.saving
+    || sourceModeOf(state.profile) === "pure";
+  select.title = activeSession() ? "先停止当前音频会话，再切换层次风格" : "";
+}
 
 export function updateModeAvailability() {
   const device = editableDevice();
@@ -17,6 +28,7 @@ export function updateModeAvailability() {
   $("audioResponse").querySelector('[value="adaptive"]').disabled = !rhythmSupported;
   $("audioResponse").querySelector('[value="forza"]').disabled = !rhythmSupported;
   $("audioResponse").disabled = activeSession() || state.loading;
+  updateFlydigiGripStyleControl(device);
   $("applyMusicRhythm").disabled = !rhythmSupported || activeSession() || state.loading || sourceModeOf(state.profile) === "pure";
   updateAudioResponseControls();
   updateSourceModeControls();
@@ -185,6 +197,7 @@ export function updateAudioResponseControls() {
     loadChannel();
   }
   for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = response !== "continuous";
+  updateFlydigiGripStyleControl(device);
   $("audioResponseHint").textContent = racing
     ? "在《地平线 5》中打开数据输出，地址填 127.0.0.1，端口填 5300。换挡和路面冲击作用于肩键与握把，LT / RT 按刹车和油门滑移估算。失联 200 ms 后退振。"
     : response === "adaptive" ? "启动前在首页选择游戏进程，运行中套用方案会沿用当前音源。开启音效优先可减少配乐误震，轻击不明显时可关闭。可分别调节强度、灵敏度与门限。按住才输出需要唯一匹配的 XInput 手柄。"
@@ -192,7 +205,7 @@ export function updateAudioResponseControls() {
     ? "开启音效优先可减弱居中的歌声，保留鼓点。轻击过弱时可关闭。冲刺后仍有余震时，可开启扳机「按住才输出」。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回原生模式时恢复原来的开关。";
   if (controls.caps.directGripEligible) $("audioResponseHint").textContent =
-    "有线直连 HID 双握把，主动启动复核固件；25% 兼容硬上限，机械扳机、DS 仍锁定。";
+    "飞智 direct HID 双握把：动态包络提取、持续伴奏抑制与短击优先，单侧幅值上限64/255；非真实多轨或独立载波，机械扳机和DS另行验证。";
   refreshOutputIssue(device);
   const gripButton = $("gripCompatible");
   const savedPure = sourceModeOf({ sourceMode: state.savedSourceModes?.[device?.id] }) === "pure";

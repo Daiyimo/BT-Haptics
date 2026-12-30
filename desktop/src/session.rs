@@ -872,6 +872,15 @@ impl Session {
                 }
             }
             if r.mode == Mode::Audio {
+                if r.device["brand"] == "flydigi" {
+                    // A different DSP style starts a new envelope generation;
+                    // direct API/preset saves must obey the same stop guard.
+                    let style = |p: &Value| p["flydigiGripStyle"] == "rich";
+                    ensure!(
+                        style(&r.profile) == style(&body),
+                        config::conflict("请先停止飞智音频会话再切换握把层次风格。")
+                    );
+                }
                 let a = field(&r.profile, "audioResponse");
                 let b = field(&body, "audioResponse");
                 let mixed =
@@ -2373,6 +2382,31 @@ mod tests {
         assert_eq!(
             shared.lock().unwrap_or_else(|e| e.into_inner()).profile["sourceMode"],
             "custom"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn active_flydigi_session_cannot_change_grip_style_via_profile_save() {
+        let root = sandbox();
+        let (session, shared) = fake_session("flydigi-style-guard");
+        let mut device = flydigi_device();
+        let id = "a".repeat(64);
+        device["id"] = json!(id);
+        {
+            let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
+            r.mode = Mode::Audio;
+            r.device = device.clone();
+            r.profile = json!({"audioResponse":"continuous","sourceMode":"deep",
+                "grip":true,"audioGrip":true,"flydigiGripStyle":"clear"});
+        }
+        let error=session.save(&root,&device,"profile",
+            json!({"audioResponse":"continuous","sourceMode":"deep","grip":true,"audioGrip":true,"flydigiGripStyle":"rich"}),
+            Some(&id),None).unwrap_err();
+        assert!(error.to_string().contains("握把层次"), "{error}");
+        assert_eq!(
+            shared.lock().unwrap_or_else(|e| e.into_inner()).profile["flydigiGripStyle"],
+            "clear"
         );
         fs::remove_dir_all(root).unwrap();
     }

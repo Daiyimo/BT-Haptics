@@ -9,7 +9,10 @@ import { readRack } from "../../src/BT-Haptics.Web/wwwroot/effect-rack.js";
 import { runMotorTest } from "../../src/BT-Haptics.Web/wwwroot/events.js";
 import { hasAudioOutput, sourceModeStartBlocker } from "../../src/BT-Haptics.Web/wwwroot/source-modes.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
-import { s6, f4, r4, g4, apex, deviceFor } from "./hardware-capabilities-fixtures.mjs";
+import { s6, f4, r4, g4, apex, apexDirect, deviceFor } from "./hardware-capabilities-fixtures.mjs";
+
+import { flydigiGripStyle, flydigiGripStyleAvailable, sanitizeProfileForDevice } from "../../src/BT-Haptics.Web/wwwroot/channels.js";
+import { updateFlydigiGripStyleControl } from "../../src/BT-Haptics.Web/wwwroot/audio-controls.js";
 
 const devices = {
   S6: deviceFor(s6()),
@@ -229,4 +232,33 @@ test("motor test handler rejects unsupported G4/F4 channels before any request",
     globalThis.fetch = originalFetch;
     Object.assign(state, saved);
   }
+});
+
+
+test("Flydigi grip style is per verified wired route, legacy-safe and guarded during sessions", () => {
+  const direct=apexDirect(), unknown=deviceFor(apex());
+  assert.equal(flydigiGripStyleAvailable(direct),true);
+  for(const device of [unknown,devices.S6,devices.F4,devices.R4,devices.G4,{...direct,directGripCandidate:false}])
+    assert.equal(flydigiGripStyleAvailable(device),false);
+  assert.equal(flydigiGripStyle(undefined),"clear");
+  assert.equal(flydigiGripStyle("unknown"),"clear");
+  assert.equal(sanitizeProfileForDevice({flydigiGripStyle:"rich",audioResponse:"continuous"},direct).flydigiGripStyle,"rich");
+  assert.equal(sanitizeProfileForDevice({flydigiGripStyle:"rich",audioResponse:"continuous"},devices.S6).flydigiGripStyle,undefined);
+  const beforeDoc=globalThis.document, before={session:state.session,loading:state.loading,saving:state.saving,profile:state.profile};
+  const nodes={flydigiGripStyleRow:{},flydigiGripStyle:{},audioResponse:{value:"continuous"}};
+  globalThis.document={getElementById:id=>nodes[id]};
+  try {
+    state.session=null;state.loading=false;state.saving=false;state.profile={sourceMode:"deep"};
+    updateFlydigiGripStyleControl(direct);
+    assert.equal(nodes.flydigiGripStyleRow.hidden,false);
+    assert.equal(nodes.flydigiGripStyle.disabled,false);
+    state.session={running:true,workerActive:true};
+    updateFlydigiGripStyleControl(direct);
+    assert.equal(nodes.flydigiGripStyle.disabled,true);
+    state.session=null;state.profile={sourceMode:"pure"};
+    updateFlydigiGripStyleControl(direct);
+    assert.equal(nodes.flydigiGripStyle.disabled,true);
+    updateFlydigiGripStyleControl(devices.S6);
+    assert.equal(nodes.flydigiGripStyleRow.hidden,true);
+  } finally {globalThis.document=beforeDoc;Object.assign(state,before);}
 });

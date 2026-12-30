@@ -391,6 +391,13 @@
               </section>
             </div>
             <p class="panel-hint" id="audioResponseHint">肩键、握把和扳机是三个输出部位，频段由各通道曲线决定，并非自动固定为高、中、低三分频。</p>
+            <section id="flydigiGripStyleRow" class="control-grid" hidden aria-label="飞智握把触觉层次">
+              <label class="field"><span>握把层次风格</span><select id="flydigiGripStyle" aria-describedby="flydigiGripStyleHint">
+                <option value="clear">清晰冲击 · 降低持续伴奏</option>
+                <option value="rich">丰富层次 · 保留更多低频环境</option>
+              </select></label>
+              <p id="flydigiGripStyleHint" class="panel-hint">低频与中高频动态提取，突出短击并抑制持续震动；只控制两个握把的幅值，不等同独立音轨。保存后生效，切换前停止会话。</p>
+            </section>
             <p class="panel-hint" id="audioOutputIssue" role="status" hidden></p>
             <button class="secondary-button compact-button" id="restoreAudioGrip" type="button" hidden>恢复音频握把</button>
             <section id="audioBlend" hidden aria-label="音频混合">

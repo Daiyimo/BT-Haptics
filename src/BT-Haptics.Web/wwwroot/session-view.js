@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
-import { syncResponsePicker, updateModeAvailability, updateSourceModeControls } from "./audio-controls.js";
+import { syncResponsePicker, updateFlydigiGripStyleControl, updateModeAvailability, updateSourceModeControls } from "./audio-controls.js";
 import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
 import { sourceModeOf, sourceModeStartBlocker } from "./source-modes.js";
@@ -407,6 +407,7 @@ export function renderSession(session) {
     if (item.dataset.mode === "dualsense") item.title = dsState.canSelect ? "" : dsState.reason || "";
   });
   $("audioResponse").disabled = running || state.loading;
+  updateFlydigiGripStyleControl(device);
   syncResponsePicker();
   $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !hasModeProfile() || missingTarget;
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;

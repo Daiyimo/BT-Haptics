@@ -445,6 +445,8 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
                   session=stopped.copy(), activeDevice=None, inputRates=[], drivers=dict(),
                   keepAwake=dict(responding=False,message='fixture'), configurationWarning='')
     writes = []
+    style_writes = []
+    profile_tag = ['"fixture"']
     scan = dict(devices=[device], issue=None)
     def handle(route):
         req=route.request
@@ -455,7 +457,14 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         if req.method=='GET' and path=='/api/options':
             return route.fulfill(json=dict(startAtLogin=False,keepAwake=True), headers={'ETag':'"fixture"'})
         if req.method=='GET' and path=='/api/devices/apex-direct-fixture/profile':
-            return route.fulfill(json=profile, headers={'ETag':'"fixture"'})
+            return route.fulfill(json=profile, headers={'ETag':profile_tag[0]})
+        if req.method=='PUT' and path=='/api/devices/apex-direct-fixture/profile':
+            style_writes.append((req.post_data_json, req.headers.get('if-match')))
+            if req.headers.get('if-match') != profile_tag[0]:
+                return route.fulfill(status=412,json=dict(error='fixture wrong ETag'))
+            profile.update(req.post_data_json)
+            profile_tag[0]='"fixture-rich"'
+            return route.fulfill(json=profile,headers={'ETag':profile_tag[0]})
         if req.method=='GET' and path=='/api/devices/apex-direct-fixture/presets':
             return route.fulfill(json=[], headers={'ETag':'"fixture"'})
         if req.method=='GET' and path=='/api/devices/apex-direct-fixture/dualsense':
@@ -492,11 +501,34 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
               and page.locator('[data-mode="dualsense"]').is_disabled()
               and page.locator('#setupMotorTest').is_hidden())
         page.screenshot(path=str(out/'apex5-direct-grip-ready.png'))
+        page.evaluate("location.hash='#tuning'")
+        page.locator('#flydigiGripStyle').wait_for(state='visible')
+        check('APEX5 legacy profile selects clear style without changing output ownership',
+              page.locator('#flydigiGripStyle').input_value()=='clear'
+              and page.locator('#flydigiGripStyle').is_enabled() and not writes)
+        page.locator('#flydigiGripStyle').select_option('rich')
+        page.locator('#saveProfile').click()
+        wait_until(page,"async () => {const {state}=await import('/state.js'); return state.profile.flydigiGripStyle==='rich' && !state.saving;}")
+        check('APEX5 rich style saves via existing versioned profile route; no start',
+              len(style_writes)==1 and style_writes[0][0].get('flydigiGripStyle')=='rich'
+              and style_writes[0][1]=='"fixture"' and not writes,repr(style_writes))
+        page.reload()
+        wait_until(page,"async () => {const {state}=await import('/state.js'); return state.profile?.flydigiGripStyle==='rich' && !state.loading;}")
+        check('APEX5 rich style persists through profile reload',
+              page.locator('#flydigiGripStyle').input_value()=='rich')
+        page.screenshot(path=str(out/'apex5-layer-style-rich.png'))
+        page.evaluate("location.hash='#workspace'")
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.directGripOwnerVerified === true;}")
         check('APEX5 real start handler sends only explicit selected device and versioned profile',
-              writes==[('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture'),'"fixture"')],
+              writes==[('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture'),'"fixture-rich"')],
               repr(writes))
+        page.evaluate("location.hash='#tuning'")
+        page.locator('#flydigiGripStyle').wait_for(state='visible')
+        wait_until(page,"document.querySelector('#flydigiGripStyle').disabled")
+        check('APEX5 style selection is disabled while the verified mock session owns output',
+              page.locator('#flydigiGripStyle').is_disabled() and len(style_writes)==1)
+        page.evaluate("location.hash='#workspace'")
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.state === 'stopped';}")
         check('APEX5 explicit stop targets current session, no hidden writes',

@@ -8,6 +8,16 @@ import { editableDevice, markDirty, setRange } from "./ui.js";
 
 export const effectFields = ["impact", "tail", "recoil", "damping", "separation"];
 
+export function flydigiGripStyleAvailable(device) {
+  const controls = capabilityControls(device);
+  return device?.brand === "flydigi" && device?.provider === "flydigi"
+    && controls.trusted && controls.caps.directGripEligible;
+}
+
+export function flydigiGripStyle(value) {
+  return value === "rich" ? "rich" : "clear";
+}
+
 export function cloneProfile(profile) {
   return {
     ...profile,
@@ -50,6 +60,9 @@ export function sanitizeProfileForDevice(profile, device) {
   const controls = capabilityControls(device);
   const route = audioRoute(device, profile);
   const next = { ...profile };
+  if (device?.brand === "flydigi" && device?.provider === "flydigi")
+    next.flydigiGripStyle = flydigiGripStyle(next.flydigiGripStyle);
+  else delete next.flydigiGripStyle;
   if (!controls.shoulders) {
     next.shoulder = false;
     next.shoulderPress = false;
@@ -130,6 +143,7 @@ export function readProfileFromForm() {
   const controls = capabilityControls(device);
   profile.sourceMode = sourceModeOf(profile);
   profile.audioResponse = $("audioResponse").value;
+  if (flydigiGripStyleAvailable(device)) profile.flydigiGripStyle = flydigiGripStyle($("flydigiGripStyle")?.value ?? profile.flydigiGripStyle);
   profile.blendEnabled = $("blendEnabled").checked;
   profile.adaptiveShare = Number($("blendRatio").value);
   profile.rack = readRack();

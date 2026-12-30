@@ -6,6 +6,9 @@ use super::{layout::*, profile::*};
 fn sound(p: &Profile) -> i32 {
     let mut flags =
         (if p.bgm_enabled() { 7 } else { 0 }) | (i32::from(p.low_latency_dialogue) << 3);
+    if p.grip_continuous && p.flydigi_grip_style == "rich" {
+        flags |= 1 << 14;
+    }
     flags |= match p.audio_response.as_str() {
         "adaptive" => 2048,
         "rhythm" => 4096,

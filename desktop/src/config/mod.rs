@@ -200,6 +200,7 @@ fn canonicalize(value: &mut Value, scope: Scope) -> Result<()> {
                     | "sourceMode"
                     | "adaptiveGripCurve"
                     | "voiceFilter"
+                    | "flydigiGripStyle"
             ) {
                 continue;
             }

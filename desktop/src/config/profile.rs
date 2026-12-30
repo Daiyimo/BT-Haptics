@@ -55,7 +55,8 @@ record!(Profile {
     grip_continuous: bool = false,
     focus_effects: bool = true,
     blend_enabled: bool = false,
-    adaptive_share: i32 = 50
+    adaptive_share: i32 = 50,
+    flydigi_grip_style: String = "clear".into()
 });
 record!(Switches {
     shoulder: bool = false,
@@ -313,6 +314,9 @@ impl Profile {
 
     pub fn normalize(&mut self, d: Device) {
         self.grip_continuous = d.grip_continuous;
+        if !d.grip_continuous {
+            self.flydigi_grip_style = "clear".into();
+        }
         if d.grip_continuous {
             // APEX 5 evidence only covers the two XInput grip motors driven by
             // the already verified continuous WASAPI/GripDsp path. Never carry
@@ -513,6 +517,10 @@ impl Profile {
         self.bgm.unwrap_or(self.grip_bgm || self.shoulder_bgm)
     }
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            matches!(self.flydigi_grip_style.as_str(), "clear" | "rich"),
+            super::invalid_data("未知的飞智握把风格。")
+        );
         ensure!(
             matches!(
                 self.source_mode.as_str(),

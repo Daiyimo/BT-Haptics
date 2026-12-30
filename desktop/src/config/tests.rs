@@ -2190,3 +2190,42 @@ fn flydigi_direct_candidate_allows_only_custom_deep_grip_only_audio() -> Result<
     assert!(start_guard(&legacy, &good).is_err());
     Ok(())
 }
+
+#[test]
+fn flydigi_grip_style_legacy_and_device_scoped_wire_roundtrip() -> Result<()> {
+    let root = Sandbox::new();
+    let fly = flydigi_device(&"A".repeat(64));
+    let north = device();
+    let profile = json!({"audioResponse":"continuous","grip":true,"audioGrip":true,"shoulder":false,"trigger":false});
+    let legacy = normalize(&fly, profile.clone());
+    assert_eq!(legacy["flydigiGripStyle"], "clear");
+    let mut rich = legacy.clone();
+    rich["flydigiGripStyle"] = json!("rich");
+    validate(&rich)?;
+    let saved = write(&root.0, &fly, "profile", rich.clone())?;
+    assert_eq!(saved["flydigiGripStyle"], "rich");
+    let reread = read(&root.0, &fly, "profile")?;
+    assert_eq!(reread["flydigiGripStyle"], "rich");
+    let other = flydigi_device(&"B".repeat(64));
+    assert_eq!(
+        read(&root.0, &other, "profile")?["flydigiGripStyle"],
+        "clear"
+    );
+    assert_eq!(
+        word(&settings(&fly, &reread, 4, 0)?, SOUND_FLAGS) & (1 << 14),
+        1 << 14
+    );
+    assert_eq!(
+        word(&settings(&fly, &legacy, 4, 0)?, SOUND_FLAGS) & (1 << 14),
+        0
+    );
+    let north_profile = normalize(&north, rich.clone());
+    assert_eq!(north_profile["flydigiGripStyle"], "clear");
+    assert_eq!(
+        word(&settings(&north, &north_profile, 4, 0)?, SOUND_FLAGS) & (1 << 14),
+        0
+    );
+    rich["flydigiGripStyle"] = json!("unrecognized");
+    assert!(validate(&rich).is_err());
+    Ok(())
+}
