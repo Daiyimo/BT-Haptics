@@ -96,3 +96,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - 内置游戏预设参考玩家贡献的调参经验和数值，由项目维护者自行调校。`game-presets.js` 的 `source` 记录参考方案或项目自调标识。六路起始档位由 `public-game-levels.js` 提供统一基线。
 - `BT-Haptics` 标记项目自调方案。KP20D、KP40D、KP70、PG01A 和 Fusion-XHaptics 等标记供追溯参考设备或方案，不表示获得相关品牌授权。现有记录未逐项列明玩家贡献者和原始投稿许可。
 - 随包预设不含原样复制的厂商配置文件、曲线文件、音轨或 Fusion 工程。玩家主动导入本机 .cfg 时只提取震动档位。游戏、品牌和设备名称用于标识兼容目标，相关权利归各权利人。
+
+## 飞智公开协议与本机目录边界
+
+- [OpenFlydigi](https://github.com/mkaliaha/openflydigi/tree/94cb58e984a0718632a04d5b818b7b251edb47ca)（CC0）为 37D7:2501 报告布局来源；[SDL HIDAPI Flydigi](https://github.com/libsdl-org/SDL/blob/release-3.4.0/src/joystick/hidapi/SDL_hidapi_flydigi.c) 是交叉核对的公开协议说明（zlib 许可证）。本项目的所有权、DSP、验证和设备侧控制是独立 Rust 实现。
+- [ApexAudio V1](https://github.com/gray-raven-star/ApexAudio/blob/fc6a7af89fc12e351514d465b4c392ee9bbdc022/docs/reference/adapter-protocol.md)，© gray-raven-star 2026，[MIT](https://github.com/gray-raven-star/ApexAudio/blob/fc6a7af89fc12e351514d465b4c392ee9bbdc022/LICENSE)。BT 依据公开接口独立实现消费者和本机受信管道，而非分发或运行其游戏采集器。第三方游戏的媒体、专有适配器、运行时和厂商权限不由该协议授权。
+- 飞智厂商图仅允许用户在本机从已安装客户端读取并以可选私有 sidecar 使用；未嵌入公开构建。目录导入仅白名单游戏基本元数据，不含厂商可执行模块、效果参数、私有地址或素材。Forza 解析依据官方 Data Out 公开字段（FH6、FM2023），独立实现。

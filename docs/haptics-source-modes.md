@@ -4,7 +4,7 @@
 
 本文记录“全量触觉来源模式”第一阶段的研究依据、实现边界和后续计划。基线为 `c08a0825684cacfd56c26bcaadc47663b422d191`；本阶段只改动当前分支的配置、会话守卫、前端和离线测试，不提交、不推送，不触碰旧 `BT-Haptics` 工作树，不改变默认配置、手柄或发布行为。
 
-Phase 2 的飞智八爪鱼 5（APEX 5）离线候选适配另见[飞智 APEX 5 Phase 2 离线适配记录](flydigi-apex5-phase2.md)；Phase 4 新增的 IG_0x 固件映射只读输入与输出边界见[飞智 APEX 5 Phase 4](flydigi-apex5-phase4.md)。它们不改变本文的北通来源模式语义，飞智真实输出仍被硬拒绝。
+Phase 2 的飞智八爪鱼 5（APEX 5）离线候选适配另见[飞智 APEX 5 Phase 2 离线适配记录](flydigi-apex5-phase2.md)；Phase 4 新增的 IG_0x 固件映射只读输入与输出边界见[飞智 APEX 5 Phase 4](flydigi-apex5-phase4.md)。它们是历史阶段；当前特定有线 APEX5 已有严格独立双握把路径、后置 PCM、授权分轨和遥测的软件入口，真实机械扳机/DS/无线仍锁定。请以[当前功能与验证矩阵](flydigi-feature-acceptance.md)为准，本页以下保留第一阶段研究和历史语义，不作为最新版功能清单。
 
 ## 1. 研究证据
 

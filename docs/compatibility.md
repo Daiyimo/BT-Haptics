@@ -26,7 +26,7 @@ Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID �
 
 ### 飞智八爪鱼 5（APEX 5，真机候选）
 
-飞智 APEX 5 作为独立只读候选 provider，精确识别 37D7:2501 的 USB 父设备、MI00 同容器 PnP 功能和 MI02 FFA0 HID 属性，并记录 XInput 四槽。物理槽位与容器尚未直接绑定，故所有应用主动输出都关闭；标准按键/摇杆/LT/RT 仅为未绑定观察。蓝牙别名、其他型号及跨品牌 PID 不绑定、不输出。独立配置使用飞智品牌和容器键，不读取北通旧配置。首页、侧栏和原生测试共享同一原创中性矢量图与布局，未绑定或非标准观察不点亮物理图；精确 APEX5 目标上显式选择标准浏览器 Gamepad 时仅显示“XInput 观察（非物理绑定）”模型层。在已确认物理绑定前，双握把音频仅可模拟验证，独立扳机、体感、M 键、DS、HidHide、UDP 和其他厂商功能均未开放。详见[飞智 APEX 5 Phase 2 离线适配记录](flydigi-apex5-phase2.md)。
+飞智 APEX 5 使用独立 provider，精确识别 37D7:2501 与同容器 IG_0x 固件映射；首页、侧栏和原生测试共享型号图。精确有线 MI02 FFA0:0001、报告结构和严格运行时固件验证通过后，允许主动启动双握把连续音频；特定有线固件 7.0.4.5 左右短脉冲已有真实验收，最新 DSP 的连续音频手感尚待实机回归。只开放有线双握把安全上限与速率，不等同四路 VCM。无线接收、独立扳机阻力、扩展 M/体感、真实虚拟 DS 和 HidHide 仍未验证；不允许借 XInput 观察写设备。自定义来源支持系统/指定进程、四声道后置 PCM、明确授权 ApexAudio 提供端、公开 Forza UDP；每一种来源仍须用户明确选取和启动，并不代表真实游戏都提供所需轨道。详见[当前功能与验证矩阵](flydigi-feature-acceptance.md)，旧 Phase 2/4 为历史记录。
 
 ### 设备能力 DTO v1（Phase 1，2026-12-30）
 
@@ -34,7 +34,7 @@ Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID �
 
 - S6 仅在直连、输入唯一且就绪时声明六位置可用；F4 声明四位置；R4 声明四位置但标记同包/脉冲限制、无真实阻力，游戏脉冲默认关闭；G4 只声明双握把两个可控位置，不声明音频扳机或阻力。
 - 非直连回退只保留已证明的握把两个位置，不提升肩部或扳机。未知/无能力表的型号、路径不匹配、VID 冲突、歧义、待机、无输入和会话占用均按保守结果输出。
-- 飞智 APEX 5 仅在精确 37D7:2501 证据下识别为只读候选：物理双握把与阻力意图分开记录，软件音频 0、物理绑定未验证、`applicationEligible=false`。不推断额外 VCM。
+- 飞智 APEX 5 的基础 DTO v1 和 XInput/DS 物理绑定仍保守未验证。独立有线 directGrip 候选路由允许在重新扫描和运行时核验后启用双握把音频；UI 区分4个物理反馈位置、候选2个音频握把以及运行时实际状态。不推断额外 VCM。
 - Web 展示辅助同时核对 DTO 与外层设备身份/守卫（`pid`、`modelCode`、`direct`、`input`、`sessionAttached`、`access`、`brand/provider`、`dsBridge` 版本与策略）；显式只读/候选/`outputVerified=false` 的飞智包装不能借北通 DTO 获得正输出，伪造或矛盾声明回退为未识别且零输出。HTTP 无路径，浏览器不要求路径。
 - 完整 schema、字段语义、型号矩阵和测试边界见[设备能力 DTO v1](device-capabilities.md)。
 
@@ -88,9 +88,9 @@ Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID �
 
 节奏脉冲和自适应触觉支持同源音频混合。分区输出适用于握把与扳机可独立下发的机型。没有原生震动的游戏在分区输出下不会产生握把反馈。程序不读取游戏的原生马达强度，音频混合只合成两种声音响应。扳机松开检测依赖唯一匹配的 XInput 手柄，多台同型号设备同时在线时无法区分按键来源。
 
-### 地平线 5 遥测（实验）
+### 北通地平线 5 / 飞智 Forza 多格式遥测（实验）
 
-仅面向同机 FH5 的 324 字节 Dash 数据。参考 [Forza Motorsport 字段说明](https://support.forza.net/hc/en-us/articles/21742934024211-Forza-Motorsport-Data-Out-Documentation) 与 [FH5 报文偏移记录](https://github.com/bebulli/fh5-telemetry#packet-format)。当前没有启用其它赛车协议。暂停或无效数据清除状态，200 ms 未收到有效新帧后进入退振处理。换挡和悬架冲击驱动肩键、握把，刹车及油门滑移估算驱动 LT/RT，无法直接确认 ABS 是否介入。真实游戏及马达效果需实机核验。
+北通原生节奏工作路径仅面向同机 FH5 的 324 字节 Dash 数据。参考 [Forza Motorsport 字段说明](https://support.forza.net/hc/en-us/articles/21742934024211-Forza-Motorsport-Data-Out-Documentation) 与 [FH5 报文偏移记录](https://github.com/bebulli/fh5-telemetry#packet-format)。飞智有线双握把路径另支持显式 FH5/FH6 324 与 FM232/331 格式；独立本机端口默认5310，必须在游戏 Data Out 中明确配置，不从长度猜测游戏、不宣称 ABS 真信号。尚未将新格式推广到北通。暂停或无效数据清除状态，200 ms 未收到有效新帧后进入退振处理。换挡和悬架冲击驱动肩键、握把，刹车及油门滑移估算驱动 LT/RT，无法直接确认 ABS 是否介入。真实游戏及马达效果需实机核验。
 
 ## 验证记录
 
