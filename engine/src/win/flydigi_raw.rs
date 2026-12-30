@@ -17,13 +17,16 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+#[cfg(feature = "lab-raw-probe")]
 use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+#[cfg(feature = "lab-raw-probe")]
 use windows::core::BOOL;
 
 const RAW_QUERY_DEADLINE: Duration = Duration::from_millis(500);
 const RAW_OBSERVE_READ_SLICE: Duration = Duration::from_millis(100);
 static RAW_CANCELLED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "lab-raw-probe")]
 unsafe extern "system" fn cancel_raw(event: u32) -> BOOL {
     let recognized = matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT);
     if recognized {
@@ -32,7 +35,9 @@ unsafe extern "system" fn cancel_raw(event: u32) -> BOOL {
     recognized.into()
 }
 
+#[cfg(feature = "lab-raw-probe")]
 struct RawCancelGuard;
+#[cfg(feature = "lab-raw-probe")]
 impl RawCancelGuard {
     fn install() -> std::result::Result<Self, ProbeError> {
         RAW_CANCELLED.store(false, Ordering::Release);
@@ -41,6 +46,7 @@ impl RawCancelGuard {
         Ok(Self)
     }
 }
+#[cfg(feature = "lab-raw-probe")]
 impl Drop for RawCancelGuard {
     fn drop(&mut self) {
         let _ = unsafe { SetConsoleCtrlHandler(Some(cancel_raw), false) };
@@ -583,6 +589,7 @@ fn query_transport<T: RawTransport>(
     }
 }
 
+#[allow(dead_code)]
 fn basic_button_mask(decoded: &DsDecoded) -> u16 {
     let b = decoded.buttons;
     let mut mask = 0u16;
@@ -619,6 +626,7 @@ fn basic_button_mask(decoded: &DsDecoded) -> u16 {
     mask | dpad
 }
 
+#[allow(dead_code)]
 fn update_summary(
     summary: &mut RawObservationSummary,
     decoded: &DsDecoded,
@@ -718,6 +726,7 @@ fn restore_original<T: RawTransport>(
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn run_raw_observation<T: RawTransport>(
     transport: &mut T,
     observation: Duration,
@@ -874,10 +883,12 @@ pub(super) fn run_raw_observation<T: RawTransport>(
     report
 }
 
+#[cfg(feature = "lab-raw-probe")]
 fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+#[cfg(feature = "lab-raw-probe")]
 fn print_report(report: &RawProbeReport) {
     println!("FLYDIGI_RAW_OBSERVATION_PROBE_V1");
     println!("result={}", if report.ok { "OK" } else { "FAILED" });
@@ -934,6 +945,7 @@ fn print_report(report: &RawProbeReport) {
 
 /// Explicit-confirmation CLI entry. The caller must have matched
 /// `--confirm-raw-observation`; this function never rebinds or retries.
+#[cfg(feature = "lab-raw-probe")]
 pub(super) fn run_cli(path: &str, container: &str) -> super::Result<()> {
     let _cancel = RawCancelGuard::install()?;
     let mut owner = DirectHidOwner::acquire(path, container)?;

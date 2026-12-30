@@ -173,6 +173,12 @@ fn dispatch() -> Result<()> {
         .first()
         .is_some_and(|arg| arg == "--flydigi-raw-observation-probe-v1")
     {
+        #[cfg(not(feature = "lab-raw-probe"))]
+        return Err(
+            "Real raw observation probe is disabled in this build; it requires an explicit --features lab-raw-probe build and separate hardware authorization."
+                .into(),
+        );
+        #[cfg(feature = "lab-raw-probe")]
         return match args.as_slice() {
             [_, path, container, flag] if flag == "--confirm-raw-observation" => {
                 flydigi_raw::run_cli(path, container)
