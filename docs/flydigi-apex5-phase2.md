@@ -1,0 +1,28 @@
+# 飞智八爪鱼 5（APEX 5）Phase 2 只读真机候选
+
+**当前版本只提供检测、候选输入观察和诊断。物理 XInput 槽位绑定未经真机确认，因此应用主动马达输出保持关闭。** APEX 5 的传统游戏 XInput 震动不由本应用控制，纯净模式不会创建音频或输出 worker。测试中的双握把 DSP、模拟 16 位输出和归零只代表软件路径，不代表真机通过。力反馈扳机、原生 M 键、体感、配置写入、四路 VCM、DS 兼容、UDP 触觉均未开放。
+
+## 公开证据与边界
+
+- [飞智官方 PC 连接说明](https://help.flydigi.com/docs/tggqkqa75afq8qfo)：有线和 2.4G PC XInput；非 DInput。
+- [SDL 固定提交](https://github.com/libsdl-org/SDL/blob/1edd62c75c12cbcac6479a52cf8a15284dfa8d7c/src/joystick/usb_ids.h)（Zlib）：37D7:2501 与 FFA0。
+- [OpenFlydigi 固定提交设备研究](https://github.com/mkaliaha/openflydigi/blob/94cb58e984a0718632a04d5b818b7b251edb47ca/docs/research/devices.md)（CC0）：APEX 5 与 APEX 6、Vader 型号及力反馈扳机的区别；相关源文件需逐文件检查 MIT/GPL 等许可证，本轮未复制协议实现。
+- [Linux HID 驱动提案](https://lkml.iu.edu/2612.1/14207.html)（提案，不是 Windows 驱动保证）：37D7:2501 USB/接收器，MI00 XInput、MI01 键鼠、MI02 vendor FFA0；蓝牙可能呈现 045E:02E0。
+- 本地 APEXtoDS 与飞智 5.1.0.12 官方引擎仅作为产品能力研究，不使用其专有代码、二进制或素材。APEX 5 的力反馈扳机不等于 APEX 6 Pro 的四个独立 VCM。
+
+## 只读检测与身份边界
+
+检测精确 37D7:2501 USB 父容器及同容器 MI_00 PnP 设备。MI02 支持真实 Windows COLxx 复合 HID 路径，读取 HidD_GetAttributes/HidP_GetCaps，只有真实 UsagePage=0xFFA0 的采集表面是候选识别证据；其他 TLC 不当作控制接口。MI01 键鼠记录但不打开。拒绝 20BC:2501、37D7:2502、37D7:2401、045E:02E0 及伪 MI_FFA0。
+
+页面可显示候选卡、USB 父/MI00/FFA0、全部四个 XInput 槽位在线及 VID/PID、各 HID 描述符和报告长度。没有唯一完整证据时，不关联候选输入；即使观察到唯一精确槽位，也仅是共存相关性，不能证明物理绑定。candidate=true、verified=false、outputVerified=false，读取到的输入标为未绑定观察；GUI 及 host/API/真实 engine CLI 恒拒绝应用主动震动。浏览器禁止飞智自动绑定和震动。连接是 USB 或 2.4G 未区分，不能按共享 PID 猜测。
+
+独立每物理容器设置键：SHA-256("37D7:2501" + NUL + 容器 ID)，文件 flydigi-37D7-2501-<id>.json，不读取北通全局 legacy/PID-only/profile 及其备份。北通原有路径不变。双握把连续模式的配置与 fake DSP 可测试，但实际输出被冻结，包括深感/自定义；全感、虚拟 DS、扳机协议不可用。通过用户明确选择的纯净模式，始终不启动任何应用音频/马达 worker。
+
+## 真机验证顺序
+
+1. 仅连接一只 APEX 5，有线与接收器分别测试；记录型号、固件、容器、USB MI00/01/02、实际 FFA0 TLC、报告长度、XInput 四槽和 VID/PID，确认页面候选状态与只读输入。
+2. 确认标准按键、摇杆和模拟扳机输入。再接普通 Xbox、北通、同型第二只，进行读-only 拔插/休眠唤醒、重复槽位测试；无确认绑定不输出。
+3. 需要经过可靠物理绑定验证才能启用实际输出。研究受支持的较新 Windows GameInput 直接 device identity（v4 GetContainerId/GetPnpPath/GetXInputDeviceIndex），先核查运行时版本；本轮不安装或升级运行时，不根据候选共存推断绑定。
+4. 只有完成可靠绑定及获得用户明确测试授权之后，才做短、低强度、左右握把单独测试，验证失联后不误写及正常停止清零；当前候选不能执行该步骤。
+
+所有离线回归不调用真实 XInputSetState，不改板载配置、安装驱动、不打开厂商控制接口执行报文。真实硬件、打包浏览器 E2E 和远端 CI 的验证结果独立记录。
