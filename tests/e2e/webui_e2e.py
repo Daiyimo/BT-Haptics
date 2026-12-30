@@ -515,7 +515,7 @@ def check_apex5_mapped_ui(browser, base, token, check, issues):
 def check_706d_ui(page, base, check, out, native):
     # Persist fixture edits in memory only. Never forward a write to hardware.
     device = dict(id='fixture', pid='5173', modelCode='KP70C', name='北通鲲鹏70 6D升级款', art='kunpeng706d.png', transport='usb', channelCount=6,
-                  details='KP70C · 20BC:5173', input=True, access='ready', shoulders=True, direct=True,
+                  details='KP70C · 20BC:5173', input=True, sessionAttached=False, access='ready', shoulders=True, direct=True,
                   nativeRhythm=True, nativeButtons=True, forceTriggers=True, status='肩键震动 · 握把震动 · 扳机力反馈',
                   hardwareCapabilities=s6_hardware_capabilities(),
                   dsBridge=dict(version=1, policy='S6', eligible=True, reason=None, shoulders=True,
@@ -801,6 +801,11 @@ def check_706d_ui(page, base, check, out, native):
         page.locator('#probePad').select_option(index=2)
         wait_until(page, "document.querySelector('#probePair').innerText.includes('50% / 0%')")
         check('selecting a probe leaves settings untouched', page.locator('#saveState').inner_text() == previous_save)
+        probe_selection = page.locator('#probePad').input_value()
+        page.evaluate("async () => { const {refreshDevices} = await import('/workspace.js'); await refreshDevices(); }")
+        wait_until(page, "document.querySelector('#probePair').innerText.includes('50% / 0%')")
+        check('same physical target scan preserves selected stick probe',
+              bool(probe_selection) and page.locator('#probePad').input_value() == probe_selection)
         check('stick tuning is disabled by default', page.locator('#stick-inner').is_disabled())
         page.locator('#stickEnabled').check()
         page.locator('#stick-limit').fill('80')

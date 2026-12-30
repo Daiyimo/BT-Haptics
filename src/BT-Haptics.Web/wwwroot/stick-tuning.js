@@ -240,6 +240,11 @@ export function predictedStick(cfg, raw, previous, dt, history = []) {
   });
 }
 
+// Status/diagnostic rescans of the same target are not a physical switch.
+export function stickProbeIdentity(device) {
+  return device?.id ? JSON.stringify([device.id, device.pid, device.vendorId, device.transport,
+    device.input, device.access]) : "";
+}
 function bindStickComparison() {
   const panel = $("stickTuning"), select = $("probePad");
   const views = ["左摇杆", "右摇杆"].map(label => {
@@ -299,7 +304,14 @@ function bindStickComparison() {
     if (list.some(pad => key(pad) === selected)) select.value = selected;
     if (select.value) frame = requestAnimationFrame(tick);
   }
-  document.addEventListener("bth:device", () => { select.value = ""; refresh(); });
+  let targetIdentity = stickProbeIdentity(state.devices.find(device => device.id === state.selectedId));
+  document.addEventListener("bth:device", event => {
+    const next = stickProbeIdentity(event.detail);
+    if (next === targetIdentity) return;
+    targetIdentity = next;
+    select.value = "";
+    refresh();
+  });
   select.addEventListener("change", refresh);
   for (const event of ["gamepadconnected","gamepaddisconnected"]) window.addEventListener(event, refresh);
   document.addEventListener("visibilitychange", refresh);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
-import { predictedStick, stickResponse } from "../../src/BT-Haptics.Web/wwwroot/stick-tuning.js";
+import { predictedStick, stickResponse, stickProbeIdentity } from "../../src/BT-Haptics.Web/wwwroot/stick-tuning.js";
 
 test("PCHIP matches bridge nodes, deadzones and monotone limits", () => {
   const tuning = {enabled:true, inner:10, outer:10, anti:5, limit:85, quarter:10, middle:40, upper:75};
@@ -47,4 +47,13 @@ test("uneven knots and One Euro match the bridge's 10 ms input vector", () => {
       last = y;
     }
   }
+});
+
+test("stick comparison target identity ignores repeated diagnostics, not real target changes", () => {
+  const target = {id:"a", pid:"5174", vendorId:"20BC", transport:"receiver", input:true, access:"ready"};
+  assert.equal(stickProbeIdentity(target), stickProbeIdentity({...target, status:"new diagnostic"}));
+  for (const change of [{id:"b"}, {pid:"5173"}, {vendorId:"37D7"}, {transport:"usb"},
+    {input:false}, {access:"readonly"}])
+    assert.notEqual(stickProbeIdentity(target), stickProbeIdentity({...target, ...change}));
+  assert.notEqual(stickProbeIdentity(target), stickProbeIdentity(null));
 });
