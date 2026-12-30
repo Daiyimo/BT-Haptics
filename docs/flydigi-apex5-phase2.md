@@ -10,7 +10,7 @@
 - [SDL 固定提交](https://github.com/libsdl-org/SDL/blob/1edd62c75c12cbcac6479a52cf8a15284dfa8d7c/src/joystick/usb_ids.h)（Zlib）：37D7:2501 与 FFA0。
 - [OpenFlydigi 固定提交设备研究](https://github.com/mkaliaha/openflydigi/blob/94cb58e984a0718632a04d5b818b7b251edb47ca/docs/research/devices.md)（CC0）：APEX 5 与 APEX 6、Vader 型号及力反馈扳机的区别；相关源文件需逐文件检查 MIT/GPL 等许可证，本轮未复制协议实现。
 - [Linux HID 驱动提案](https://lkml.iu.edu/2612.1/14207.html)（提案，不是 Windows 驱动保证）：37D7:2501 USB/接收器，MI00 XInput、MI01 键鼠、MI02 vendor FFA0；蓝牙可能呈现 045E:02E0。
-- 本地 APEXtoDS 与飞智 5.1.0.12 官方引擎仅作为产品能力研究，不使用其专有代码、二进制或素材。APEX 5 的力反馈扳机不等于 APEX 6 Pro 的四个独立 VCM。
+- 本地 APEXtoDS 与飞智 5.1.0.12 官方引擎仅作为产品能力研究，不将其专有代码、二进制或素材纳入项目源码或公开发行物；可选本机 sidecar 见下。APEX 5 的力反馈扳机不等于 APEX 6 Pro 的四个独立 VCM。
 
 ## 只读检测与身份边界
 
@@ -24,8 +24,9 @@
 
 - 后台扫描始终更新权威物理清单，不因脏草稿或活动会话跳过，也不附带 `activity=1` 电量读取。默认优先 `ready+input`、`grip+input`、候选输入观察、待机；首次打开活动会话优先会话 owner。用户显式选择、脏草稿和会话 owner 不被自动切换覆盖，改选其他设备仍走原有确认。
 - 选中设备暂离或失联时，实际列表不保留幽灵项，物理目标为 `null`，仅以独立快照展示并保留草稿，不进入演示模式。保存、重置、预设应用、会话启动、马达测试、序列号/配置档位与浏览器输出等入口由真实 handler 再次守卫；停止会话按真实 owner/sessionId 执行。同一 ID 重连恢复草稿，不自动写入。
-- 首页、侧栏和原生测试共用 `gamepad-model.js` 的型号与图形选择。APEX 5 使用项目自绘的中性矢量图 `flydigi-apex5-generic.svg`：中部显示屏轮廓、A 下/Y 上/X 左/B 右的标准布局，右摇杆、左摇杆、十字键、肩键和扳机坐标与监测叠层一致。未知或未匹配型号使用中性 `public-pad.svg`；演示场景保持原鲲鹏 70 6D 图。已有北通 `pad/` 真图与仅 M 键的物理叠层、DS 兼容的独立 PS5 图和布局均不变。已明确型号的北通若没有可信 `art`（且不是 KP70C/明示 706D）使用中性示意图，不再借用 706D 外观；显式 KP70C 或 `kunpeng706d.png` 仍保持原 706D 图。`local-art` 可选包只把演示、显式 KP70C 或明示 706D 的首页与侧栏回退换为本地 `device-kp70c.jpg`；原生测试继续使用坐标校准过的 706D，缺失图与未知型号始终使用中性图。
-- 飞智原生测试仅显示未绑定 XInput 观察，可列出数字与映射表，但不点亮物理手柄图，浏览器震动继续拒绝；切到 DualSense 兼容页后使用独立的 PS5 图、标准按键/摇杆、标签与既有震动路径，不继承飞智观察状态。`candidate=true` 与 `outputVerified=false` 保持 fail-closed。浏览器自动回退只接受无显式 VID/PID 或厂商冲突的 generic Xbox/XInput，并再次要求单输入、单当前物理设备、唯一选中、未 attached、非只读；不同 PID、同 PID 多实体、身份冲突和飞智继续禁止自动绑定及输出。`physicalBinding()` 为下一阶段 IG00 只读映射绑定预留判定接口；本轮不读取或写入真实 HID，不扩大为 Phase 3/4。
+- 首页、侧栏和原生测试共用 `gamepad-model.js` 的型号与图形选择。APEX 5 使用项目自绘的中性矢量图 `flydigi-apex5-generic.svg`：中部显示屏轮廓、A 下/Y 上/X 左/B 右的标准布局，右摇杆、左摇杆、十字键、肩键和扳机坐标与监测叠层一致。未知或未匹配型号使用中性 `public-pad.svg`；无物理目标且没有 browser-only 未知输入时，原生测试显示 `/kunpeng706d.png` 的“北通鲲鹏70 6D · 未连接预览／默认示意”，沿用原 706D 坐标与静态 M 区，但不显示连接、输入高亮或马达数据；出现未知/未绑定浏览器输入时切换为中性示意图和数字观察，输入列表变化与 `bth:device` 事件都会更新图。演示场景保持原鲲鹏 70 6D 图。已有北通 `pad/` 真图与仅 M 键的物理叠层、DS 兼容的独立 PS5 图和布局均不变。已明确型号的北通若没有可信 `art`（且不是 KP70C/明示 706D）使用中性示意图，不再借用 706D 外观；显式 KP70C 或 `kunpeng706d.png` 仍保持原 706D 图。`local-art` 可选包只把演示、显式 KP70C 或明示 706D 的首页与侧栏回退换为本地 `device-kp70c.jpg`；原生测试继续使用坐标校准过的 706D，缺失图与未知型号始终使用中性图。
+- 可选本地 APEX5 sidecar：仅当 exe 同级的固定文件 `local-art/apex5.png` 存在且通过长度 146667、PNG 签名/IHDR 492×340 与 SHA-256 `923464E07DABE43A2FEB8B2606337B5A5968B4562B69F3A2730066E6FCF4F320` 校验时，启动器在 classes/identity 之前缓存该字节并添加 `local-apex5-art` class，固定路由 `/apex5-local.png` 才返回 `image/png`；缺失、非法、不可读或异常 reparse/symlink 均 404 并回退通用 SVG。该资源由用户本机 Flydigi Space Station v5.1.0.12 提供，已核验对应其正常静态资源 `resources/app.asar` 内 `/.vite/renderer/main_window/images/products/legacy/k5/128/main.png`（`k5/main.png` 同字节），标准 APEX5 而非 f5/VADER；放置 sidecar 后重新启动 BT-Haptics 生效；版权归原权利人，本项目不复制、不嵌入、不打包、不再分发，也不声称拥有再分发权或确认具体皮肤变体。本地照片使用独立 `APEX5_LOCAL_LAYOUT`：492×340 全帧均匀缩放到 900×650，x=0、y≈14.02439、宽 900、高≈621.95122；仅精确 APEX5 且 sidecar 可用时首页/侧栏/原生测试共用 `/apex5-local.png`。View/Menu 使用测量中心和 ±38° 斜置，LB/RB 为保守顶部近似，隐藏 LT/RT/Home 与 M；正面 logo 不推断为 Home。通用无 sidecar 仍使用基线 SVG 与 `APEX5_LAYOUT`。`/local-art/` 被 git 忽略，不参与构建或公共发布。
+- 飞智原生测试仅显示未绑定 XInput 观察，可列出数字与映射表，但不点亮物理手柄图，浏览器震动继续拒绝；切到 DualSense 兼容页后使用独立的 PS5 图、标准按键/摇杆、标签与既有震动路径，不继承飞智观察状态。`candidate=true` 与 `outputVerified=false` 保持 fail-closed。浏览器自动回退只接受无显式 VID/PID 或厂商冲突的 generic Xbox/XInput，并再次要求单输入、单当前物理设备、唯一选中、未 attached、非只读；不同 PID、同 PID 多实体、身份冲突和飞智继续禁止自动绑定及输出。本地照片只改变外观与热点几何，不改变能力、访问、绑定或输出限制。`physicalBinding()` 为下一阶段 IG00 只读映射绑定预留判定接口；本轮不读取或写入真实 HID，不扩大为 Phase 3/4。
 
 ## 真机验证顺序
 

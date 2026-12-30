@@ -24,7 +24,7 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 - `routing.js`：hash 路由
 - `workspace.js`：权威物理设备清单、选择状态机（含断线展示快照与草稿）、音频源、会话状态与页面刷新
 - `hardware-capabilities.js`：设备能力 DTO v1 的归一化、一致性校验与旧版回退；导出 `capabilityControls` 和 `audioRoute`，WebUI 用它决定可用位置、触发类型、共享报告所有权、预览与马达通道，未验证 DTO 只安全降级为双握把
-- `gamepad-model.js`：首页、侧栏与原生测试共享的型号/图形选择、APEX 5 原创布局坐标和只读物理绑定判定边界
+- `gamepad-model.js`：首页、侧栏与原生测试共享的型号/图形选择、无目标 706D 未连接预览、未知/未绑定浏览器输入中性观察、APEX 5 基线布局与可选本地 sidecar 独立几何、只读物理绑定判定边界
 - `profile.js`：参数表单与配置持久化
 - `presets.js`：预设管理
 - `dualsense.js`：桥接状态与播放格式检查
