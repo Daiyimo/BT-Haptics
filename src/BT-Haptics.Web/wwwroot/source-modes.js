@@ -228,6 +228,7 @@ export function validateSourceProfile(profile, device) {
       : "纯净模式需要唯一匹配的物理 XInput 输入；当前未检测到。";
   }
   if (mode === "deep" && device?.gripContinuous === true) {
+    if (profile.flydigiInputSource === "rear") return "四声道后置 PCM 仅支持自定义来源；请选择系统或指定进程混音。";
     if (!isFlydigiDirect(device) && !hasPhysicalInput(device))
       return "飞智 APEX 5 深感需要唯一在线且身份匹配的 XInput 手柄；请检查连接或断开同型号的其他手柄。";
     if (profile.audioResponse !== "continuous")
@@ -267,6 +268,7 @@ export function validateSourceProfile(profile, device) {
 
 function changedFields(before, after) {
   const rows = [];
+  if (before.flydigiInputSource !== after.flydigiInputSource) rows.push("飞智输入来源：" + (before.flydigiInputSource || "system") + " → " + (after.flydigiInputSource || "system"));
   if (sourceModeOf(before) !== sourceModeOf(after))
     rows.push(`来源模式：${sourceModeLabel(sourceModeOf(before))} → ${sourceModeLabel(sourceModeOf(after))}`);
   if (before.audioResponse !== after.audioResponse) {
@@ -350,7 +352,7 @@ export function applySourceMode(profile, requested, device) {
     // feedback is a separate, currently locked capability. Deep mode is a
     // continuous two-grip audio mode: it never enables a closed grip output
     // and it never advertises shoulder/trigger/native rhythm channels.
-    next = { ...profile, sourceMode: mode, audioResponse: "continuous", previousChannels: null,
+    next = { ...profile, ...(profile.flydigiInputSource === "rear" && { flydigiInputSource: "system" }), sourceMode: mode, audioResponse: "continuous", previousChannels: null,
       dialogueStrength: 0, dialogue: false, bgm: false, gripBgm: false, shoulderBgm: false,
       shoulder: false, trigger: false, adaptiveTriggers: false, triggerPress: false,
       triggerVibration: false, audioGrip: true, mixGrip: false, adapterInput: false, gamePreset: null };

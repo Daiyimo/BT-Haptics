@@ -4,7 +4,7 @@ import { loadRack } from "./effect-rack.js";
 import { readSticks, loadSticks } from "./stick-tuning.js";
 import { request, toast } from "./api.js";
 import { syncGripRoute, updateModeAvailability } from "./audio-controls.js";
-import { effectFields, cloneDualSense, cloneProfile, flydigiGripStyle, loadChannel, readProfileFromForm, sanitizeProfileForDevice } from "./channels.js";
+import { effectFields, cloneDualSense, cloneProfile, flydigiGripStyle, flydigiInputSource, loadChannel, readProfileFromForm, sanitizeProfileForDevice } from "./channels.js";
 import { gameMixes } from "./game-presets.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { changeAudioResponse, preserveActiveSourceMode, sourceModeOf, sourceModeSwitchNotice } from "./source-modes.js";
@@ -29,6 +29,7 @@ export function applyProfileToForm() {
   const controls = capabilityControls(editableDevice());
   $("audioResponse").value = profile.audioResponse || "continuous";
   if ($("flydigiGripStyle")) $("flydigiGripStyle").value = flydigiGripStyle(profile.flydigiGripStyle);
+  if ($("flydigiInputSource")) $("flydigiInputSource").value = flydigiInputSource(profile.flydigiInputSource);
   $("blendEnabled").checked = !!profile.blendEnabled;
   $("blendRatio").value = profile.adaptiveShare ?? 50;
   for (const key of effectFields) setRange("mix-" + key, profile.effects?.[key] ?? 100, "mix-" + key + "-value");
@@ -278,7 +279,8 @@ export async function applyGripCompatible() {
 
 export function applySavedProfile(mode, saved) {
   if (mode === "audio") {
-    if (saved.data.gamePreset !== state.profile?.gamePreset || saved.data.audioResponse !== state.profile?.audioResponse) {
+    if (saved.data.gamePreset !== state.profile?.gamePreset || saved.data.audioResponse !== state.profile?.audioResponse || (saved.data.flydigiInputSource ?? "system") !== (state.profile?.flydigiInputSource ?? "system")) {
+      state.rearSelection = null;
       state.audioProcessId = "";
       state.suggestGame = saved.data.audioResponse === "adaptive" && !!saved.data.gamePreset;
     }

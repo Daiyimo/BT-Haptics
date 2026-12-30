@@ -18,6 +18,8 @@ export function flydigiGripStyle(value) {
   return value === "rich" ? "rich" : "clear";
 }
 
+export function flydigiInputSource(value) { return ["process", "rear"].includes(value) ? value : "system"; }
+
 export function cloneProfile(profile) {
   return {
     ...profile,
@@ -62,8 +64,9 @@ export function sanitizeProfileForDevice(profile, device) {
   const next = { ...profile };
   if (device?.brand === "flydigi" && device?.provider === "flydigi") {
     next.flydigiGripStyle = flydigiGripStyle(next.flydigiGripStyle);
+    next.flydigiInputSource = flydigiInputSource(next.flydigiInputSource);
     next.adapterInput = false;
-  } else delete next.flydigiGripStyle;
+  } else { delete next.flydigiGripStyle; delete next.flydigiInputSource; }
   if (!controls.shoulders) {
     next.shoulder = false;
     next.shoulderPress = false;
@@ -144,7 +147,7 @@ export function readProfileFromForm() {
   const controls = capabilityControls(device);
   profile.sourceMode = sourceModeOf(profile);
   profile.audioResponse = $("audioResponse").value;
-  if (flydigiGripStyleAvailable(device)) profile.flydigiGripStyle = flydigiGripStyle($("flydigiGripStyle")?.value ?? profile.flydigiGripStyle);
+  if (flydigiGripStyleAvailable(device)) { profile.flydigiGripStyle = flydigiGripStyle($("flydigiGripStyle")?.value ?? profile.flydigiGripStyle); profile.flydigiInputSource = flydigiInputSource($("flydigiInputSource")?.value ?? profile.flydigiInputSource); }
   profile.blendEnabled = $("blendEnabled").checked;
   profile.adaptiveShare = Number($("blendRatio").value);
   profile.rack = readRack();

@@ -576,6 +576,7 @@ async function loadDeviceData(device) {
   state.sourceModeUndo = null;
   state.keepSourceModeUndo = false;
   state.audioProcessId = "";
+  state.rearSelection = null; state.rearEndpoints = [];
   state.suggestGame = false;
   state.profile = null;
   state.profileTags = {};
@@ -629,7 +630,7 @@ async function loadDeviceData(device) {
     if (state.profile && usesGameAudio()) {
       state.suggestGame = !!state.profile.gamePreset;
       refreshAudioProcesses();
-    }
+    } else if (state.profile) refreshSetupAudio();
     const names = ["配置", "预设列表", "DualSense 配置"];
     const failures = results.map((result, index) => result.status === "rejected"
       ? `${names[index]}（${result.reason?.message || "请求失败"}）` : "").filter(Boolean);

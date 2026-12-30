@@ -8,7 +8,7 @@ import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { applyGripCompatible, applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
 import { navigateTo, renderRoute, setView } from "./routing.js";
-import { gameOnly, refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
+import { gameOnly, refreshAudioProcesses, refreshRearEndpoints, refreshSetupAudio, renderSession, rearTarget, sourceTargetBlocked, usesGameAudio } from "./session-view.js";
 import { adapterInputChange, adapterInputSwitchNotice, applyReplacementSourceMode, applySourceMode, markManualSourceMode, restoreSourceModeUndo, sourceModeDescription, sourceModeLabel, sourceModeMotorIssue, sourceModeOf, sourceModeStartBlocker, sourceModeSwitchNotice, sourceModeUndoSnapshot } from "./source-modes.js";
 import { bindRack } from "./effect-rack.js";
 import { bindSticks } from "./stick-tuning.js";
@@ -28,8 +28,9 @@ export async function toggleSession() {
   const mode = state.mode;
   const selection = state.loadRevision, edit = state.editRevision;
   const audioProcessId = usesGameAudio() ? state.audioProcessId : "";
+  const rear = rearTarget();
   if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !hasModeProfile(mode) || state.loading || state.saving
-      || (usesGameAudio() && (!audioProcessId || state.audioProcessesLoading))))) return;
+      || sourceTargetBlocked()))) return;
   if (!activeSession() && (!device || selectedDevice()?.id !== device.id)) return;
   const isolatePhysical = mode === "dualsense" && isolationRequested();
   if (!activeSession() && mode === "dualsense") {
@@ -52,7 +53,7 @@ export async function toggleSession() {
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;
       if (!device || device.id !== state.selectedId || selectedDevice()?.id !== device.id
-          || selection !== state.loadRevision || edit !== state.editRevision) return;
+          || selection !== state.loadRevision || edit !== state.editRevision || (rear && rear !== rearTarget()) || (audioProcessId && audioProcessId !== state.audioProcessId)) return;
       const sourceIssue = mode === "audio" ? sourceModeStartBlocker(state.profile, editableDevice()) : "";
       if (sourceIssue) {
         toast(sourceIssue, true);
@@ -68,7 +69,7 @@ export async function toggleSession() {
         method: "POST",
         headers: tag ? { "If-Match": tag } : {},
         body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id,
-          ...(mode === "dualsense" && { isolatePhysical }), ...(audioProcessId && { audioProcessId }) })
+          ...(mode === "dualsense" && { isolatePhysical }), ...(audioProcessId && { audioProcessId }), ...(rear && { rearEndpointId:rear.id, rearChannelMask:rear.mask }) })
       });
     }
     await pollStatus();
@@ -356,6 +357,19 @@ export function bindEvents() {
     if (!tile || tile.disabled || select.disabled || !state.profile || tile.dataset.response === select.value) return;
     select.value = tile.dataset.response;
     select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  $("setupRearRefresh")?.addEventListener("click", refreshRearEndpoints);
+  $("setupRearEndpoint")?.addEventListener("change", event => {
+    const target = state.rearEndpoints?.find(d=>d.id===event.target.value);
+    state.rearSelection = target ? {deviceId:state.selectedId, revision:state.loadRevision, target} : null;
+    renderSession(state.session);
+  });
+  $("flydigiInputSource")?.addEventListener("change", () => {
+    if (activeSession() || state.loading || state.saving || state.busy || !state.profile) { applyProfileToForm(); return; }
+    if ($("flydigiInputSource").value === "rear" && sourceModeOf(state.profile) !== "custom") { applyProfileToForm(); return; }
+    state.audioProcessId = ""; state.rearSelection = null; state.suggestGame = false;
+    state.profile.flydigiInputSource = $("flydigiInputSource").value;
+    markDirty("audio"); renderSession(state.session); refreshSetupAudio();
   });
   $("flydigiGripStyle")?.addEventListener("change", () => {
     if (activeSession() || state.loading || !state.profile) {

@@ -472,7 +472,9 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         if req.method=='GET' and path=='/api/audio/default-playback':
             return route.fulfill(json=dict(name='fixture playback'))
         if req.method=='GET' and path=='/api/audio/processes':
-            return route.fulfill(json=[])
+            return route.fulfill(json=[dict(id='12:34',pid=12,name='Synthetic game process')])
+        if req.method=='GET' and path=='/api/audio/rear-endpoints':
+            return route.fulfill(json=[dict(id='{fixture-quad}',mask=0x33,rateHz=48000,channels=4,name='Synthetic quad rear')])
         if req.method=='GET' and path=='/api/test/input/2501':
             return route.fulfill(json=mapped_input_fixture(device['id'], group='IG_02'))
         if req.method=='POST' and path=='/api/session/start':
@@ -554,6 +556,35 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         check('APEX5 explicit stop targets current session, no hidden writes',
               len(writes)==2 and writes[1][0]=='/api/session/stop' and
               writes[1][1].get('sessionId')=='550e8400-e29b-41d4-a716-446655440000',repr(writes))
+        # Explicit process and rear selections never start, retain or substitute a target automatically.
+        for source, selector, value, target in (
+            ('process','#setupAudioProcess','12:34',dict(audioProcessId='12:34')),
+            ('rear','#setupRearEndpoint','{fixture-quad}',dict(rearEndpointId='{fixture-quad}',rearChannelMask=0x33)),
+        ):
+            page.evaluate("location.hash='#tuning'")
+            page.locator('#flydigiInputSource').wait_for(state='visible')
+            page.locator('#flydigiInputSource').select_option(source)
+            page.evaluate("location.hash='#workspace'")
+            page.locator(selector).wait_for(state='visible')
+            wait_until(page,f"Array.from(document.querySelector({json.dumps(selector)}).options).some(o=>o.value==={json.dumps(value)})")
+            check('Explicit '+source+' starts with no selected target and no fallback',
+                  page.locator(selector).input_value()=='' and page.locator('#sessionButton').is_disabled())
+            page.locator(selector).select_option(value)
+            wait_until(page,"!document.querySelector('#sessionButton').disabled")
+            page.locator('#sessionButton').click()
+            wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.directGripOwnerVerified===true;}")
+            expected=dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',**target)
+            check('Explicit '+source+' request includes exactly selected typed target and saved source',
+                  writes[-1]==('/api/session/start',expected,'"fixture-rich"') and style_writes[-1][0].get('flydigiInputSource')==source,repr(writes[-1]))
+            page.evaluate("location.hash='#tuning'")
+            wait_until(page,"document.querySelector('#flydigiInputSource').disabled")
+            check('Active '+source+' source is locked',page.locator('#flydigiInputSource').is_disabled())
+            page.evaluate("location.hash='#workspace'")
+            page.locator('#sessionButton').click()
+            wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.state==='stopped';}")
+        check('All three explicit starts have matching isolated stops; no other writes',
+              [w[0] for w in writes]==['/api/session/start','/api/session/stop']*3,repr(writes))
+
     finally:
         page.close()
 

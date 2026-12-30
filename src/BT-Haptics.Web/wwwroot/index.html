@@ -169,6 +169,10 @@
                   <select id="setupAudioProcess" aria-labelledby="setupPlaybackLabel" aria-describedby="setupPlaybackHint"><option value="">请选择游戏进程</option></select>
                   <button class="secondary-button compact-button setup-refresh" id="setupProcessRefresh" type="button" aria-label="刷新音频进程" title="刷新音频进程"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
                 </div>
+                <div class="setup-field-row" id="setupRearRow" hidden>
+                  <select id="setupRearEndpoint" aria-label="四声道后置 PCM 端点"><option value="">请选择明确的四声道播放端点</option></select>
+                  <button class="secondary-button compact-button setup-refresh" id="setupRearRefresh" type="button" aria-label="刷新后置 PCM 端点"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
+                </div>
                 <small id="setupPlaybackHint">Windows 默认播放设备</small>
               </div>
             </div>
@@ -396,6 +400,10 @@
                 <option value="clear">清晰冲击 · 降低持续伴奏</option>
                 <option value="rich">丰富层次 · 保留更多低频环境</option>
               </select></label>
+              <label class="field"><span>飞智输入来源</span><select id="flydigiInputSource" aria-describedby="flydigiInputSourceHint">
+                <option value="system">系统全混音</option><option value="process">指定游戏进程混音</option><option value="rear">四声道后置 PCM（手动）</option>
+              </select></label>
+              <p id="flydigiInputSourceHint" class="panel-hint">进程混音不等于独立音轨；指定四声道后置只读取明确的后两声道，不代表游戏原生触觉已验证。仅自定义可选后置，切换前停止会话。</p>
               <p id="flydigiGripStyleHint" class="panel-hint">低频与中高频动态提取，突出短击并抑制持续震动；只控制两个握把的幅值，不等同独立音轨。保存后生效，切换前停止会话。</p>
             </section>
             <p class="panel-hint" id="audioOutputIssue" role="status" hidden></p>
