@@ -394,7 +394,8 @@ export function mappedInputReport(report, deviceId, expectedGroup = null) {
       report.outputVerified !== false || report.available !== true || report.state !== "valid" ||
       report.triggers !== null || report.extraButtons !== null || typeof report.message !== "string" ||
       !Number.isInteger(report.lastValidAgeMs) || report.lastValidAgeMs < 0 ||
-      !Number.isInteger(report.retryAfterMs) || report.retryAfterMs < 0) return null;
+      !Number.isInteger(report.retryAfterMs) || report.retryAfterMs < 0 ||
+      (report.sampleSequence !== undefined && (!Number.isSafeInteger(report.sampleSequence) || report.sampleSequence <= 0))) return null;
   const interfaceGroup = mappedGroup(report, expectedGroup);
   if (!interfaceGroup) return null;
   if (!Number.isInteger(report.buttons) || report.buttons < 0 || report.buttons > 0xffff ||
@@ -406,7 +407,8 @@ export function mappedInputReport(report, deviceId, expectedGroup = null) {
   return {
     interfaceGroup,
     buttons: report.buttons, axes: report.axes.slice(), hat: report.hat, z: report.z,
-    lastValidAgeMs: report.lastValidAgeMs, retryAfterMs: report.retryAfterMs, message: report.message
+    lastValidAgeMs: report.lastValidAgeMs, retryAfterMs: report.retryAfterMs, message: report.message,
+    ...(report.sampleSequence !== undefined ? { sampleSequence: report.sampleSequence } : {})
   };
 }
 

@@ -17,16 +17,17 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::{Devices::HumanInterfaceDevice::*, Foundation::GENERIC_READ};
 
 pub(super) const SOURCE: &str = "ig00-hid-mapped";
 pub(super) const REPORT_BYTES: u16 = 15;
 pub(super) const FRESH_MS: u64 = 250;
-const REFRESH_MS: u64 = 50;
+const REFRESH_MS: u64 = 8;
 const READ_TIMEOUT_MS: u32 = 120;
 const RETRY_MS: u64 = 120;
 const DISCONNECTED_RETRY_MS: u64 = 250;
+const DEMAND_IDLE: Duration = Duration::from_millis(350);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -291,7 +292,10 @@ pub(super) struct Sample {
     /// Standard Xbox diagram bit layout: A/B/X/Y, LB/RB, View/Menu, LS/RS,
     /// dpad at bits 12..15. Bits 6/7 (independent LT/RT) and Home are never set.
     pub buttons: u16,
-    /// X, Y, Rx, Ry normalized to -1..1 with Y/Ry inverted for XInput.
+    /// X, Y, Rx, Ry normalized directly to -1..1 in the measured IG raw
+    /// coordinate convention: raw 0 -> -1, 32768 -> 0, 65535 -> +1. The
+    /// physical IG raw stream already has +Y down (matching the standard
+    /// Gamepad/Canvas diagram); do not apply a second XInput-style inversion.
     pub axes: [f64; 4],
     pub hat: Option<u8>,
     pub z: ZValue,
@@ -314,11 +318,6 @@ fn axis(value: u16) -> f64 {
     let signed = i32::from(value) - 32768;
     let scale = if signed < 0 { 32768.0 } else { 32767.0 };
     (f64::from(signed) / scale).clamp(-1.0, 1.0)
-}
-
-fn inverted(value: u16) -> f64 {
-    let value = axis(value);
-    if value == 0.0 { 0.0 } else { -value }
 }
 
 fn hat_bits(hat: Option<u8>) -> u16 {
@@ -354,7 +353,7 @@ impl Sample {
         }
         Some(Self {
             buttons: standard_buttons(raw.buttons, raw.hat),
-            axes: [axis(raw.x), inverted(raw.y), axis(raw.rx), inverted(raw.ry)],
+            axes: [axis(raw.x), axis(raw.y), axis(raw.rx), axis(raw.ry)],
             hat: raw.hat,
             z: ZValue {
                 raw: raw.z,
@@ -519,15 +518,6 @@ pub(super) fn inspect_handle(file: &OwnedHandle) -> Result<Descriptor> {
     Ok(inspect_preparsed(file)?.1)
 }
 
-fn decode_file(file: &OwnedHandle, expected: &Descriptor, report: &mut [u8]) -> Result<Sample> {
-    let (preparsed, descriptor) = inspect_preparsed(file)?;
-    ensure!(
-        descriptor == *expected && valid_descriptor(&descriptor),
-        "IG_0x HID 描述在读取期间发生变化。"
-    );
-    decode_report(&preparsed, descriptor.report_id, report)
-}
-
 fn usage_value(
     preparsed: &Preparsed,
     usage: u16,
@@ -675,6 +665,7 @@ pub(super) enum Lookup {
 struct Cached {
     sample: Sample,
     sampled_at: Instant,
+    sequence: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -691,6 +682,7 @@ pub(super) struct TargetState {
     flight: Option<Flight>,
     status: Status,
     status_at: Option<Instant>,
+    last_demand: Option<Instant>,
 }
 
 impl TargetState {
@@ -759,6 +751,7 @@ impl TargetState {
             self.cached = None;
             self.status = Status::None;
             self.status_at = None;
+            self.last_demand = None;
         }
     }
 
@@ -772,7 +765,29 @@ impl TargetState {
         });
         self.status = Status::None;
         self.status_at = Some(now);
+        self.last_demand = Some(now);
         true
+    }
+
+    pub(super) fn demand(&mut self, now: Instant) {
+        self.last_demand = Some(now);
+    }
+
+    fn worker_allowed(
+        &self,
+        identity: &MappedIdentity,
+        token: u64,
+        generation: u64,
+        now: Instant,
+    ) -> bool {
+        self.current.as_ref() == Some(identity)
+            && self.generation == generation
+            && self
+                .flight
+                .is_some_and(|flight| flight.token == token && flight.generation == generation)
+            && self
+                .last_demand
+                .is_some_and(|at| now.saturating_duration_since(at) < DEMAND_IDLE)
     }
 
     pub(super) fn confirm(
@@ -811,6 +826,14 @@ impl TargetState {
         {
             return false;
         }
+        if sampled_at > now
+            || self
+                .cached
+                .as_ref()
+                .is_some_and(|c| sampled_at < c.sampled_at)
+        {
+            return false;
+        }
         // sampled_at is the instant the HID read actually completed, before
         // the slower post-read identity/descriptor checks. A sample that
         // reaches acceptance after its TTL is never reported as fresh.
@@ -820,10 +843,27 @@ impl TargetState {
             self.status_at = Some(now);
             return false;
         }
-        self.cached = Some(Cached { sample, sampled_at });
+        self.cached = Some(Cached {
+            sample,
+            sampled_at,
+            sequence: NEXT_SAMPLE_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+        });
         self.status = Status::Valid;
         self.status_at = Some(now);
         true
+    }
+
+    fn accept_for_worker(
+        &mut self,
+        token: u64,
+        identity: &MappedIdentity,
+        generation: u64,
+        sample: Sample,
+        sampled_at: Instant,
+        now: Instant,
+    ) -> bool {
+        self.worker_allowed(identity, token, generation, now)
+            && self.accept(token, identity, generation, sample, sampled_at, now)
     }
 
     pub(super) fn fail_confirmed(
@@ -874,6 +914,7 @@ impl TargetState {
         self.cached = None;
         self.status = Status::Disconnected;
         self.status_at = Some(now);
+        self.last_demand = None;
     }
 
     fn release(&mut self, token: u64) {
@@ -885,6 +926,7 @@ impl TargetState {
 
 static TARGETS: LazyLock<Mutex<HashMap<String, TargetState>>> = LazyLock::new(Default::default);
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+static NEXT_SAMPLE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 struct FlightLease {
     target: String,
@@ -957,12 +999,18 @@ fn worker(
             return;
         }
     };
-    match inspect_handle(&file) {
-        Ok(descriptor) if descriptor == verified.descriptor => {}
+    let (preparsed, descriptor) = match inspect_preparsed(&file) {
+        Ok((preparsed, descriptor)) if descriptor == verified.descriptor => (preparsed, descriptor),
         _ => {
             fail(Status::Invalid);
             return;
         }
+    };
+    // Bound per-handle queued input when supported; no manufacturer command
+    // or persistent device setting is involved. Flush pre-observation data.
+    unsafe {
+        let _ = HidD_SetNumInputBuffers(file.as_raw_handle(), 8);
+        let _ = HidD_FlushQueue(file.as_raw_handle());
     }
     let mut request = match Request::new(&file, REPORT_BYTES, lease.clone()) {
         Ok(request) => request,
@@ -975,65 +1023,90 @@ fn worker(
         fail(Status::Disconnected);
         return;
     }
-    let outcome = match request.wait_exact(READ_TIMEOUT_MS) {
-        Ok(Some(data)) => {
-            // Record completion immediately, before post-read CM/HID checks and
-            // decoding. The age shown to the UI starts here, not after them.
-            let completed = Instant::now();
-            Ok(Some((data.to_vec(), completed)))
-        }
-        Ok(None) => Ok(None),
-        Err(error) => Err(error),
-    };
-    // Recheck both the live HID metadata on this handle and the full CM chain
-    // after every completed read, including timeout/error paths. A late report
-    // from a removed or replaced interface is dropped before it is decoded.
-    match inspect_handle(&file) {
-        Ok(descriptor) if descriptor == verified.descriptor => {}
-        _ => {
-            fail(Status::Disconnected);
+    let mut last_begin = Instant::now();
+    let mut last_metadata = Instant::now();
+    let mut last_full = Instant::now();
+    let mut timed_out = false;
+    loop {
+        let allowed = {
+            let mut targets = TARGETS.lock().unwrap_or_else(|error| error.into_inner());
+            targets.get_mut(&target).is_some_and(|state| {
+                state.worker_allowed(&identity, token, generation, Instant::now())
+            })
+        };
+        if !allowed {
             return;
         }
-    }
-    match flydigi::verify_ig(&path) {
-        Some(after) if after.identity == identity && after.descriptor == verified.descriptor => {}
-        _ => {
-            fail(Status::Disconnected);
-            return;
+        let now = Instant::now();
+        if now.saturating_duration_since(last_metadata) >= Duration::from_millis(100) {
+            last_metadata = now;
+            if inspect_handle(&file).is_ok_and(|current| current == descriptor) {
+                // continue with the original preparsed data: exact descriptor
+                // is independently reacquired and checked on this same handle.
+            } else {
+                fail(Status::Disconnected);
+                return;
+            }
         }
-    }
-    let (sample, sampled_at) = match outcome {
-        Ok(Some((mut report, completed))) => {
-            match decode_file(&file, &verified.descriptor, &mut report) {
-                Ok(sample) => (sample, completed),
-                Err(_) => {
-                    fail(Status::Invalid);
+        if now.saturating_duration_since(last_full) >= Duration::from_millis(250) {
+            last_full = now;
+            match flydigi::verify_ig(&path) {
+                Some(after)
+                    if after.identity == identity && after.descriptor == verified.descriptor => {}
+                _ => {
+                    fail(Status::Disconnected);
                     return;
                 }
             }
         }
-        Ok(None) => {
-            fail(Status::Timeout);
-            return;
+        match request.wait_exact(20) {
+            Ok(Some(data)) => {
+                let completed = Instant::now();
+                let mut report = [0u8; REPORT_BYTES as usize];
+                report.copy_from_slice(data);
+                let sample = match decode_report(&preparsed, descriptor.report_id, &mut report) {
+                    Ok(sample) => sample,
+                    Err(_) => {
+                        fail(Status::Invalid);
+                        return;
+                    }
+                };
+                let accepted = {
+                    let mut targets = TARGETS.lock().unwrap_or_else(|error| error.into_inner());
+                    targets.get_mut(&target).is_some_and(|state| {
+                        state.accept_for_worker(
+                            token,
+                            &identity,
+                            generation,
+                            sample,
+                            completed,
+                            Instant::now(),
+                        )
+                    })
+                };
+                if !accepted {
+                    return;
+                }
+                timed_out = false;
+                if request.begin(false).is_err() {
+                    fail(Status::Disconnected);
+                    return;
+                }
+                last_begin = Instant::now();
+            }
+            Ok(None) => {
+                if !timed_out && last_begin.elapsed().as_millis() >= u128::from(READ_TIMEOUT_MS) {
+                    timed_out = true;
+                    fail(Status::Timeout);
+                }
+                // The same overlapped request remains pending. Never begin a
+                // second request while this one has not completed.
+            }
+            Err(_) => {
+                fail(Status::Invalid);
+                return;
+            }
         }
-        Err(_) => {
-            fail(Status::Invalid);
-            return;
-        }
-    };
-    if let Some(state) = TARGETS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get_mut(&target)
-    {
-        state.accept(
-            token,
-            &identity,
-            generation,
-            sample,
-            sampled_at,
-            Instant::now(),
-        );
     }
 }
 
@@ -1179,7 +1252,7 @@ pub(super) fn read(device: &Value) -> Result<Value> {
     };
     let Some(observed) = observed else {
         forget(id);
-        return Ok(unavailable(id, &group_text, "disconnected", 25));
+        return Ok(unavailable(id, &group_text, "disconnected", 16));
     };
     if observed.identity.device_id != id
         || observed.identity.container != container
@@ -1195,11 +1268,12 @@ pub(super) fn read(device: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let now = Instant::now();
-    let (lookup, start) = {
+    let (lookup, start, sequence) = {
         let mut targets = TARGETS.lock().unwrap_or_else(|error| error.into_inner());
         let state = targets.entry(id.to_owned()).or_default();
         state.observe_identity(&observed.identity);
-        match state.lookup(now) {
+        state.demand(now);
+        let result = match state.lookup(now) {
             Lookup::Cached {
                 sample,
                 age_ms,
@@ -1231,28 +1305,31 @@ pub(super) fn read(device: &Value) -> Result<Value> {
                 }
             }
             other => (other, None),
-        }
+        };
+        (
+            result.0,
+            result.1,
+            state.cached.as_ref().map(|c| c.sequence),
+        )
     };
     if let Some((token, expected_identity)) = start
         && !spawn_worker(id, path, expected_identity, token)
         && matches!(&lookup, Lookup::Start)
     {
-        return Ok(unavailable(id, &group_text, "busy", 25));
+        return Ok(unavailable(id, &group_text, "busy", 16));
     }
     match lookup {
-        Lookup::Cached { sample, age_ms, .. } => Ok(response(
-            id,
-            &group_text,
-            "valid",
-            Some((&sample, age_ms)),
-            25,
-        )),
+        Lookup::Cached { sample, age_ms, .. } => {
+            let mut value = response(id, &group_text, "valid", Some((&sample, age_ms)), 16);
+            value["sampleSequence"] = json!(sequence);
+            Ok(value)
+        }
         Lookup::Stale(age) => {
-            let mut value = response(id, &group_text, "stale", None, 25);
+            let mut value = response(id, &group_text, "stale", None, 16);
             value["lastValidAgeMs"] = json!(age);
             Ok(value)
         }
-        Lookup::Busy => Ok(unavailable(id, &group_text, "busy", 25)),
+        Lookup::Busy => Ok(unavailable(id, &group_text, "busy", 16)),
         Lookup::Timeout { retry_after_ms } => {
             Ok(unavailable(id, &group_text, "timeout", retry_after_ms))
         }
@@ -1262,7 +1339,7 @@ pub(super) fn read(device: &Value) -> Result<Value> {
         Lookup::Invalid { retry_after_ms } => {
             Ok(unavailable(id, &group_text, "invalid", retry_after_ms))
         }
-        Lookup::Start => Ok(unavailable(id, &group_text, "waiting", 25)),
+        Lookup::Start => Ok(unavailable(id, &group_text, "waiting", 16)),
     }
 }
 
@@ -1407,7 +1484,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s.buttons, 0x003f | (0x03c0 << 2) | 0x1000);
-        assert_eq!(s.axes, [-1.0, -1.0, 1.0, 1.0]);
+        assert_eq!(s.axes, [-1.0, 1.0, 1.0, -1.0]);
         assert_eq!(s.z.raw, 65535);
         assert_eq!(s.z.normalized, 1.0);
         for (hat, bits) in [
@@ -1504,7 +1581,7 @@ mod tests {
             hat: None,
         })
         .unwrap();
-        assert_eq!(low.axes, [-1.0, -1.0, 0.0, 0.0]);
+        assert_eq!(low.axes, [-1.0, 1.0, 0.0, 0.0]);
         let high = Sample::from_raw(RawSample {
             buttons: 0,
             x: 65535,
@@ -1515,7 +1592,7 @@ mod tests {
             hat: Some(8),
         })
         .unwrap();
-        assert_eq!(high.axes, [1.0, 1.0, -1.0, -1.0]);
+        assert_eq!(high.axes, [1.0, -1.0, -1.0, 1.0]);
         assert_eq!(high.z.raw, 65535);
         assert_eq!(high.z.normalized, 1.0);
     }
@@ -1690,7 +1767,7 @@ mod tests {
             state.lookup(now + Duration::from_millis(80)),
             Lookup::Cached {
                 age_ms: 10,
-                refresh: false,
+                refresh: true,
                 ..
             }
         ));
@@ -2092,5 +2169,66 @@ mod tests {
             saw_valid,
             "live IG_0x probe did not observe a fresh valid mapped sample within 2s"
         );
+    }
+
+    #[test]
+    fn worker_completion_after_demand_expiry_cannot_publish_or_advance_sequence() {
+        let now = Instant::now();
+        let mut state = TargetState::default();
+        let target = identity("path", [1; 16], 1);
+        state.observe_identity(&target);
+        assert!(state.begin(1, now));
+        let generation = state.generation;
+        assert!(state.accept_for_worker(1, &target, generation, sample(), now, now));
+        let sequence = state.cached.as_ref().unwrap().sequence;
+        assert!(!state.accept_for_worker(
+            1,
+            &target,
+            generation,
+            sample(),
+            now + DEMAND_IDLE,
+            now + DEMAND_IDLE
+        ));
+        assert_eq!(state.cached.as_ref().unwrap().sequence, sequence);
+        assert_eq!(state.cached.as_ref().unwrap().sampled_at, now);
+        state.demand(now + DEMAND_IDLE);
+        assert!(state.accept_for_worker(
+            1,
+            &target,
+            generation,
+            sample(),
+            now + DEMAND_IDLE,
+            now + DEMAND_IDLE
+        ));
+        assert!(state.cached.as_ref().unwrap().sequence > sequence);
+        assert!(!state.accept_for_worker(1, &target, generation, sample(), now, now + DEMAND_IDLE));
+        assert!(!state.accept_for_worker(
+            1,
+            &target,
+            generation,
+            sample(),
+            now + Duration::from_secs(2),
+            now + DEMAND_IDLE
+        ));
+    }
+
+    #[test]
+    fn persistent_worker_demand_is_bounded_and_identity_scoped() {
+        let now = Instant::now();
+        let mut state = TargetState::default();
+        let first = identity("path", [1; 16], 1);
+        let token = 9;
+        state.observe_identity(&first);
+        assert!(state.begin(token, now));
+        let generation = state.generation;
+        assert!(state.worker_allowed(&first, token, generation, now));
+        state.demand(now + Duration::from_millis(100));
+        assert!(state.worker_allowed(&first, token, generation, now + Duration::from_millis(449)));
+        assert!(!state.worker_allowed(&first, token, generation, now + Duration::from_millis(450)));
+        state.demand(now);
+        let other = identity("other", [2; 16], 2);
+        state.observe_identity(&other);
+        assert!(!state.worker_allowed(&first, token, generation, now));
+        assert!(!state.worker_allowed(&other, token, generation, now));
     }
 }

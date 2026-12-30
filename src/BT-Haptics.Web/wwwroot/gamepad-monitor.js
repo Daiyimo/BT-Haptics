@@ -110,8 +110,8 @@ export function bindGamepadMonitor() {
     // start is conservative: round-trip latency cannot extend freshness.
     const sampleAt = requestStartedAt - report.lastValidAgeMs;
     const fresh = receivedAt - sampleAt < PHYSICAL_FRESH_MS;
-    const retryAfter = Math.max(KEY_RETRY_MIN_MS, report.retryAfterMs ?? KEY_RETRY_DEFAULT_MS);
-    return { sampleAt, fresh, retryAt: receivedAt + retryAfter };
+    const retryAfter = Math.max(16, report.retryAfterMs ?? KEY_RETRY_DEFAULT_MS);
+    return { sampleAt, fresh, retryAt: Math.max(receivedAt, requestStartedAt + retryAfter) };
   }
   function mappedStateText(state, group = "HID") {
     return state === "valid" ? `${group} 样本新鲜`
@@ -191,8 +191,10 @@ export function bindGamepadMonitor() {
           const timing = mappedTiming(sample, requestStartedAt, receivedAt);
           gameRetryAt = timing.retryAt;
           if (timing.fresh) {
+            const sameSequence = sample.sampleSequence != null &&
+              sample.sampleSequence === gameMappedSample?.sampleSequence;
             gameInput = M.reportPad({ ...sample, available: true }, target.name);
-            gameInputAt = timing.sampleAt;
+            gameInputAt = sameSequence ? Math.min(gameInputAt, timing.sampleAt) : timing.sampleAt;
             gameMappedSample = sample;
             gameInputState = "valid";
             gameInputMessage = sample.message;
@@ -916,6 +918,7 @@ export function bindGamepadMonitor() {
     frame = 0;
     if (page.hidden || document.hidden) return;
     updateDevices();
+    if (mode === "native" && mappedTargetEvidence(nativeTarget) && !selected) pollGameInput();
     const pad = currentPad();
     if (pad) {
       if (!rateStart) rateStart = now;

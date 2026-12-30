@@ -616,6 +616,23 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
           and '不可读取' in snapshot['ltLabel'] and '不可读取' in snapshot['rtLabel']
           and snapshot['lt'] == '—' and snapshot['rt'] == '—')
     check('APEX5 mapped fixture never enables browser rumble', snapshot['rumbleDisabled'])
+    # The actual SVG uses Canvas-style +Y down. The canonical IG response
+    # must not be inverted again by the WebUI, on either stick.
+    data['mapped'] = mapped_input_fixture('apex-fixture', axes=[0,-1,0,1], group=group, retry_after_ms=16)
+    data['mapped']['sampleSequence'] = 1
+    wait_until(page, """document.querySelector('#testController .test-native-art [data-stick="0"]').getAttribute('transform') === 'translate(0 -15)' &&
+                     document.querySelector('#testController .test-native-art [data-stick="1"]').getAttribute('transform') === 'translate(0 15)'""")
+    check('APEX5 mapped Y up/down stays distinct on both actual SVG stick markers',
+          page.locator('#testController .test-native-art [data-stick="0"]').get_attribute('transform')=='translate(0 -15)'
+          and page.locator('#testController .test-native-art [data-stick="1"]').get_attribute('transform')=='translate(0 15)')
+    data['mapped'] = mapped_input_fixture('apex-fixture', axes=[0,1,0,-1], group=group, retry_after_ms=16)
+    data['mapped']['sampleSequence'] = 2
+    wait_until(page, """document.querySelector('#testController .test-native-art [data-stick="0"]').getAttribute('transform') === 'translate(0 15)' &&
+                     document.querySelector('#testController .test-native-art [data-stick="1"]').getAttribute('transform') === 'translate(0 -15)'""")
+    check('APEX5 opposite Y updates follow subsequent fresh mapped sample',
+          page.locator('#testController .test-native-art [data-stick="0"]').get_attribute('transform')=='translate(0 15)'
+          and page.locator('#testController .test-native-art [data-stick="1"]').get_attribute('transform')=='translate(0 -15)')
+    data['mapped'] = mapped
     asset = page.request.get(base + artwork)
     dims = image_dimensions(page, artwork)
     photo_scale = 900 / 492
