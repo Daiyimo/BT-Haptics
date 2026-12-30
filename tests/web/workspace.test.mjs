@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { sessionRateStatus } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
 import { hardwareCapabilities } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
-import { g4 as g4Capabilities, apex as apexCapabilities } from "./hardware-capabilities-fixtures.mjs";
+import { s6, g4 as g4Capabilities, apex as apexCapabilities, deviceFor } from "./hardware-capabilities-fixtures.mjs";
 
 const code = readFileSync(new URL("../../src/BT-Haptics.Web/wwwroot/workspace.js", import.meta.url), "utf8");
 
@@ -443,6 +443,21 @@ test("device card labels Windows HID receive rate and separates zero, starting, 
   assert.equal(battery.querySelector(".battery-value").textContent, "73%");
   assert.equal(battery.querySelector(".battery-state").textContent, "已过期");
   assert.match(battery.title, /最近确认 50 秒前/);
+});
+
+test("legacy grip fallback rejects null and forged capability DTOs", () => {
+  const { workspace, elements } = deviceCardHarness();
+  const base = { id: "legacy", pid: "5174", name: "旧设备", input: true, access: "ready" };
+  workspace.renderDevicePresentation(base);
+  assert.equal(elements.get("previewAudio").textContent, "握把音频");
+  workspace.renderDevicePresentation({ ...base, hardwareCapabilities: null });
+  assert.equal(elements.get("previewAudio").textContent, "能力待确认");
+  workspace.renderDevicePresentation({
+    ...base, hardwareCapabilities: { ...deviceFor(s6()).hardwareCapabilities, version: 2 }
+  });
+  assert.equal(elements.get("previewAudio").textContent, "能力待确认");
+  workspace.renderDevicePresentation(deviceFor(s6()));
+  assert.equal(elements.get("previewAudio").textContent, "六通道音频");
 });
 
 test("device cards show verified profile rates from each device's cache without waking sleeping devices", () => {

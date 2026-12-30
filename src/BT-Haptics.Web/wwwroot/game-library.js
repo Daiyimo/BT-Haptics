@@ -9,11 +9,14 @@ import { renderSession } from "./session-view.js";
 import { adapterInputSwitchNotice, applyReplacementSourceMode, sourceModeOf, sourceModeSwitchNotice } from "./source-modes.js";
 import { $, activeSession, state } from "./state.js";
 import { confirmDiscardUnsaved, editableDevice, markDirty, selectedDevice } from "./ui.js";
+import { capabilityControls } from "./hardware-capabilities.js";
 
 export function useGameMix(game) {
-  if (!game || gameBusy() || !(state.demo || selectedDevice()?.nativeRhythm)) return;
+  const controls = capabilityControls(selectedDevice());
+  const supported = controls.trusted && (controls.grips || controls.shoulders || controls.triggers);
+  if (!game || gameBusy() || !(state.demo || supported || sourceModeOf(state.profile) === "pure")) return;
   if (!confirmDiscardUnsaved("套用游戏方案会替换未保存的音频参数。继续吗？", "audio")) return;
-  const settings = buildGameProfile(game, gameLevels(game), state.profile);
+  const settings = buildGameProfile(game, gameLevels(game), state.profile, editableDevice());
   if (state.profile.blendEnabled) {
     settings.blendEnabled = true;
     settings.adaptiveShare = state.profile.adaptiveShare;
@@ -21,7 +24,7 @@ export function useGameMix(game) {
   if (activeSession()) {
     // Applying a game tuning must not take the grips away from the game.
     const current = state.profile;
-    if (selectedDevice()?.forceTriggers && current.grip && !current.audioGrip &&
+    if (capabilityControls(selectedDevice()).force && current.grip && !current.audioGrip &&
         (current.mixGrip || current.shoulder || (current.audioResponse === "adaptive" ? current.adaptiveTriggers : current.trigger))) {
       Object.assign(settings, { grip:true, audioGrip:false, mixGrip:true });
     }
@@ -46,7 +49,8 @@ export function useGameMix(game) {
 }
 
 async function importBetopFile(file) {
-  if (!file || gameBusy() || !selectedDevice()?.nativeRhythm || !state.presetTag) return;
+  const controls = capabilityControls(selectedDevice());
+  if (!file || gameBusy() || !controls.trusted || !state.presetTag) return;
   const revision = state.loadRevision;
   try {
     if (file.size > 524288) throw new Error("北通 .cfg 文件不能超过 512 KiB。");
@@ -56,7 +60,7 @@ async function importBetopFile(file) {
     const error = presetNameError(name);
     if (error) throw new Error(error);
     const neutral = {id:null, shoulder:45, grip:50, kick:[16,16], frequency:20, curve:"linear"};
-    const settings = buildGameProfile(neutral, levels, state.profile);
+    const settings = buildGameProfile(neutral, levels, state.profile, editableDevice());
     if (!settings.grip && !settings.shoulder && !settings.adaptiveTriggers)
       throw new Error("这份配置已关闭全部震动通道。");
     await savePresetList([...state.presets, {name, settings}]);
@@ -68,7 +72,7 @@ export function bindGameLibrary() {
   quick.add(new Option("选择游戏方案", ""));
   for (const game of gameMixes) {
     quick.add(new Option(game.name, game.id));
-    const mix = buildGameProfile(game, gameLevels(game));
+    const mix = buildGameProfile(game, gameLevels(game), {}, editableDevice());
     const card = document.createElement("article");
     card.className = "game-card";
     const add = (tag, text) => {
@@ -82,12 +86,12 @@ export function bindGameLibrary() {
     const values = add("p", "");
     values.className = "game-mix";
     for (const label of ["肩键 " + mix.shoulderGain + "%", "握把 " + mix.gripGain + "%",
-      mix.adaptiveTriggers ? "LT " + mix.triggers.left.strength + " / RT " + mix.triggers.right.strength : "扳机关闭"]) {
+      mix.adaptiveTriggers && mix.triggers ? "LT " + mix.triggers.left.strength + " / RT " + mix.triggers.right.strength : "扳机关闭"]) {
       const value = document.createElement("span");
       value.textContent = label;
       values.append(value);
     }
-    if (mix.adaptiveResistance) {
+    if (mix.adaptiveResistance && mix.triggers) {
       const value = document.createElement("span");
       value.textContent = "阻力 " + mix.triggers.left.base + " / " + mix.triggers.right.base;
       values.append(value);
@@ -108,9 +112,9 @@ export function bindGameLibrary() {
   quick.addEventListener("change", updateGameAvailability);
   $("applyQuickMix").addEventListener("click", () => useGameMix(gameMixes.find(g => g.id === quick.value)));
   $("copyGameMixes").addEventListener("click", async () => {
-    if (gameBusy() || !selectedDevice()?.nativeRhythm || !state.presetTag) return;
+    if (gameBusy() || !capabilityControls(selectedDevice()).trusted || !state.presetTag) return;
     const additions = gameMixes.map(game => ({
-      name:"鲲鹏 · " + game.name, settings:buildGameProfile(game, gameLevels(game), state.profile)
+      name:"鲲鹏 · " + game.name, settings:buildGameProfile(game, gameLevels(game), state.profile, editableDevice())
     })).filter(item => !presetNameError(item.name));
     if (!additions.length) return toast("所有方案均已加入设备预设。");
     await savePresetList([...state.presets, ...additions]);

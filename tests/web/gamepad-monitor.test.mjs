@@ -3,6 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
+import { audioRoute, capabilityControls } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
+import { s6 as s6Capabilities, deviceFor } from "./hardware-capabilities-fixtures.mjs";
 import * as M from "../../src/BT-Haptics.Web/wwwroot/gamepad-model.js";
 import { sourceModeMotorIssue } from "../../src/BT-Haptics.Web/wwwroot/source-modes.js";
 
@@ -163,6 +165,8 @@ function gamepadHarness() {
     selectDevice: async () => {},
     runMotorTest: async (...args) => { motorCalls.push(args); },
     sourceModeMotorIssue,
+    capabilityControls,
+    audioRoute,
     request(path, options) {
       return new Promise((resolve, reject) => requests.push({ path, options, resolve, reject }));
     },
@@ -280,10 +284,14 @@ test("retryAfterMs is clamped to at least 25ms even when the server reports zero
   assert.equal(requests.length, 2);
 });
 
-const motorTarget = overrides => ({
-  ...target, input: true, nativeRhythm: true, direct: true, shoulders: true,
-  access: "ready", sessionAttached: false, ...overrides
-});
+const motorTarget = overrides => {
+  const dto = s6Capabilities();
+  if (overrides.pid) dto.model = { ...dto.model, productId: overrides.pid };
+  return {
+    ...target, ...deviceFor(dto), input: true, nativeRhythm: true, direct: true, shoulders: true,
+    access: "ready", sessionAttached: false, ...overrides
+  };
+};
 
 function browserPad(pid = "5174", id = `北通 20bc:${pid}`) {
   const pad = {

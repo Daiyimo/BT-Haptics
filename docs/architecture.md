@@ -23,7 +23,7 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 - `token.js`：从启动 URL 片段捕获访问令牌，写入 `sessionStorage` 并清理地址栏
 - `routing.js`：hash 路由
 - `workspace.js`：权威物理设备清单、选择状态机（含断线展示快照与草稿）、音频源、会话状态与页面刷新
-- `hardware-capabilities.js`：设备能力 DTO v1 的纯展示归一化、一致性校验与旧版回退；仅用于设备列表和选中型号摘要，不参与选择或马达路由
+- `hardware-capabilities.js`：设备能力 DTO v1 的归一化、一致性校验与旧版回退；导出 `capabilityControls` 和 `audioRoute`，WebUI 用它决定可用位置、触发类型、共享报告所有权、预览与马达通道，未验证 DTO 只安全降级为双握把
 - `gamepad-model.js`：首页、侧栏与原生测试共享的型号/图形选择、APEX 5 原创布局坐标和只读物理绑定判定边界
 - `profile.js`：参数表单与配置持久化
 - `presets.js`：预设管理
@@ -38,15 +38,16 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 ### 设备和会话
 
 - `hardware/` 枚举 HID 接口，匹配 XInput，监测输入和驱动状态。HTTP 响应会移除设备路径。
-- `hardware/capabilities.rs` 从精确型号身份、共享能力表和当次枚举证据生成 `hardwareCapabilities` v1；它与旧顶层字段并存，不改变既有门禁，也不授权硬件写入。
+- `hardware/capabilities.rs` 从精确型号身份、共享能力表和当次枚举证据生成 `hardwareCapabilities` v1；`config/profile.rs` 的 `Device` 从精确 `20BC:PID` 与实际内部 HID 路径解析同一策略，不信任外部品牌字符串或跨厂商 PID。DTO 与旧顶层字段并存，不单独授权硬件写入。
 - `http.rs` 在同一把锁内验证配置版本并提交。设备启动前重新扫描，避免把旧选择用于不同的手柄。
-- `config/` 负责旧格式解析、预设合并、原子替换及备份。它与引擎共用 `engine/src/settings.rs` 中的偏移量。
+- `config/` 负责旧格式解析、预设合并、原子替换及备份。它与引擎共用 `engine/src/settings.rs` 中的偏移量；工厂默认、归一化、线协议、启动守卫和 `audio_flags` 均按策略能力过滤。`channels[6]` 与 `triggers` 左右旧值保留，但 G4/F4/R4 不支持的顶层开关和 wire 字不会生效。未知型号或跨厂商路径保守回退，不发送原生写入。
 - `session.rs` 通过命名内存映射和事件与引擎通信。监视线程独立处理心跳、状态和输出，确认进程退出后释放设备。停止超时会终止子进程并在界面显示错误。
 - `padlink/` 管理 DualSense 输入、反馈和独立隔离守护进程。仅在明确启用隔离时才使用 HidHide。恢复未确认时保留恢复记录，下次启动时重试。
 
 ### Rust 层
 
 - `win.rs`：连续握把音频 worker、重连与状态行协议。
+- `win/native.rs`：所有普通 native 路径（`route_audio`、`drive_modes`、clear/silence/finish/release、CLI 马达测试）都经过真实 policy 报告索引与字节掩码；G4 的 `0x16` 字节 4/5 永远为零，F4 不写肩键。S6/F4 初次进入分区、移交后的重复更新/停止/重连不写 `0x16`；只有应用曾实际激活握把、在仍持有旧归属时交接，才做一次有限清零并确认写入，失败保留旧归属与清理责任。R4 游戏占用握把时释放共享报告。CLI 在打开 handle 前验证 typed 身份和通道。
 - `win/rhythm_worker.rs`：六通道节奏/自适应 worker，5 ms 等待，30 ms 状态上报。混合时两套算法复用同一份采集与人声处理结果，按通道做加权平均。节奏脉冲的时长限制只作用于节奏分量，低频阻力按自适应占比缩放。
 - `adaptive.rs`、`rhythm.rs`、`dsp.rs`：无状态或有限状态的实时 DSP。
 - `protocol.rs`：与桌面程序共享的内存映射设置布局。`SOUND_FLAGS` 的位 13 启用混合，位 16 至 22 保存自适应占比（0 至 100），旧配置默认关闭。
@@ -59,6 +60,8 @@ Rust worker（WASAPI 音频采集、DSP、HID/XInput 输出）
 2. 配置写入检查版本标签，播放增益独立检查当前会话的播放版本。会话启动前重新扫描并校验设备 ID。
 3. 静音、暂停、停止与桥接恢复都必须最终释放触觉输出；DualSense 恢复未确认时保留会话锁。
 4. 实时路径不读写文件、不等待网络，错误通过状态行交给桌面程序处理。
+5. 能力策略是唯一真值：S6=肩 0/1、握把 2/3、力扳机 4/5；F4=握把+力扳机（无肩）；R4=握把+扳机振动共用 `0x16`，无真实机械阻力，且共享扳机仅在明确启用音频握把时可用；G4=仅握把（名义四通道、实际两位置）。所有非 pure 启动必须至少有一个真实有效的已启用音频位置；保存/热更新可关闭全部输出。Pulse 仿真 allowlist 仍为空，DualSense 路由按 typed 身份校验。
+6. 显式马达测试是用户单独发起的诊断动作，不继承音频会话的 `0x16` 所有权；WebUI 在 R4 游戏占用握把时禁用扳机测试，但握把测试仍需用户先停止会话并明确发起。
 
 ## 已知边界
 

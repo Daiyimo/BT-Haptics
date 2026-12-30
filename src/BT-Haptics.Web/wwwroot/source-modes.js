@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 // Pure source-mode decisions. No DOM, storage or network access belongs here.
+import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
 
 export const SOURCE_MODES = ["custom", "deep", "pure", "full"];
 
@@ -108,25 +109,33 @@ export function activeAudioTrigger(profile) {
 }
 
 function hasNativeAudio(device) {
-  return device?.nativeRhythm === true;
+  const controls = capabilityControls(device);
+  return device?.nativeRhythm === true && controls.trusted &&
+    (controls.grips || controls.shoulders || controls.triggers);
 }
 
 function hasPhysicalInput(device) {
-  return device?.input === true;
+  const controls = capabilityControls(device);
+  return controls.caps.trusted ? controls.caps.evidence.inputObserved === true : device?.input === true;
 }
 
 function hasShoulder(profile, device) {
-  return device?.shoulders === true && profile?.shoulder === true;
+  return audioRoute(device, profile).channels[0] && profile?.shoulder === true;
 }
 
 function hasTrigger(profile, device) {
-  return device?.direct === true && activeAudioTrigger(profile);
+  return audioRoute(device, profile).channels[4] && activeAudioTrigger(profile);
 }
 
 export function hasAudioOutput(profile, device) {
-  return hasShoulder(profile, device)
-    || (profile?.grip === true && profile?.audioGrip === true)
-    || hasTrigger(profile, device);
+  const route = audioRoute(device, profile);
+  // Preset-editing compatibility for the legacy APEX 5 fixture only.
+  // sourceModeStartBlocker/start_guard still reject any real non-pure start.
+  if (device?.gripContinuous === true && profile?.grip === true && profile?.audioGrip === true)
+    return true;
+  return (route.channels[0] && profile?.shoulder === true)
+    || route.channels[2]
+    || (route.channels[4] && activeAudioTrigger(profile));
 }
 
 export function hasIndependentAccent(profile, device) {
@@ -137,6 +146,8 @@ export function hasIndependentAccent(profile, device) {
 // devices are the only ones already validated for split ownership.
 export function fullDeviceIssue(device) {
   if (!device) return "请先选择手柄。";
+  const controls = capabilityControls(device);
+  const caps = controls.caps;
   const policy = device.dsBridge?.policy;
   if (policy === "R4")
     return "R4 的握把与扳机共用传统震动指令（0x16），无法让游戏独占握把并同时由音频驱动肩/扳机。";
@@ -154,6 +165,10 @@ export function fullDeviceIssue(device) {
     return "全感模式需要唯一匹配的物理 XInput 输入，游戏才能直通握把。";
   if (device.direct !== true)
     return "全感模式需要可独立直通握把与音频位置的设备能力。";
+  if (device.dsBridge?.eligible !== true
+      || !Object.prototype.hasOwnProperty.call(device.dsBridge ?? {}, "reason")
+      || device.dsBridge.reason !== null)
+    return "全感模式需要已证实唯一在线、未占用且可用的物理手柄目标。";
   if (!hasNativeAudio(device))
     return "全感模式需要支持原生音频驱动的鲲鹏手柄。";
   const expectedShoulders = policy === "S6";
@@ -161,9 +176,17 @@ export function fullDeviceIssue(device) {
       || device.dsBridge?.shoulders !== expectedShoulders
       || device.dsBridge?.triggerKind !== "force")
     return "设备能力与 S6/F4 独立所有权声明冲突，无法使用全感模式。";
-  if (device.dsBridge?.eligible !== true
-      || !Object.prototype.hasOwnProperty.call(device.dsBridge ?? {}, "reason")
-      || device.dsBridge.reason !== null)
+  if (!caps.trusted || !controls.trusted || caps.model?.policy !== policy)
+    return "全感模式需要已验证 hardwareCapabilities 的 S6/F4 设备；未知、缺失或矛盾的声明不会放行。";
+  if (!controls.force || !controls.mechanicalResistance || !controls.triggerIndependent
+      || caps.triggers?.sharedTriggers === true)
+    return "全感模式仅支持已验证独立所有权的 S6/F4（forceTriggers）设备。";
+  if (caps.evidence.directControl !== true || caps.evidence.inputObserved !== true
+      || caps.evidence.sessionAttached === true)
+    return "全感模式需要已验证的唯一物理 XInput 直通目标。";
+  if (caps.output?.applicationEligible !== true || caps.output?.reason !== null
+      || caps.evidence.controllerConnection !== "confirmed"
+      || caps.evidence.physicalBinding === "ambiguous")
     return "全感模式需要已证实唯一在线、未占用且可用的物理手柄目标。";
   return "";
 }
@@ -198,6 +221,10 @@ export function validateSourceProfile(profile, device) {
       return "飞智 APEX 5 深感只支持双握把连续音频，不支持肩键或扳机音频位置。请重新应用深感，或切回自定义。";
     return "";
   }
+  if (mode === "full") {
+    const deviceIssue = fullDeviceIssue(device);
+    if (deviceIssue) return deviceIssue;
+  }
   if (!hasNativeAudio(device))
     return "当前设备不支持原生音频直驱，无法使用该音频来源模式。";
   if (mode === "deep") {
@@ -210,8 +237,6 @@ export function validateSourceProfile(profile, device) {
     return "";
   }
   if (mode === "full") {
-    const deviceIssue = fullDeviceIssue(device);
-    if (deviceIssue) return deviceIssue;
     if (!["rhythm", "adaptive"].includes(profile.audioResponse))
       return "全感配置不完整：需要节奏脉冲或自适应音频来源。请重新应用全感，或切回自定义。";
     if (!profile.grip || profile.audioGrip)
@@ -323,6 +348,10 @@ export function applySourceMode(profile, requested, device) {
       };
     return { ok: true, issue: "", profile: next, changes: changedFields(before, next) };
   }
+  if (mode === "full") {
+    const issue = fullDeviceIssue(device);
+    if (issue) return { ok: false, profile: null, changes: [], issue };
+  }
   if (!hasNativeAudio(device))
     return {
       ok: false, profile: null, changes: [],
@@ -345,9 +374,6 @@ export function applySourceMode(profile, requested, device) {
       };
     return { ok: true, issue: "", profile: next, changes: changedFields(before, next) };
   }
-  const deviceIssue = fullDeviceIssue(device);
-  if (deviceIssue)
-    return { ok: false, profile: null, changes: [], issue: deviceIssue };
   if (!["rhythm", "adaptive"].includes(next.audioResponse))
     next = changeAudioResponse(profile, "rhythm", { restorePreviousChannels: false });
   else
@@ -491,7 +517,11 @@ export function sourceModeStartBlocker(profile, device) {
   if (!profile) return "配置尚未加载。";
   if (sourceModeOf(profile) === "pure")
     return "纯净模式仅使用游戏物理 XInput 直通；请在游戏内开启震动，本应用不会启动音频或输出工作线程，也不会主动向马达发送测试指令。全局「手柄防休眠」心跳与只读状态/电量查询独立于本模式，且不会被纯净模式自动关闭。";
-  return validateSourceProfile(profile, device);
+  const issue = validateSourceProfile(profile, device);
+  if (issue) return issue;
+  if (!hasAudioOutput(profile, device))
+    return "当前没有设备支持的已启用音频输出位置；请先开启握把、肩键或扳机后再启动。不会自动开启已关闭的通道。";
+  return "";
 }
 
 export const PURE_MOTOR_ISSUE = "纯净模式不发送测试震动；请在游戏内测试，或先切换到其他来源模式并保存。";

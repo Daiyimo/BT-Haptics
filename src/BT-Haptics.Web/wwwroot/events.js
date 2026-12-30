@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { download, request, toast } from "./api.js";
 import { renderBlendRatio, updateAudioResponseControls, updateModeAvailability, renderMixSummary, syncGripRoute, updateResistanceControls } from "./audio-controls.js";
-import { effectFields, commonChannel, loadChannel, readProfileFromForm, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
+import { effectFields, commonChannel, loadChannel, readProfileFromForm, sanitizeProfileForDevice, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
 import { checkRenderFormats, confirmVisiblePad, dsStartIssue, isolationRequested, setIsolationChoice } from "./dualsense.js";
 import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
@@ -14,6 +14,7 @@ import { bindRack } from "./effect-rack.js";
 import { bindSticks } from "./stick-tuning.js";
 import { bindSixChannelPreview } from "./six-channel-preview.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
+import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
 import { buildMusicRhythmProfile, buildRhythmTriggerProfile, refreshTriggerPresets, renderTriggerTuning, setSharedTriggerFields, setSideTrigger, sharedTrigger, sideTrigger, triggerPresetModeError, triggerSharedFields, triggerSides, triggerStarts } from "./trigger-tuning.js";
 import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
 import { bindOptions, bindReportRate, commitPlaybackGain, pollStatus, refreshDevices, selectDevice } from "./workspace.js";
@@ -109,6 +110,12 @@ export async function runMotorTest(device, channel) {
     throw new Error("当前设备的来源模式尚未确认，请重新读取配置后再测试震动。");
   const sourceIssue = sourceModeMotorIssue(state.profile, state.savedSourceModes?.[device.id]);
   if (sourceIssue) throw new Error(sourceIssue);
+  const controls = capabilityControls(target);
+  const route = audioRoute(target, state.profile || {});
+  const supported = controls.available(channel) ||
+    (controls.fallbackGrip && (channel === 2 || channel === 3));
+  if (!supported || (route.shared && route.gameOwnsGrip && channel >= 4))
+    throw new Error("所选设备的此通道不可用，不会发送马达测试指令。");
   state.motorTesting = true;
   document.dispatchEvent(new CustomEvent("bth:motor-test", { detail: true }));
   renderSession(state.session);
@@ -356,6 +363,7 @@ export function bindEvents() {
     $("audioResponse").value = state.profile.audioResponse || "continuous";
     const current = readProfileFromForm();
     state.profile = changeResponse(current, response);
+    state.profile = sanitizeProfileForDevice(state.profile, editableDevice());
     if (response !== "adaptive") {
       state.audioProcessId = "";
       state.suggestGame = false;
@@ -448,7 +456,7 @@ export function bindEvents() {
         renderSession(state.session);
         if (usesGameAudio() && !state.audioProcessId) refreshAudioProcesses();
       } else if (id === "adaptiveResistance") {
-        if ($("adaptiveResistance").checked && state.profile && editableDevice()?.forceTriggers) {
+        if ($("adaptiveResistance").checked && state.profile && capabilityControls(editableDevice()).mechanicalResistance) {
           const shared = sharedTrigger();
           const values = triggerSides.map(side => sideTrigger(state.profile, side, editableDevice(), shared));
           if (values.every(value => !value.base)) {
@@ -476,6 +484,10 @@ export function bindEvents() {
   });
   $("channelOverride").addEventListener("change", () => {
     if (!state.profile) return;
+    if (!audioRoute(editableDevice(), readProfileFromForm()).channels[state.channelIndex]) {
+      $("channelOverride").checked = false;
+      return;
+    }
     const channels = state.profile.channels ? [...state.profile.channels] : new Array(6).fill(null);
     const index = state.channelIndex;
     if (index >= 4) {
@@ -539,7 +551,8 @@ export function bindEvents() {
 
 function applyTriggerPreset() {
   const device = editableDevice();
-  if (!device?.direct || !state.profile || state.loading || state.resetting) return;
+  const controls = capabilityControls(device);
+  if (!controls.triggers || !state.profile || state.loading || state.resetting) return;
   const choice = $("triggerPreset").value;
   const current = readProfileFromForm();
   const modeError = triggerPresetModeError(choice, current, state.presets);
@@ -559,14 +572,14 @@ function applyTriggerPreset() {
     if (state.profile.audioResponse === "adaptive") state.profile.adaptiveTriggers = true;
     applyProfileToForm();
   } else if (builtIn) {
-    if (device.forceTriggers) {
+    if (controls.force) {
       $("triggerEnabled").checked = true;
       syncGripRoute("triggerEnabled");
       renderSession(state.session);
     }
     const strength = builtIn[1];
     const current = sharedTrigger();
-    setRange("triggerKick", strength, "triggerKickValue", device.linear ? "%" : "");
+    setRange("triggerKick", strength, "triggerKickValue", controls.force && !device.linear ? "" : "%");
     state.profile.triggers = Object.fromEntries(triggerSides.map(side => [side,
       { ...sideTrigger(state.profile, side, device, current), strength, followShared: false }
     ]));
@@ -576,7 +589,7 @@ function applyTriggerPreset() {
     setSharedTriggerFields(preset, device);
     $("triggerEnabled").checked = preset.audioResponse === "adaptive" ? !!preset.adaptiveTriggers : !!preset.trigger;
     $("triggerPress").checked = !!preset.triggerPress;
-    $("adaptiveResistance").checked = preset.audioResponse === "adaptive" && !!preset.adaptiveResistance;
+    $("adaptiveResistance").checked = controls.force && preset.audioResponse === "adaptive" && !!preset.adaptiveResistance;
     syncGripRoute("triggerEnabled");
     const channels = state.profile.channels ? [...state.profile.channels] : new Array(6).fill(null);
     channels[4] = preset.channels?.[4] ?? null;

@@ -53,13 +53,41 @@ export const state = {
 };
 
 export const demoDevice = {
-  pid: "5173", input: true, access: "ready", channelCount: 6,
+  pid: "5173", modelCode: "KP70C", vendorId: "20BC", input: true, access: "ready", sessionAttached: false, channelCount: 6,
   nativeRhythm: true, nativeButtons: true, linear: false, linearEffects: false, direct: true,
   shoulders: true, forceTriggers: true, details: "演示",
   dsBridge: {
     version: 1, policy: "S6", eligible: true, reason: null,
     shoulders: true, triggerKind: "force", pulseEmulation: false,
     motion: true, isolation: true
+  },
+  hardwareCapabilities: {
+    version: 1,
+    model: { brand: "beitong", code: "KP70C", name: "北通鲲鹏70 6D升级款", vendorId: "20BC", productId: "5173", identity: "catalogPid", policy: "S6" },
+    evidence: {
+      physicalDevice: "present", receiver: "present", controllerConnection: "confirmed", transport: "receiver",
+      inputObserved: true, physicalBinding: "unverified", directControl: true, sessionAttached: false, hardwareVerified: false
+    },
+    physical: { positions: [
+      { id: "leftShoulder", kind: "shoulder", presence: "present" },
+      { id: "rightShoulder", kind: "shoulder", presence: "present" },
+      { id: "leftGrip", kind: "grip", presence: "present" },
+      { id: "rightGrip", kind: "grip", presence: "present" },
+      { id: "leftTrigger", kind: "trigger", presence: "present" },
+      { id: "rightTrigger", kind: "trigger", presence: "present" }
+    ] },
+    audio: { maxChannels: 6, relation: "independent", positions: [
+      { id: "leftShoulder", kind: "shoulder", availability: "available", independent: true, effect: "vibration" },
+      { id: "rightShoulder", kind: "shoulder", availability: "available", independent: true, effect: "vibration" },
+      { id: "leftGrip", kind: "grip", availability: "available", independent: true, effect: "vibration" },
+      { id: "rightGrip", kind: "grip", availability: "available", independent: true, effect: "vibration" },
+      { id: "leftTrigger", kind: "trigger", availability: "available", independent: true, effect: "force" },
+      { id: "rightTrigger", kind: "trigger", availability: "available", independent: true, effect: "force" }
+    ] },
+    triggers: { vibration: "none", mechanicalResistance: "supported", sharedTriggers: false, gamePulseCandidate: false, gamePulseEnabled: false, gamePulseDefaultEnabled: false },
+    dsp: { nominalShape: "six", enabledOutput: "six" },
+    output: { applicationEligible: true, hardwareVerified: false, reason: null },
+    native: { input: true, rawM: true, gyro: true, dualSense: true, driver: true }
   }
 };
 export const demoProfile = {

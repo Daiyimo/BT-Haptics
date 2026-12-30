@@ -91,7 +91,7 @@ test("layered diagnostics keep missing layers pending and use the input chain fo
 });
 
 test("silent audio profiles report a reason and do not auto-enable channels", () => {
-  const device = { shoulders: true, direct: true };
+  const device = { access: "ready", input: true, shoulders: true, direct: true };
   assert.match(outputIssue({ audioResponse: "rhythm", shoulder: false, grip: false, trigger: false }, device), /没有启用的音频触觉输出通道/);
   assert.equal(outputIssue({ audioResponse: "continuous", grip: true, audioGrip: true }, device), "");
   assert.equal(outputIssue({ audioResponse: "rhythm", grip: true, audioGrip: false, shoulder: false, trigger: false }, device) === "", false);
@@ -105,11 +105,11 @@ test("restoring the grip hides the warning before saving the profile", () => {
   state.profile = { audioResponse: "rhythm", grip: false, audioGrip: false };
   globalThis.document = { getElementById: id => form[id] };
   try {
-    refreshOutputIssue({});
+    refreshOutputIssue({ access: "ready", input: true });
     assert.equal(form.audioOutputIssue.hidden, false);
     form.gripEnabled.checked = true;
     form.gripSource.value = "audio";
-    refreshOutputIssue({});
+    refreshOutputIssue({ access: "ready", input: true });
     assert.equal(form.audioOutputIssue.hidden, true);
     assert.equal(form.restoreAudioGrip.hidden, true);
     assert.equal(state.profile.grip, false);

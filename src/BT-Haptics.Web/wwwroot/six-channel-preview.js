@@ -6,27 +6,34 @@ import { readProfileFromForm } from "./channels.js";
 import { buildGameProfile, gameLevels, gameMixes } from "./game-presets.js";
 import { readDualSenseFromForm } from "./profile.js";
 import { $, activeSession, state } from "./state.js";
+import { editableDevice } from "./ui.js";
+import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
 
 // Illustration stays local. Engine mode renders a fixed, device-free Rust trace.
 const previewDuration = 2200;
 
 const previewBound = (n, max = 100) => Number.isFinite(n) ? Math.round(Math.min(max, Math.max(0, n))) : 0;
 
-export function previewLevels(profile, signal, ds = false) {
+export function previewLevels(profile, signal, ds = false, device = null) {
   if (ds) return [0,1,2,3].map(i => profile.enabled?.[i] === false ? 0 :
     previewBound(profile.gains?.[i] ?? 65, i < 2 ? 100 : 200));
   const adaptive = profile.audioResponse === "adaptive";
   const enabled = adaptive ? profile.adaptiveTriggers : profile.trigger;
+  const controls = device ? capabilityControls(device) : null;
+  const route = device ? audioRoute(device, profile) : null;
   const force = side => {
+    if (route && (!route.trigger || !route.channels[side === "left" ? 4 : 5])) return 0;
     const override = profile.triggers?.[side];
     const channel = profile.channels?.[side === "left" ? 4 : 5];
     const local = override ? (override.followShared ? null : override) : channel;
     if (!enabled) return 0;
     if (signal === "bass") return adaptive && profile.adaptiveResistance ? previewBound(local?.base ?? profile.base,36) : 0;
-    return previewBound(local?.strength ?? local?.kick ?? profile.kick,60);
+    return previewBound(local?.strength ?? local?.kick ?? profile.kick,
+      controls && !controls.force ? 100 : 60);
   };
   const level = i => {
     const shoulder = i < 2;
+    if (route && !route.channels[i]) return 0;
     if (shoulder ? !profile.shoulder : !profile.grip || profile.audioGrip === false) return 0;
     return previewBound(profile.channels?.[i]?.gain ?? (shoulder ? profile.shoulderGain : profile.gripGain));
   };
@@ -56,8 +63,8 @@ export function previewSample(gains, signal, ms, echo = false) {
   return output;
 }
 
-export function previewFrame(profile, signal, ms) {
-  return previewSample(previewLevels(profile,signal), signal, ms, profile.adaptiveShoulderEcho);
+export function previewFrame(profile, signal, ms, device = null) {
+  return previewSample(previewLevels(profile,signal,false,device), signal, ms, profile.adaptiveShoulderEcho);
 }
 
 async function decodeWav(file) {
@@ -172,18 +179,19 @@ export function bindSixChannelPreview() {
     $("previewGameField").hidden = ds;
     $("previewMotionField").hidden = !ds;
     const mix = gameMixes.find(item => item.id === game.value);
-    profile = ds ? dsSettings : mix ? buildGameProfile(mix,gameLevels(mix)) : current;
+    const device = editableDevice();
+    profile = ds ? dsSettings : mix ? buildGameProfile(mix,gameLevels(mix), current || {}, device) : current;
     if (useEngine() && !(profile.blendEnabled && profile.audioResponse === "rhythm") && profile.audioResponse !== "adaptive" && !(signal.value === "wav" && profile.audioResponse === "rhythm"))
       profile = { ...profile, audioResponse:"adaptive", adaptiveTriggers:profile.trigger, adaptiveResistance:false };
-    const four = !ds && document.documentElement.classList.contains("four-channel");
-    if (four) profile = { ...profile, shoulder: false, shoulderPress: false };
-    gains = previewLevels(profile,signal.value,ds);
+    const route = ds ? null : audioRoute(device, profile);
+    const controls = ds ? null : capabilityControls(device);
+    gains = previewLevels(profile,signal.value,ds,device);
     $("previewMeters").replaceChildren();
     bars = gains.map((gain,i) => {
       const row = document.createElement("div");
       const name = document.createElement("strong");
-      row.hidden = four && i < 2;
-      name.textContent = labels[i];
+      row.hidden = !!route && !route.channels[i];
+      name.textContent = labels[i] + (controls?.shared && i >= 4 ? " · 共用 0x16" : "");
       const value = document.createElement("span");
       value.textContent = "0%";
       const level = document.createElement("meter");
@@ -192,7 +200,9 @@ export function bindSixChannelPreview() {
       const slider = document.createElement("input");
       slider.type = "range";
       slider.min = 0;
-      slider.max = i >= 4 ? (signal.value === "bass" ? 36 : 60) : ds && i >= 2 ? 200 : 100;
+      slider.max = i >= 4
+        ? (controls?.force ? (signal.value === "bass" ? 36 : 60) : 100)
+        : ds && i >= 2 ? 200 : 100;
       slider.value = gain;
       slider.setAttribute("aria-label",labels[i] + "预览强度");
       const setting = document.createElement("output");
@@ -207,11 +217,15 @@ export function bindSixChannelPreview() {
       $("previewMeters").append(row);
       return {level,value};
     });
-    $("previewHint").textContent = useEngine()
+    const sideSummary = !ds && controls?.triggers
+      ? ` 左/右扳机 ${gains[4]}% / ${gains[5]}%，阈值 ${profile.channels?.[4]?.threshold ?? profile.triggerThreshold} / ${profile.channels?.[5]?.threshold ?? profile.triggerThreshold}，响应 ${profile.audioResponse}` +
+        (controls.shared ? "（共用报告，左右仅独立调参）" : "")
+      : "";
+    $("previewHint").textContent = (useEngine()
       ? "红色轨迹记录整段试算，竖线标出播放位置。每 10 ms 取一次峰值，按键视为按下，未计入硬件扳机力度。"
       : ds
       ? "四路增益与模拟倾角。未启动桥接，无法验证游戏输入或扳机。"
-      : "拖动滑块试调模拟强度。换信号或方案会重置滑块。";
+      : "拖动滑块试调模拟强度。换信号或方案会重置滑块。") + sideSummary;
     draw(null);
   }
 

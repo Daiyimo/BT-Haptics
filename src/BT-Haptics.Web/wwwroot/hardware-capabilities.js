@@ -366,3 +366,81 @@ export function hardwareCapabilities(device) {
     note
   };
 }
+
+// Presentation-only projection of the verified DTO. A missing/forged DTO is
+// downgraded to the two-grip fallback; it can never turn shoulders or triggers
+// back on. `available` is model/connection availability, while `audioRoute`
+// below applies the current profile's report ownership.
+export function capabilityControls(device) {
+  const caps = hardwareCapabilities(device);
+  const trusted = caps.trusted && caps.outputEligible;
+  const audio = caps.trusted ? caps.audio?.positions : null;
+  const available = index => trusted && audio?.[index]?.availability === "available";
+  const readonly = device?.brand === "flydigi" || device?.provider === "flydigi" ||
+    device?.access === "readonly" || device?.candidate === true ||
+    device?.outputVerified === false;
+  // Only a real legacy device whose DTO is entirely absent may fall back to
+  // the two grips. null, an explicit invalid/unknown DTO, and readonly or
+  // candidate devices are fail-closed.
+  const fallbackGrip = device?.hardwareCapabilities === undefined &&
+    caps.source === "legacy" && !readonly &&
+    (device?.access === "ready" || device?.access === "grip");
+  const shoulder = available(0) || available(1);
+  const grip = available(2) || available(3) || fallbackGrip;
+  const trigger = available(4) || available(5);
+  const triggerEffect = trigger ? audio[4].effect || audio[5].effect : "none";
+  const force = trigger && triggerEffect === "force";
+  const vibration = trigger && triggerEffect === "vibration";
+  const shared = trusted && caps.audio?.relation === "shared";
+  return {
+    caps,
+    trusted,
+    fallbackGrip,
+    policy: caps.model?.policy ?? null,
+    shoulders: shoulder,
+    grips: grip,
+    triggers: trigger,
+    force,
+    vibration,
+    mechanicalResistance: trusted && caps.triggers?.mechanicalResistance === "supported" && force,
+    shared,
+    triggerIndependent: trigger && trusted && audio[4].independent === true,
+    travel: trusted && vibration && device?.linearEffects === true,
+    available
+  };
+}
+
+// Effective audio positions for the profile switches, mirroring the Rust
+// Device::route ownership rules. R4's shared 0x16 report cannot drive triggers
+// while the game owns the grip, and G4 has no trigger positions at all.
+export function audioRoute(device, profile) {
+  const controls = capabilityControls(device);
+  const audioGrip = !!profile?.grip && profile?.audioGrip === true;
+  const gameOwnsGrip = !!profile?.grip && profile?.audioGrip === false;
+  const channels = [0, 1, 2, 3, 4, 5].map(index => {
+    const available = controls.available(index) ||
+      (controls.fallbackGrip && (index === 2 || index === 3));
+    if (!available) return false;
+    if (index < 2) return controls.shoulders;
+    if (index < 4) return audioGrip;
+    // R4's shared 0x16 is only available while the profile explicitly owns
+    // the audio grip. grip=false or game passthrough cannot claim it.
+    return controls.triggers && (!controls.shared || audioGrip);
+  });
+  const trigger = channels[4] || channels[5];
+  const force = trigger && controls.force;
+  const vibration = trigger && controls.vibration;
+  return {
+    ...controls,
+    channels,
+    audioGrip,
+    gameOwnsGrip,
+    trigger,
+    force,
+    vibration,
+    mechanicalResistance: trigger && controls.mechanicalResistance && !controls.shared,
+    travel: trigger && controls.travel,
+    shared: controls.shared,
+    triggerIndependent: trigger && controls.triggerIndependent && !controls.shared
+  };
+}

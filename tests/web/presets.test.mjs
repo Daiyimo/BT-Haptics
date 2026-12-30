@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { presetApplyIssue, renderPresets } from "../../src/BT-Haptics.Web/wwwroot/presets.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 import { savedMixLocked } from "../../src/BT-Haptics.Web/wwwroot/ui.js";
+import { s6, deviceFor } from "./hardware-capabilities-fixtures.mjs";
 
 function fakeElement(tag) {
   const listeners = {};
@@ -67,7 +68,7 @@ test("preset apply is disabled and guarded until profile and audio ETag are load
   };
   try {
     Object.assign(state, {
-      devices: [{ id: "pad", pid: "5173", name: "Pad", nativeRhythm: true }],
+      devices: [{ ...deviceFor(s6()), id: "pad", name: "Pad" }],
       selectedId: "pad",
       demo: false,
       loading: false,
@@ -155,7 +156,7 @@ test("a legacy audio preset cannot silently leave pure and an explicit switch ne
   globalThis.confirm = message => { confirms.push(message); return false; };
   try {
     Object.assign(state, {
-      devices: [{ id: "pad", pid: "5173", name: "Pad", nativeRhythm: true }],
+      devices: [{ ...deviceFor(s6()), id: "pad", name: "Pad" }],
       selectedId: "pad", demo: false, loading: false, saving: false, resetting: false,
       busy: false, motorTesting: false, presetsBusy: false, serviceDisconnected: false,
       mode: "audio", dirty: new Set(), profile: { audioResponse: "rhythm", sourceMode: "pure" },

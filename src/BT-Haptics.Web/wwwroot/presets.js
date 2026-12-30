@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request, toast } from "./api.js";
-import { cloneProfile, readProfileFromForm } from "./channels.js";
+import { cloneProfile, readProfileFromForm, sanitizeProfileForDevice } from "./channels.js";
 import { updateGameAvailability } from "./game-presets.js";
 import { applyLiveMix, applyProfileToForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";
@@ -9,6 +9,7 @@ import { adapterInputSwitchNotice, applyReplacementSourceMode, sourceModeLabel, 
 import { $, activeSession, state } from "./state.js";
 import { refreshTriggerPresets } from "./trigger-tuning.js";
 import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
+import { capabilityControls } from "./hardware-capabilities.js";
 
 export function presetApplyIssue(preset) {
   if (!state.demo && !selectedDevice()) return "设备已断开，草稿已保留；重新连接后再应用预设。";
@@ -53,7 +54,9 @@ export function renderPresets() {
       if (issue) return toast(issue, true);
       if (savedMixLocked() || !state.presets.includes(preset)) return;
       const response = preset.settings.audioResponse || "continuous";
-      if (response !== "continuous" && !device.nativeRhythm)
+      const controls = capabilityControls(device);
+      if (response !== "continuous" && !(controls.trusted && (controls.grips || controls.shoulders || controls.triggers))
+          && sourceModeOf(state.profile) !== "pure")
         return toast("此预设需要支持六通道直驱的手柄，当前配置已保留。", true);
       const live = activeSession() && ["rhythm","adaptive"].includes(response)
         && ["rhythm","adaptive"].includes(state.profile.audioResponse);
@@ -69,7 +72,7 @@ export function renderPresets() {
         return;
       if (state.mode !== "audio") setMode("audio");
       if (state.mode !== "audio" || state.saving || state.busy || state.resetting) return;
-      state.profile = cloneProfile(plan.profile);
+      state.profile = sanitizeProfileForDevice(cloneProfile(plan.profile), editableDevice());
       state.audioProcessId = "";
       state.suggestGame = !!state.profile.gamePreset;
       applyProfileToForm();

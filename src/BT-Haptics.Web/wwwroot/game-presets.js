@@ -3,6 +3,7 @@
 import { betopLevels } from "./public-game-levels.js";
 import { $, activeSession, state } from "./state.js";
 import { liveMixIssue, selectedDevice } from "./ui.js";
+import { capabilityControls } from "./hardware-capabilities.js";
 
 // Community tunings for KP70C. Import only the vibration levels.
 export const gameMixes = [
@@ -67,34 +68,47 @@ export function readBetopLevels(text) {
   return levels;
 }
 
-export function buildGameProfile(game, levels, current = {}) {
+export function buildGameProfile(game, levels, current = {}, device = null) {
+  const controls = device ? capabilityControls(device) : null;
+  const canShoulder = !controls || controls.shoulders;
+  const canGrip = !controls || controls.grips;
+  const canTrigger = !controls || controls.triggers;
+  const canForce = !controls || controls.force;
   // Built-ins are 6D mixes. For a local file, never invent output for
   // a shoulder channel that is absent from the source controller.
   const fallback = game.id ? 2 : 0;
   const [left, right, lt, rt, lb = fallback, rb = fallback] = levels;
   const scale = (intensity, target, cap) => Math.min(cap, Math.round(intensity * target / 2));
   const grips = [left, right].map(n => scale(n, game.grip, 85));
-  const shoulders = [lb, rb].map(n => scale(n, game.shoulder, 80));
-  const strengths = [lt, rt].map((n,i) => scale(n, game.kick[i], 36));
-  const resistance = [lt, rt].map((n,i) => scale(n, game.resistance?.[i] ?? 0, 36));
-  const side = i => ({strength:strengths[i], base:resistance[i], start:4,
-    frequency:game.frequency, travel:9, followShared:false});
+  const shoulders = canShoulder ? [lb, rb].map(n => scale(n, game.shoulder, 80)) : [0, 0];
+  const strengths = canTrigger ? [lt, rt].map((n,i) => scale(n, game.kick[i], 36)) : [0, 0];
+  const resistance = canForce ? [lt, rt].map((n,i) => scale(n, game.resistance?.[i] ?? 0, 36)) : [0, 0];
+  const side = i => ({strength:strengths[i], base:resistance[i], start:canForce ? 4 : 0,
+    frequency:canForce ? game.frequency : 0, travel:9, followShared:false});
   // A new mix must not inherit stale per-channel overrides or voice suppression.
   const channels = [null,null,null,null,null,null];
+  if (!canShoulder) channels.splice(0, 2, current.channels?.[0] ?? null, current.channels?.[1] ?? null);
+  if (!canGrip) channels.splice(2, 2, current.channels?.[2] ?? null, current.channels?.[3] ?? null);
+  if (!canTrigger) channels.splice(4, 2, current.channels?.[4] ?? null, current.channels?.[5] ?? null);
   for (const [start, pair, threshold] of [[0,shoulders,5],[2,grips,8]]) {
-    if (pair[0] !== pair[1]) pair.forEach((gain,i) => {
+    if ((start === 0 ? canShoulder : canGrip) && pair[0] !== pair[1]) pair.forEach((gain,i) => {
       channels[start+i] = {gain, sensitivity:100, threshold};
     });
   }
   return {
     closeAction:current.closeAction || "ask", audioResponse:game.response ?? "adaptive", gamePreset:game.id,
-    adaptiveGripCurve:game.curve, adaptiveShoulderEcho:!!game.echo, adaptiveTriggers:strengths.some(Boolean) || resistance.some(Boolean),
-    adaptiveResistance:resistance.some(Boolean),
-    shoulder:shoulders.some(Boolean), shoulderGain:Math.max(...shoulders), shoulderThreshold:5,
-    grip:grips.some(Boolean), audioGrip:true, gripGain:Math.max(...grips), gripThreshold:8,
-    trigger:game.response === "rhythm" && strengths.some(Boolean), kick:Math.max(...strengths), base:Math.max(...resistance), start:4, frequency:game.frequency,
+    adaptiveGripCurve:game.curve, adaptiveShoulderEcho:canShoulder && !!game.echo,
+    adaptiveTriggers:canTrigger && (strengths.some(Boolean) || resistance.some(Boolean)),
+    adaptiveResistance:canForce && resistance.some(Boolean),
+    shoulder:canShoulder && shoulders.some(Boolean), shoulderGain:Math.max(...shoulders), shoulderThreshold:5,
+    grip:canGrip && grips.some(Boolean), audioGrip:canGrip, gripGain:Math.max(...grips), gripThreshold:8,
+    trigger:canTrigger && game.response === "rhythm" && strengths.some(Boolean),
+    kick:canTrigger ? Math.max(...strengths) : 0,
+    base:canForce ? Math.max(...resistance) : 0,
+    start:canForce ? 4 : 0,
+    frequency:canForce ? game.frequency : 0,
     sensitivity:100, triggerThreshold:game.response === "rhythm" ? 16 : 10, triggerPress:!!game.press, shoulderPress:false,
-    triggers:{left:side(0),right:side(1)},
+    triggers:canTrigger ? {left:side(0),right:side(1)} : current.triggers,
     channels:channels.some(Boolean) ? channels : null, dialogueStrength:0, bgm:false,
     voiceFilter:game.voice ?? "balanced", impactProtection:true, focusEffects:game.resistance == null, harmonicSuppression:game.source === "BT-Haptics"
   };
@@ -114,7 +128,8 @@ export function gameBusy() {
 }
 
 export function updateGameAvailability() {
-  const supported = !!selectedDevice()?.nativeRhythm;
+  const controls = capabilityControls(selectedDevice());
+  const supported = controls.trusted && (controls.grips || controls.shoulders || controls.triggers);
   const busy = gameBusy();
   $("gameQuick").hidden = !supported || state.mode !== "audio";
   $("quickMix").disabled = !!busy;

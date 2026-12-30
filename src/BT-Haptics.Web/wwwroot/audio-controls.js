@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { loadChannel, readProfileFromForm } from "./channels.js";
 import { applyDsDecision, currentDsDecision } from "./dualsense.js";
+import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
 import { applySourceMode, sourceModeDescription, sourceModeLabel, sourceModeOf, sourceModeStartBlocker, validateSourceProfile } from "./source-modes.js";
 import { $, activeSession, state } from "./state.js";
 import { renderTriggerTuning } from "./trigger-tuning.js";
@@ -9,8 +10,9 @@ import { editableDevice, selectedDevice } from "./ui.js";
 
 export function updateModeAvailability() {
   const device = editableDevice();
+  const controls = capabilityControls(device);
   const decision = currentDsDecision(device);
-  const rhythmSupported = state.demo || !!device?.nativeRhythm;
+  const rhythmSupported = state.demo || (controls.trusted && (controls.grips || controls.shoulders || controls.triggers));
   $("audioResponse").querySelector('[value="rhythm"]').disabled = !rhythmSupported;
   $("audioResponse").querySelector('[value="adaptive"]').disabled = !rhythmSupported;
   $("audioResponse").querySelector('[value="forza"]').disabled = !rhythmSupported;
@@ -29,10 +31,10 @@ export function updateModeAvailability() {
   $("dualsensePanel").hidden = state.mode !== "dualsense";
   $("stickJump").hidden = publicRelease || state.mode !== "dualsense";
   const continuous = $("audioResponse").value === "continuous";
-  $("shoulderPanel").hidden = continuous || !device?.shoulders;
-  $("triggerPanel").hidden = continuous || !device?.direct;
+  $("shoulderPanel").hidden = continuous || !controls.shoulders;
+  $("triggerPanel").hidden = continuous || !controls.triggers;
   $("gripEnabled").disabled = $("gripSource").disabled = continuous;
-  $("triggerPanel").querySelectorAll(".trigger-common [data-force]").forEach(input => input.hidden = !!device?.linear);
+  $("triggerPanel").querySelectorAll(".trigger-common [data-force]").forEach(input => input.hidden = !controls.force);
   $("channelPanel").hidden = !state.profile;
   $("audioPanels").inert = state.loading || !state.profile;
   applyDsDecision(decision);
@@ -43,8 +45,9 @@ export function updateModeAvailability() {
 // with native grips and audio accents are already split configurations.
 export function syncGripRoute(changed) {
   const device = editableDevice();
+  const controls = capabilityControls(device);
   const source = $("gripSource");
-  const split = !!device?.forceTriggers;
+  const split = controls.force && controls.triggerIndependent;
   source.querySelector('[value="split"]').disabled = !split;
   const shoulders = $("shoulderEnabled"), triggers = $("triggerEnabled");
   if (changed === "gripSource") {
@@ -52,16 +55,16 @@ export function syncGripRoute(changed) {
     if (source.value === "native") {
       shoulders.checked = triggers.checked = false;
     } else if (!shoulders.checked && !triggers.checked && source.value === "audio") {
-      shoulders.checked = !!device?.shoulders && !!state.profile.shoulder;
+      shoulders.checked = controls.shoulders && !!state.profile.shoulder;
       triggers.checked = $("audioResponse").value === "adaptive" ? !!state.profile.adaptiveTriggers : !!state.profile.trigger;
     } else if (!shoulders.checked && !triggers.checked && source.value === "split") {
-      shoulders.checked = !!device?.shoulders;
+      shoulders.checked = controls.shoulders;
       triggers.checked = true;
     }
   }
   if (source.value !== "audio") {
     if (!split && $("gripEnabled").checked) triggers.checked = false;
-    source.value = split && ((device.shoulders && shoulders.checked) || triggers.checked) ? "split" : "native";
+    source.value = split && ((controls.shoulders && shoulders.checked) || triggers.checked) ? "split" : "native";
   }
   triggers.disabled = !split && source.value === "native" && $("gripEnabled").checked;
   updateGripControls();
@@ -70,22 +73,25 @@ export function syncGripRoute(changed) {
 }
 
 export function updateGripControls() {
+  const controls = capabilityControls(editableDevice());
   const enabled = $("gripEnabled").checked && $("gripSource").value === "audio";
   for (const id of ["gripGain", "gripSensitivity", "gripThreshold"]) $(id).disabled = !enabled;
   $("gripHint").textContent = !$("gripEnabled").checked
     ? "握把输出已关闭。"
     : enabled ? "音频控制握把，建议关闭游戏内的震动。"
     : $("gripSource").value === "split" ? "游戏控制握把，程序补充已开启的其他通道。游戏不支持震动时，握把将无反馈。"
-    : editableDevice()?.linear ? "握把和扳机共用指令，无法分区输出。请直接开启游戏内震动。"
+    : controls.shared ? "R4 的握把与扳机共用 0x16 指令，无法分区输出；游戏直通握把时不会驱动音频扳机。"
+    : !controls.force ? "当前设备不支持独立机械扳机，请直接开启游戏内震动或仅使用握把。"
     : "纯原生模式只保留游戏震动。需要补充扳机反馈时，请开启下方扳机输出，切换到分区输出并启动。";
 }
 
 export function outputIssue(profile, device) {
   if (!profile) return "";
   const response = profile.audioResponse || "continuous";
-  const shoulder = device?.shoulders === true && !!profile.shoulder;
-  const grip = !!profile.grip && !!profile.audioGrip;
-  const trigger = device?.direct === true && (response === "adaptive" ? !!profile.adaptiveTriggers : !!profile.trigger);
+  const route = audioRoute(device, profile);
+  const shoulder = route.channels[0] && !!profile.shoulder;
+  const grip = route.channels[2];
+  const trigger = route.channels[4] && (response === "adaptive" ? !!profile.adaptiveTriggers : !!profile.trigger);
   if (shoulder || grip || trigger) return "";
   return "当前没有启用的音频触觉输出通道。如需程序震动，请开启握把或使用「恢复音频握把」；程序不会在后台打开你关闭的通道。";
 }
@@ -109,13 +115,14 @@ export function refreshOutputIssue(device = editableDevice()) {
 }
 
 export function updateResistanceControls() {
+  const controls = capabilityControls(editableDevice());
   const adaptive = $("audioResponse").value === "adaptive" || isBlending();
-  const enabled = adaptive && $("triggerEnabled").checked && editableDevice()?.forceTriggers;
+  const enabled = adaptive && $("triggerEnabled").checked && controls.mechanicalResistance;
   const resistance = $("adaptiveResistance");
   resistance.disabled = !enabled;
   $("audioPanels").classList.toggle("bass-resistance", !!enabled && resistance.checked);
   const hint = $("adaptiveResistanceHint");
-  hint.hidden = !adaptive || !!editableDevice()?.linear;
+  hint.hidden = !adaptive || !controls.mechanicalResistance;
   hint.textContent = !enabled ? "开启下方的扳机输出后，可选低频阻力。"
     : resistance.checked ? "短击先反冲，持续低频再增加阻力，静音后释放。请在扳机卡片或共用参数中调节基础阻力，设为 0 即不施力。"
     : "低频阻力已关闭，扳机只响应短击。";
@@ -135,6 +142,7 @@ export function renderBlendRatio() {
 export function updateAudioResponseControls() {
   const response = $("audioResponse").value;
   const device = editableDevice();
+  const controls = capabilityControls(device);
   const racing = response === "forza";
   const blend = isBlending();
   const adaptive = response === "adaptive" || blend;
@@ -146,22 +154,34 @@ export function updateAudioResponseControls() {
   syncResponsePicker();
   renderMixSummary();
   $("audioPanels").classList.toggle("adaptive-mode", adaptive || racing);
-  $("mixDampingField").hidden = racing || !!device?.linear;
+  $("mixDampingField").hidden = racing || !controls.force;
   $("audioPanels").classList.toggle("native-audio", response !== "continuous");
   $("effectRack").hidden = !adaptive;
   $("effectControls").hidden = !adaptive && !racing;
   $("adaptiveControls").hidden = !adaptive;
   $("soundControls").hidden = !["rhythm","adaptive"].includes(response);
   updateResistanceControls();
-  $("triggerPressRow").hidden = response === "continuous" || !device?.nativeRhythm;
+  $("triggerPressRow").hidden = response === "continuous" || !controls.triggers;
+  const route = audioRoute(device, {
+    ...(state.profile || {}),
+    audioResponse: response,
+    shoulder: $("shoulderEnabled").checked,
+    grip: $("gripEnabled").checked,
+    audioGrip: $("gripSource").value === "audio",
+    trigger: $("triggerEnabled").checked,
+    adaptiveTriggers: $("triggerEnabled").checked
+  });
   for (const option of $("channelSelect").options) {
     const index = Number(option.value);
-    option.hidden = index < 2 ? response === "continuous" || !device?.shoulders
-      : index > 3 && (response === "continuous" || !device?.direct);
+    option.hidden = !route.channels[index] || (index < 2 && response === "continuous");
     option.disabled = option.hidden;
   }
+  const anyChannel = route.channels.some((available, index) =>
+    available && !(index < 2 && response === "continuous"));
+  $("channelSelect").disabled = !anyChannel || state.loading;
   if ($("channelSelect").selectedOptions[0]?.disabled) {
-    $("channelSelect").value = "2";
+    const preferred = [2, 3, 0, 1, 4, 5].find(index => route.channels[index] && !(index < 2 && response === "continuous"));
+    $("channelSelect").value = String(preferred ?? 2);
     loadChannel();
   }
   for (const id of ["dialogueStrength", "bgmSuppression", "dialogueLowLatency"]) $(id).disabled = response !== "continuous";

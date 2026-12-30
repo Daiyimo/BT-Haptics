@@ -12,6 +12,36 @@ ROOT = Path(__file__).resolve().parents[2]
 PARTIAL = "partial: profile save/reload is blocked without a connected supported controller (state.demo disables save)."
 VIIPER_DLL_SHA256 = '6bbb42ad59d633ec48744dbf373dcbfab323c9a338921bc0ca3d6c92332fb8b3'
 
+def s6_hardware_capabilities(pid='5173', code='KP70C', name='北通鲲鹏70 6D升级款'):
+    positions = [
+        ('leftShoulder', 'shoulder'), ('rightShoulder', 'shoulder'),
+        ('leftGrip', 'grip'), ('rightGrip', 'grip'),
+        ('leftTrigger', 'trigger'), ('rightTrigger', 'trigger'),
+    ]
+    return {
+        'version': 1,
+        'model': {'brand': 'beitong', 'code': code, 'name': name, 'vendorId': '20BC',
+                  'productId': pid, 'identity': 'catalogPid', 'policy': 'S6'},
+        'evidence': {'physicalDevice': 'present', 'receiver': 'present',
+                     'controllerConnection': 'confirmed', 'transport': 'receiver',
+                     'inputObserved': True, 'physicalBinding': 'unverified',
+                     'directControl': True, 'sessionAttached': False,
+                     'hardwareVerified': False},
+        'physical': {'positions': [
+            {'id': key, 'kind': kind, 'presence': 'present'} for key, kind in positions
+        ]},
+        'audio': {'maxChannels': 6, 'relation': 'independent', 'positions': [
+            {'id': key, 'kind': kind, 'availability': 'available', 'independent': True,
+             'effect': 'force' if kind == 'trigger' else 'vibration'} for key, kind in positions
+        ]},
+        'triggers': {'vibration': 'none', 'mechanicalResistance': 'supported',
+                     'sharedTriggers': False, 'gamePulseCandidate': False,
+                     'gamePulseEnabled': False, 'gamePulseDefaultEnabled': False},
+        'dsp': {'nominalShape': 'six', 'enabledOutput': 'six'},
+        'output': {'applicationEligible': True, 'hardwareVerified': False, 'reason': None},
+        'native': {'input': True, 'rawM': True, 'gyro': True, 'dualSense': True, 'driver': True},
+    }
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -288,6 +318,7 @@ def check_706d_ui(page, base, check, out, native):
     device = dict(id='fixture', pid='5173', modelCode='KP70C', name='北通鲲鹏70 6D升级款', art='kunpeng706d.png', transport='usb', channelCount=6,
                   details='KP70C · 20BC:5173', input=True, access='ready', shoulders=True, direct=True,
                   nativeRhythm=True, nativeButtons=True, forceTriggers=True, status='肩键震动 · 握把震动 · 扳机力反馈',
+                  hardwareCapabilities=s6_hardware_capabilities(),
                   dsBridge=dict(version=1, policy='S6', eligible=True, reason=None, shoulders=True,
                                 triggerKind='force', pulseEmulation=False, motion=True, isolation=True))
     profile = dict(audioResponse='rhythm', shoulder=True, shoulderGain=65, shoulderThreshold=2,
@@ -770,7 +801,8 @@ def check_706d_ui(page, base, check, out, native):
           and len(ds_writes) == 2 and len(writes) == 1)
 
     # Use two mock receivers, real browser rendering and a separate mapped game input.
-    second = dict(device, pid='5174', id='second', details='KP70C · 20BC:5174')
+    second = dict(device, pid='5174', id='second', details='KP70C · 20BC:5174',
+                  hardwareCapabilities=s6_hardware_capabilities('5174'))
     scan['devices'].append(second)
     data['status'] = page.request.get(base + '/api/status', headers={
         'X-BT-Haptics-Token': page.evaluate("sessionStorage.getItem('bth-api-token')")}).json()
@@ -945,6 +977,7 @@ def check_706d_ui(page, base, check, out, native):
     # The 50 has a display and bottom navigation, unlike the 706D.
     screen = dict(device, id='screen', pid='5149', modelCode='KP50C', name='鲲鹏50 星穹紫',
         shoulders=False, forceTriggers=False, nativeButtons=False, art='pad/5149',
+        hardwareCapabilities=None,
         face=dict(lx=110, ly=124, rx=283, ry=187, dx=176, dy=186, fx=351, fy=132, step=26,
                   viewX=174, menuX=285, navY=236, homeX=248, homeY=236))
     scan['devices'] = [device, screen]

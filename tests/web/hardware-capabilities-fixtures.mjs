@@ -56,6 +56,20 @@ export function g4() {
   return d;
 }
 
+export function f4() {
+  const d = s6();
+  d.model = { ...d.model, code: "KP70B", name: "北通鲲鹏70 精英版 · 4D", productId: "515F", policy: "F4" };
+  d.physical = physical(kind => kind === "shoulder" ? "absent" : "present");
+  d.audio = {
+    ...audio(kind => kind === "shoulder" ? "unavailable" : "available", kind => kind !== "shoulder", kind => kind === "trigger" ? "force" : "vibration"),
+    maxChannels: 4, relation: "independent"
+  };
+  d.triggers = { ...d.triggers, vibration: "none", mechanicalResistance: "supported" };
+  d.dsp = { nominalShape: "four", enabledOutput: "four" };
+  d.native = { input: false, rawM: false, gyro: false, dualSense: true, driver: false };
+  return d;
+}
+
 export function r4() {
   const d = s6();
   d.model = { ...d.model, code: "KP20D", name: "北通鲲鹏20 绝尘白", productId: "5158", policy: "R4" };
@@ -97,11 +111,18 @@ export function deviceFor(dto, overrides = {}) {
     input: dto.evidence.inputObserved,
     direct: dto.evidence.directControl,
     sessionAttached: dto.evidence.sessionAttached,
+    nativeRhythm: dto.output.applicationEligible,
+    shoulders: dto.model.policy === "S6",
+    forceTriggers: dto.triggers.mechanicalResistance === "supported",
+    linear: dto.audio.relation === "shared",
     access: flydigi ? "readonly" : dto.evidence.directControl ? "ready" : "grip",
     dsBridge: {
       version: 1, policy: dto.model.policy,
       eligible: dto.output.applicationEligible && dto.evidence.directControl,
-      reason: dto.output.reason
+      reason: dto.output.reason,
+      shoulders: dto.model.policy === "S6",
+      triggerKind: dto.model.policy === "S6" || dto.model.policy === "F4" ? "force"
+        : dto.model.policy === "R4" ? "rumble" : "none"
     },
     hardwareCapabilities: dto
   };

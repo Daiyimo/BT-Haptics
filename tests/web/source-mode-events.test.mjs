@@ -5,6 +5,13 @@ import { bindSourceModeControls, changeAdapterInput } from "../../src/BT-Haptics
 import { applyGripCompatible } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
 import { readProfileFromForm, updateChannelFromForm } from "../../src/BT-Haptics.Web/wwwroot/channels.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
+import { s6, deviceFor } from "./hardware-capabilities-fixtures.mjs";
+
+function s6Device(id, pid, name) {
+  const dto = s6();
+  dto.model = { ...dto.model, productId: pid };
+  return { ...deviceFor(dto), id, pid, name, settingsKey: pid, details: "测试 · S6" };
+}
 
 function makeClassList() {
   return { toggle() {}, add() {}, remove() {}, contains() { return false; } };
@@ -77,24 +84,8 @@ function formHarness(profile) {
   for (const [id, checked] of Object.entries(checks)) node(id).checked = checked;
 
   const devices = [
-    {
-      id: "dev-a", pid: "5173", name: "设备 A", settingsKey: "5173",
-      input: true, access: "ready", direct: true, shoulders: true, forceTriggers: true,
-      nativeRhythm: true, linear: false, details: "测试 · S6", sessionAttached: false,
-      dsBridge: {
-        version: 1, policy: "S6", eligible: true, reason: null,
-        shoulders: true, triggerKind: "force"
-      }
-    },
-    {
-      id: "dev-b", pid: "5174", name: "设备 B", settingsKey: "5174",
-      input: true, access: "ready", direct: true, shoulders: true, forceTriggers: true,
-      nativeRhythm: true, linear: false, details: "测试 · S6", sessionAttached: false,
-      dsBridge: {
-        version: 1, policy: "S6", eligible: true, reason: null,
-        shoulders: true, triggerKind: "force"
-      }
-    }
+    s6Device("dev-a", "5173", "设备 A"),
+    s6Device("dev-b", "5174", "设备 B")
   ];
   Object.assign(state, {
     devices, selectedId: "dev-a", demo: false, loading: false, saving: false, resetting: false,

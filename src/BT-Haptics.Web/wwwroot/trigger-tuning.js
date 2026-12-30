@@ -2,25 +2,37 @@
 // Copyright (c) 2026 Daiyimo
 import { $, state } from "./state.js";
 import { editableDevice, markDirty, setRange } from "./ui.js";
+import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
 
 export const triggerSides = ["left", "right"];
 
 export function buildMusicRhythmProfile(settings, device) {
+  const controls = capabilityControls(device);
   const next = buildRhythmTriggerProfile(settings, device);
   next.audioResponse = "rhythm";
   next.previousChannels = null;
   next.gamePreset = null;
-  next.shoulder = !!device.shoulders; next.shoulderGain = 35; next.shoulderSensitivity = 80; next.shoulderThreshold = 15;
+  next.shoulder = controls.shoulders; next.shoulderGain = 35; next.shoulderSensitivity = 80; next.shoulderThreshold = 15;
   next.focusEffects = false; next.mixGrip = false; next.blendEnabled = false;
-  next.grip = true; next.audioGrip = true; next.gripGain = 40; next.gripSensitivity = 90; next.gripThreshold = 12;
+  next.grip = controls.grips; next.audioGrip = controls.grips; next.gripGain = 40; next.gripSensitivity = 90; next.gripThreshold = 12;
   next.shoulderPress = false; next.triggerPress = false;
   const curves = [[0,10,35,90,65,10,0], [85,100,30,0,0,0,0], [85,70,15,0,0,0,0]];
-  next.channels = Array.from({length:6}, (_,i) => ({
-    gain:i<2?35:i<4?40:100, sensitivity:i<2?80:i<4?90:70,
-    threshold:i<2?15:12, curve:[...curves[Math.floor(i/2)]], points:null,
-    base:0,kick:18,start:3,frequency:20,travel:9,followTriggerResponse:i>=4
-  }));
-  next.triggers = {left:{strength:18,base:0,start:3,frequency:20,travel:9,followShared:false},right:{strength:18,base:0,start:3,frequency:20,travel:9,followShared:false}};
+  next.channels = Array.from({length:6}, (_,i) => {
+    if ((i < 2 && !controls.shoulders) || (i >= 2 && i < 4 && !controls.grips) ||
+        (i >= 4 && !controls.triggers)) return next.channels?.[i] ?? null;
+    return {
+      gain:i<2?35:i<4?40:100, sensitivity:i<2?80:i<4?90:70,
+      threshold:i<2?15:12, curve:[...curves[Math.floor(i/2)]], points:null,
+      base:0,kick:18,start:controls.force?3:0,frequency:controls.force?20:0,
+      travel:9,followTriggerResponse:i>=4
+    };
+  });
+  if (controls.triggers) {
+    next.triggers = {
+      left:{strength:18,base:0,start:controls.force?3:0,frequency:controls.force?20:0,travel:9,followShared:false},
+      right:{strength:18,base:0,start:controls.force?3:0,frequency:controls.force?20:0,travel:9,followShared:false}
+    };
+  }
   return next;
 }
 
@@ -44,13 +56,20 @@ export function triggerPresetModeError(choice, profile, presets = []) {
 }
 
 export function buildRhythmTriggerProfile(settings, device) {
+  const controls = capabilityControls(device);
   const next = structuredClone(settings);
-  next.trigger = true;
+  next.trigger = controls.triggers;
+  if (!controls.triggers) {
+    next.adaptiveTriggers = false;
+    next.triggerPress = false;
+    next.adaptiveResistance = false;
+    return next;
+  }
   next.adaptiveResistance = false;
   next.triggerSensitivity = 70;
   next.triggerThreshold = 12;
   next.base = 0;
-  next.start = 3;
+  next.start = controls.force ? 3 : 0;
   next.dialogue = false;
   next.dialogueStrength = 0;
   next.bgm = false;
@@ -62,14 +81,17 @@ export function buildRhythmTriggerProfile(settings, device) {
   for (const [index, side] of [[4, "left"], [5, "right"]]) {
     const previous = next.channels[index] || {};
     const trigger = sideTrigger(next, side, device, shared);
-    const strength = Math.max(0, Math.min(device.linear ? 50 : 30, trigger.strength ?? shared.strength));
-    const frequency = trigger.frequency ?? shared.frequency;
+    const strength = Math.max(0, Math.min(controls.force ? (device.linear ? 50 : 30) : 100, trigger.strength ?? shared.strength));
+    const frequency = controls.force ? (trigger.frequency ?? shared.frequency) : 0;
     next.channels[index] = {
       ...previous, gain: 100, sensitivity: 70, followTriggerResponse:true,
       threshold: 12, curve: [90, 75, 20, 0, 0, 0, 0], points: null,
-      base: 0, kick: strength, start: 3, frequency, travel: trigger.travel ?? 9
+      base: 0, kick: strength, start: controls.force ? 3 : 0, frequency, travel: trigger.travel ?? 9
     };
-    next.triggers[side] = { ...trigger, strength, base: 0, start: 3, frequency, travel: trigger.travel ?? 9, followShared: false };
+    next.triggers[side] = {
+      ...trigger, strength, base: 0, start: controls.force ? 3 : 0,
+      frequency, travel: trigger.travel ?? 9, followShared: false
+    };
   }
   return next;
 }
@@ -91,11 +113,12 @@ export function sharedTrigger() {
 }
 
 export function sideTrigger(settings, side, device, shared) {
+  const controls = capabilityControls(device);
   const explicit = settings.triggers?.[side];
   if (explicit) return explicit.followShared ? shared : explicit;
   const previous = settings.channels?.[side === "left" ? 4 : 5];
   return previous ? {
-    strength: device.linear ? previous.gain : previous.kick, base: previous.base,
+    strength: controls.force ? (device.linear ? previous.gain : previous.kick) : previous.kick, base: previous.base,
     start: previous.start, frequency: previous.frequency, travel: previous.travel ?? 9
   } : shared;
 }
@@ -108,32 +131,39 @@ export function setSideTrigger(side, values) {
 
 export function renderTriggerTuning() {
   const device = editableDevice();
-  if (!device?.direct || !state.profile) return;
+  const controls = capabilityControls(device);
+  if (!controls.triggers || !state.profile) return;
+  const grip = $("gripEnabled")?.checked ?? state.profile.grip;
+  const audioGrip = $("gripSource")?.value === "audio" ?? state.profile.audioGrip;
+  const route = audioRoute(device, { ...state.profile, grip, audioGrip });
+  const travelEnabled = route.trigger && device?.linearEffects === true;
   const shared = sharedTrigger();
-  $("triggerTransport").textContent = state.demo ? "演示设备" : device.details.split("·").at(-1).trim();
+  $("triggerTransport").textContent = (state.demo ? "演示设备" : device.details.split("·").at(-1).trim()) +
+    (controls.shared ? " · 扳机与握把共用 0x16；左右为独立调参，不是独立报告" : " · 左右独立调参；物理报告独立") +
+    (!route.trigger ? " · 游戏占用握把，音频扳机已禁用" : "");
   for (const [index, side] of triggerSides.entries()) {
     const card = $("triggerSides").children[index];
     const values = sideTrigger(state.profile, side, device, shared);
     const independent = values !== shared;
     const toggle = card.querySelector("[data-independent]");
     toggle.checked = independent;
-    toggle.disabled = state.loading;
+    toggle.disabled = state.loading || !route.trigger;
     card.classList.toggle("independent", independent);
-    card.querySelector("[data-strength-label]").textContent = device.linear ? "输出强度" : "反冲强度";
-    card.querySelector("[data-field=strength]").max = device.linear ? "100" : "60";
+    card.querySelector("[data-strength-label]").textContent = controls.force ? "反冲强度" : "振动强度";
+    card.querySelector("[data-field=strength]").max = controls.force ? (device.linear ? "50" : "60") : "100";
     for (const field of card.querySelectorAll("[data-field]")) {
-      field.disabled = !independent || state.loading;
+      field.disabled = !independent || state.loading || !route.trigger;
       field.value = values[field.dataset.field];
-      const unit = field.dataset.field === "travel" || (field.dataset.field === "strength" && device.linear) ? "%" : "";
+      const unit = field.dataset.field === "travel" || field.dataset.field === "strength" ? "%" : "";
       card.querySelector(`[data-value=${field.dataset.field}]`).textContent = field.value + unit;
     }
-    for (const field of card.querySelectorAll("[data-force]")) field.hidden = device.linear;
-    card.querySelector("[data-travel]").hidden = !device.linearEffects;
+    for (const field of card.querySelectorAll("[data-force]")) field.hidden = !controls.force;
+    card.querySelector("[data-travel]").hidden = !travelEnabled;
     const travel = card.querySelector("[data-travel-preview]");
-    travel.hidden = !device.linearEffects;
+    travel.hidden = !travelEnabled;
     travel.querySelector("meter").value = values.travel;
     travel.querySelector("output").textContent = `${values.travel}%`;
-    card.querySelector(".trigger-side-details").hidden = device.linear && !device.linearEffects;
+    card.querySelector(".trigger-side-details").hidden = !controls.force && !travelEnabled;
     card.querySelector("[data-copy]").disabled = state.loading;
   }
 }
@@ -158,10 +188,11 @@ export function refreshTriggerPresets() {
 }
 
 export function setSharedTriggerFields(settings, device) {
-  $("triggerKick").max = device.linear ? 100 : 60;
-  $("triggerKickLabel").firstChild.textContent = device.linear ? "共用输出强度 " : "共用反冲强度 ";
+  const controls = capabilityControls(device);
+  $("triggerKick").max = controls.force ? (device.linear ? 50 : 60) : 100;
+  $("triggerKickLabel").firstChild.textContent = controls.force ? "共用反冲强度 " : "共用振动强度 ";
   for (const [key, [input, output]] of Object.entries(triggerSharedFields)) {
-    const percent = key === "triggerSensitivity" || key === "triggerThreshold" || (key === "kick" && device.linear);
+    const percent = key === "triggerSensitivity" || key === "triggerThreshold" || (key === "kick" && !controls.force);
     setRange(input, settings[key] ?? settings.sensitivity, output, percent ? "%" : "");
   }
 }

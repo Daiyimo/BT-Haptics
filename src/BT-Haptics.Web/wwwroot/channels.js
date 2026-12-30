@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { readRack } from "./effect-rack.js";
+import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
 import { sourceModeOf } from "./source-modes.js";
 import { $, defaultBands, state } from "./state.js";
 import { editableDevice, markDirty, setRange } from "./ui.js";
@@ -39,6 +40,45 @@ export function cloneDualSense(profile) {
     enabled: profile.enabled ? [...profile.enabled] : profile.enabled,
     sticks
   };
+}
+
+// Keep legacy arrays (channels[6], triggers per side) intact for compatibility,
+// but never let an old top-level switch or remembered channel turn a position
+// back on when the verified device policy does not support it.
+export function sanitizeProfileForDevice(profile, device) {
+  if (!profile) return profile;
+  const controls = capabilityControls(device);
+  const route = audioRoute(device, profile);
+  const next = { ...profile };
+  if (!controls.shoulders) {
+    next.shoulder = false;
+    next.shoulderPress = false;
+    next.adaptiveShoulderEcho = false;
+  }
+  if (!controls.grips) {
+    next.grip = false;
+    next.audioGrip = false;
+    next.mixGrip = false;
+  }
+  if (!controls.triggers || !route.trigger) {
+    next.trigger = false;
+    next.adaptiveTriggers = false;
+    next.triggerPress = false;
+    next.adaptiveResistance = false;
+  }
+  if (!controls.force) next.adaptiveResistance = false;
+  if (!controls.trusted) next.audioResponse = "continuous";
+  if (next.previousChannels) {
+    next.previousChannels = {
+      ...next.previousChannels,
+      shoulder: controls.shoulders && !!next.previousChannels.shoulder,
+      grip: controls.grips && !!next.previousChannels.grip,
+      audioGrip: controls.grips && !!next.previousChannels.audioGrip,
+      trigger: controls.triggers && !!next.previousChannels.trigger,
+      triggerPress: controls.triggers && !!next.previousChannels.triggerPress
+    };
+  }
+  return next;
 }
 
 export function commonChannel(profile, index) {
@@ -86,6 +126,8 @@ export function commonChannel(profile, index) {
 
 export function readProfileFromForm() {
   const profile = cloneProfile(state.profile);
+  const device = editableDevice();
+  const controls = capabilityControls(device);
   profile.sourceMode = sourceModeOf(profile);
   profile.audioResponse = $("audioResponse").value;
   profile.blendEnabled = $("blendEnabled").checked;
@@ -96,20 +138,27 @@ export function readProfileFromForm() {
   profile.adaptiveGripCurve = $("adaptiveGripCurve").value;
   profile.adaptiveShoulderEcho = $("adaptiveShoulderEcho").checked;
   profile.adaptiveResistance = $("adaptiveResistance").checked;
-  profile.shoulder = !!editableDevice()?.shoulders && $("shoulderEnabled").checked;
+  profile.shoulder = controls.shoulders && $("shoulderEnabled").checked;
   profile.shoulderGain = Number($("shoulderGain").value);
   profile.shoulderPress = $("shoulderPress").checked;
   profile.shoulderSensitivity = Number($("shoulderSensitivity").value);
   profile.shoulderThreshold = Number($("shoulderThreshold").value);
-  profile.grip = $("gripEnabled").checked;
+  profile.grip = controls.grips && $("gripEnabled").checked;
   profile.audioGrip = $("gripSource").value === "audio";
   profile.mixGrip = profile.grip && $("gripSource").value === "split";
   profile.gripGain = Number($("gripGain").value);
   profile.gripSensitivity = Number($("gripSensitivity").value);
   profile.gripThreshold = Number($("gripThreshold").value);
-  const device = editableDevice();
-  profile.triggerPress = !$("triggerPressRow").hidden && $("triggerPress").checked;
-  if (device?.direct) {
+  const route = audioRoute(device, {
+    ...profile,
+    shoulder: $("shoulderEnabled").checked,
+    grip: $("gripEnabled").checked,
+    audioGrip: $("gripSource").value === "audio",
+    trigger: $("triggerEnabled").checked,
+    adaptiveTriggers: $("triggerEnabled").checked
+  });
+  profile.triggerPress = !$("triggerPressRow").hidden && $("triggerPress").checked && route.trigger;
+  if (route.trigger) {
     if (profile.audioResponse === "adaptive") profile.adaptiveTriggers = $("triggerEnabled").checked;
     else profile.trigger = $("triggerEnabled").checked;
     profile.kick = Number($("triggerKick").value);
@@ -121,11 +170,15 @@ export function readProfileFromForm() {
       channel.sensitivity = profile.triggerSensitivity;
       channel.threshold = profile.triggerThreshold;
     }
-    if (!device.linear) {
+    if (controls.force) {
       profile.base = Number($("triggerBase").value);
       profile.start = Number($("triggerStart").value);
       profile.frequency = Number($("triggerFrequency").value);
     }
+  } else {
+    profile.trigger = false;
+    profile.adaptiveTriggers = false;
+    profile.triggerPress = false;
   }
   // Keep a pure native selection when switching between rhythm and adaptive.
   if (profile.grip && $("gripSource").value === "native") {
@@ -184,6 +237,8 @@ export function loadChannel() {
 
 export function updateChannelFromForm(editCurve = false) {
   if (!state.profile) return;
+  const route = audioRoute(editableDevice(), readProfileFromForm());
+  if (!route.channels[state.channelIndex]) return;
   const channels = state.profile.channels ? [...state.profile.channels] : new Array(6).fill(null);
   const index = state.channelIndex;
   if (!$("channelOverride").checked) {

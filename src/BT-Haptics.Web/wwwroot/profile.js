@@ -4,12 +4,13 @@ import { loadRack } from "./effect-rack.js";
 import { readSticks, loadSticks } from "./stick-tuning.js";
 import { request, toast } from "./api.js";
 import { syncGripRoute, updateModeAvailability } from "./audio-controls.js";
-import { effectFields, cloneDualSense, cloneProfile, loadChannel, readProfileFromForm } from "./channels.js";
+import { effectFields, cloneDualSense, cloneProfile, loadChannel, readProfileFromForm, sanitizeProfileForDevice } from "./channels.js";
 import { gameMixes } from "./game-presets.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { changeAudioResponse, preserveActiveSourceMode, sourceModeOf, sourceModeSwitchNotice } from "./source-modes.js";
 import { $, activeSession, hasModeProfile, demoProfile, state } from "./state.js";
 import { setSharedTriggerFields } from "./trigger-tuning.js";
+import { capabilityControls } from "./hardware-capabilities.js";
 import { confirmDiscardUnsaved, editableDevice, liveMixIssue, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
 
 // Save six-channel switches across a continuous-mode save and reload.
@@ -22,30 +23,32 @@ export function changeResponse(profile, response) {
 export function applyProfileToForm() {
   if (state.profile?.audioResponse === "continuous")
     state.profile = changeResponse(state.profile, "continuous");
+  state.profile = sanitizeProfileForDevice(state.profile, editableDevice());
   const profile = state.profile;
   if (!profile) return;
+  const controls = capabilityControls(editableDevice());
   $("audioResponse").value = profile.audioResponse || "continuous";
   $("blendEnabled").checked = !!profile.blendEnabled;
   $("blendRatio").value = profile.adaptiveShare ?? 50;
   for (const key of effectFields) setRange("mix-" + key, profile.effects?.[key] ?? 100, "mix-" + key + "-value");
-  loadRack(profile.rack);
   $("mix-dynamic").checked = !!profile.effects?.dynamicFrequency;
   $("adaptiveGripCurve").value = profile.adaptiveGripCurve || "linear";
-  $("adaptiveShoulderEcho").checked = !!profile.adaptiveShoulderEcho;
-  $("adaptiveResistance").checked = !!profile.adaptiveResistance;
+  $("adaptiveShoulderEcho").checked = controls.shoulders && !!profile.adaptiveShoulderEcho;
+  $("adaptiveResistance").checked = controls.force && !!profile.adaptiveResistance;
   $("quickMix").value = gameMixes.some(game => game.id === profile.gamePreset) ? profile.gamePreset : "";
-  $("gripEnabled").checked = !!profile.grip;
-  $("gripSource").value = profile.audioGrip ? "audio" : "native";
+  $("gripEnabled").checked = controls.grips && !!profile.grip;
+  $("gripSource").value = controls.grips && profile.audioGrip ? "audio" : "native";
   setRange("gripGain", profile.gripGain, "gripGainValue");
   setRange("gripSensitivity", profile.gripSensitivity ?? profile.sensitivity, "gripSensitivityValue");
   setRange("gripThreshold", profile.gripThreshold, "gripThresholdValue");
 
-  $("triggerEnabled").checked = profile.audioResponse === "adaptive" ? !!profile.adaptiveTriggers : !!profile.trigger;
-  $("triggerPress").checked = !!profile.triggerPress;
+  $("triggerEnabled").checked = controls.triggers &&
+    (profile.audioResponse === "adaptive" ? !!profile.adaptiveTriggers : !!profile.trigger);
+  $("triggerPress").checked = controls.triggers && !!profile.triggerPress;
   setSharedTriggerFields(profile, editableDevice());
 
-  $("shoulderEnabled").checked = !!profile.shoulder;
-  $("shoulderPress").checked = !!profile.shoulderPress;
+  $("shoulderEnabled").checked = controls.shoulders && !!profile.shoulder;
+  $("shoulderPress").checked = controls.shoulders && !!profile.shoulderPress;
   setRange("shoulderGain", profile.shoulderGain, "shoulderGainValue");
   setRange("shoulderSensitivity", profile.shoulderSensitivity ?? profile.sensitivity, "shoulderSensitivityValue");
   setRange("shoulderThreshold", profile.shoulderThreshold, "shoulderThresholdValue");
@@ -59,6 +62,7 @@ export function applyProfileToForm() {
   for (const key of ["harmonicSuppression","autoGain","adapterInput"]) $(key).checked = !!profile[key];
   updateModeAvailability();
   syncGripRoute();
+  loadRack(profile.rack);
   loadChannel();
 }
 
@@ -184,7 +188,7 @@ export async function applyLiveMix(settings, name) {
   if (!device || !tag || !sessionId || liveMixIssue() || state.saving || state.busy) return;
   const kept = preserveActiveSourceMode(settings, state.profile, device);
   if (!kept.ok) return toast(kept.issue, true);
-  settings = kept.profile;
+  settings = sanitizeProfileForDevice(kept.profile, device);
   const revision = state.loadRevision, edit = state.editRevision;
   state.saving = true;
   renderSaveState();
@@ -277,7 +281,7 @@ export function applySavedProfile(mode, saved) {
       state.audioProcessId = "";
       state.suggestGame = saved.data.audioResponse === "adaptive" && !!saved.data.gamePreset;
     }
-    state.profile = saved.data;
+    state.profile = sanitizeProfileForDevice(saved.data, selectedDevice() || editableDevice());
     const device = selectedDevice();
     if (device) (state.savedSourceModes ??= {})[device.id] = sourceModeOf(saved.data);
     state.sourceModeUndo = null;

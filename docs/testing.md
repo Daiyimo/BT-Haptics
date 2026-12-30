@@ -95,6 +95,26 @@ Rust 用例显式覆盖 S6 5174/5173、F4 512F、R4 5133/5158、G4 5126、PG01A 
 
 这些用例不启动引擎、不打开真实 HID、不调用真实 XInput 或马达写入、不访问物理 APEX 5、不运行驱动/HidHide，也不启动浏览器 E2E。测试通过只证明能力声明、兼容性和展示逻辑；不代表任何型号或单台设备已完成真机输出验证。受限沙箱中若全量桌面测试因临时目录的 `ReplaceFileW` 权限失败，应区分环境限制与逻辑失败，不修改全局环境或权限。
 
+### Phase 3 能力保证贯穿真实输出离线回归
+
+```powershell
+cargo fmt --manifest-path engine/Cargo.toml --all -- --check
+cargo fmt --manifest-path desktop/Cargo.toml --all -- --check
+cargo test --locked --manifest-path engine/Cargo.toml
+cargo test --locked --manifest-path desktop/Cargo.toml config::tests::policy_matrix
+cargo test --locked --manifest-path desktop/Cargo.toml config::tests::r4_and_shared_split
+cargo test --locked --manifest-path desktop/Cargo.toml config::tests::unknown_or_cross_vendor
+cargo test --locked --manifest-path desktop/Cargo.toml hardware::tests::motor_rejects
+cargo test --locked --manifest-path desktop/Cargo.toml session::tests::ds_policy_and_route
+node --test --test-isolation=none "tests/web/*.test.mjs"
+```
+
+引擎 record-sink 用例在 standalone 与 bridge 两条路径上遍历全部 50 个 PID，故意传入非零扳机/肩键与 levels：G4 的 `0x16` 字节 4/5 永远为零且无其他 opcode，F4 无 `0x76`，R4 共享报告仅在明确启用音频握把时写入。S6/F4 初始进入分区、移交后的重复更新/停止/重连不写 `0x16`；只有应用已实际激活握把、在仍持有旧归属时交接，才允许一次旧归属清零并确认写入，写失败保留旧归属与清理责任。CLI 与 host 在打开 handle 前拒绝不支持的通道和跨厂商/未知目标。桌面用例覆盖每策略的 factory/normalize/settings/start_guard、非 pure 空输出启动拒绝（保存仍可关闭全部输出）、R4 机械阻力与振动分离、G4 旧通道数组保留但不生效、未知型号保守回退，以及 DualSense 路由的 typed `20BC:PID`/路径校验。Node 用例覆盖 S6/F4/R4/G4 控件与所有权、R4 `grip=false`/trigger-only 与缺失音频握把拒绝、仅缺失 DTO 的真实旧设备双握把降级（null/伪造/只读/candidate fail-closed）、预设与音乐方案不伪造输出、左右独立调参预览、效果架目标过滤、真实马达 handler 预检及旧来源模式/热插拔回归。
+
+以上全部使用 mock、fixture、record sink 或 fake DOM；不启动浏览器、不打开真实 HID/XInput、不运行驱动或 HidHide、不发送任何实机马达指令。当前 DSH 受限沙箱中全量桌面配置测试仍可能因 `ReplaceFileW` 访问临时目录失败，该类环境失败需由独立完整验证区分，不通过放宽权限规避。
+
+显式马达测试是独立于音频会话的诊断动作：WebUI 在 R4 游戏占用握把时禁用扳机测试（4/5），但用户仍可在停止会话后明确测试握把（2/3）；host/CLI 的通道预检只按型号能力拒绝不存在的通道，不把音频路由状态当作马达测试权限。
+
 ### 前端
 
 ```powershell

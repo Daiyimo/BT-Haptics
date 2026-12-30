@@ -8,12 +8,13 @@ import { renderSaveState, savedMixLocked } from "../../src/BT-Haptics.Web/wwwroo
 import { presetNameError } from "../../src/BT-Haptics.Web/wwwroot/presets.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 import { buildRhythmTriggerProfile } from "../../src/BT-Haptics.Web/wwwroot/trigger-tuning.js";
+import { s6, deviceFor } from "./hardware-capabilities-fixtures.mjs";
 
 test("rhythm trigger preset respects muted legacy sides and explicit shared settings", () => {
   const profile = { kick: 24, frequency: 18, channels: [null, null, null, null,
     { kick: 0, frequency: 12 }, { kick: 9, frequency: 14 }],
     triggers: { right: { strength: 0, frequency: 20, followShared: true } } };
-  const { triggers } = buildRhythmTriggerProfile(profile, { linear: false });
+  const { triggers } = buildRhythmTriggerProfile(profile, deviceFor(s6()));
   assert.deepEqual([triggers.left.strength, triggers.left.frequency], [0, 12]);
   assert.deepEqual([triggers.right.strength, triggers.right.frequency], [24, 18]);
   assert.equal(profile.triggers.left, undefined);

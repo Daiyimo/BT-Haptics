@@ -27,20 +27,16 @@ import { useGameMix } from "../../src/BT-Haptics.Web/wwwroot/game-library.js";
 import { resetProfile } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 import { setApiToken } from "../../src/BT-Haptics.Web/wwwroot/token.js";
+import { s6 as s6Capabilities, f4 as f4Capabilities, r4 as r4Capabilities, g4 as g4Capabilities, deviceFor } from "./hardware-capabilities-fixtures.mjs";
 
 const bridge = (policy, shoulders, triggerKind = "force") => ({
   version: 1, policy, eligible: true, reason: null, shoulders, triggerKind
 });
-const s6 = { input: true, nativeRhythm: true, forceTriggers: true, direct: true, shoulders: true,
-  dsBridge: bridge("S6", true) };
-const f4 = { input: true, nativeRhythm: true, forceTriggers: true, direct: true, shoulders: false,
-  dsBridge: bridge("F4", false) };
-const r4 = { input: true, nativeRhythm: true, forceTriggers: false, direct: true, shoulders: false,
-  linear: true, dsBridge: bridge("R4", false, "rumble") };
-const g4 = { input: true, nativeRhythm: true, forceTriggers: false, direct: true, shoulders: false,
-  dsBridge: bridge("G4", false, "none") };
-const shared = { input: true, nativeRhythm: true, forceTriggers: true, direct: true,
-  shoulders: true, linear: true, dsBridge: bridge("S6", true) };
+const s6 = deviceFor(s6Capabilities());
+const f4 = deviceFor(f4Capabilities());
+const r4 = deviceFor(r4Capabilities());
+const g4 = deviceFor(g4Capabilities());
+const shared = { ...s6, linear: true };
 
 const base = {
   audioResponse: "rhythm", grip: true, audioGrip: true, shoulder: false, trigger: true,

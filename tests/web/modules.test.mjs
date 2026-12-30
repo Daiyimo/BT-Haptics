@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { gameMixes, gameLevels, buildGameProfile } from "../../src/BT-Haptics.Web/wwwroot/game-presets.js";
 import { buildMusicRhythmProfile } from "../../src/BT-Haptics.Web/wwwroot/trigger-tuning.js";
 import { previewLevels, replayBins } from "../../src/BT-Haptics.Web/wwwroot/six-channel-preview.js";
+import { s6, deviceFor } from "./hardware-capabilities-fixtures.mjs";
 
 test("WAV replay bins keep peak, ordering and partial final block", () => {
   const rows = ["ms,lb,rb,left,right,lt,rt,speech","2.5,255,0,0,0,0,0,100","5,0,0,128,0,0,0,100",
@@ -40,7 +41,7 @@ test("all game mixes and music preview work without classic script globals", () 
     assert.equal(profile.gamePreset, mix.id);
     assert.equal(previewLevels(profile, "impact").length, 6);
   }
-  const music = buildMusicRhythmProfile({}, { shoulders:true });
+  const music = buildMusicRhythmProfile({}, deviceFor(s6()));
   assert.deepEqual(previewLevels(music, "impact"), [35,35,40,40,18,18]);
 });
 

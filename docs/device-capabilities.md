@@ -143,11 +143,12 @@
 
 
 - `src/BT-Haptics.Web/wwwroot/hardware-capabilities.js` 是无 DOM 的纯展示归一化模块。只有结构、枚举、固定位置、数量关系和就绪条件全部自洽的 v1 才返回 `trusted: true`、`source: "v1"`，并允许 `outputEligible` 为 true。
-- 缺失或 null 的 `hardwareCapabilities` 返回 `source: "legacy"`；存在但版本不认识、结构不完整、字段伪造或自相矛盾时返回 `source: "unrecognized"`。两种回退都返回 `trusted: false`、`outputEligible: false`，只显示旧 `channelCount`（标注“旧版声明”）和只读提示，不授权任何输出。
+- 缺失或 null 的 `hardwareCapabilities` 返回 `source: "legacy"`；存在但版本不认识、结构不完整、字段伪造或自相矛盾时返回 `source: "unrecognized"`。两种回退都返回 `trusted: false`、`outputEligible: false`。WebUI 仅对“真实旧版设备且完全缺失 DTO”（非 null、非只读/候选/飞智）保守展示双握把；显式 null、未识别/矛盾 DTO、只读与 candidate 不获得任何可控位置或真实启动路径。旧顶层 `shoulders/direct/nativeRhythm` 不会恢复肩键或扳机，也不会授权任何原生写入。
 - 校验包括：六个位置 ID/顺序/kind；`model.policy` 枚举及其与 `dsp.nominalShape` 的对应；`maxChannels` 必须等于 `availability=available` 的数量；`dsp.enabledOutput` 与可用数量匹配（none=0、six=6、four=4、gripOnly=2）；available 必须有物理 present；非直连只能有握把 available；eligible 要求输入已观察、连接 confirmed、无会话/歧义、原因 null、可用数大于 0 且输出非 none；不可用则必须零音频且输出 none；v1 不允许 `hardwareVerified=true` 或 `physicalBinding=verified`；APEX 5 必须精确 `37D7:2501`/APEX5、只读且无音频，并保持双握把、阻力意图和保守原生字段；未知身份必须保持全 unknown/零音频；`shared`/`independent` 与扳机独立标志、振动/阻力语义必须一致；脉冲默认值必须 false。
 - DTO 还必须与外层实际设备对象一致：正输出资格要求真实 `device.pid` 且与 `model.productId` 匹配；北通校验品牌/提供商、`modelCode`、`direct`、`input`、`sessionAttached`、`access` 与 `dsBridge.version/policy`；飞智必须同时具备 `brand/provider=flydigi`、`37D7:2501`、`APEX5`、`access=readonly`、`candidate=true`、`outputVerified=false`。任何 `readonly`/`candidate`/`outputVerified=false` 外层标记都不能接受正的北通 DTO；显式飞智包装配北通 DTO 一律按未识别回退且保留只读警告。HTTP 已移除路径，因此浏览器不要求路径。未知品牌 DTO 只允许保守零输出，不因外层北通目录字段而提升。
-- `workspace.js` 仅在设备列表摘要、所选型号状态行/能力摘要和 APEX 5 只读提示中使用该辅助；后台差异检测把 `hardwareCapabilities` 纳入比较。选择、触觉来源模式、电机路由、原始 M 键、DS 图示和配置默认值未改。
-- 旧版测试夹具、旧后端或旧模拟数据没有新字段时保持原展示；伪造 `hardwareCapabilities` 不能覆盖既有顶层字段，也不能获得输出资格。
+- `hardware-capabilities.js` 还导出 `capabilityControls`（已验证的模型/连接可用位置与效果）和 `audioRoute`（叠加当前 profile 的握把/扳机所有权）。WebUI 的音频控件、通道选择、扳机调参、游戏预设、音乐方案、效果架、预览与马达测试都以它们为准：G4 只有双握把；F4 无肩键；R4 扳机为共享 `0x16` 振动，没有机械阻力，游戏占用握把时禁用音频扳机；S6/F4 才显示机械阻力参数。R4 的左右扳机仍是“独立调参”，但“报告/所有权”是共享的，界面与提示明确区分两者。
+- `workspace.js`、`audio-controls.js`、`channels.js`、`trigger-tuning.js`、`game-presets.js`、`game-library.js`、`effect-rack.js`、`six-channel-preview.js`、`events.js` 和 `gamepad-monitor.js` 均使用上述能力投影；切换设备时通道选择落到合法默认。后台差异检测把 `hardwareCapabilities` 纳入比较，原始 M 键、DS 图示、来源模式与热插拔快照仍走原有路径。
+- 旧版测试夹具、旧后端或旧模拟数据没有新字段时只安全降级为双握把；伪造 `hardwareCapabilities` 不能覆盖既有顶层字段，也不能获得输出资格。`channels[6]` 与 `triggers` 左右旧值在 Rust 配置归一化中保留，但不会因此启用不支持的输出。
 - 会话占用时摘要使用“新会话可控/新会话可用音频 0 位置（当前会话占用，不代表型号无音频）”，不把当前新会话资格说成运行中会话或型号物理无音频；非直连且 `maxChannels=0` 时只说明“非直连且无可用握把音频”，不会误称“仅握把可控”。
 
 ## 离线测试与边界

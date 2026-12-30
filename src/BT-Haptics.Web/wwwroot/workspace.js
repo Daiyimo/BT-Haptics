@@ -459,11 +459,23 @@ function renderDevicePresentation(device, snapshot = null) {
   // The monitor only receives an authoritative physical target. A preserved
   // snapshot is rendered here but is never bound to native input or output.
   document.dispatchEvent(new CustomEvent("bth:device", { detail: actual }));
-  $("previewAudio").textContent = shown?.channelCount === 2 ? "握把音频" : shown?.shoulders === false ? "四通道音频" : "六通道音频";
+  const controls = hardwareCapabilities(shown);
+  const trusted = controls.trusted && controls.outputEligible;
+  const audio = trusted ? controls.audio?.positions : null;
+  const available = index => trusted && audio?.[index]?.availability === "available";
+  const readonly = shown?.brand === "flydigi" || shown?.provider === "flydigi" ||
+    shown?.access === "readonly" || shown?.candidate === true || shown?.outputVerified === false;
+  const fallbackGrip = shown?.hardwareCapabilities === undefined &&
+    controls.source === "legacy" && !readonly &&
+    (shown?.access === "ready" || shown?.access === "grip");
+  const shared = trusted && controls.audio?.relation === "shared";
+  $("previewAudio").textContent = fallbackGrip || controls.dsp?.enabledOutput === "gripOnly"
+    ? "握把音频" : trusted && controls.audio?.maxChannels === 4
+      ? "四通道音频" : trusted ? "六通道音频" : "能力待确认";
   $("brandModel").textContent = shown?.name || (actual ? "未识别手柄" : "北通鲲鹏系列");
-  document.documentElement.classList.toggle("four-channel", shown?.shoulders === false);
+  document.documentElement.classList.toggle("four-channel", trusted && controls.audio?.maxChannels === 4);
   document.documentElement.classList.toggle("grip-only", shown?.gripContinuous === true);
-  document.documentElement.classList.toggle("rumble-triggers", !!shown?.linear);
+  document.documentElement.classList.toggle("rumble-triggers", shared);
   $("deviceDetails").textContent = actual ? actual.status
     : disconnected ? `${shown.name} 已断开 · 草稿已保留，重新连接同一设备后恢复。`
     : state.scanIssue || "接上手柄或接收器后，点击刷新检测。";
@@ -521,7 +533,11 @@ async function loadDeviceData(device) {
   state.selectedSnapshot = null;
   if (!device) state.selectedByUser = false;
   $("quickMix").value = "";
-  state.channelIndex = device?.shoulders === false ? 2 : 0;
+  const capabilities = hardwareCapabilities(device);
+  const trusted = capabilities.trusted && capabilities.outputEligible;
+  const audio = trusted ? capabilities.audio?.positions : null;
+  const available = index => trusted && audio?.[index]?.availability === "available";
+  state.channelIndex = available(0) || available(1) ? 0 : available(2) || available(3) ? 2 : available(4) || available(5) ? 4 : 2;
   $("channelSelect").value = String(state.channelIndex);
   state.demo = !device;
   state.loading = !!device;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { $ } from "./state.js";
-import { markDirty } from "./ui.js";
+import { $, state } from "./state.js";
+import { editableDevice, markDirty } from "./ui.js";
+import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
 
 // Slot order is shared with EffectRack.Defaults and the Rust worker.
 const sources = [
@@ -65,7 +66,20 @@ export function loadRack(rack) {
 }
 export function readRack() {
   if (!configured && !$("rackEnabled")?.checked) return undefined;
-  return {enabled:$("rackEnabled").checked,mixer:mixer && {...mixer},nodes:nodes.map(n => ({...n}))};
+  const targets = rackTargets();
+  return {enabled:$("rackEnabled").checked,mixer:mixer && {...mixer},
+    nodes:nodes.map(n => ({...n, enabled: !!n.enabled && !!targets[n.target]}))};
+}
+
+function rackTargets() {
+  const device = editableDevice();
+  if (!device) return [true, true, true, true];
+  const route = audioRoute(device, {
+    ...(state.profile || {}),
+    grip: $("gripEnabled")?.checked,
+    audioGrip: $("gripSource")?.value === "audio"
+  });
+  return [route.channels[0], route.channels[2], route.trigger, route.mechanicalResistance];
 }
 export function soloRack() {
   return {name:sources[selected][0], signal:sources[selected][4], rack:{
@@ -75,6 +89,15 @@ export function soloRack() {
 function render() {
   renderMix();
   const node = nodes[selected], active = $("rackEnabled").checked;
+  const controls = capabilityControls(editableDevice());
+  const targets = rackTargets();
+  if (!targets[node.target]) {
+    const fallback = [1, 0, 2, 3].find(index => targets[index]);
+    if (fallback !== undefined) {
+      node.target = fallback;
+      node.enabled = false;
+    }
+  }
   $("rackBody").hidden = !active;
   $("rackSummary").textContent = active ? nodes.filter(n => n.enabled).length + " / 10 已启用" : "沿用原算法";
   for (const [i,button] of Array.from($("rackList").children).entries()) {
@@ -85,8 +108,16 @@ function render() {
   $("nodeName").textContent = sources[selected][0];
   $("nodeHint").textContent = sources[selected][5];
   $("nodeEnabled").checked = node.enabled;
-  $("nodeTarget").disabled = selected === 5;
+  for (const option of $("nodeTarget").options) {
+    option.disabled = !targets[Number(option.value)];
+  }
+  $("nodeTarget").disabled = selected === 5 || !targets[node.target];
   $("nodeTarget").value = String(node.target);
+  $("nodeEnabled").disabled = !targets[node.target] || state.loading;
+  if (targets[node.target] && controls.shared && node.target >= 2) {
+    $("nodeHint").textContent = sources[selected][5] +
+      " R4 扳机与握把共用 0x16；游戏占用握把时不会发送。";
+  }
   for (const [field,,,,unit] of fields) {
     $("fx-"+field).value = node[field];
     $("fx-"+field+"-value").textContent = node[field]+unit;

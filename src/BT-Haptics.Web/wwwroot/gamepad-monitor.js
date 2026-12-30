@@ -6,6 +6,7 @@ import { sourceModeMotorIssue } from "./source-modes.js";
 import { selectDevice } from "./workspace.js";
 import * as M from "./gamepad-model.js";
 import { activeSession, state } from "./state.js";
+import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
 
 export function bindGamepadMonitor() {
   "use strict";
@@ -539,14 +540,19 @@ export function bindGamepadMonitor() {
       ? "输出目标：DualSense 兼容测试不使用原生马达"
       : nativeTarget ? `输出目标：${nativeTarget.name} · ${nativeTarget.details}` : "输出目标：请先在侧栏选择手柄";
     const motorIssue = nativeMotorIssue();
+    const controls = capabilityControls(nativeTarget);
+    const route = audioRoute(nativeTarget, state.profile || {});
     document.querySelectorAll("[data-native-motor]").forEach(button => {
       const channel = Number(button.dataset.nativeMotor);
-      const supported = !!nativeTarget?.nativeRhythm && (channel < 2 ? nativeTarget.shoulders : nativeTarget.direct);
+      const supported = (controls.available(channel) ||
+        (controls.fallbackGrip && (channel === 2 || channel === 3))) &&
+        !(route.shared && route.gameOwnsGrip && channel >= 4);
       const ready = nativeTarget?.access === "ready" && !nativeTarget.sessionAttached;
-      button.hidden = channel < 2 && nativeTarget?.shoulders === false;
+      button.hidden = !supported;
       button.disabled = !supported || !ready || nativeSessionActive || nativeMotorBusy || rumbling || !!motorIssue;
       button.title = motorIssue ? motorIssue
         : !supported ? "所选设备的此通道不可用" : nativeSessionActive ? "请先停止当前会话"
+        : route.shared && channel >= 4 ? "R4 扳机与握把共用 0x16；游戏占用握把时不会发送"
         : !ready ? "控制接口尚未就绪，请重新检测手柄" : "直接向手柄发送短脉冲，不播放声音";
     });
     if (mode === "native" && motorIssue && !nativeMotorBusy)
