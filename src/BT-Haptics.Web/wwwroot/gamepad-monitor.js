@@ -338,7 +338,12 @@ export function bindGamepadMonitor() {
   }
   function browserRumbleIssue(pad) {
     if (mode !== "native") return "";
-    if (!pad) return "";
+    if (!pad) {
+      // A disconnect clears the selected browser pad before the browser
+      // necessarily removes its alias. Keep the explicit identity warning.
+      return pads().length && !state.devices.some(device => device.id === state.selectedId)
+        ? "无法确认浏览器震动目标是哪一台已选设备，暂不发送测试震动。" : "";
+    }
     const matches = matchingDevices(pad);
     if (matches.length > 1) {
       const issue = matches.map(device => sourceIssueFor(device.id)).find(Boolean);

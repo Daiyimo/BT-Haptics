@@ -477,6 +477,31 @@ test("browser rumble fails closed for pure and ambiguous targets while DS compat
   assert.equal(h.pads[0].effects.length, 1);
 });
 
+test("disconnected physical target warns and refuses even a retained browser alias", async () => {
+  const h = gamepadHarness();
+  const paint = () => { h.clock.value += 25; h.runFrame(); };
+  const a = motorTarget({ id: "dev-a", pid: "5174", name: "设备 A" });
+  h.state.devices = [a];
+  h.state.selectedId = a.id;
+  h.state.profile = { sourceMode: "custom" };
+  h.state.savedSourceModes = { [a.id]: "custom" };
+  const pad = browserPad();
+  h.pads.push(pad);
+  h.dispatch("bth:device", a);
+  h.dispatch("visibilitychange");
+  paint();
+  assert.equal(h.rumbleButtons[0].disabled, false);
+  h.state.devices = [];
+  h.dispatch("bth:device", null);
+  paint();
+  assert.ok(h.rumbleButtons.every(button => button.disabled));
+  assert.match(h.el("testRumbleHint").textContent, /无法确认浏览器震动目标/);
+  h.rumbleButtons[0].disabled = false;
+  h.click(h.rumbleButtons[0]);
+  await flush();
+  assert.equal(pad.effects.length, 0);
+});
+
 test("browser rumble never borrows another device's source mode for an unconfirmed target", async () => {
   const h = gamepadHarness();
   const paint = () => { h.clock.value += 25; h.runFrame(); };
