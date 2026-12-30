@@ -39,6 +39,7 @@ pub(super) trait OutputTransport {
         now: Instant,
         authorize: &mut dyn FnMut() -> bool,
     ) -> std::result::Result<Instant, ProbeError> {
+        self.revalidate()?;
         if !level.is_zero() && !authorize() {
             return Err(error(
                 "FLYDIGI_GRIP_AUTHORIZATION_REVOKED",
@@ -469,21 +470,32 @@ impl<O: OutputTransport> DirectGripSession<O> {
             }
             return;
         }
-        if let Err(failure) = self.owner.revalidate() {
-            self.fault_and_zero(failure);
-            return;
-        }
+        // The owner checks identity immediately before the final authorization.
+        // A second full PnP scan here adds latency without another guarantee.
         self.last_validation_at = now;
         let nonzero = !desired.is_zero();
         let previously_dirty = self.possible_dirty;
         let previous_zero_success = self.zero_write_success;
-        if nonzero {
-            self.zero_write_success = false;
-            // Set before the write attempt: a timeout/error may already have
-            // reached the device and must remain visible to stop/fault logic.
-            self.possible_dirty = true;
-        }
-        match self.owner.write_grip_authorized(desired, now, authorize) {
+        // The final callback runs after the owner's identity revalidation.
+        // Mark possible output before the physical write, but never mark an
+        // identity denial before any write as dirty. This also preserves the
+        // old clean-owner no-output/zero behavior without duplicate PnP scans.
+        let dirty = &mut self.possible_dirty;
+        let zero_success = &mut self.zero_write_success;
+        let mut before_submit = || {
+            if !authorize() {
+                return false;
+            }
+            if nonzero {
+                *dirty = true;
+                *zero_success = false;
+            }
+            true
+        };
+        let result = self
+            .owner
+            .write_grip_authorized(desired, now, &mut before_submit);
+        match result {
             Ok(completed) => {
                 self.successful_writes = self.successful_writes.saturating_add(1);
                 self.last_write_at = Some(completed.max(now));

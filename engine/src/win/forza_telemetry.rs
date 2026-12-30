@@ -420,6 +420,7 @@ impl GripTelemetry {
     }
     /// Fixed BT six-position order SL, SR, GL, GR, TL, TR.
     /// No shoulder/trigger/force output synthesized by this candidate.
+    #[cfg(test)]
     pub fn bt_six_u8(&mut self, now_ms: u64) -> [u8; 6] {
         let [l, r] = self.grips(now_ms);
         [0, 0, l, r, 0, 0]

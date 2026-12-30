@@ -161,7 +161,7 @@ fn flydigi_worker_args(
     parent_birth: &str,
 ) -> Vec<String> {
     vec![
-        "--flydigi-direct-grip-v1".into(),
+        "--flydigi-direct-grip-v2".into(),
         name.into(),
         host.into(),
         pid.into(),
@@ -733,7 +733,6 @@ impl Session {
                     &format!("{token:016x}"),
                     &parent_birth.to_string(),
                 );
-                args[0] = "--flydigi-direct-grip-v2".into();
                 args.extend(source_args);
                 cmd.args(args);
             } else {
@@ -2555,7 +2554,7 @@ X","rearChannelMask":0x33}),
             "0000000000000001",
             "123456789",
         );
-        assert_eq!(args[0], "--flydigi-direct-grip-v1");
+        assert_eq!(args[0], "--flydigi-direct-grip-v2");
         assert_eq!(args[5], "11111111111111111111111111111111");
         assert_eq!(args[6], r"Local\BTHaptics.FlydigiDirectGripLease.test");
         assert_eq!(args[7], "0000000000000001");

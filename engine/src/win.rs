@@ -14,8 +14,8 @@ mod bridge;
 mod direct_grip;
 mod direct_vendor;
 mod ds_usb;
-mod flydigi;
 mod flydigi_direct;
+#[cfg(test)]
 mod flydigi_force;
 mod flydigi_front;
 mod flydigi_mock;
@@ -301,19 +301,9 @@ fn dispatch() -> Result<()> {
         );
     }
     if command == "--studio-calibration" && extra.first().is_some_and(|x| x == "--flydigi-grip") {
-        let (container, dry_run) = match &extra[1..] {
-            [container] => (container.as_str(), false),
-            [container, flag] if flag == "--dry-run" => (container.as_str(), true),
-            _ => return Err("Unknown Flydigi worker arguments".into()),
-        };
-        return flydigi::run(
-            name,
-            parent.parse()?,
-            self::product(product)?,
-            path,
-            container,
-            dry_run,
-        );
+        // Retired experimental slot-output route. Reject all variants before
+        // any COM, process, session, device or generic North fallback.
+        return Err("FLYDIGI_OUTPUT_UNVERIFIED: retired XInput worker; use the explicitly authorized wired direct-HID route".into());
     }
     let dry_run = match extra {
         [] => false,
