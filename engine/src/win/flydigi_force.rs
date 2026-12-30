@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Daiyimo
 //! Pure offline Apex 5 mechanical-trigger encoding and fake lifecycle.
 //!
-//! Facts from OpenFlydigi `PROTOCOL.md` section 3a and `flydigi/effects.py`
+//! Facts from OpenFlydigi `PROTOCOL.md` (CC0-1.0) section 3a and `flydigi/effects.py`
 //! (MIT) at fixed commit `94cb58e984a0718632a04d5b818b7b251edb47ca`: V2 HID
 //! report `03 5A A5 51`, length 10, applyFlag at byte 5, per-side Left=1 /
 //! Right=2, Normal=0 / Race=1, Race payload stroke/resistance/matchStroke.

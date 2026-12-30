@@ -3,7 +3,7 @@
 //! Bounded, explicitly confirmed raw-observation probe for wired APEX 5.
 //!
 //! Protocol facts are independently implemented from OpenFlydigi
-//! `docs/research/steam.md` (MIT) at commit
+//! `docs/research/steam.md` (CC0-1.0) at commit
 //! `94cb58e984a0718632a04d5b818b7b251edb47ca`: command 0x10 transport query,
 //! command 0x11 five-flag modification with 0xFF leave-alone bytes, raw flag
 //! index, checksum ranges and the 20-byte holder tag. It reuses the already

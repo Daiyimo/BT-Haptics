@@ -43,3 +43,5 @@ bt-haptics-engine --flydigi-raw-observation-probe-v1 `
 - 6 秒开始标记为 FLYDIGI_RAW_READY；输出只记录报告计数及基本状态摘要。fresh_hz 是有效报告接收速率，不是物理扫描率。distinct_state_samples 不是独立通道数。left_only_frames/right_only_frames/both_trigger_frames 采用 >8 原始幅度阈值计数；必须结合用户分别按 LT/RT 验证。无有效 EF 报告则探针失败，不能把 transport 回读成功冒充输入成功。
 - DS provider 的输入时间来自实际收包而非轮询时间；重复旧时间不延期，未来时间拒绝，断连前的队列样本不能重新激活，<=120ms 上限后中性。机械假生命周期独立每侧固定期限，不因重复apply延长。全部仍为离线，不开放真实机械或虚拟DS。
 - 95cab29 有线握把产品候选已获得用户真实连续音频可感确认，0dB削顶及-6dB降低增益后动态更明显；这是后续音频调校反馈，不等同独立raw或机械/DS真机验收。
+
+协议研究文档的许可详见固定版本 [REUSE.toml](https://github.com/mkaliaha/openflydigi/blob/94cb58e984a0718632a04d5b818b7b251edb47ca/REUSE.toml)：PROTOCOL.md、docs/research/ 属 CC0-1.0；motion.py/effects.py 具 MIT 文件头。实现使用公开协议事实并独立编写 Rust，没有复制厂商二进制或专有素材。
