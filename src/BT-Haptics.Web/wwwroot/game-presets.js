@@ -196,6 +196,7 @@ export function updateGameAvailability() {
   }
   $("gameCards").hidden=flydigiBrand;
   $("betopLibraryHint").hidden=flydigiBrand;
+  $("betopPublicHint").hidden=flydigiBrand;
   $("gameLibraryTitle").textContent=flydigiBrand?"原创握把风格":"游戏方案";
   $("gameLibrarySubtitle").textContent=flydigiBrand?"飞智 · 通用原创模板，不是专属原生适配":"鲲鹏系 · 游戏参考与自适应音频";
   $("gameQuickLabel").textContent=flydigiBrand?"握把风格":"游戏方案";

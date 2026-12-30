@@ -394,7 +394,9 @@ export function renderSession(session) {
   const chip = $("sessionChip");
   const label = chip.querySelector("span:last-child");
   const dot = chip.querySelector(".status-dot");
-  const racing = session.engine === "Rust · FH5 遥测" || session.flydigiRequestedSource === "telemetry" || session.flydigiEffectiveSource === "telemetry";
+  const legacyRace=session.engine==="Rust · FH5 遥测";
+  const typedRace=session.flydigiRequestedSource==="telemetry"||session.flydigiEffectiveSource==="telemetry";
+  const racing=legacyRace||typedRace;
   const labels = {
     stopped: "未启动",
     starting: "启动中",
@@ -412,6 +414,15 @@ export function renderSession(session) {
   $("liveAudioGrid").hidden = virtual;
   $("liveAudioFooter").hidden = virtual || racing;
   $("waveform").setAttribute("aria-label", racing ? "最近遥测反馈强度" : "最近音频输入电平");
+  $("waveform").hidden=typedRace;
+  $("waveAxis").hidden=typedRace;
+  const typedTelemetry=$("flydigiTelemetryLiveNote");
+  typedTelemetry.hidden=!typedRace;
+  if(typedRace){
+    const t=session.flydigiTelemetry||{};
+    const phase={waiting:"等待首个合法包",active:"收到游戏遥测",stale:"遥测已过期（输出归零）","race-off":"非驾驶状态（输出归零）"}[t.phase]||"等待遥测";
+    typedTelemetry.textContent=phase+" · 有效 "+(t.accepted||0)+" 包 · 拒绝 "+(t.rejected||0)+" 包。仅本机来源，不认证游戏进程；双握把输出见右侧。";
+  }
   $("liveDualSense").hidden = !virtual;
   $("dsLiveState").textContent = dsReady ? "桥接已就绪" : label.textContent;
   $("dsAudioStatus").textContent = virtual && sessionActive && !state.serviceDisconnected
@@ -435,7 +446,7 @@ export function renderSession(session) {
     $("playbackGainValue").textContent = session.playbackGainPending ? "正在恢复增益…" : `${session.playbackGain} dB`;
   }
 
-  renderRace(session, virtual, racing && sessionActive);
+  renderRace(session, virtual, legacyRace && sessionActive);
   renderDiagnostics(session, virtual, racing);
   renderDiagnosticsV1(session, virtual);
   const lightbar = virtual && session.running && !otherTarget && !state.serviceDisconnected
@@ -458,7 +469,7 @@ export function renderSession(session) {
     $(`meter${name[0].toUpperCase()}${name.slice(1)}`).style.width = `${Math.max(0, Math.min(100, value))}%`;
     $(`value${name[0].toUpperCase()}${name.slice(1)}`).textContent = `${value}%`;
   }
-  if (!virtual) drawWaveform(session.history || []);
+  if (!virtual && !typedRace) drawWaveform(session.history || [],legacyRace);
   const historySeconds = Number.isFinite(session.historyDurationSeconds) ? Math.max(0, session.historyDurationSeconds) : 0;
   $("waveHistoryStart").textContent = historySeconds ? `−${historySeconds.toFixed(1)} 秒` : "—";
   $("waveHistoryMiddle").textContent = historySeconds ? `−${(historySeconds / 2).toFixed(1)} 秒` : "—";
@@ -525,7 +536,7 @@ export function renderSession(session) {
   updateSourceModeControls();
 }
 
-function drawWaveform(history) {
+function drawWaveform(history,legacyRace=false) {
   const canvas = $("waveform");
   const context = canvas.getContext("2d");
   const width = canvas.width;
@@ -552,7 +563,7 @@ function drawWaveform(history) {
   if (!history.length) {
     context.fillStyle = "#7c7f89";
     context.font = "14px 'Microsoft YaHei', 'Segoe UI', sans-serif";
-    context.fillText("等待音频输入", 18, height / 2 + 5);
+    context.fillText(legacyRace?"等待遥测数据":"等待音频输入", 18, height / 2 + 5);
     return;
   }
   context.strokeStyle = "#ce3d3e";
@@ -569,7 +580,7 @@ function drawWaveform(history) {
 
 function renderRace(session, virtual, live) {
   const dashboard = $("raceDashboard");
-  const visible = !virtual && (live || (!activeSession(session) && $("audioResponse").value === "forza"));
+  const visible = !virtual && selectedDevice()?.brand!=="flydigi" && (live || (!activeSession(session) && $("audioResponse").value === "forza"));
   dashboard.hidden = !visible;
   if (!visible) return;
   const slot = $(live ? "liveRaceSlot" : "raceSlot");

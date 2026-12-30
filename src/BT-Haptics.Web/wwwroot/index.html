@@ -327,7 +327,8 @@
           <div class="live-grid" id="liveAudioGrid">
             <div class="wave-wrap">
               <canvas id="waveform" width="960" height="180" aria-label="最近音频输入电平"></canvas>
-              <div class="wave-axis"><span id="waveHistoryStart">—</span><span id="waveHistoryMiddle">—</span><span>现在</span></div>
+              <p id="flydigiTelemetryLiveNote" class="panel-hint" hidden></p>
+              <div id="waveAxis" class="wave-axis"><span id="waveHistoryStart">—</span><span id="waveHistoryMiddle">—</span><span>现在</span></div>
             </div>
             <div class="meters" aria-label="当前输出电平">
               <div class="meter"><span>肩 L</span><div class="meter-track"><i id="meterShoulderLeft"></i></div><output id="valueShoulderLeft">0%</output></div>
@@ -759,7 +760,7 @@
             <p id="betopLibraryHint" class="panel-hint">内置方案以 2 档为基准，按玩法分别设定握把强度、扳机反冲和过滤参数。游戏名供选型参考，未经逐款实机校准。找不到自己的游戏时，可先试「动作游戏 · 通用短击」。</p>
             <p class="game-help" id="gameHelp"></p>
             <div class="game-library" id="gameCards"></div>
-            <p class="panel-hint public-only">社区预设使用统一档位基线，不提供厂商预设。也可从本机 .cfg 导入震动档位。</p>
+            <p id="betopPublicHint" class="panel-hint public-only">社区预设使用统一档位基线，不提供厂商预设。也可从本机 .cfg 导入震动档位。</p>
           </div>
         </section>
         <section class="panel" id="flydigiCatalogPanel">

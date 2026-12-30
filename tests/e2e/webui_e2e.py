@@ -698,13 +698,16 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         check('Typed telemetry never shows audio gain, warning, or audio input waveform',
               page.locator('#liveAudioFooter').is_hidden() and page.locator('#playbackGain').is_disabled()
               and page.locator('#audioGainWarning').is_hidden()
-              and '遥测' in page.locator('#waveform').get_attribute('aria-label'))
+              and '遥测' in page.locator('#waveform').get_attribute('aria-label')
+              and page.locator('#raceDashboard').is_hidden() and page.locator('#waveform').is_hidden()
+              and '有效 4 包' in page.locator('#flydigiTelemetryLiveNote').inner_text()
+              and '5300' not in page.locator('#flydigiTelemetryLiveNote').inner_text())
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js');return state.session.state==='stopped';}")
         check('Telemetry stop controls exact fixture session',writes[-1][0]=='/api/session/stop' and len(writes)==10)
         page.evaluate("location.hash='#presets'")
         page.locator('#flydigiCatalogLocal').wait_for(state='visible')
-        check('Catalog never imports installed data automatically',not catalog_writes)
+        check('Catalog never imports installed data automatically and Flydigi hides Beitong import hints',not catalog_writes and page.locator('#betopPublicHint').is_hidden())
         page.locator('#flydigiCatalogLocal').click()
         wait_until(page,"document.querySelectorAll('#flydigiCatalogCards article').length===2")
         check('Metadata cards never present vendor hints as verified game support',
