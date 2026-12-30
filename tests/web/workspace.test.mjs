@@ -31,7 +31,7 @@ test("device data loading settles each request independently", () => {
 });
 
 test("background refresh reacts to dsBridge changes and stale device results are dropped", () => {
-  assert.match(code, /JSON\.stringify\(d\.dsBridge\) === JSON\.stringify\(previousDevices\[i\]\.dsBridge\)/);
+  assert.match(code, /JSON\.stringify\(device\) === JSON\.stringify\(previousDevices\[i\]\)/);
   const start = code.indexOf("async function retryMissingData(");
   const end = code.indexOf("function renderDevices", start);
   const retry = code.slice(start, end);

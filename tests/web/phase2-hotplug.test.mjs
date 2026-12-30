@@ -272,6 +272,36 @@ test("background scans update the physical list without waking activity or disca
   assert.equal(h.element("setupRefresh").disabled, false);
 });
 
+test("unchanged scans retain SN rows and explicit reading of a nonselected live device", async () => {
+  const h = harness();
+  const a = device("dev-a", "5173");
+  const b = device("dev-b", "5174");
+  await driveRefresh(h, h.workspace.refreshDevices(null, true), [a, b]);
+  const rows = h.element("deviceList").children.slice();
+  const button = findClass(rows[1], "serial-link");
+  const row = button.parentElement;
+  row.isConnected = true;
+  assert.equal(h.state.selectedId, a.id);
+  const loading = button.onclick();
+  const request = h.calls.find(call => call.path === "/api/devices/dev-b/serial");
+  assert.ok(request);
+  request.resolve({serial:"SIM-TWO"});
+  await loading;
+  assert.match(row.children[0].textContent, /SIM-TWO/);
+  await driveRefresh(h, h.workspace.refreshDevices(null, true), [{...a}, {...b}]);
+  assert.equal(h.element("deviceList").children[1], rows[1]);
+  assert.match(row.children[0].textContent, /SIM-TWO/);
+  assert.equal(h.state.selectedId, a.id);
+  await button.onclick();
+  assert.doesNotMatch(row.children[0].textContent, /SIM-TWO/);
+  const changed = {...b, dsBridge:{version:1, policy:"S6", eligible:false}};
+  await driveRefresh(h, h.workspace.refreshDevices(null, true), [a, changed]);
+  assert.notEqual(h.element("deviceList").children[1], rows[1], "changed bridge capability must refresh");
+  const afterBridge = h.element("deviceList").children[1];
+  await driveRefresh(h, h.workspace.refreshDevices(null, true), [a, {...changed, vendorId:"37D7"}]);
+  assert.notEqual(h.element("deviceList").children[1], afterBridge, "changed identity must refresh");
+});
+
 test("explicit selection keeps the unsaved-edit confirmation and preserves the user's choice", async () => {
   const h = harness({ confirmResult: false });
   const a = device("dev-a", "5174");

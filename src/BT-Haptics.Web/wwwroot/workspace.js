@@ -36,16 +36,10 @@ function loadVersioned(path, label) {
 }
 
 function sameDeviceList(devices, previousDevices) {
-  return devices.length === previousDevices.length && devices.every((d, i) =>
-    d.id === previousDevices[i].id && d.pid === previousDevices[i].pid &&
-    d.art === previousDevices[i].art && d.name === previousDevices[i].name &&
-    d.input === previousDevices[i].input && d.access === previousDevices[i].access &&
-    d.mappedPhysicalBindingVerified === previousDevices[i].mappedPhysicalBindingVerified &&
-    JSON.stringify(d.mappedInput) === JSON.stringify(previousDevices[i].mappedInput) &&
-    d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status &&
-    JSON.stringify(d.dsBridge) === JSON.stringify(previousDevices[i].dsBridge) &&
-    JSON.stringify(d.hardwareCapabilities) === JSON.stringify(previousDevices[i].hardwareCapabilities) &&
-    JSON.stringify(d.flydigiDiagnostics) === JSON.stringify(previousDevices[i].flydigiDiagnostics));
+  // Full DTO equality: skipping a render must not retain a stale capability,
+  // identity, route, or access field omitted from a partial comparison.
+  return devices.length === previousDevices.length && devices.every((device, i) =>
+    JSON.stringify(device) === JSON.stringify(previousDevices[i]));
 }
 
 function preferredDevice(devices) {
@@ -179,8 +173,14 @@ export async function refreshDevices(event, background = false, activity = false
       return;
     }
     if (unchanged && state.loading) return;
-    renderDevicePresentation(selectedNow);
-    renderDevices();
+    if (!unchanged) {
+      renderDevicePresentation(selectedNow);
+      renderDevices();
+    } else {
+      // Rebuilding identical rows would hide explicitly revealed SNs (and
+      // discard focus); status readings have their own presentation path.
+      renderDeviceReadings(state.serviceDisconnected);
+    }
     renderSession(state.session);
     if (!state.loading && missingData()) await retryMissingData(selectedNow);
     if (event && !background && !$("drivers").hidden && !reportRateBusy) loadReportRate(selectedNow);
@@ -426,9 +426,16 @@ function serialRow(device, name) {
     button.setAttribute("aria-label", name + " · 查看 SN");
     button.setAttribute("aria-expanded", "false");
   }
+  // SN disclosure belongs to the clicked authoritative live row, not the
+  // selected tuning device. A disconnected snapshot or stale row cannot read.
+  const current = () => state.devices.some(item =>
+    item.id === device.id && item.pid === device.pid && item.vendorId === device.vendorId &&
+    item.brand === device.brand && item.provider === device.provider &&
+    item.transport === device.transport && item.access === device.access &&
+    !isFlydigiDevice(item));
   hide();
   button.onclick = async () => {
-    if (selectedDevice()?.id !== device.id) { hide(); return; }
+    if (!current()) { hide(); return; }
     if (pending) return hide();
     const controller = pending = new AbortController();
     button.setAttribute("aria-expanded", "true");
@@ -439,7 +446,7 @@ function serialRow(device, name) {
       const { serial } = await request('/api/devices/' + device.id + '/serial',
         { cache: "no-store", signal: controller.signal, timeoutMs: 3000 });
       if (pending !== controller || !row.isConnected) return;
-      if (selectedDevice()?.id !== device.id) { hide(); return; }
+      if (!current()) { hide(); return; }
       value.textContent = serial ? "SN " + serial
         : device.transport === "receiver" ? "接收器未提供 SN" : "设备未提供 SN";
       if (!serial && /^[0-9a-f]{64}$/i.test(device.id)) {
@@ -450,7 +457,7 @@ function serialRow(device, name) {
       }
     } catch {
       if (pending !== controller || !row.isConnected) return;
-      if (selectedDevice()?.id !== device.id) { hide(); return; }
+      if (!current()) { hide(); return; }
       value.textContent = "SN 暂不可读";
     }
     expiry = setTimeout(hide, 15000);
