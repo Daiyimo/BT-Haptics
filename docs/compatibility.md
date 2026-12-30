@@ -90,7 +90,7 @@ Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID �
 
 ### 北通地平线 5 / 飞智 Forza 多格式遥测（实验）
 
-北通原生节奏工作路径仅面向同机 FH5 的 324 字节 Dash 数据。参考 [Forza Motorsport 字段说明](https://support.forza.net/hc/en-us/articles/21742934024211-Forza-Motorsport-Data-Out-Documentation) 与 [FH5 报文偏移记录](https://github.com/bebulli/fh5-telemetry#packet-format)。飞智有线双握把路径另支持显式 FH5/FH6 324 与 FM232/331 格式；独立本机端口默认5310，必须在游戏 Data Out 中明确配置，不从长度猜测游戏、不宣称 ABS 真信号。尚未将新格式推广到北通。暂停或无效数据清除状态，200 ms 未收到有效新帧后进入退振处理。换挡和悬架冲击驱动肩键、握把，刹车及油门滑移估算驱动 LT/RT，无法直接确认 ABS 是否介入。真实游戏及马达效果需实机核验。
+北通原生节奏工作路径仅面向同机 FH5 的 324 字节 Dash 数据。参考 [Forza Motorsport 字段说明](https://support.forza.net/hc/en-us/articles/21742934024211-Forza-Motorsport-Data-Out-Documentation) 与 [FH5 报文偏移记录](https://github.com/bebulli/fh5-telemetry#packet-format)。飞智有线双握把路径另支持显式 FH5/FH6 324 与 FM232/331 格式；独立本机端口默认5310，必须在游戏 Data Out 中明确配置，不从长度猜测游戏、不宣称 ABS 真信号。尚未将新格式推广到北通。暂停或无效数据清除状态，200 ms 未收到有效新帧后进入退振处理。北通路径中，换挡和悬架冲击驱动肩键、握把，刹车及油门滑移估算驱动 LT/RT，无法直接确认 ABS 是否介入。真实游戏及马达效果需实机核验。
 
 ## 验证记录
 
