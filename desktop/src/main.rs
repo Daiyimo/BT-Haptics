@@ -12,6 +12,7 @@ mod probe;
 mod session;
 mod tray;
 use anyhow::{Context, Result, bail, ensure};
+use axum::body::Bytes;
 use platform::Object;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -39,6 +40,68 @@ fn hidden(path: &Path) -> Command {
 }
 fn digest(bytes: &[u8]) -> String {
     hex::encode_upper(Sha256::digest(bytes))
+}
+const LOCAL_APEX5_LEN: usize = 146667;
+const LOCAL_APEX5_WIDTH: u32 = 492;
+const LOCAL_APEX5_HEIGHT: u32 = 340;
+const LOCAL_APEX5_SHA256: &str = "923464E07DABE43A2FEB8B2606337B5A5968B4562B69F3A2730066E6FCF4F320";
+
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_type().is_symlink() || (meta.file_attributes() & 0x400) != 0
+}
+
+pub(crate) fn validate_local_apex5_art_with(
+    bytes: &[u8],
+    expected_len: usize,
+    expected_width: u32,
+    expected_height: u32,
+    expected_sha256: &str,
+) -> bool {
+    if bytes.len() < 24 || bytes.len() != expected_len {
+        return false;
+    }
+    if &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[8..16] != b"\0\0\0\rIHDR" {
+        return false;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().expect("four bytes"));
+    let height = u32::from_be_bytes(bytes[20..24].try_into().expect("four bytes"));
+    width == expected_width
+        && height == expected_height
+        && digest(bytes).eq_ignore_ascii_case(expected_sha256)
+}
+
+pub(crate) fn validate_local_apex5_art(bytes: &[u8]) -> bool {
+    validate_local_apex5_art_with(
+        bytes,
+        LOCAL_APEX5_LEN,
+        LOCAL_APEX5_WIDTH,
+        LOCAL_APEX5_HEIGHT,
+        LOCAL_APEX5_SHA256,
+    )
+}
+
+fn load_local_apex5_art(exe: &Path) -> Option<Bytes> {
+    let folder = exe.parent()?.join("local-art");
+    let folder_meta = fs::symlink_metadata(&folder).ok()?;
+    if !folder_meta.is_dir() || is_reparse_or_symlink(&folder_meta) {
+        return None;
+    }
+    let path = folder.join("apex5.png");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || is_reparse_or_symlink(&meta) || meta.len() != LOCAL_APEX5_LEN as u64 {
+        return None;
+    }
+    let mut file = fs::File::open(&path).ok()?;
+    let mut bytes = Vec::with_capacity(LOCAL_APEX5_LEN);
+    let read = std::io::Read::by_ref(&mut file)
+        .take(LOCAL_APEX5_LEN as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if read != LOCAL_APEX5_LEN || !validate_local_apex5_art(&bytes) {
+        return None;
+    }
+    Some(Bytes::from(bytes))
 }
 fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
@@ -122,6 +185,7 @@ struct Launch {
     isolated: bool,
     cycle: bool,
     bridge: Option<PathBuf>,
+    local_apex5_art: Option<Bytes>,
 }
 impl Launch {
     fn parse(args: impl IntoIterator<Item = String>, port: u16) -> Result<Self> {
@@ -195,6 +259,7 @@ impl Launch {
             (self.isolated, " bridge-isolated"),
             (self.cycle, " bridge-cycle"),
             (cfg!(feature = "local-art"), " local-art"),
+            (self.local_apex5_art.is_some(), " local-apex5-art"),
         ] {
             if flag {
                 s.push_str(class)
@@ -304,6 +369,10 @@ pub(crate) fn isolation_pending(root: &Path) -> bool {
     root.join("isolation.json").exists() || root.join("isolation.json.bak").exists()
 }
 fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
+    // Optional private sidecar: fixed exe-relative path, read once before
+    // classes and instance identity are derived. Missing/invalid files simply
+    // leave the normal public artwork and startup path unchanged.
+    opt.local_apex5_art = load_local_apex5_art(exe);
     let (_instance, first) = Object::mutex(r"Local\BTHaptics.Web.Instance")?;
     let activate = Object::event(r"Local\BTHaptics.Web.Show", false)?;
     let build = digest(&fs::read(exe)?);
@@ -470,6 +539,74 @@ mod tests {
         assert_eq!(fs::read_to_string(&b.file)?, b.secret);
         drop(b);
         fs::remove_dir(root)?;
+        Ok(())
+    }
+    #[test]
+    fn local_apex5_validation_requires_exact_png_shape_and_hash() -> Result<()> {
+        let mut bytes = vec![0u8; 128];
+        bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        bytes[8..16].copy_from_slice(b"\0\0\0\rIHDR");
+        bytes[16..20].copy_from_slice(&492u32.to_be_bytes());
+        bytes[20..24].copy_from_slice(&340u32.to_be_bytes());
+        let sha = digest(&bytes);
+        assert!(validate_local_apex5_art_with(
+            &bytes,
+            bytes.len(),
+            492,
+            340,
+            &sha
+        ));
+        assert!(!validate_local_apex5_art_with(
+            &bytes,
+            bytes.len() + 1,
+            492,
+            340,
+            &sha
+        ));
+        assert!(!validate_local_apex5_art_with(
+            &bytes,
+            bytes.len(),
+            493,
+            340,
+            &sha
+        ));
+        assert!(!validate_local_apex5_art_with(
+            &bytes,
+            bytes.len(),
+            492,
+            341,
+            &sha
+        ));
+        assert!(!validate_local_apex5_art_with(
+            &bytes,
+            bytes.len(),
+            492,
+            340,
+            &"0".repeat(64)
+        ));
+        let mut bad_signature = bytes.clone();
+        bad_signature[0] = 0;
+        assert!(!validate_local_apex5_art_with(
+            &bad_signature,
+            bad_signature.len(),
+            492,
+            340,
+            &sha
+        ));
+
+        let mut launch = Launch::default();
+        assert!(!launch.classes().contains("local-apex5-art"));
+        launch.local_apex5_art = Some(Bytes::from_static(b"x"));
+        assert!(launch.classes().contains("local-apex5-art"));
+
+        let root = env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&root)?;
+        let exe = root.join("BT-Haptics.exe");
+        assert!(load_local_apex5_art(&exe).is_none());
+        fs::create_dir(root.join("local-art"))?;
+        fs::write(root.join("local-art").join("apex5.png"), b"invalid")?;
+        assert!(load_local_apex5_art(&exe).is_none());
+        fs::remove_dir_all(root)?;
         Ok(())
     }
 }

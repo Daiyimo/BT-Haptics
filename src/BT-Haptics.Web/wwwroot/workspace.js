@@ -26,6 +26,10 @@ function isFlydigiDevice(device) {
   return device?.brand === "flydigi" || device?.provider === "flydigi";
 }
 
+function localApex5ArtAvailable() {
+  return document.documentElement?.classList?.contains?.("local-apex5-art") === true;
+}
+
 function requireRevision(result, label) {
   if (!result?.tag) throw new Error(`${label}响应缺少版本标识（ETag），请刷新设备后重试。`);
   return result;
@@ -254,10 +258,11 @@ function renderDevices() {
     const icon = document.createElement("span");
     icon.className = "device-icon product-art";
     const image = document.createElement("img");
-    image.src = productImage(device);
+    const artUrl = productImage(device, undefined, localApex5ArtAvailable());
+    image.src = artUrl;
     image.alt = "";
     icon.append(image);
-    if (productImage(device) === "/kunpeng706d.png") {
+    if (artUrl === "/kunpeng706d.png") {
       const overlay = document.querySelector("#liveProduct .product-art svg");
       if (overlay) icon.append(overlay.cloneNode(true));
     }
@@ -528,7 +533,7 @@ function renderDevicePresentation(device, snapshot = null) {
   $("livePanel").hidden = !shown && !activeSession();
   const product = shown ? $("liveProduct") : $("demoProduct");
   const image = shown ? $("deviceImage") : $("demoProductImage");
-  const url = productImage(shown);
+  const url = productImage(shown, undefined, localApex5ArtAvailable());
   if (image.getAttribute("src") !== url) image.src = url;
   product.classList.toggle("illustrated", !!shown?.art?.startsWith("pad/"));
   product.classList.toggle("snapshot", disconnected);

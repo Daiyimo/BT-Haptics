@@ -208,6 +208,12 @@ fn resource(app: &App, path: &str, nonce: &str) -> Response {
                 .into_response();
         }
         "/favicon.svg" if !cfg!(feature = "local-art") => "public-pad.svg",
+        "/apex5-local.png" => {
+            return match &app.opt.local_apex5_art {
+                Some(bytes) => ([("content-type", "image/png")], bytes.clone()).into_response(),
+                None => missing(),
+            };
+        }
         "/ps5.png" => "ds5.png",
         "/game-levels.js" => "public-game-levels.js",
         name if name.starts_with("/pad/") => {
@@ -816,6 +822,26 @@ mod tests {
             response_text(response),
             include_str!("../../src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg")
         );
+    }
+    #[test]
+    fn local_apex5_sidecar_route_is_opt_in_and_exact() {
+        let default_app = test_app(&env::temp_dir());
+        assert_eq!(resource(&default_app, "/apex5-local.png", "").status(), 404);
+        assert!(!response_text(resource(&default_app, "/", "")).contains("local-apex5-art"));
+
+        let mut app = test_app(&env::temp_dir());
+        Arc::get_mut(&mut app)
+            .expect("unique test app")
+            .opt
+            .local_apex5_art = Some(axum::body::Bytes::from_static(b"png"));
+        let response = resource(&app, "/apex5-local.png", "");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(response_text(response), "png");
+        let html = response_text(resource(&app, "/", ""));
+        assert!(html.contains("local-apex5-art"));
+        assert_eq!(resource(&app, "/apex5-local.png/extra", "").status(), 404);
+        assert_eq!(resource(&app, "/local-art/apex5.png", "").status(), 404);
     }
     #[test]
     fn session_polling_does_not_wait_for_studio_operations() {

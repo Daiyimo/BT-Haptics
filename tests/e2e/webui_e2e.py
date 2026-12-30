@@ -385,6 +385,21 @@ def check_browser_rumble(browser, base, token, check, issues):
     }""")
     page.wait_for_timeout(100)
     check('unknown browser target click sends no pulse', page.evaluate('pulses') == [[0.5, 400]])
+    wait_until(page, "document.querySelector('#testController .test-native-art image')?.getAttribute('href') === '/public-pad.svg'")
+    unknown_snapshot = page.evaluate("""() => ({
+        href: document.querySelector('#testController .test-native-art image')?.getAttribute('href') ?? '',
+        neutral: document.querySelector('#testController .test-native-art')?.classList.contains('test-neutral-art') ?? false,
+        marks: document.querySelectorAll('#testController .test-native-art .pressed, #testController .test-native-art .tested').length,
+        mapping: document.getElementById('testMapping')?.textContent ?? '',
+        name: document.getElementById('testDeviceName')?.textContent ?? '',
+        hint: document.getElementById('testLayoutHint')?.textContent ?? '',
+    })""")
+    check('unknown browser input uses neutral observation without fake highlights',
+          unknown_snapshot['href'] == '/public-pad.svg' and unknown_snapshot['neutral']
+          and unknown_snapshot['marks'] == 0
+          and 'XInput 数字观察' in unknown_snapshot['mapping']
+          and 'Unknown USB Gamepad' in unknown_snapshot['name']
+          and '中性示意图' in unknown_snapshot['hint'], json.dumps(unknown_snapshot, ensure_ascii=False))
 
     copied = browser.new_page()
     attach(copied, issues)
@@ -396,7 +411,7 @@ def check_browser_rumble(browser, base, token, check, issues):
     copied.close()
     page.close()
 
-def check_apex5_mapped_ui(browser, base, token, check, issues):
+def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_art=False):
     """Offline APEX 5 mapped-input fixture; every API call is intercepted."""
     page = new_page(browser, token)
     attach(page, issues)
@@ -474,6 +489,9 @@ def check_apex5_mapped_ui(browser, base, token, check, issues):
     page.goto(base + '/release/#gamepad-test')
     wait_until(page, "async () => { const {state} = await import('/state.js'); "
                      "return state.devices.length === 1 && state.selectedId === 'apex-fixture'; }")
+    artwork = '/apex5-local.png' if local_apex5_art else '/flydigi-apex5-generic.svg'
+    wait_until(page, f"document.querySelector('#testController .test-native-art image')"
+                     f"?.getAttribute('href') === {json.dumps(artwork)}")
     wait_until(page, "document.querySelector('#testModeLabel')?.textContent === "
                      "'FLYDIGI · IG00 MAPPED READ-ONLY'")
     wait_until(page, "document.querySelector('#testConnectionState')?.textContent === 'IG00 样本新鲜'")
@@ -499,14 +517,115 @@ def check_apex5_mapped_ui(browser, base, token, check, issues):
           and '不可读取' in snapshot['ltLabel'] and '不可读取' in snapshot['rtLabel']
           and snapshot['lt'] == '—' and snapshot['rt'] == '—')
     check('APEX5 mapped fixture never enables browser rumble', snapshot['rumbleDisabled'])
-    artwork = '/flydigi-apex5-generic.svg'
     asset = page.request.get(base + artwork)
     dims = image_dimensions(page, artwork)
-    check('APEX5 mounted shared SVG is bundled and decodes',
+    photo_scale = 900 / 492
+    photo_y = (650 - 340 * photo_scale) / 2
+    if local_apex5_art:
+        check('APEX5 local sidecar is served with exact dimensions and SHA-256',
+              asset.ok and asset.headers.get('content-type') == 'image/png'
+              and len(asset.body()) == 146667
+              and hashlib.sha256(asset.body()).hexdigest().upper()
+              == '923464E07DABE43A2FEB8B2606337B5A5968B4562B69F3A2730066E6FCF4F320'
+              and dims == [492, 340], str(dims))
+        check('local-apex5-art class and /apex5-local.png are enabled',
+              page.locator('html').evaluate("el => el.classList.contains('local-apex5-art')")
+              and page.request.get(base + '/apex5-local.png').status == 200)
+    else:
+        check('APEX5 mounted shared SVG is bundled and decodes',
+              page.locator('#testController .test-native-art image').get_attribute('href') == artwork
+              and asset.ok and asset.headers.get('content-type') == 'image/svg+xml'
+              and asset.body() == (ROOT / 'src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg').read_bytes()
+              and bool(dims) and dims[0] > 0 and dims[1] > 0, str(dims))
+        expected_asset = (ROOT / 'src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg').read_bytes()
+        check('APEX5 artwork asset SHA-256 matches the shipped SVG',
+              hashlib.sha256(asset.body()).hexdigest() == hashlib.sha256(expected_asset).hexdigest())
+        check('local-apex5-art class and /apex5-local.png stay absent',
+              not page.locator('html').evaluate("el => el.classList.contains('local-apex5-art')")
+              and page.request.get(base + '/apex5-local.png').status == 404)
+    wait_until(page, "document.querySelector('#deviceImage')?.naturalWidth > 0 "
+                     "&& Array.from(document.querySelectorAll('.device-icon img')).every(img => img.naturalWidth > 0)")
+    shared_art = page.evaluate("""() => ({
+        device: document.querySelector('#deviceImage')?.getAttribute('src') ?? '',
+        deviceDecoded: (document.querySelector('#deviceImage')?.naturalWidth ?? 0) > 0,
+        sidebar: Array.from(document.querySelectorAll('.device-icon img'), img => img.getAttribute('src')),
+        sidebarDecoded: Array.from(document.querySelectorAll('.device-icon img')).every(img => img.naturalWidth > 0),
+        test: document.querySelector('#testController .test-native-art image')?.getAttribute('href') ?? '',
+        testBox: (() => {
+            const node = document.querySelector('#testController .test-native-art image');
+            if (!node) return null;
+            const box = node.getBoundingClientRect();
+            return {x: node.getAttribute('x'), y: node.getAttribute('y'),
+                    width: node.getAttribute('width'), height: node.getAttribute('height'),
+                    visible: box.width > 0 && box.height > 0};
+        })(),
+    })""")
+    test_box = shared_art['testBox'] or {}
+    check('APEX5 homepage, sidebar and native test share one decoded asset',
+          shared_art['device'] == artwork and shared_art['sidebar'] == [artwork]
+          and shared_art['test'] == artwork and shared_art['deviceDecoded']
+          and shared_art['sidebarDecoded'] and bool(dims)
+          and test_box.get('visible') and test_box.get('x') == '0'
+          and test_box.get('width') == '900'
+          and abs(float(test_box.get('y', 0)) - (photo_y if local_apex5_art else 0)) < 0.001
+          and abs(float(test_box.get('height', 0)) - (340 * photo_scale if local_apex5_art else 650)) < 0.001,
+          json.dumps(shared_art, ensure_ascii=False))
+    if local_apex5_art:
+        photo_center = page.locator('#testController .test-native-art [data-test-button="0"]').evaluate("""n => {
+            const shape = n.firstElementChild;
+            const point = n.ownerSVGElement.createSVGPoint();
+            point.x = shape.cx ? shape.cx.baseVal.value : shape.x.baseVal.value + shape.width.baseVal.value / 2;
+            point.y = shape.cy ? shape.cy.baseVal.value : shape.y.baseVal.value + shape.height.baseVal.value / 2;
+            const matrix = n.transform.baseVal.consolidate()?.matrix;
+            const p = matrix ? point.matrixTransform(matrix) : point;
+            return [p.x, p.y];
+        }""")
+        check('APEX5 local photo hotspot follows the transformed A center',
+              abs(photo_center[0] - 365 * photo_scale) < 0.01
+              and abs(photo_center[1] - (photo_y + 130 * photo_scale)) < 0.01,
+              str(photo_center))
+        hidden_photo = page.evaluate("""() => {
+            const shoulder = index => document.querySelector(
+                '#testController .test-native-art .test-native-shoulders [data-test-button="' + index + '"]');
+            const extra = document.querySelector('#testController .test-native-art .test-native-extra');
+            return {
+                lt: shoulder(6)?.hasAttribute('hidden') === true,
+                rt: shoulder(7)?.hasAttribute('hidden') === true,
+                home: document.querySelector('#testController .test-native-art [data-test-button="16"]')?.hasAttribute('hidden') === true,
+                m: extra?.hasAttribute('hidden') === true,
+                lbVisible: shoulder(4)?.hasAttribute('hidden') === false && shoulder(4).getBoundingClientRect().width > 0,
+                rbVisible: shoulder(5)?.hasAttribute('hidden') === false && shoulder(5).getBoundingClientRect().width > 0,
+            };
+        }""")
+        check('APEX5 local photo hides unsupported LT/RT/Home and M hotspots',
+              hidden_photo['lt'] and hidden_photo['rt'] and hidden_photo['home']
+              and hidden_photo['m'] and hidden_photo['lbVisible'] and hidden_photo['rbVisible'],
+              json.dumps(hidden_photo, ensure_ascii=False))
+    page.locator('[data-nav][data-route=workspace]:visible').first.click()
+    wait_until(page, "!document.querySelector('#workspace').hidden "
+                     "&& document.querySelector('#deviceImage').naturalWidth > 0")
+    page.locator('#liveProduct').screenshot(path=str(out / 'apex5-home.png'))
+    page.locator('[data-nav][data-route=gamepad-test]:visible').first.click()
+    wait_until(page, "!document.querySelector('#gamepad-test').hidden")
+    page.locator('#testController').screenshot(path=str(out / 'apex5-native-test.png'))
+    scan['devices'] = []
+    page.evaluate("async () => { const { refreshDevices } = await import('/workspace.js'); "
+                  "await refreshDevices(null, true); }")
+    wait_until(page, "document.querySelector('#testController .test-native-art image')"
+                     "?.getAttribute('href') === '/kunpeng706d.png'")
+    check('APEX5 disconnect restores the unlit 706D preview',
+          page.locator('#testDeviceName').inner_text() == '北通鲲鹏70 6D · 未连接预览／默认示意'
+          and page.locator('#testController .test-native-art .pressed, '
+                           '#testController .test-native-art .tested').count() == 0)
+    scan['devices'] = [device]
+    page.evaluate("async () => { const { refreshDevices } = await import('/workspace.js'); "
+                  "await refreshDevices(null, true); }")
+    wait_until(page, f"document.querySelector('#testController .test-native-art image')"
+                     f"?.getAttribute('href') === {json.dumps(artwork)}")
+    check('APEX5 reconnect restores the shared APEX5 artwork',
           page.locator('#testController .test-native-art image').get_attribute('href') == artwork
-          and asset.ok and asset.headers.get('content-type') == 'image/svg+xml'
-          and asset.body() == (ROOT / 'src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg').read_bytes()
-          and bool(dims) and dims[0] > 0 and dims[1] > 0, str(dims))
+          and page.locator('#deviceImage').get_attribute('src') == artwork
+          and page.locator('.device-icon img').first.get_attribute('src') == artwork)
     data['mapped'] = mapped_input_fixture('apex-fixture', state='waiting')
     wait_until(page, "document.querySelector('#testConnectionState')?.textContent === "
                      "'IG00 等待控制器样本'")
@@ -1204,6 +1323,7 @@ def check_706d_ui(page, base, check, out, native):
           page.locator('.device-icon img').nth(1).get_attribute('src') == '/pad/5149'
           and page.locator('.test-native-art image').get_attribute('href') == '/pad/5149'
           and page.locator('.test-native-art use').get_attribute('visibility') == 'hidden')
+    page.locator('#testController').screenshot(path=str(out / 'native-kunpeng50.png'))
     view_key = page.locator('.test-native-art [data-test-button="8"]')
     # Shared SVG uses a common base coordinate system. Assert actual overlay
     # centers in the viewBox, not an implementation-specific translate delta.
@@ -1365,7 +1485,7 @@ def check_navigation(page, check, out):
     page.set_viewport_size({'width': 1440, 'height': 1000})
 
 
-def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False):
+def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False, local_apex5_art=False):
     app = app_dir / 'BT-Haptics.exe'
     preview = app_dir / 'KunpengBridge.Preview.exe'
     out.mkdir(parents=True, exist_ok=True)
@@ -1381,7 +1501,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
         data_dir = Path(tempfile.mkdtemp(prefix='profile-', dir=out)).resolve()
         with launch(app, [], out, 'release', data_dir) as (base, token):
             check_browser_rumble(browser, base, token, check, issues)
-            check_apex5_mapped_ui(browser, base, token, check, issues)
+            check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_art)
             context = browser.new_context(viewport={'width': 1440, 'height': 1000})
             page = context.new_page()
             attach(page, issues)
@@ -1700,9 +1820,9 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             attach(page, issues)
             page.goto(base + '/release/#gamepad-test', wait_until='domcontentloaded')
             wait_until(page, "!document.querySelector('#gamepad-test').hidden", timeout=5000)
-            wait_until(page, "document.querySelector('#testController').innerHTML.includes('/public-pad.svg')", timeout=5000)
-            dims = image_dimensions(page, '/public-pad.svg')
-            check('native test diagram without a device shows the neutral controller image', bool(dims) and dims[0] > 0, str(dims))
+            wait_until(page, "document.querySelector('#testController').innerHTML.includes('/kunpeng706d.png')", timeout=5000)
+            dims = image_dimensions(page, '/kunpeng706d.png')
+            check('native test diagram without a device shows the original 706D preview', bool(dims) and dims[0] > 0, str(dims))
             native_art = page.locator('#testController.unmapped .test-native-art image')
             check('native controller image has no fade even before controller input',
                   native_art.is_visible() and native_art.evaluate("""node => {
@@ -1712,6 +1832,32 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                   }"""))
             check('native M1-M6 overlay remains in the diagram',
                   page.locator('#testController .test-native-extra [data-mkey-overlay]').count() == 6)
+            preview_snapshot = page.evaluate("""() => ({
+                name: document.getElementById('testDeviceName')?.textContent ?? '',
+                state: document.getElementById('testConnectionState')?.textContent ?? '',
+                mapping: document.getElementById('testMapping')?.textContent ?? '',
+                marks: document.querySelectorAll('#testController .test-native-art .pressed, #testController .test-native-art .tested').length,
+                motorsDisabled: Array.from(document.querySelectorAll('[data-native-motor], [data-test-rumble]')).every(button => button.disabled),
+                mkeysUnlit: document.querySelectorAll('#testController .test-native-extra .pressed, #testController .test-native-extra .tested').length == 0,
+            })""")
+            check('empty native preview is explicitly disconnected and unlit',
+                  preview_snapshot['name'] == '北通鲲鹏70 6D · 未连接预览／默认示意'
+                  and preview_snapshot['state'] == '未连接预览'
+                  and preview_snapshot['mapping'] == '未连接预览'
+                  and preview_snapshot['marks'] == 0 and preview_snapshot['mkeysUnlit']
+                  and preview_snapshot['motorsDisabled'], json.dumps(preview_snapshot, ensure_ascii=False))
+            preview_center = page.locator('#testController .test-native-art [data-test-button="8"]').evaluate("""n => {
+                const rect = n.firstElementChild;
+                const point = n.ownerSVGElement.createSVGPoint();
+                point.x = rect.x.baseVal.value + rect.width.baseVal.value / 2;
+                point.y = rect.y.baseVal.value + rect.height.baseVal.value / 2;
+                const matrix = n.transform.baseVal.consolidate()?.matrix;
+                const p = matrix ? point.matrixTransform(matrix) : point;
+                return [p.x, p.y];
+            }""")
+            check('empty native preview keeps the original 706D View hotspot',
+                  abs(preview_center[0] - 368.5) < 0.01 and abs(preview_center[1] - 197.5) < 0.01,
+                  str(preview_center))
             page.screenshot(path=str(out / '05-gamepad-native.png'))
             check('DS test mode matches the launch variant', page.locator('button[data-test-mode="dualsense"]').is_visible() == bundled)
             page.close()
@@ -1854,7 +2000,9 @@ def main():
     variants.add_argument('--public-only', action='store_true', help='Run against the public player without a bridge DLL')
     variants.add_argument('--bundled', action='store_true', help='Run against the single-file local DualSense build')
     ap.add_argument("--local-art", action="store_true", help="Expect private art provided by tools/publish-local.ps1 -LocalArtDir")
+    ap.add_argument("--local-apex5-art", action="store_true",
+                    help="Expect the separate private local-art/apex5.png sidecar next to the candidate exe")
     args = ap.parse_args()
-    run(args.candidate.resolve(), args.out.resolve(), args.public_only, args.bundled, args.local_art)
+    run(args.candidate.resolve(), args.out.resolve(), args.public_only, args.bundled, args.local_art, args.local_apex5_art)
 
 if __name__ == '__main__': main()

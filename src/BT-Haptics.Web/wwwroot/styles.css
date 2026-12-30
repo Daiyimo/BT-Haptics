@@ -412,6 +412,11 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .test-native-overlay .test-stick-knob.moved { fill: #ce3d3e20; stroke: #ce3d3eaa; }
 .test-native-shoulders .test-svg-button { fill: #fff; stroke: #d9dce1; }
 .test-native-shoulders .test-svg-button.pressed { fill: var(--red); stroke: var(--red); }
+.test-local-apex5-art .test-native-shoulders .test-svg-button { fill: transparent; stroke: transparent; }
+.test-local-apex5-art .test-native-shoulders .test-svg-button text { opacity: 0; }
+.test-local-apex5-art .test-native-shoulders .test-svg-button.pressed { fill: #ce3d3e5c; stroke: #ce3d3e; stroke-width: 3; }
+.test-local-apex5-art .test-native-shoulders .test-svg-button.pressed text { opacity: 1; fill: #fff; font-size: 15px; font-weight: 700; paint-order: stroke; stroke: #9f252c; stroke-width: 2px; }
+.test-local-apex5-art .test-native-shoulders .test-svg-button.tested:not(.pressed) { stroke: var(--green); stroke-width: 3; }
 .test-native-overlay .test-svg-button.tested:not(.pressed) { stroke: var(--green); stroke-width: 3; }
 .test-callout { color: #747985; }
 .test-callout line, .test-callout rect { stroke: currentColor; stroke-width: 1.6; fill: white; }

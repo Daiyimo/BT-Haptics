@@ -3,7 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  APEX5_LAYOUT, apex5Positions, isApex5, nativeArt, nativeShoulders,
+  APEX5_LAYOUT, APEX5_LOCAL_LAYOUT, BEITONG_FALLBACK_POSITIONS, apex5LocalPositions,
+  apex5Positions, isApex5, nativeArt, nativeShoulders,
   nativeTestLabel, nativeTestName, physicalBinding, productImage, productOverlay
 } from "../../src/BT-Haptics.Web/wwwroot/gamepad-model.js";
 
@@ -59,6 +60,15 @@ test("known Beitong models without trusted art use the neutral schematic instead
   assert.equal(productImage(explicit), "/kunpeng706d.png");
   assert.equal(productImage({ brand: "beitong", modelCode: "KP20A", art: "pad/5126" }), "/pad/5126");
   assert.equal(productImage({ brand: "unknown", modelCode: "KP70C" }), "/public-pad.svg");
+  const calibrated = nativeArt({
+    brand: "beitong", art: "pad/5149", nativeButtons: false,
+    face: {
+      lx: 110, ly: 124, rx: 283, ry: 187, dx: 176, dy: 186, fx: 351, fy: 132, step: 26,
+      viewX: 174, menuX: 285, navY: 236, homeX: 248, homeY: 236
+    }
+  });
+  assert.equal(calibrated.src, "/pad/5149");
+  assert.deepEqual(calibrated.positions[8], [352, 465.75]);
 });
 
 test("APEX 5 artwork, test overlay and layout coordinates share one source", () => {
@@ -99,7 +109,18 @@ test("APEX 5 artwork, test overlay and layout coordinates share one source", () 
   assert.doesNotMatch(neutral, /北通|706D|kunpeng/i);
   assert.equal(nativeArt({ brand: "unknown", name: "未知" }).kind, "neutral");
   assert.equal(nativeArt({ brand: "unknown", name: "未知" }).src, "/public-pad.svg");
-  assert.equal(nativeArt(null).src, "/public-pad.svg");
+  const preview = nativeArt(null);
+  assert.equal(preview.kind, "preview");
+  assert.equal(preview.src, "/kunpeng706d.png");
+  assert.equal(preview.x, 81);
+  assert.equal(preview.y, 76);
+  assert.equal(preview.width, 738);
+  assert.equal(preview.height, 552);
+  assert.equal(preview.useDpad, true);
+  assert.deepEqual(preview.positions, BEITONG_FALLBACK_POSITIONS);
+  assert.deepEqual(preview.positions[8], [368.5, 197.5]);
+  assert.deepEqual(preview.shoulders[4], { x: 168, y: 62, w: 127, h: 30, text: "LB" });
+  assert.equal(preview.label, "北通鲲鹏70 6D · 未连接预览／默认示意");
 
   const legacyBeitong = nativeArt({ brand: "beitong", art: "kunpeng706d.png", nativeButtons: true });
   assert.equal(legacyBeitong.kind, "beitong");
@@ -111,7 +132,61 @@ test("APEX 5 artwork, test overlay and layout coordinates share one source", () 
   assert.deepEqual(legacyBeitong.shoulders[7], { x: 606, y: 20, w: 127, h: 34, text: "RT" });
 });
 
+test("optional local APEX 5 sidecar uses one URL and independent photo geometry", () => {
+  const scale = 900 / 492;
+  const offset = (650 - 340 * scale) / 2;
+  assert.equal(productImage(apex, false, true), "/apex5-local.png");
+  assert.equal(productImage(apex, false, { localApex5: true }), "/apex5-local.png");
+  assert.equal(productImage(apex, true, false), "/flydigi-apex5-generic.svg",
+    "the old localArt boolean keeps its existing meaning");
+  assert.equal(productImage(null, false, true), "/kunpeng706d.png");
+  assert.equal(productImage({ brand: "unknown" }, false, true), "/public-pad.svg");
+  assert.equal(productImage({ brand: "beitong", modelCode: "KP70C", art: "kunpeng706d.png" }, false, true),
+    "/kunpeng706d.png");
+
+  const local = nativeArt(apex, true);
+  assert.equal(local.kind, "apex5-local");
+  assert.equal(local.src, "/apex5-local.png");
+  assert.equal(local.x, 0);
+  assert.ok(Math.abs(local.y - offset) < 1e-9);
+  assert.equal(local.width, 900);
+  assert.ok(Math.abs(local.height - 340 * scale) < 1e-9);
+  assert.deepEqual(local.positions, apex5LocalPositions());
+  assert.ok(Math.abs(local.positions[10][0] - 124 * scale) < 1e-9);
+  assert.ok(Math.abs(local.positions[10][1] - (offset + 100 * scale)) < 1e-9);
+  assert.ok(Math.abs(local.positions[0][0] - 365 * scale) < 1e-9);
+  assert.ok(Math.abs(local.positions[0][1] - (offset + 130 * scale)) < 1e-9);
+  assert.deepEqual(local.positions[16], null);
+  assert.deepEqual(local.hiddenButtons, [6, 7, 16]);
+  assert.equal(local.shoulders[4].text, "LB");
+  assert.equal(local.shoulders[5].text, "RB");
+  assert.equal(local.shoulders[6], undefined);
+  assert.equal(local.shoulders[7], undefined);
+  assert.ok(Math.abs(local.shoulders[4].x - 87 * scale) < 1e-9);
+  assert.ok(Math.abs(local.shoulders[4].w - 88 * scale) < 1e-9);
+  assert.equal(local.angles[8], -38);
+  assert.equal(local.angles[9], 38);
+  assert.equal(local.shapes[10].r, 28 * scale);
+  assert.equal(local.shapes[0].r, 14 * scale);
+  assert.equal(local.shapes[12].r, 11 * scale);
+  assert.equal(local.shapes[8].angle, -38);
+  assert.equal(local.shapes[9].angle, 38);
+  assert.equal(APEX5_LOCAL_LAYOUT.center.home, null);
+
+  const generic = nativeArt(apex);
+  assert.equal(generic.src, "/flydigi-apex5-generic.svg");
+  assert.equal(generic.kind, "apex5");
+  assert.equal(generic.shapes[10].r, APEX5_LAYOUT.leftStick.r);
+  assert.equal(generic.shapes[0].r, APEX5_LAYOUT.face.a.r);
+  assert.deepEqual(nativeArt(null, true).positions, BEITONG_FALLBACK_POSITIONS);
+  const legacy = nativeArt({ brand: "beitong", art: "kunpeng706d.png", nativeButtons: true }, true);
+  assert.equal(legacy.src, "/kunpeng706d.png");
+  assert.equal(legacy.shapes[10].r, APEX5_LAYOUT.leftStick.r);
+});
+
 test("native test names describe brand and capability instead of reusing a Beitong label", () => {
+  assert.equal(nativeTestName(null), "北通 706D 预览");
+  assert.equal(nativeTestLabel(null), "BEITONG · 706D PREVIEW");
   assert.equal(nativeTestName(apex), "飞智 XInput 观察");
   assert.equal(nativeTestLabel(apex), "FLYDIGI · UNBOUND XINPUT");
   assert.equal(nativeTestName({ brand: "beitong", nativeButtons: true }), "北通原生测试");
@@ -134,7 +209,9 @@ test("physical binding is a fail-closed read-only boundary for future IG00 mappi
   assert.equal(physicalBinding(null).mode, "none");
 
   const monitor = readFileSync(new URL("../../src/BT-Haptics.Web/wwwroot/gamepad-monitor.js", import.meta.url), "utf8");
-  assert.match(monitor, /const art = M\.nativeArt\(nativeTarget\)/);
+  assert.match(monitor, /M\.nativeArt\(nativeTarget, localApex5Available\(\)\)/);
+  assert.match(monitor, /M\.nativeArt\(null\)/);
+  assert.match(monitor, /test-preview-art/);
   assert.match(monitor, /viewBox="170 90 860 620"/);
   assert.match(monitor, /href="\/ps5\.png"/);
   assert.match(monitor, /M\.physicalBinding\(nativeTarget\)\.mode !== "observation"/);

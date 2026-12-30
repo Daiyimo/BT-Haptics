@@ -25,7 +25,7 @@ function classListOf() {
   };
 }
 
-function gamepadHarness() {
+function gamepadHarness({ localApex5Art = false } = {}) {
   const clock = { value: 1_000 };
   const requests = [];
   const listeners = { document: {}, window: {} };
@@ -68,11 +68,53 @@ function gamepadHarness() {
     getContext() { return context2d(); }, cloneNode() { return makeNode(tag); }
   });
   function makeDiagram() {
+    const shapeNode = (tag, props) => {
+      const node = makeNode(tag);
+      for (const [key, value] of Object.entries(props)) node[key] = { baseVal: { value } };
+      const setAttribute = node.setAttribute;
+      node.setAttribute = function(name, value) {
+        setAttribute.call(this, name, value);
+        if (name in props) {
+          const number = Number(value);
+          if (Number.isFinite(number)) this[name] = { baseVal: { value: number } };
+        }
+      };
+      return node;
+    };
+    const textNode = text => {
+      const node = makeNode("text");
+      node.textContent = text;
+      return node;
+    };
     const buttons = Array.from({ length: 18 }, (_, i) => {
       const node = makeNode("g");
       node.dataset.testButton = String(i);
+      if (i === 10 || i === 11) {
+        const outer = shapeNode("circle", { cx: 0, cy: 0, r: 38 });
+        const knob = shapeNode("circle", { cx: 0, cy: 0, r: 25 });
+        knob.classList.add("test-stick-knob");
+        knob.dataset.stick = i === 10 ? "0" : "1";
+        node.children = [outer, knob];
+        node.firstElementChild = outer;
+        node.lastElementChild = knob;
+      } else if ([4, 5, 6, 7, 8, 9, 16, 17].includes(i)) {
+        const rect = shapeNode("rect", { x: 0, y: 0, width: 20, height: 20 });
+        const text = textNode("");
+        node.children = [rect, text];
+        node.firstElementChild = rect;
+        node.lastElementChild = text;
+      } else {
+        const circle = shapeNode("circle", { cx: 0, cy: 0, r: 19 });
+        const text = textNode("");
+        node.children = [circle, text];
+        node.firstElementChild = circle;
+        node.lastElementChild = text;
+      }
+      node.querySelector = selector => selector === "text" ? node.children.find(child => child.tagName === "TEXT") : null;
       return node;
     });
+    const overlayButtons = [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(i => buttons[i]);
+    const shoulderButtons = [4, 5, 6, 7].map(i => buttons[i]);
     const sticks = [0, 1].map(i => {
       const node = makeNode("g");
       node.dataset.stick = String(i);
@@ -85,12 +127,16 @@ function gamepadHarness() {
     const shoulders = makeNode("g");
     const svg = makeNode("svg");
     svg.querySelectorAll = selector => selector.includes("[data-stick]") ? sticks
+      : selector.includes(".test-native-overlay") ? overlayButtons
+      : selector.includes(".test-native-shoulders") ? shoulderButtons
       : selector.includes("[data-test-button]") ? buttons : [];
     svg.querySelector = selector => selector === "image" ? image : selector === "use" ? use
       : selector === ".test-native-extra" ? extra
       : selector === ".test-native-overlay" ? overlay
       : selector === ".test-native-shoulders" ? shoulders : makeNode("stub");
     svg.buttons = buttons;
+    svg.overlayButtons = overlayButtons;
+    svg.shoulderButtons = shoulderButtons;
     svg.sticks = sticks;
     svg.image = image;
     svg.use = use;
@@ -152,6 +198,7 @@ function gamepadHarness() {
     addEventListener(type, handler) { (listeners.window[type] ||= []).push(handler); }
   };
   document.documentElement.classList.add("bridge-native");
+  if (localApex5Art) document.documentElement.classList.add("local-apex5-art");
   const state = { devices: [], selectedId: "", profile: null, savedSourceModes: {} };
   const sandbox = {
     state, document, window, M, Option: class Option {
@@ -565,7 +612,7 @@ test("browser rumble fails closed for Flydigi APEX 5 and unverified candidates",
   assert.equal(pad.effects.length, 0, "a candidate target must not be bound by the browser");
 });
 
-test("native test labels and shared artwork follow the target and return to neutral when it disappears", async () => {
+test("native test labels and shared artwork follow the target and return to the 706D preview when it disappears", async () => {
   const h = gamepadHarness();
   const paint = () => { h.clock.value += 25; h.runFrame(); };
   const apex = {
@@ -588,11 +635,17 @@ test("native test labels and shared artwork follow the target and return to neut
   h.state.devices = [];
   h.dispatch("bth:device", null);
   paint();
-  assert.equal(h.svg.image.getAttribute("href"), "/public-pad.svg");
-  assert.equal(h.el("testModeLabel").textContent, "XINPUT · INPUT TEST");
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.el("testModeLabel").textContent, "BEITONG · 706D PREVIEW");
+  assert.equal(h.el("testDeviceName").textContent, "北通鲲鹏70 6D · 未连接预览／默认示意");
+  assert.equal(h.el("testConnectionState").textContent, "未连接预览");
+  assert.match(h.el("testModeHint").textContent, /未连接预览/);
   assert.equal(h.el("testNativeTarget").textContent, "输出目标：请先在侧栏选择手柄");
-  assert.equal(h.el("testModeHint").textContent.includes("未识别型号仅显示浏览器 XInput"), true);
-  assert.equal("hidden" in h.svg.extra.attrs, true);
+  assert.equal("hidden" in h.svg.extra.attrs, false);
+  assert.equal(h.nativeButtons.every(button => button.disabled), true);
+  assert.equal(h.rumbleButtons.every(button => button.disabled), true);
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
 
   const beitong = motorTarget({
     id: "dev-a", pid: "5174", name: "北通测试", nativeButtons: true, art: "kunpeng706d.png"
@@ -844,6 +897,8 @@ test("browser XInput numbers on a mapped target stay numeric and never light the
   assert.equal(h.el("testPressed").children.some(node => node.textContent === "A"), true);
   assert.match(h.el("testLayoutHint").textContent, /XInput 数字观察/);
   assert.match(h.el("testMapping").textContent, /XInput 观察/);
+  assert.equal(h.svg.image.getAttribute("href"), "/public-pad.svg");
+  assert.match(h.el("testModeLabel").textContent, /^XINPUT/);
   assert.equal(h.rumbleButtons[0].disabled, true);
 });
 
@@ -998,4 +1053,222 @@ test("browser generic XInput fallback requires a unique clean Beitong target and
   flydigi.h.click(flydigi.h.rumbleButtons[0]);
   await flush();
   assert.equal(flydigiPad.effects.length, 0, "Flydigi still rejects generic XInput fallback and browser output");
+});
+
+test("empty native test restores the original 706D preview without fake input or motor state", () => {
+  const h = gamepadHarness();
+  h.dispatch("visibilitychange");
+  h.clock.value += 25;
+  h.runFrame();
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.svg.image.getAttribute("x"), "81");
+  assert.equal(h.svg.image.getAttribute("y"), "76");
+  assert.equal(h.svg.image.getAttribute("width"), "738");
+  assert.equal(h.svg.image.getAttribute("height"), "552");
+  assert.equal(h.el("testModeLabel").textContent, "BEITONG · 706D PREVIEW");
+  assert.equal(h.el("testDeviceName").textContent, "北通鲲鹏70 6D · 未连接预览／默认示意");
+  assert.equal(h.el("testConnectionState").textContent, "未连接预览");
+  assert.equal(h.el("testMapping").textContent, "未连接预览");
+  assert.match(h.el("testLayoutHint").textContent, /未连接预览/);
+  assert.match(h.el("testModeHint").textContent, /未连接预览/);
+  assert.equal("hidden" in h.svg.extra.attrs, false, "the static M-key area stays visible but unlit");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.equal(h.nativeButtons.every(button => button.disabled), true);
+  assert.equal(h.rumbleButtons.every(button => button.disabled), true);
+  assert.equal(h.el("testExtraButtons").hidden, true);
+});
+
+test("browser-only unknown input switches to neutral observation and removal restores the preview", async () => {
+  const h = gamepadHarness();
+  const unknown = browserPad("9999", "Unknown USB Gamepad");
+  unknown.buttons[0].pressed = true;
+  unknown.buttons[0].value = 1;
+  unknown.axes = [.8, -.5, .4, .6];
+  h.pads.push(unknown);
+  h.dispatch("visibilitychange");
+  h.clock.value += 25;
+  h.runFrame();
+  assert.equal(h.svg.image.getAttribute("href"), "/public-pad.svg");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.match(h.el("testDeviceName").textContent, /未识别浏览器输入/);
+  assert.match(h.el("testLayoutHint").textContent, /中性示意图.*XInput 数字观察/);
+  assert.equal(h.el("testMapping").textContent, "未识别输入观察");
+
+  const select = h.el("testDeviceSelect");
+  select.value = M.key(unknown);
+  for (const handler of select.listeners.change || []) await handler({ target: select });
+  assert.equal(h.svg.image.getAttribute("href"), "/public-pad.svg",
+    "selection change must update the artwork before the next animation frame");
+  h.clock.value += 25;
+  h.runFrame();
+  assert.equal(h.svg.image.getAttribute("href"), "/public-pad.svg");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.match(h.el("testDeviceName").textContent, /未绑定浏览器输入/);
+  assert.equal(h.el("testMapping").textContent, "XInput 数字观察");
+  assert.equal(h.el("testPressed").children.some(node => node.textContent === "A"), true);
+  assert.equal(h.rumbleButtons.every(button => button.disabled), true);
+
+  h.pads.splice(0, h.pads.length);
+  h.clock.value += 25;
+  h.runFrame();
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.el("testDeviceName").textContent, "北通鲲鹏70 6D · 未连接预览／默认示意");
+  assert.equal(h.el("testModeLabel").textContent, "BEITONG · 706D PREVIEW");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+});
+
+test("recognized KP70C, APEX5, other Beitong and disconnect map to the selected model artwork", () => {
+  const h = gamepadHarness();
+  const kp70c = motorTarget({
+    id: "kp70c", pid: "5173", name: "北通鲲鹏70 6D升级款", art: "kunpeng706d.png", nativeButtons: true
+  });
+  const apex = {
+    id: "apex-a", pid: "2501", name: "飞智八爪鱼5（APEX 5）", brand: "flydigi", provider: "flydigi",
+    modelCode: "APEX5", art: "flydigi/apex5-generic", input: true, access: "readonly",
+    outputVerified: false, nativeButtons: false, sessionAttached: false
+  };
+  const other = motorTarget({
+    id: "kp50", pid: "5149", name: "北通鲲鹏50 星穹紫", art: "pad/5149", nativeButtons: false,
+    face: {
+      lx: 110, ly: 124, rx: 283, ry: 187, dx: 176, dy: 186, fx: 351, fy: 132, step: 26,
+      viewX: 174, menuX: 285, navY: 236, homeX: 248, homeY: 236
+    }
+  });
+  h.state.devices = [kp70c, apex, other];
+  h.state.savedSourceModes = { kp70c: "custom", "apex-a": "custom", kp50: "custom" };
+  h.state.profile = { sourceMode: "custom" };
+
+  h.state.selectedId = kp70c.id;
+  h.dispatch("bth:device", kp70c);
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.el("testModeLabel").textContent, "BEITONG · NATIVE");
+  assert.equal("hidden" in h.svg.extra.attrs, false);
+
+  h.state.selectedId = apex.id;
+  h.dispatch("bth:device", apex);
+  assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
+  assert.equal(h.el("testModeLabel").textContent, "FLYDIGI · UNBOUND XINPUT");
+  assert.equal("hidden" in h.svg.extra.attrs, true);
+
+  h.state.selectedId = other.id;
+  h.dispatch("bth:device", other);
+  assert.equal(h.svg.image.getAttribute("href"), "/pad/5149");
+  assert.equal(h.el("testModeLabel").textContent, "BEITONG · XINPUT");
+  assert.equal("hidden" in h.svg.extra.attrs, true);
+
+  h.state.devices = [];
+  h.state.selectedId = "";
+  h.dispatch("bth:device", null);
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.el("testDeviceName").textContent, "北通鲲鹏70 6D · 未连接预览／默认示意");
+  assert.equal(h.nativeButtons.every(button => button.disabled), true);
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+});
+
+test("selecting an unbound browser input on a known target never paints the physical artwork", async () => {
+  const h = gamepadHarness();
+  const target = motorTarget({
+    id: "dev-a", pid: "5174", name: "北通鲲鹏70 6D", art: "kunpeng706d.png", nativeButtons: true
+  });
+  const unknown = browserPad("9999", "Unknown USB Gamepad");
+  unknown.buttons[0].pressed = true;
+  unknown.buttons[0].value = 1;
+  unknown.axes = [.8, -.5, .4, .6];
+  h.state.devices = [target];
+  h.state.selectedId = target.id;
+  h.state.profile = { sourceMode: "custom" };
+  h.state.savedSourceModes = { [target.id]: "custom" };
+  h.pads.push(unknown);
+  h.dispatch("bth:device", target);
+  h.dispatch("visibilitychange");
+  h.clock.value += 25;
+  h.runFrame();
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+
+  const select = h.el("testDeviceSelect");
+  select.value = M.key(unknown);
+  for (const handler of select.listeners.change || []) await handler({ target: select });
+  h.clock.value += 25;
+  h.runFrame();
+  assert.equal(h.svg.image.getAttribute("href"), "/public-pad.svg");
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.match(h.el("testDeviceName").textContent, /未绑定浏览器输入/);
+  assert.equal(h.el("testMapping").textContent, "XInput 数字观察");
+  assert.equal(h.el("testPressed").children.some(node => node.textContent === "A"), true);
+
+  const bound = browserPad("5174", "北通 20bc:5174");
+  h.pads.splice(0, h.pads.length, bound);
+  h.clock.value += 25;
+  h.runFrame();
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.el("testDeviceSelect").value, M.key(bound));
+});
+
+test("local APEX5 sidecar uses photo geometry and restores baseline shapes on model switch", () => {
+  const h = gamepadHarness({ localApex5Art: true });
+  const apex = {
+    id: "apex-a", pid: "2501", name: "飞智八爪鱼5（APEX 5）", brand: "flydigi", provider: "flydigi",
+    modelCode: "APEX5", art: "flydigi/apex5-generic", input: true, access: "readonly",
+    outputVerified: false, nativeButtons: false, sessionAttached: false
+  };
+  const kp70c = motorTarget({
+    id: "kp70c", pid: "5173", name: "北通鲲鹏70 6D", art: "kunpeng706d.png", nativeButtons: true
+  });
+  h.state.devices = [apex, kp70c];
+  h.state.selectedId = apex.id;
+  h.state.profile = { sourceMode: "custom" };
+  h.state.savedSourceModes = { [apex.id]: "custom", [kp70c.id]: "custom" };
+  h.dispatch("bth:device", apex);
+  h.dispatch("visibilitychange");
+  h.clock.value += 25;
+  h.runFrame();
+
+  const local = M.nativeArt(apex, true);
+  const scale = 900 / 492;
+  const offset = (650 - 340 * scale) / 2;
+  const near = (actual, expected) => Math.abs(Number(actual) - expected) < 1e-6;
+  assert.equal(h.svg.image.getAttribute("href"), "/apex5-local.png");
+  assert.equal(h.svg.image.getAttribute("x"), "0");
+  assert.ok(near(h.svg.image.getAttribute("y"), offset));
+  assert.equal(h.svg.image.getAttribute("width"), "900");
+  assert.ok(near(h.svg.image.getAttribute("height"), 340 * scale));
+  assert.equal(h.svg.classList.contains("test-local-apex5-art"), true);
+  assert.equal("hidden" in h.svg.extra.attrs, true);
+
+  const leftStick = h.svg.buttons[10];
+  assert.ok(near(leftStick.firstElementChild.getAttribute("cx"), 124 * scale));
+  assert.ok(near(leftStick.firstElementChild.getAttribute("cy"), offset + 100 * scale));
+  assert.ok(near(leftStick.firstElementChild.getAttribute("r"), 28 * scale));
+  assert.ok(near(leftStick.lastElementChild.getAttribute("r"), 28 * scale * .68));
+  assert.equal(leftStick.getAttribute("transform"), "translate(0 0)");
+  const faceA = h.svg.buttons[0];
+  assert.ok(near(faceA.firstElementChild.getAttribute("cx"), 365 * scale));
+  assert.ok(near(faceA.firstElementChild.getAttribute("r"), 14 * scale));
+  const view = h.svg.buttons[8];
+  assert.ok(near(view.firstElementChild.getAttribute("x"), local.shapes[8].x));
+  assert.ok(near(view.firstElementChild.getAttribute("width"), local.shapes[8].w));
+  assert.match(view.firstElementChild.getAttribute("transform"), /rotate\(-38 /);
+  assert.equal("hidden" in h.svg.buttons[16].attrs, true, "the front logo is not a Home hotspot");
+  assert.equal("hidden" in h.svg.buttons[6].attrs, true, "photo-specific LT hotspot stays hidden");
+  assert.equal("hidden" in h.svg.buttons[7].attrs, true, "photo-specific RT hotspot stays hidden");
+  assert.equal("hidden" in h.svg.buttons[4].attrs, false);
+  assert.equal("hidden" in h.svg.buttons[5].attrs, false);
+
+  h.state.selectedId = kp70c.id;
+  h.dispatch("bth:device", kp70c);
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.svg.classList.contains("test-local-apex5-art"), false);
+  assert.ok(near(h.svg.buttons[10].firstElementChild.getAttribute("r"), M.APEX5_LAYOUT.leftStick.r));
+  assert.ok(near(h.svg.buttons[0].firstElementChild.getAttribute("r"), M.APEX5_LAYOUT.face.a.r));
+  assert.ok(near(h.svg.buttons[8].firstElementChild.getAttribute("x"),
+    368.5 - M.APEX5_LAYOUT.center.view.w / 2));
+  assert.ok(near(h.svg.buttons[8].firstElementChild.getAttribute("width"), M.APEX5_LAYOUT.center.view.w));
+  assert.equal(h.svg.buttons[8].firstElementChild.getAttribute("transform"), "");
+  assert.equal("hidden" in h.svg.buttons[16].attrs, false);
+  assert.equal("hidden" in h.svg.buttons[6].attrs, false);
+  assert.equal("hidden" in h.svg.buttons[7].attrs, false);
 });

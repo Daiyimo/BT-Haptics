@@ -36,9 +36,14 @@ export function isKnownBeitong(device) {
   return !!device.face && typeof device.face === "object";
 }
 
-export function productImage(device, localArt = globalThis.document?.documentElement?.classList?.contains("local-art")) {
+function localApex5Enabled(value) {
+  return value === true || value?.localApex5 === true;
+}
+
+export function productImage(device, localArt = globalThis.document?.documentElement?.classList?.contains("local-art"), localApex5 = false) {
   if (!device) return localArt ? "/device-kp70c.jpg" : "/kunpeng706d.png";
-  if (isApex5(device)) return "/flydigi-apex5-generic.svg";
+  if (isApex5(device)) return localApex5Enabled(localApex5)
+    ? "/apex5-local.png" : "/flydigi-apex5-generic.svg";
   if (isFlydigi(device) || !isKnownBeitong(device)) return "/public-pad.svg";
   if (BEITONG_FACE_ART.test(device.art || "")) return "/" + device.art;
   const model = device.hardwareCapabilities?.model;
@@ -86,21 +91,118 @@ export const APEX5_LAYOUT = Object.freeze({
   })
 });
 
+// Local-only sidecar geometry measured from the authorized standard APEX 5
+// front image (492x340, full frame including transparency). The photo is
+// rendered uniformly into the 900x650 test viewBox; no Home key is inferred
+// from the front logo, and unsupported LT/RT/Home hotspots stay hidden.
+const LOCAL_APEX5_SCALE = 900 / 492;
+const LOCAL_APEX5_Y = (650 - 340 * LOCAL_APEX5_SCALE) / 2;
+const localPoint = (x, y) => Object.freeze({
+  x: x * LOCAL_APEX5_SCALE, y: LOCAL_APEX5_Y + y * LOCAL_APEX5_SCALE
+});
+const localCircle = (x, y, r) => Object.freeze({
+  ...localPoint(x, y), r: r * LOCAL_APEX5_SCALE
+});
+const localRect = (x, y, w, h, angle = 0) => Object.freeze({
+  x: (x - w / 2) * LOCAL_APEX5_SCALE,
+  y: LOCAL_APEX5_Y + (y - h / 2) * LOCAL_APEX5_SCALE,
+  w: w * LOCAL_APEX5_SCALE, h: h * LOCAL_APEX5_SCALE,
+  ...(angle ? { angle } : {})
+});
+const localShoulder = (x1, y1, x2, y2) => Object.freeze({
+  x: x1 * LOCAL_APEX5_SCALE,
+  y: LOCAL_APEX5_Y + y1 * LOCAL_APEX5_SCALE,
+  w: (x2 - x1) * LOCAL_APEX5_SCALE,
+  h: (y2 - y1) * LOCAL_APEX5_SCALE
+});
+
+export const APEX5_LOCAL_LAYOUT = Object.freeze({
+  viewBox: "0 0 900 650",
+  image: Object.freeze({
+    x: 0, y: LOCAL_APEX5_Y, width: 900, height: 340 * LOCAL_APEX5_SCALE
+  }),
+  leftStick: localCircle(124, 100, 28),
+  rightStick: localCircle(304, 175, 28),
+  face: Object.freeze({
+    a: localCircle(365, 130, 14),
+    b: localCircle(395, 102, 14),
+    x: localCircle(334, 101, 14),
+    y: localCircle(364, 71, 14)
+  }),
+  dpad: Object.freeze({
+    up: localCircle(185, 145, 11),
+    down: localCircle(185, 197, 11),
+    left: localCircle(159, 170, 11),
+    right: localCircle(211, 170, 11)
+  }),
+  shoulders: Object.freeze({
+    lb: Object.freeze({ ...localShoulder(87, 16, 175, 44), text: "LB" }),
+    rb: Object.freeze({ ...localShoulder(311, 16, 400, 44), text: "RB" })
+  }),
+  center: Object.freeze({
+    view: Object.freeze(localRect(185, 54, 28, 12, -38)),
+    menu: Object.freeze(localRect(304, 54, 28, 12, 38)),
+    home: null
+  }),
+  hiddenButtons: Object.freeze([6, 7, 16])
+});
+
 // Legacy Beitong models without calibrated face coordinates keep the original
 // 706D fallback overlay positions. Do not reuse the APEX 5 coordinates here.
-const BEITONG_FALLBACK_POSITIONS = [
+export const BEITONG_FALLBACK_POSITIONS = Object.freeze([
   [631,290], [681,242], [584,243], [633,193], null, null, null, null,
   [368.5,197.5], [537.5,197.5], [264,234], [539,352],
   [362,315], [362,391], [325,354], [399,354], [449.5,246]
-];
+]);
+
+function shapeSpecs(layout) {
+  const circle = p => Object.freeze({ kind: "circle", x: p.x, y: p.y, r: p.r });
+  const rect = p => Object.freeze({
+    kind: "rect", x: p.x, y: p.y, w: p.w, h: p.h, angle: p.angle || 0
+  });
+  const shapes = {
+    0: circle(layout.face.a), 1: circle(layout.face.b),
+    2: circle(layout.face.x), 3: circle(layout.face.y),
+    8: rect(layout.center.view), 9: rect(layout.center.menu),
+    10: circle(layout.leftStick), 11: circle(layout.rightStick),
+    12: circle(layout.dpad.up), 13: circle(layout.dpad.down),
+    14: circle(layout.dpad.left), 15: circle(layout.dpad.right)
+  };
+  if (layout.center.home) shapes[16] = rect(layout.center.home);
+  return Object.freeze(shapes);
+}
 
 // One source of truth for the native-test artwork and its target geometry.
-export function nativeArt(device) {
-  if (isApex5(device)) {
+export function nativeArt(device, localApex5 = false) {
+  if (!device) {
     return {
-      kind: "apex5", src: "/flydigi-apex5-generic.svg", x: 0, y: 0, width: 900, height: 650,
-      useDpad: false, overlay: "apex5", positions: apex5Positions(), shoulders: nativeShoulders(device),
-      label: "飞智 APEX 5 标准 XInput 布局示意图（项目自绘）"
+      kind: "preview", src: "/kunpeng706d.png", x: 81, y: 76, width: 738, height: 552,
+      useDpad: true, overlay: "beitong", positions: BEITONG_FALLBACK_POSITIONS,
+      shoulders: nativeShoulders({ brand: "beitong" }),
+      shapes: shapeSpecs(APEX5_LAYOUT), hiddenButtons: [], angles: {},
+      label: "北通鲲鹏70 6D · 未连接预览／默认示意"
+    };
+  }
+  if (isApex5(device)) {
+    const local = localApex5Enabled(localApex5);
+    const layout = local ? APEX5_LOCAL_LAYOUT : APEX5_LAYOUT;
+    return {
+      kind: local ? "apex5-local" : "apex5",
+      src: local ? "/apex5-local.png" : "/flydigi-apex5-generic.svg",
+      x: local ? APEX5_LOCAL_LAYOUT.image.x : 0,
+      y: local ? APEX5_LOCAL_LAYOUT.image.y : 0,
+      width: local ? APEX5_LOCAL_LAYOUT.image.width : 900,
+      height: local ? APEX5_LOCAL_LAYOUT.image.height : 650,
+      useDpad: false, overlay: local ? "apex5-local" : "apex5",
+      positions: local ? apex5LocalPositions() : apex5Positions(),
+      shoulders: nativeShoulders(device, local),
+      shapes: shapeSpecs(layout),
+      hiddenButtons: local ? APEX5_LOCAL_LAYOUT.hiddenButtons : [],
+      angles: local ? {
+        8: layout.center.view.angle, 9: layout.center.menu.angle
+      } : {},
+      label: local ? "飞智 APEX 5 本地标准外观图（用户本机提供）"
+        : "飞智 APEX 5 标准 XInput 布局示意图（项目自绘）"
     };
   }
   if (isKnownBeitong(device)) {
@@ -109,6 +211,7 @@ export function nativeArt(device) {
       return {
         kind: "neutral", src: "/public-pad.svg", x: 0, y: 0, width: 900, height: 650,
         useDpad: false, overlay: "none", positions: null, shoulders: null,
+        shapes: shapeSpecs(APEX5_LAYOUT), hiddenButtons: [], angles: {},
         label: (device?.name || "北通手柄") + " · 无型号图，中性输入示意"
       };
     }
@@ -119,22 +222,26 @@ export function nativeArt(device) {
       width: positions ? 805 : 738, height: positions ? 598.5 : 552,
       useDpad: !src.startsWith("/pad/"), overlay: "beitong",
       positions: positions || BEITONG_FALLBACK_POSITIONS, shoulders: nativeShoulders(device),
+      shapes: shapeSpecs(APEX5_LAYOUT), hiddenButtons: [], angles: {},
       label: (device?.name || "北通手柄") + "与按键高亮"
     };
   }
   return {
     kind: "neutral", src: "/public-pad.svg", x: 0, y: 0, width: 900, height: 650,
-    useDpad: false, overlay: "none", positions: null, shoulders: null, label: "未识别手柄输入示意"
+    useDpad: false, overlay: "none", positions: null, shoulders: null,
+    shapes: shapeSpecs(APEX5_LAYOUT), hiddenButtons: [], angles: {}, label: "未识别手柄输入示意"
   };
 }
 
 export function nativeTestName(device) {
+  if (!device) return "北通 706D 预览";
   if (isFlydigi(device)) return "飞智 XInput 观察";
   if (isKnownBeitong(device)) return device.nativeButtons === true ? "北通原生测试" : "北通 XInput 测试";
   return "手柄输入测试";
 }
 
 export function nativeTestLabel(device) {
+  if (!device) return "BEITONG · 706D PREVIEW";
   if (isFlydigi(device)) return "FLYDIGI · UNBOUND XINPUT";
   if (isKnownBeitong(device)) return device.nativeButtons === true ? "BEITONG · NATIVE" : "BEITONG · XINPUT";
   return "XINPUT · INPUT TEST";
@@ -172,8 +279,7 @@ export function nativePositions(face) {
   return positions.map(p => p && [450 + (p[0]-230)*1.75, 352 + (p[1]-171)*1.75]);
 }
 
-export function apex5Positions() {
-  const L = APEX5_LAYOUT;
+function positionsFromLayout(L) {
   const positions = [];
   positions[0] = [L.face.a.x, L.face.a.y];
   positions[1] = [L.face.b.x, L.face.b.y];
@@ -187,12 +293,25 @@ export function apex5Positions() {
   positions[13] = [L.dpad.down.x, L.dpad.down.y];
   positions[14] = [L.dpad.left.x, L.dpad.left.y];
   positions[15] = [L.dpad.right.x, L.dpad.right.y];
-  positions[16] = [L.center.home.x + L.center.home.w / 2, L.center.home.y + L.center.home.h / 2];
+  positions[16] = L.center.home
+    ? [L.center.home.x + L.center.home.w / 2, L.center.home.y + L.center.home.h / 2] : null;
   return positions;
 }
 
-export function nativeShoulders(device) {
+export function apex5Positions() {
+  return positionsFromLayout(APEX5_LAYOUT);
+}
+
+export function apex5LocalPositions() {
+  return positionsFromLayout(APEX5_LOCAL_LAYOUT);
+}
+
+export function nativeShoulders(device, localApex5 = false) {
   if (isApex5(device)) {
+    if (localApex5Enabled(localApex5)) {
+      const s = APEX5_LOCAL_LAYOUT.shoulders;
+      return { 4: { ...s.lb, text: "LB" }, 5: { ...s.rb, text: "RB" } };
+    }
     const s = APEX5_LAYOUT.shoulders;
     return {
       4: { ...s.lb, text: "LB" }, 5: { ...s.rb, text: "RB" },

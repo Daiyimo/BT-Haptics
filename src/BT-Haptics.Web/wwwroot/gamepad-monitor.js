@@ -20,7 +20,7 @@ export function bindGamepadMonitor() {
   let pressedSignature = null;
   let nativeTarget = null, nativeSessionActive = false, nativeMotorBusy = false;
   let selectedTargetId = "";
-  let nativeDiagramKind = "neutral";
+  let nativeDiagramKind = "preview";
   let keyRequest = null, physicalInput = null, physicalInputAt = 0, nativeKeyRetryAt = 0, physicalKeyState = "waiting";
   let gameRequest = null, gameInput = null, gameInputAt = 0, gameRetryAt = 0;
   let gameMappedSample = null, gameInputSource = null, gameInputState = "waiting", gameInputMessage = "";
@@ -397,24 +397,31 @@ export function bindGamepadMonitor() {
     const ds = name === "dualsense";
     const stick = (index, x, y, r = 38) => `<g class="test-svg-button test-stick" data-test-button="${index}"><circle cx="${x}" cy="${y}" r="${r}"/><circle class="test-stick-knob" data-stick="${index === 10 ? 0 : 1}" cx="${x}" cy="${y}" r="${r * .68}"/></g>`;
     const round = (index, x, y, text, r = 19) => `<g class="test-svg-button" data-test-button="${index}"><circle cx="${x}" cy="${y}" r="${r}"/><text x="${x}" y="${y + 5}">${text}</text></g>`;
-    const rect = (index, x, y, w, h, text) => `<g class="test-svg-button" data-test-button="${index}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/><text x="${x + w / 2}" y="${y + h / 2 + 5}">${text}</text></g>`;
+    const rect = (index, x, y, w, h, text, angle = 0) => {
+      const cx = x + w / 2, cy = y + h / 2;
+      const rotate = angle ? ` transform="rotate(${angle} ${cx} ${cy})"` : "";
+      return `<g class="test-svg-button" data-test-button="${index}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"${rotate}/><text x="${cx}" y="${cy + 5}"${rotate}>${text}</text></g>`;
+    };
     const mkey = (index, x, y) => `<g class="test-native-mkey" data-mkey-overlay="${index}"><title>背部多功能键 M${index + 1}</title><rect x="${x}" y="${y}" width="52" height="30" rx="4"/><text x="${x + 26}" y="${y + 20}">M${index + 1}</text></g>`;
     if (!ds) {
-      // One stable native-test diagram. Artwork, geometry and visibility are
-      // updated in place so switching between Beitong, Flydigi and unknown
-      // models never invalidates the mounted SVG or its event handlers.
+      // One stable native-test diagram. Its initial state is the original
+      // KP70C/706D preview; artwork, geometry and visibility are updated in
+      // place when the physical target or browser-only input changes.
       const L = M.APEX5_LAYOUT;
-      return `<svg class="test-native-art test-neutral-art" viewBox="${L.viewBox}" role="img" aria-label="未识别手柄输入示意">
-        <image href="/public-pad.svg" x="0" y="0" width="900" height="650" preserveAspectRatio="xMidYMid meet"/>
-        <use href="#kp70-dpad" x="81" y="76" visibility="hidden" hidden/>
-        <g class="test-native-overlay" hidden>
-          ${stick(10,L.leftStick.x,L.leftStick.y,L.leftStick.r)}${stick(11,L.rightStick.x,L.rightStick.y,L.rightStick.r)}
-          ${round(0,L.face.a.x,L.face.a.y,"A",L.face.a.r)}${round(1,L.face.b.x,L.face.b.y,"B",L.face.b.r)}${round(2,L.face.x.x,L.face.x.y,"X",L.face.x.r)}${round(3,L.face.y.x,L.face.y.y,"Y",L.face.y.r)}
-          ${rect(8,L.center.view.x,L.center.view.y,L.center.view.w,L.center.view.h,"View")}${rect(9,L.center.menu.x,L.center.menu.y,L.center.menu.w,L.center.menu.h,"Menu")}${rect(16,L.center.home.x,L.center.home.y,L.center.home.w,L.center.home.h,"")}
-          ${round(12,L.dpad.up.x,L.dpad.up.y,"↑",L.dpad.up.r)}${round(13,L.dpad.down.x,L.dpad.down.y,"↓",L.dpad.down.r)}${round(14,L.dpad.left.x,L.dpad.left.y,"←",L.dpad.left.r)}${round(15,L.dpad.right.x,L.dpad.right.y,"→",L.dpad.right.r)}
+      const P = M.nativeArt(null);
+      const at = index => P.positions[index];
+      const sh = P.shoulders;
+      return `<svg class="test-native-art test-beitong-art test-preview-art" viewBox="${L.viewBox}" role="img" aria-label="${P.label}">
+        <image href="${P.src}" x="${P.x}" y="${P.y}" width="${P.width}" height="${P.height}"/>
+        <use href="#kp70-dpad" x="${P.x}" y="${P.y}" visibility="visible"/>
+        <g class="test-native-overlay">
+          ${stick(10,at(10)[0],at(10)[1],L.leftStick.r)}${stick(11,at(11)[0],at(11)[1],L.rightStick.r)}
+          ${round(0,at(0)[0],at(0)[1],"A",L.face.a.r)}${round(1,at(1)[0],at(1)[1],"B",L.face.b.r)}${round(2,at(2)[0],at(2)[1],"X",L.face.x.r)}${round(3,at(3)[0],at(3)[1],"Y",L.face.y.r)}
+          ${rect(8,at(8)[0]-L.center.view.w/2,at(8)[1]-L.center.view.h/2,L.center.view.w,L.center.view.h,"View")}${rect(9,at(9)[0]-L.center.menu.w/2,at(9)[1]-L.center.menu.h/2,L.center.menu.w,L.center.menu.h,"Menu")}${rect(16,at(16)[0]-L.center.home.w/2,at(16)[1]-L.center.home.h/2,L.center.home.w,L.center.home.h,"")}
+          ${round(12,at(12)[0],at(12)[1],"↑",L.dpad.up.r)}${round(13,at(13)[0],at(13)[1],"↓",L.dpad.down.r)}${round(14,at(14)[0],at(14)[1],"←",L.dpad.left.r)}${round(15,at(15)[0],at(15)[1],"→",L.dpad.right.r)}
         </g>
-        <g class="test-native-shoulders" hidden>${rect(6,L.shoulders.lt.x,L.shoulders.lt.y,L.shoulders.lt.w,L.shoulders.lt.h,"LT")}${rect(7,L.shoulders.rt.x,L.shoulders.rt.y,L.shoulders.rt.w,L.shoulders.rt.h,"RT")}${rect(4,L.shoulders.lb.x,L.shoulders.lb.y,L.shoulders.lb.w,L.shoulders.lb.h,"LB")}${rect(5,L.shoulders.rb.x,L.shoulders.rb.y,L.shoulders.rb.w,L.shoulders.rb.h,"RB")}</g>
-        <g class="test-native-extra" aria-label="背部多功能键状态" hidden>${mkey(0,334,514)}${mkey(1,394,514)}${mkey(2,454,514)}${mkey(3,514,514)}${mkey(4,394,552)}${mkey(5,454,552)}</g>
+        <g class="test-native-shoulders">${rect(6,sh[6].x,sh[6].y,sh[6].w,sh[6].h,"LT")}${rect(7,sh[7].x,sh[7].y,sh[7].w,sh[7].h,"RT")}${rect(4,sh[4].x,sh[4].y,sh[4].w,sh[4].h,"LB")}${rect(5,sh[5].x,sh[5].y,sh[5].w,sh[5].h,"RB")}</g>
+        <g class="test-native-extra" aria-label="背部多功能键状态">${mkey(0,334,514)}${mkey(1,394,514)}${mkey(2,454,514)}${mkey(3,514,514)}${mkey(4,394,552)}${mkey(5,454,552)}</g>
       </svg>`;
     }
     const callout = (i, x, y, w, tx, ty) => `<g class="test-callout" data-callout="${i}">
@@ -446,6 +453,117 @@ export function bindGamepadMonitor() {
       name.textContent = M.label(i, mode, standard); value.textContent = "0.000";
       item.append(name, value); item.title = `B${i}`;
       el("testButtons").append(item);
+    }
+  }
+  function padBoundToNativeTarget(pad) {
+    if (!pad || !nativeTarget) return false;
+    if (selectedTargetId && selectedTargetId === nativeTarget.id) return true;
+    const matches = state.devices.filter(device => M.matchesProduct(pad, device));
+    return matches.length === 1 && matches[0].id === nativeTarget.id;
+  }
+  function neutralObservationActive() {
+    return mode === "native" && nativeDiagramKind === "neutral" &&
+      (!nativeTarget || (!!selected && !padBoundToNativeTarget(currentPad())));
+  }
+  function localApex5Available() {
+    return document.documentElement?.classList?.contains?.("local-apex5-art") === true;
+  }
+  function nativeArtworkForCurrent() {
+    if (mode !== "native") return M.nativeArt(nativeTarget, localApex5Available());
+    const list = pads();
+    const selectedPad = list.find(pad => M.key(pad) === selected) || null;
+    if (selectedPad && !padBoundToNativeTarget(selectedPad))
+      return M.nativeArt({ brand: "unknown", name: "未知浏览器输入" });
+    if (!nativeTarget) {
+      const browserOnlyUnknown = list.some(pad =>
+        !state.devices.some(device => M.matchesProduct(pad, device)));
+      return browserOnlyUnknown
+        ? M.nativeArt({ brand: "unknown", name: "未知浏览器输入" })
+        : M.nativeArt(null);
+    }
+    return M.nativeArt(nativeTarget, localApex5Available());
+  }
+  function applyNativeArtwork() {
+    const art = nativeArtworkForCurrent();
+    nativeDiagramKind = art.kind;
+    if (art.kind === "neutral" || art.kind === "preview") diagramSeen = 0;
+    const svg = diagrams.get("native");
+    if (!svg) return;
+    svg.setAttribute("aria-label", art.label);
+    svg.classList.toggle("test-neutral-art", art.kind === "neutral");
+    svg.classList.toggle("test-flydigi-art", art.kind === "apex5" || art.kind === "apex5-local");
+    svg.classList.toggle("test-local-apex5-art", art.kind === "apex5-local");
+    svg.classList.toggle("test-beitong-art", art.kind === "beitong" || art.kind === "preview");
+    svg.classList.toggle("test-preview-art", art.kind === "preview");
+    const image = svg.querySelector("image");
+    const use = svg.querySelector("use");
+    if (image) {
+      if (image.getAttribute("href") !== art.src) image.setAttribute("href", art.src);
+      image.setAttribute("x", String(art.x));
+      image.setAttribute("y", String(art.y));
+      image.setAttribute("width", String(art.width));
+      image.setAttribute("height", String(art.height));
+      if (art.kind === "neutral") image.setAttribute("preserveAspectRatio", "xMidYMid meet");
+      else image.removeAttribute?.("preserveAspectRatio");
+    }
+    use?.setAttribute("visibility", art.useDpad ? "visible" : "hidden");
+    use?.toggleAttribute?.("hidden", !art.useDpad);
+    svg.querySelector(".test-native-overlay")?.toggleAttribute?.("hidden", art.kind === "neutral");
+    svg.querySelector(".test-native-shoulders")?.toggleAttribute?.("hidden", art.kind === "neutral");
+    const hideExtra = art.kind === "neutral" || art.kind === "apex5" || art.kind === "apex5-local" ||
+      (art.kind === "beitong" && nativeTarget?.nativeButtons === false);
+    svg.querySelector(".test-native-extra")?.toggleAttribute?.("hidden", hideExtra);
+    const hidden = new Set(art.hiddenButtons || []);
+    for (const node of svg.querySelectorAll(".test-native-overlay [data-test-button]")) {
+      const index = Number(node.dataset.testButton);
+      const shape = node.firstElementChild;
+      const spec = art.shapes?.[index];
+      const point = art.positions?.[index];
+      node.toggleAttribute?.("hidden", hidden.has(index));
+      node.setAttribute("transform", "translate(0 0)");
+      if (!spec || !shape || !point) continue;
+      const text = node.querySelector?.("text");
+      if (spec.kind === "circle") {
+        for (const child of node.children || []) {
+          if (String(child.tagName).toUpperCase() !== "CIRCLE") continue;
+          const knob = child.classList?.contains("test-stick-knob");
+          child.setAttribute?.("cx", String(point[0]));
+          child.setAttribute?.("cy", String(point[1]));
+          child.setAttribute?.("r", String(spec.r * (knob ? .68 : 1)));
+        }
+        text?.setAttribute?.("x", String(point[0]));
+        text?.setAttribute?.("y", String(point[1] + 5));
+        text?.removeAttribute?.("transform");
+        continue;
+      }
+      const cx = point[0], cy = point[1];
+      shape.setAttribute?.("x", String(cx - spec.w / 2));
+      shape.setAttribute?.("y", String(cy - spec.h / 2));
+      shape.setAttribute?.("width", String(spec.w));
+      shape.setAttribute?.("height", String(spec.h));
+      text?.setAttribute?.("x", String(cx));
+      text?.setAttribute?.("y", String(cy + 5));
+      const angle = art.angles?.[index] ?? 0;
+      if (angle) {
+        shape.setAttribute?.("transform", `rotate(${angle} ${cx} ${cy})`);
+        text?.setAttribute?.("transform", `rotate(${angle} ${cx} ${cy})`);
+      } else {
+        shape.removeAttribute?.("transform");
+        text?.removeAttribute?.("transform");
+      }
+    }
+    for (const node of svg.querySelectorAll(".test-native-shoulders [data-test-button]")) {
+      const index = Number(node.dataset.testButton);
+      node.toggleAttribute?.("hidden", hidden.has(index));
+      const rect = art.shoulders?.[index];
+      const shape = node.firstElementChild;
+      if (!rect || !shape) continue;
+      shape.setAttribute?.("x", String(rect.x));
+      shape.setAttribute?.("y", String(rect.y));
+      shape.setAttribute?.("width", String(rect.w));
+      shape.setAttribute?.("height", String(rect.h));
+      node.querySelector?.("text")?.setAttribute?.("x", String(rect.x + rect.w / 2));
+      node.querySelector?.("text")?.setAttribute?.("y", String(rect.y + rect.h / 2 + 5));
     }
   }
   function updateDevices() {
@@ -492,6 +610,8 @@ export function bindGamepadMonitor() {
     select.add(new Option(direct ? nativeTarget.name + " · " + directLabel : list.length ? "请选择要测试的手柄" : "尚未识别到设备", ""));
     for (const pad of list) select.add(new Option(`${pad.index + 1} · ${M.displayName(pad, state.devices, list.length)}`, M.key(pad)));
     select.value = selected;
+    applyNativeArtwork();
+    updateModeLabels();
   }
   function drawStick(index, x, y, valid) {
     const canvas = el(index ? "testRightStick" : "testLeftStick"), ctx = canvas.getContext("2d");
@@ -521,6 +641,9 @@ export function bindGamepadMonitor() {
     const nativeMode = mode === "native";
     const flydigiTarget = nativeMode && M.isFlydigi(nativeTarget);
     const observationOnly = nativeMode && M.physicalBinding(nativeTarget).mode === "observation";
+    const previewMode = nativeMode && nativeDiagramKind === "preview";
+    const neutralObservation = nativeMode && neutralObservationActive();
+    const unboundBrowser = nativeMode && !!selected && !padBoundToNativeTarget(currentPad());
     const mappedMode = flydigiTarget && !!mappedTargetEvidence(nativeTarget);
     const keyState = input ? "valid" : physicalKeyState === "valid" ? "stale" : physicalKeyState;
     const keyStateText = input ? "" : keyState === "stale" ? "物理按键数据已过期，等待重新读取。" : nativeKeyMessage;
@@ -540,13 +663,18 @@ export function bindGamepadMonitor() {
     const xinput = local && !nativeMotorBusy && gameInput &&
       sampleAge < (mappedMode ? PHYSICAL_FRESH_MS : 200) && (!mappedMode || mappedFresh)
       ? gameInput : null;
-    const diagramBlocked = observationOnly && !mappedFresh;
+    const diagramBlocked = (observationOnly && !mappedFresh) || previewMode ||
+      neutralObservation || unboundBrowser;
     if (local) pad = xinput || M.reportPad(input, nativeTarget.name, nativeDiagramButtons(input));
     const standard = pad?.mapping === "standard";
     // Wait for the initial HID reply before interpreting a mapped M-button as ABXY.
     const mapped = standard && (local || !!input || !canReadNativeKeys() || physicalInputAt > 0 || nativeKeyRetryAt > 0);
     el("testController").classList.toggle("unmapped", !input && !standard);
-    el("testLayoutHint").textContent = mappedMode
+    el("testLayoutHint").textContent = previewMode
+      ? "未连接预览：仅展示北通鲲鹏70 6D 默认外观，不显示真实输入、按键高亮或马达数据。"
+      : neutralObservation
+      ? "未知型号或未绑定的浏览器输入：仅显示中性示意图和 XInput 数字观察，不伪造物理按键状态。"
+      : mappedMode
       ? (selected || (pad && !local)
         ? "当前显示浏览器 XInput 数字观察；不点亮飞智 APEX 5 物理图。"
         : mappedFresh
@@ -571,20 +699,29 @@ export function bindGamepadMonitor() {
       : "此设备未提供标准布局，请按 B 编号和原始轴值测试。";
     const shape = `${selected}:${pad?.mapping}:${pad?.buttons.length}`;
     if (shape !== layout) { layout = shape; buildButtons(pad); }
-    el("testConnectionState").textContent = mappedMode && local
-      ? mappedStateText(mappedEffectiveState)
+    el("testConnectionState").textContent = previewMode ? "未连接预览"
+      : neutralObservation ? (pad ? "浏览器输入观察" : "等待手柄输入")
+      : mappedMode && local ? mappedStateText(mappedEffectiveState)
       : pad ? "手柄已连接" : local ? "正在连接手柄" : "等待手柄输入";
-    el("testDeviceName").textContent = local ? (mappedMode
-      ? (mappedFresh
-        ? nativeTarget.name + " · IG00 固件映射只读样本"
-        : nativeTarget.name + " · " + mappedStateText(mappedEffectiveState) +
-          (mappedMessage ? "：" + mappedMessage : "（仅用户打开测试时按需读取）"))
-      : pad ? nativeTarget.name : nativeTarget.name + " · 请按 Home 唤醒手柄，或按任意键让浏览器识别。")
+    el("testDeviceName").textContent = previewMode
+      ? "北通鲲鹏70 6D · 未连接预览／默认示意"
+      : neutralObservation
+      ? (pad ? "未绑定浏览器输入 · " + pad.id : "未识别浏览器输入 · 中性示意图")
+      : local ? (mappedMode
+        ? (mappedFresh
+          ? nativeTarget.name + " · IG00 固件映射只读样本"
+          : nativeTarget.name + " · " + mappedStateText(mappedEffectiveState) +
+            (mappedMessage ? "：" + mappedMessage : "（仅用户打开测试时按需读取）"))
+        : pad ? nativeTarget.name : nativeTarget.name + " · 请按 Home 唤醒手柄，或按任意键让浏览器识别。")
       : pad ? M.displayName(pad, state.devices, pads().length)
       : pads().length ? "从右侧选择设备，按一下手柄确认对应关系。"
       : mode === "dualsense" ? "先启动 DualSense 兼容，再按一下手柄按键。此处仅检测 DualSense 设备。"
       : "请接入手柄并按任意键。若 DS 兼容正在运行，请先停止并等待实体手柄恢复。";
-    el("testMapping").textContent = mappedMode
+    el("testMapping").textContent = previewMode ? "未连接预览"
+      : neutralObservation ? (mappedMode ? "浏览器 XInput 观察"
+        : flydigiTarget ? "XInput 观察（未绑定）"
+        : pad ? "XInput 数字观察" : "未识别输入观察")
+      : mappedMode
       ? (local ? (mappedFresh ? "IG00 固件映射（只读）" : "IG00 固件映射 · 未就绪")
         : selected ? "浏览器 XInput 观察" : "IG00 固件映射 · 未就绪")
       : !pad ? "—"
@@ -628,8 +765,8 @@ export function bindGamepadMonitor() {
     } else if (input) heldBeforeM = gameButtons & ~mappedFromM;
     else heldBeforeM = 0;
     const blocked = input && !rawCombo.checked ? mappedFromM : 0;
-    const lit = mappedFresh ? (gameButtons & ~0x000100c0)
-      : diagramBlocked ? 0
+    const lit = diagramBlocked ? 0
+      : mappedFresh ? (gameButtons & ~0x000100c0)
       : physicalOnly ? physicalButtons : physicalButtons | (mapped ? gameButtons & ~blocked : 0);
     diagrams.get(mode).querySelectorAll("[data-test-button], [data-callout]").forEach(node => {
       const i = Number(node.dataset.testButton ?? node.dataset.callout), bit = 1 << i;
@@ -701,7 +838,9 @@ export function bindGamepadMonitor() {
         if (button.textContent !== label) button.textContent = label;
       }
     });
-    const hint = flydigiTarget
+    const hint = previewMode
+      ? "未连接预览仅展示外观，不启用浏览器震动或原生马达测试。"
+      : flydigiTarget
       ? "飞智 APEX 5 的浏览器手柄别名无法验证物理容器与唯一 XInput 槽位；不通过浏览器发送震动。请使用本机身份验证后的双握把音频会话。"
       : pulseOnly ? (flydigiTarget
         ? "当前浏览器仅提供整体震动；飞智 APEX 5 不通过浏览器发送震动，请使用本机身份验证后的双握把音频会话。"
@@ -766,6 +905,8 @@ export function bindGamepadMonitor() {
     }
   }
   function nativeModeHint(target) {
+    if (!target)
+      return "当前为北通鲲鹏70 6D 未连接预览（默认示意）：仅展示外观，不显示真实输入、不点亮按键、不启用马达。";
     if (M.isFlydigi(target) && mappedTargetEvidence(target))
       return "飞智 APEX 5 已严格绑定 IG00 HID 固件映射只读输入：仅用户打开测试时按需读取，只读不写；ABXY、方向键、双摇杆、LB/RB、View/Menu、LS/RS 来自固件映射，Z 为组合扳机，独立 LT/RT、M、Home、体感不可读取，XInput 槽位和真实输出仍未验证。";
     if (M.isFlydigi(target))
@@ -775,20 +916,23 @@ export function bindGamepadMonitor() {
     return "未识别型号仅显示浏览器 XInput 输入与映射表，不点亮物理手柄图，也不读取厂商扩展键。";
   }
   function updateModeLabels() {
-    const mappedMode = !!mappedTargetEvidence(nativeTarget);
+    const neutral = neutralObservationActive();
+    const mappedMode = !neutral && !!mappedTargetEvidence(nativeTarget);
+    const labelTarget = neutral ? { brand: "unknown" } : nativeTarget;
     const nativeButton = [...document.querySelectorAll("[data-test-mode]")]
       .find(item => item.dataset.testMode === "native");
-    if (nativeButton) nativeButton.textContent = mappedMode ? "飞智 APEX 5 · IG00 只读映射" : M.nativeTestName(nativeTarget);
+    if (nativeButton) nativeButton.textContent = mappedMode ? "飞智 APEX 5 · IG00 只读映射" : M.nativeTestName(labelTarget);
     el("testModeLabel").textContent = mode === "dualsense" ? "DUALSENSE · COMPATIBILITY"
-      : mappedMode ? "FLYDIGI · IG00 MAPPED READ-ONLY" : M.nativeTestLabel(nativeTarget);
+      : mappedMode ? "FLYDIGI · IG00 MAPPED READ-ONLY" : M.nativeTestLabel(labelTarget);
     el("testModeHint").textContent = mode === "dualsense"
       ? "先在触觉调节页启动 DS 兼容，再测试虚拟手柄输入。若同时连接了实体 DualSense，请按设备列表选择并按键确认；浏览器无法区分同型号的实体与虚拟手柄。"
-      : nativeModeHint(nativeTarget);
+      : nativeModeHint(labelTarget);
   }
   document.querySelectorAll("[data-test-mode]").forEach(button => button.addEventListener("click", () => {
     if (!diagrams.has(button.dataset.testMode)) return;
     stopRumble(); clearPhysicalInput(); mode = button.dataset.testMode; selected = ""; selectedTargetId = ""; signature = ""; reset(); diagram();
     document.querySelectorAll("[data-test-mode]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
+    applyNativeArtwork();
     updateModeLabels();
     updateDevices(); pollInputs(); render(currentPad());
   }));
@@ -811,6 +955,8 @@ export function bindGamepadMonitor() {
         && canUseGenericXInputTarget(nativeTarget) ? nativeTarget.id : "";
     mappedFromM = heldBeforeM = 0;
     reset();
+    applyNativeArtwork();
+    updateModeLabels();
     render(currentPad());
   });
   el("dsLiveTest").addEventListener("click", () => document.querySelector('[data-test-mode="dualsense"]').click());
@@ -833,51 +979,7 @@ export function bindGamepadMonitor() {
     nativeTarget = nextTarget;
     signature = "";
     pollInputs();
-    const art = M.nativeArt(nativeTarget);
-    nativeDiagramKind = art.kind;
-    const svg = diagrams.get("native");
-    svg.setAttribute("aria-label", art.label);
-    svg.classList.toggle("test-neutral-art", art.kind === "neutral");
-    svg.classList.toggle("test-flydigi-art", art.kind === "apex5");
-    svg.classList.toggle("test-beitong-art", art.kind === "beitong");
-    const image = svg.querySelector("image");
-    const use = svg.querySelector("use");
-    if (image) {
-      if (image.getAttribute("href") !== art.src) image.setAttribute("href", art.src);
-      image.setAttribute("x", String(art.x));
-      image.setAttribute("y", String(art.y));
-      image.setAttribute("width", String(art.width));
-      image.setAttribute("height", String(art.height));
-      if (art.kind === "neutral") image.setAttribute("preserveAspectRatio", "xMidYMid meet");
-      else image.removeAttribute?.("preserveAspectRatio");
-    }
-    use?.setAttribute("visibility", art.useDpad ? "visible" : "hidden");
-    use?.toggleAttribute?.("hidden", !art.useDpad);
-    svg.querySelector(".test-native-overlay")?.toggleAttribute?.("hidden", art.kind === "neutral");
-    svg.querySelector(".test-native-shoulders")?.toggleAttribute?.("hidden", art.kind === "neutral");
-    svg.querySelector(".test-native-extra")?.toggleAttribute?.("hidden", art.kind !== "beitong" || nativeTarget?.nativeButtons === false);
-    for (const node of svg.querySelectorAll(".test-native-overlay [data-test-button]")) {
-      const point = art.positions?.[node.dataset.testButton];
-      const shape = node.firstElementChild;
-      if (!point || !shape) {
-        node.removeAttribute("transform");
-        continue;
-      }
-      const x = shape.cx?.baseVal.value ?? shape.x.baseVal.value + shape.width.baseVal.value / 2;
-      const y = shape.cy?.baseVal.value ?? shape.y.baseVal.value + shape.height.baseVal.value / 2;
-      node.setAttribute("transform", "translate(" + (point[0]-x) + " " + (point[1]-y) + ")");
-    }
-    for (const node of svg.querySelectorAll(".test-native-shoulders [data-test-button]")) {
-      const rect = art.shoulders?.[node.dataset.testButton];
-      const shape = node.firstElementChild;
-      if (!rect || !shape) continue;
-      shape.setAttribute?.("x", String(rect.x));
-      shape.setAttribute?.("y", String(rect.y));
-      shape.setAttribute?.("width", String(rect.w));
-      shape.setAttribute?.("height", String(rect.h));
-      node.querySelector?.("text")?.setAttribute?.("x", String(rect.x + rect.w / 2));
-      node.querySelector?.("text")?.setAttribute?.("y", String(rect.y + rect.h / 2 + 5));
-    }
+    applyNativeArtwork();
     updateModeLabels();
     renderNativeMotors();
   });
@@ -937,6 +1039,7 @@ export function bindGamepadMonitor() {
       photo.addEventListener("error", () => photo.setAttribute("href", "/ds5.png"), { once: true });
     }
   }
+  applyNativeArtwork();
   updateModeLabels();
   diagram(); render(null);
 }
