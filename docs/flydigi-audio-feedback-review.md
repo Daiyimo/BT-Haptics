@@ -74,3 +74,12 @@ IG 原始 X/Y/RX/RY 直接归一到 -1..1、+Y 向下，移除旧的额外 Y/RY 
 - 系统全混音（默认保持兼容）；指定游戏进程混音复用已有 WASAPI process loopback，持有 PID + 创建时间的进程句柄，退出时终止，不回退默认端点；手动后置 PCM 仅自定义模式可用，枚举 active eRender、严格四声道 0x33 (FL/FR/BL/BR) 或 0x603 (FL/FR/SL/SR)，在实际 Initialize 前再次校验，同一源期间定期检查、变化停止。只读取后两声道，前后播放增益独立；不代表已经确认游戏存在独立触觉轨。
 - 目标仅本次 session（不把 PID 或真实端点选择持久写入 profile）。明确选择后才能启动；进程/端点参数互斥，其他品牌和 DS 拒绝后置参数。源类型按设备保存且运行时锁定，旧 profile 默认为系统。深感切换如果改后置来源，会显示来源变动；纯净仍无应用输出、全感未擅自解锁。
 - DSH 原请求 ad71b3c7-5bd9-4d88-9a7c-35e39ed78bc9；其部分后端代码经 Astra 补齐（同一实际音频 client 掩码检查、完整 host/API+Web、源类型与 ETag/用户选择）。独立 quad 解析/前声道排除、参数拒绝的单测 + 真实 headless Chromium 仅合成/mock 36/36；未向当前设备/真正音频进程/端点发送请求，也未测试 Windows 实际采集或用户音乐。下一阶段真正独立 PCM 提供端合同与混音实现，不把上述三种来源等同分轨。
+
+## C2a：公开 ApexAudio realtimeMix 实际只读消费者
+
+固定 MIT 上游 [Adapter IPC V1](https://github.com/gray-raven-star/ApexAudio/blob/fc6a7af89fc12e351514d465b4c392ee9bbdc022/docs/reference/adapter-protocol.md)、[LICENSE](https://github.com/gray-raven-star/ApexAudio/blob/fc6a7af89fc12e351514d465b4c392ee9bbdc022/LICENSE)、[THIRD-PARTY](https://github.com/gray-raven-star/ApexAudio/blob/fc6a7af89fc12e351514d465b4c392ee9bbdc022/THIRD-PARTY.md)。实现公开字节 ABI，不使用或复制飞智专有引擎，不运行任意适配包。
+
+- 自定义 → ApexAudio 外部实时混音；由用户手动指定已运行且授权提供端 `Local\...` 映射名及 `PID:创建时间（FILETIME）`。例如自己已选择的提供端可用 PowerShell `$p=Get-Process -Id <PID>; "$($p.Id):$($p.StartTime.ToFileTimeUtc())"` 获取身份。PID、创建时间和映射名仅本会话、不保存、不自动启动。
+- 同用户进程 token SID、持活体 SYNCHRONIZE 句柄、精确创建时间、读-only 3,150,488 B map；核对 header PID/version/active/48k stereo/format/QPCfreq/epoch/heartbeat，初始 cursor 最新，至多8个已发布块/3600帧，75ms PCM 新鲜度，250ms producer 心跳。正确 unsigned wrap、丢积压/撕裂、拒绝倒序/未来/非有限 PCM，振幅限 ±1；终态不能重启。映射 header PID 与显式选择匹配不等于密码学认证恶意同用户，依赖用户授权可信提供端。
+- 经真实 FlydigiFront/Layers 和原物理独占 owner、64 cap/50ms 限流；无新帧走既有静默归零，来源失效关闭，绝不回退系统采集。外部已混合 PCM 不标记成独立音轨或原生 DS。
+- DSH 请求 9f6d84c1-e02c-4bf8-b7bb-51bd575171a0 完成后，Astra 独立补齐真实进程终态/内存对齐、安全句柄、时序与Web。Windows 自建模拟 producer 独立子进程与实际映射消费通过：旧数据不播、左右样本精确、过期/撕裂/错 epoch/退出、无自动恢复；真实隔离 Chromium 44/44，4个显式源启动/停止和零未模拟 API。未运行第三方、真实设备或游戏音频。下一步 C2b 独立分组管道及有界实际混音。

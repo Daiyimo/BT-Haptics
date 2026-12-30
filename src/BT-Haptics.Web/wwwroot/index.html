@@ -173,6 +173,10 @@
                   <select id="setupRearEndpoint" aria-label="四声道后置 PCM 端点"><option value="">请选择明确的四声道播放端点</option></select>
                   <button class="secondary-button compact-button setup-refresh" id="setupRearRefresh" type="button" aria-label="刷新后置 PCM 端点"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
                 </div>
+                <div class="setup-field-row" id="setupApexRingRow" hidden>
+                  <label class="field"><span>已授权提供端 Local 映射名</span><input type="text" maxlength="127" id="setupApexMapping" autocomplete="off" placeholder="Local\MyAdapterMix-1234"></label>
+                  <label class="field"><span>提供端 PID:创建时间(FILETIME)</span><input type="text" maxlength="32" id="setupApexIdentity" autocomplete="off" placeholder="1234:134..."></label>
+                </div>
                 <small id="setupPlaybackHint">Windows 默认播放设备</small>
               </div>
             </div>
@@ -401,9 +405,9 @@
                 <option value="rich">丰富层次 · 保留更多低频环境</option>
               </select></label>
               <label class="field"><span>飞智输入来源</span><select id="flydigiInputSource" aria-describedby="flydigiInputSourceHint">
-                <option value="system">系统全混音</option><option value="process">指定游戏进程混音</option><option value="rear">四声道后置 PCM（手动）</option>
+                <option value="system">系统全混音</option><option value="process">指定游戏进程混音</option><option value="rear">四声道后置 PCM（手动）</option><option value="apex-ring">ApexAudio 外部实时混音（手动）</option>
               </select></label>
-              <p id="flydigiInputSourceHint" class="panel-hint">进程混音不等于独立音轨；指定四声道后置只读取明确的后两声道，不代表游戏原生触觉已验证。仅自定义可选后置，切换前停止会话。</p>
+              <p id="flydigiInputSourceHint" class="panel-hint">进程混音不等于独立音轨；指定四声道后置只读取明确的后两声道，不代表游戏原生触觉已验证。外部实时混音需要已经运行、明确授权的提供端及其映射，组选择由提供端负责；不是已证明的独立音轨。后置/外部仅自定义可选，切换前停止会话。</p>
               <p id="flydigiGripStyleHint" class="panel-hint">低频与中高频动态提取，突出短击并抑制持续震动；只控制两个握把的幅值，不等同独立音轨。保存后生效，切换前停止会话。</p>
             </section>
             <p class="panel-hint" id="audioOutputIssue" role="status" hidden></p>

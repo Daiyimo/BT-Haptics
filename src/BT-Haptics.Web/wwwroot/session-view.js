@@ -15,7 +15,14 @@ let rearRequest = 0;
 export function flydigiSource() { return state.mode === "audio" && editableDevice()?.brand === "flydigi" ? ($("flydigiInputSource")?.value || "system") : "system"; }
 export function usesRearPcm() { return !!state.profile && !gameOnly() && flydigiSource() === "rear"; }
 export function rearTarget() { return usesRearPcm() && state.rearSelection?.deviceId === state.selectedId && state.rearSelection?.revision === state.loadRevision ? state.rearSelection.target : null; }
-export function sourceTargetBlocked() { return (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading)) || (usesRearPcm() && (!rearTarget() || state.rearLoading)); }
+export function usesApexRing() {return !!state.profile && !gameOnly() && flydigiSource()==="apex-ring";}
+export function validApexTarget(mapping, identity) {
+ const name=typeof mapping==="string"&&mapping.startsWith("Local\\")?mapping.slice(6):"";
+ if (!name || mapping.length>127 || name.trim()!==name || /[\\/\x00-\x1f\x7f-\x9f]/u.test(name) || typeof identity!=="string" || !/^\d{1,10}:\d{1,20}$/.test(identity)) return false;
+ try {const [pid,birth]=identity.split(":").map(BigInt);return pid>0n&&pid<=4294967295n&&birth>0n&&birth<=18446744073709551615n;}catch{return false;}
+}
+export function apexTarget() { const s=state.apexRingSelection;return usesApexRing() && s?.deviceId===state.selectedId && s?.revision===state.loadRevision && validApexTarget(s.mapping,s.identity)?s:null; }
+export function sourceTargetBlocked() { return (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading)) || (usesRearPcm() && (!rearTarget() || state.rearLoading)) || (usesApexRing() && !apexTarget()); }
 
 async function refreshDefaultPlayback() {
   if (playbackPolling || $("workspace").hidden || document.hidden) return;
@@ -44,7 +51,8 @@ export function refreshSetupAudio() {
   if (state.mode === "dualsense") return;
   if (state.mode === "audio" && sourceModeOf(state.profile) === "pure") return renderSetupPlayback();
   if ($("audioResponse").value === "forza") return renderSetupPlayback();
-  if (usesRearPcm()) refreshRearEndpoints();
+  if (usesApexRing()) renderSetupPlayback();
+  else if (usesRearPcm()) refreshRearEndpoints();
   else if (usesGameAudio()) refreshAudioProcesses();
   else refreshDefaultPlayback();
 }
@@ -117,6 +125,7 @@ export async function refreshRearEndpoints() {
 
 function renderSetupPlayback() {
   if ($("setupRearRow")) $("setupRearRow").hidden = true;
+  if ($("setupApexRingRow")) $("setupApexRingRow").hidden=true;
   const running = activeSession();
   const ds = state.mode === "dualsense";
   $("setupPlaybackLabel").textContent = ds ? "虚拟手柄" : "音源";
@@ -159,6 +168,18 @@ function renderSetupPlayback() {
     $("setupSoundSettings").hidden = true;
     $("setupPlayback").value = $("setupPlayback").title = "地平线 5 · UDP 127.0.0.1:5300";
     $("setupPlaybackHint").textContent = running ? state.session.message : "启动后等待游戏数据，无需选择音频进程。";
+    return;
+  }
+  if (usesApexRing() || (running && state.session.flydigiRequestedSource === "apex-ring")) {
+    $("setupPlaybackLabel").textContent="ApexAudio 外部实时混音";
+    $("setupProcessRow").hidden=true;
+    $("setupApexRingRow").hidden=running;
+    $("setupPlaybackRow").hidden=!running;
+    $("setupApexMapping").disabled=running||state.busy;
+    $("setupApexIdentity").disabled=running||state.busy;
+    if(running) $("setupPlayback").value=state.session.playbackEndpointName||"正在核验提供端";
+    $("setupSoundSettings").hidden=false;
+    $("setupPlaybackHint").textContent=running?"仅读取已选提供端混音；不等同于确认游戏独立轨。":"仅连接已运行且明确授权的提供端；组选择由提供端负责。失效时停止，不会回退。";
     return;
   }
   if (usesRearPcm() || (running && state.session.flydigiRequestedSource === "rear")) {

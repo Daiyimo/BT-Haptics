@@ -576,7 +576,8 @@ async function loadDeviceData(device) {
   state.sourceModeUndo = null;
   state.keepSourceModeUndo = false;
   state.audioProcessId = "";
-  state.rearSelection = null; state.rearEndpoints = [];
+  state.rearSelection = null; state.rearEndpoints = []; state.apexRingSelection=null;
+  if($("setupApexMapping")) $("setupApexMapping").value=""; if($("setupApexIdentity")) $("setupApexIdentity").value="";
   state.suggestGame = false;
   state.profile = null;
   state.profileTags = {};

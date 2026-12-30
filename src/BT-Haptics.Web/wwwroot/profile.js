@@ -280,7 +280,7 @@ export async function applyGripCompatible() {
 export function applySavedProfile(mode, saved) {
   if (mode === "audio") {
     if (saved.data.gamePreset !== state.profile?.gamePreset || saved.data.audioResponse !== state.profile?.audioResponse || (saved.data.flydigiInputSource ?? "system") !== (state.profile?.flydigiInputSource ?? "system")) {
-      state.rearSelection = null;
+      state.rearSelection = null; state.apexRingSelection=null; if($("setupApexMapping")) $("setupApexMapping").value=""; if($("setupApexIdentity")) $("setupApexIdentity").value="";
       state.audioProcessId = "";
       state.suggestGame = saved.data.audioResponse === "adaptive" && !!saved.data.gamePreset;
     }

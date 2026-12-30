@@ -17,7 +17,7 @@ export function updateFlydigiGripStyleControl(device = editableDevice()) {
   select.disabled = !supported || activeSession() || state.loading || state.saving
     || sourceModeOf(state.profile) === "pure";
   const source = $("flydigiInputSource");
-  if (source) { source.disabled = select.disabled || state.busy; source.querySelector('[value="rear"]').disabled = sourceModeOf(state.profile) !== "custom"; }
+  if (source) { source.disabled = select.disabled || state.busy; for(const key of ["rear","apex-ring"]) source.querySelector('[value="'+key+'"]').disabled = sourceModeOf(state.profile) !== "custom"; }
   select.title = activeSession() ? "先停止当前音频会话，再切换层次风格" : "";
 }
 

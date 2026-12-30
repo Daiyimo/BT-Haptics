@@ -8,7 +8,7 @@ import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { applyGripCompatible, applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
 import { navigateTo, renderRoute, setView } from "./routing.js";
-import { gameOnly, refreshAudioProcesses, refreshRearEndpoints, refreshSetupAudio, renderSession, rearTarget, sourceTargetBlocked, usesGameAudio } from "./session-view.js";
+import { gameOnly, refreshAudioProcesses, refreshRearEndpoints, refreshSetupAudio, renderSession, apexTarget, validApexTarget, rearTarget, sourceTargetBlocked, usesGameAudio } from "./session-view.js";
 import { adapterInputChange, adapterInputSwitchNotice, applyReplacementSourceMode, applySourceMode, markManualSourceMode, restoreSourceModeUndo, sourceModeDescription, sourceModeLabel, sourceModeMotorIssue, sourceModeOf, sourceModeStartBlocker, sourceModeSwitchNotice, sourceModeUndoSnapshot } from "./source-modes.js";
 import { bindRack } from "./effect-rack.js";
 import { bindSticks } from "./stick-tuning.js";
@@ -29,6 +29,7 @@ export async function toggleSession() {
   const selection = state.loadRevision, edit = state.editRevision;
   const audioProcessId = usesGameAudio() ? state.audioProcessId : "";
   const rear = rearTarget();
+  const ring = apexTarget();
   if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !hasModeProfile(mode) || state.loading || state.saving
       || sourceTargetBlocked()))) return;
   if (!activeSession() && (!device || selectedDevice()?.id !== device.id)) return;
@@ -53,7 +54,7 @@ export async function toggleSession() {
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;
       if (!device || device.id !== state.selectedId || selectedDevice()?.id !== device.id
-          || selection !== state.loadRevision || edit !== state.editRevision || (rear && rear !== rearTarget()) || (audioProcessId && audioProcessId !== state.audioProcessId)) return;
+          || selection !== state.loadRevision || edit !== state.editRevision || (rear && rear !== rearTarget()) || (ring && ring !== apexTarget()) || (audioProcessId && audioProcessId !== state.audioProcessId)) return;
       const sourceIssue = mode === "audio" ? sourceModeStartBlocker(state.profile, editableDevice()) : "";
       if (sourceIssue) {
         toast(sourceIssue, true);
@@ -69,7 +70,7 @@ export async function toggleSession() {
         method: "POST",
         headers: tag ? { "If-Match": tag } : {},
         body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id,
-          ...(mode === "dualsense" && { isolatePhysical }), ...(audioProcessId && { audioProcessId }), ...(rear && { rearEndpointId:rear.id, rearChannelMask:rear.mask }) })
+          ...(mode === "dualsense" && { isolatePhysical }), ...(audioProcessId && { audioProcessId }), ...(rear && { rearEndpointId:rear.id, rearChannelMask:rear.mask }), ...(ring && {apexMappingName:ring.mapping,apexProducerIdentity:ring.identity}) })
       });
     }
     await pollStatus();
@@ -364,10 +365,16 @@ export function bindEvents() {
     state.rearSelection = target ? {deviceId:state.selectedId, revision:state.loadRevision, target} : null;
     renderSession(state.session);
   });
+  for (const key of ["setupApexMapping","setupApexIdentity"]) $(key)?.addEventListener("input",()=>{
+    if(activeSession() || state.busy || state.loading) return;
+    const mapping=$("setupApexMapping").value, identity=$("setupApexIdentity").value;
+    state.apexRingSelection=validApexTarget(mapping,identity)?{deviceId:state.selectedId,revision:state.loadRevision,mapping,identity}:null;
+    renderSession(state.session);
+  });
   $("flydigiInputSource")?.addEventListener("change", () => {
     if (activeSession() || state.loading || state.saving || state.busy || !state.profile) { applyProfileToForm(); return; }
-    if ($("flydigiInputSource").value === "rear" && sourceModeOf(state.profile) !== "custom") { applyProfileToForm(); return; }
-    state.audioProcessId = ""; state.rearSelection = null; state.suggestGame = false;
+    if (["rear","apex-ring"].includes($("flydigiInputSource").value) && sourceModeOf(state.profile) !== "custom") { applyProfileToForm(); return; }
+    state.audioProcessId = ""; state.rearSelection = null; state.apexRingSelection=null; $("setupApexMapping").value=""; $("setupApexIdentity").value=""; state.suggestGame = false;
     state.profile.flydigiInputSource = $("flydigiInputSource").value;
     markDirty("audio"); renderSession(state.session); refreshSetupAudio();
   });

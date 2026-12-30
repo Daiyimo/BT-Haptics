@@ -582,8 +582,30 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
             page.evaluate("location.hash='#workspace'")
             page.locator('#sessionButton').click()
             wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.state==='stopped';}")
-        check('All three explicit starts have matching isolated stops; no other writes',
-              [w[0] for w in writes]==['/api/session/start','/api/session/stop']*3,repr(writes))
+        page.evaluate("location.hash='#tuning'")
+        page.locator('#flydigiInputSource').wait_for(state='visible')
+        page.locator('#flydigiInputSource').select_option('apex-ring')
+        page.evaluate("location.hash='#workspace'")
+        page.locator('#setupApexMapping').wait_for(state='visible')
+        check('External provider begins disabled without explicit identity',page.locator('#sessionButton').is_disabled())
+        page.locator('#setupApexMapping').fill(r'Local\fixture-mix')
+        page.locator('#setupApexIdentity').fill('12:0')
+        check('Invalid external PID birth stays blocked',page.locator('#sessionButton').is_disabled())
+        page.locator('#setupApexIdentity').fill('12:34')
+        wait_until(page,"!document.querySelector('#sessionButton').disabled")
+        page.locator('#sessionButton').click()
+        wait_until(page,"async () => {const {state}=await import('/state.js');return state.session.directGripOwnerVerified===true;}")
+        check('External realtime mix sends exact explicit typed provider not default audio',
+              writes[-1]==('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',apexMappingName=r'Local\fixture-mix',apexProducerIdentity='12:34'),'"fixture-rich"')
+              and style_writes[-1][0].get('flydigiInputSource')=='apex-ring',repr(writes[-1]))
+        page.evaluate("location.hash='#tuning'")
+        wait_until(page,"document.querySelector('#flydigiInputSource').disabled")
+        check('Active external realtime source cannot be changed',page.locator('#flydigiInputSource').is_disabled())
+        page.evaluate("location.hash='#workspace'")
+        page.locator('#sessionButton').click()
+        wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.state==='stopped';}")
+        check('All four explicit starts have matching isolated stops; no other writes',
+              [w[0] for w in writes]==['/api/session/start','/api/session/stop']*4,repr(writes))
 
     finally:
         page.close()
