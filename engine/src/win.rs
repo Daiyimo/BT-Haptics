@@ -14,6 +14,7 @@ mod ds_usb;
 mod flydigi;
 mod flydigi_direct;
 mod flydigi_force;
+mod flydigi_mock;
 mod flydigi_raw;
 mod forza;
 mod hid_output;
@@ -55,6 +56,27 @@ fn product(text: &str) -> Result<u16> {
 
 fn dispatch() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--flydigi-ds-mock-v1")
+    {
+        return match args.as_slice() {
+            [_, name, parent, parent_birth, token, flag]
+                if flag == "--confirm-mock-only" =>
+            {
+                flydigi_mock::run(
+                    name,
+                    parent.parse()?,
+                    parent_birth.parse()?,
+                    u64::from_str_radix(token, 16)?,
+                )
+            }
+            _ => Err(
+                "Usage: bt-haptics-engine --flydigi-ds-mock-v1 NAME PARENT_PID PARENT_BIRTH TOKEN_HEX --confirm-mock-only"
+                    .into(),
+            ),
+        };
+    }
     if args
         .first()
         .is_some_and(|arg| arg == "--flydigi-direct-grip-v1")

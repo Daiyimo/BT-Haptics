@@ -14,6 +14,8 @@ mod effect_rack;
 #[cfg(windows)]
 mod flydigi_ds;
 #[cfg(windows)]
+mod flydigi_ds_ipc;
+#[cfg(windows)]
 mod flydigi_lease;
 #[cfg(windows)]
 mod protocol;

@@ -5,6 +5,10 @@ mod capability;
 mod feedback;
 #[path = "../../engine/src/flydigi_ds.rs"]
 mod flydigi_ds;
+#[path = "../../engine/src/flydigi_ds_ipc.rs"]
+mod flydigi_ds_ipc;
+mod flydigi_loopback;
+mod flydigi_mock;
 mod input;
 mod ipc;
 mod isolation;
@@ -91,6 +95,12 @@ fn run(args: &[&str]) -> Result<()> {
         return Err("Windows x64 required.".into());
     }
     match args {
+        [
+            "--flydigi-ds-mock-loopback",
+            library,
+            engine,
+            "--confirm-driverless-software-loopback",
+        ] => return flydigi_loopback::run(library, engine),
         ["--self-test"] => {
             input::self_test()?;
             feedback::self_test();

@@ -25,6 +25,24 @@ pub fn ticks() -> u64 {
     unsafe { GetTickCount64() }
 }
 
+pub fn current_pid() -> u32 {
+    unsafe { GetCurrentProcessId() }
+}
+
+pub fn current_birth() -> Result<u64> {
+    let mut created = FILETIME::default();
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut FILETIME::default(),
+            &mut FILETIME::default(),
+            &mut FILETIME::default(),
+        )?;
+    }
+    Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
 pub struct Handle(pub HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -101,6 +119,27 @@ impl<const SIZE: usize> Mapping<SIZE> {
             _handle: handle,
             view,
         })
+    }
+    pub fn open_read(name: &str) -> Result<Self> {
+        let handle =
+            Handle(unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(name))? });
+        Self::map(handle, FILE_MAP_READ)
+    }
+}
+impl Mapping<128> {
+    // This new snapshot ABI uses aligned atomic u32 words throughout. It
+    // deliberately does not change the legacy mappings with other contracts.
+    pub fn read_atomic_u32(&self, offset: usize) -> u32 {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        assert!(offset + 4 <= 128 && offset.is_multiple_of(4));
+        unsafe { (&*self.view.Value.byte_add(offset).cast::<AtomicU32>()).load(Ordering::SeqCst) }
+    }
+    pub fn atomic_bytes(&self) -> [u8; 128] {
+        let mut bytes = [0u8; 128];
+        for (i, chunk) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            chunk.copy_from_slice(&self.read_atomic_u32(i * 4).to_le_bytes());
+        }
+        bytes
     }
 }
 impl Mapping<32> {
