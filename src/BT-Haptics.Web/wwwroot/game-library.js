@@ -23,6 +23,7 @@ export function useGameMix(game) {
     settings.adaptiveShare = state.profile.adaptiveShare;
   }
   if (activeSession()) {
+    if (game.id && !flydigiTemplates.some(t=>t.id===game.id)) { $("quickMix").value=state.profile.gamePreset||""; return toast("请先停止触觉会话，再选择其他游戏及其音频进程。",true); }
     // Applying a game tuning must not take the grips away from the game.
     const current = state.profile;
     if (capabilityControls(selectedDevice()).force && current.grip && !current.audioGrip &&
@@ -38,10 +39,11 @@ export function useGameMix(game) {
   if (!plan.changedMode && plan.clearedAdapter && !confirm(adapterInputSwitchNotice(true)))
     return;
   if (state.mode !== "audio") setMode("audio");
+  const concrete = !!game.id && !flydigiTemplates.some(t=>t.id===game.id);
   const sameFlydigiSource=editableDevice()?.brand==="flydigi"&&state.profile.flydigiInputSource===plan.profile.flydigiInputSource;
   state.profile = plan.profile;
-  if(!sameFlydigiSource)state.audioProcessId = "";
-  state.suggestGame = !state.demo && state.profile.audioResponse === "adaptive";
+  if(concrete || !sameFlydigiSource)state.audioProcessId = "";
+  state.suggestGame = !state.demo && concrete;
   applyProfileToForm();
   markDirty();
   renderSession(state.session);
@@ -50,7 +52,7 @@ export function useGameMix(game) {
   toast(state.demo ? "已载入离线演示。" : "已套用「" + game.name + "」" +
     (sourceModeOf(state.profile)==="pure" ? "，纯净模式由游戏控制震动，无需启动。"
       : flydigi ? "（原创通用双握把模板）。"+flydigiSetupCopy(state.profile.flydigiInputSource).start
-      : state.profile.audioResponse === "rhythm" ? "，节奏脉冲使用系统声音，可直接启动。" : "，请选择游戏进程后启动。"));
+      : "，请选择游戏或音频播放器进程；无匹配时不会自动回退到系统声音。"));
 }
 
 async function importBetopFile(file) {

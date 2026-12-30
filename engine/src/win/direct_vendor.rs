@@ -1332,7 +1332,12 @@ impl DirectHidOwner {
                 "strict INFO not verified on this owner",
             ));
         }
-        self.revalidate()?;
+        self.revalidate().map_err(|failure| {
+            error(
+                "FLYDIGI_GRIP_IDENTITY_PREREJECT",
+                format!("identity denied before any 0x12 write: {failure}"),
+            )
+        })?;
         if level.left > MAX_SESSION_LEVEL || level.right > MAX_SESSION_LEVEL {
             return Err(error(
                 "FLYDIGI_GRIP_SESSION_LEVEL",

@@ -4,7 +4,7 @@
 //! It is reachable only through the explicit `--flydigi-direct-grip-v1` host
 //! route. The old `--flydigi-grip` XInput-slot worker remains hard-refused.
 //!
-//! The worker validates a dedicated host lease, normal WASAPI capture,
+//! The V2 worker validates a dedicated host lease, normal WASAPI capture,
 //! settings/name, parent birth and strict INFO before READY or any 0x12 write.
 //! A missing lease, stale host, capture failure, endpoint change or stop is
 //! terminal for this owner: it zeroes the original handle and never reconnects
@@ -179,6 +179,15 @@ fn gate(
     }
 }
 
+fn telemetry_controls_equal(a: &crate::protocol::Settings, b: &crate::protocol::Settings) -> bool {
+    a.grip_enabled == b.grip_enabled
+        && a.needs_compatibility_worker == b.needs_compatibility_worker
+        && a.enabled == b.enabled
+        && a.grip[0].gain == b.grip[0].gain
+        && a.grip[1].gain == b.grip[1].gain
+}
+
+#[allow(clippy::too_many_arguments)]
 fn final_authority(
     session: &mut Session,
     lease: &LeaseView,
@@ -187,10 +196,18 @@ fn final_authority(
     parent_birth: u64,
     expected_generation: u32,
     expected_settings: crate::protocol::Settings,
+    telemetry: bool,
 ) -> bool {
     // Called after potentially blocking physical/source identity validation.
     // Cache-on-timeout is appropriate for capture, not for a write permit.
-    if session.fresh_settings().ok().flatten() != Some(expected_settings) {
+    let Some(actual) = session.fresh_settings().ok().flatten() else {
+        return false;
+    };
+    if !(if telemetry {
+        telemetry_controls_equal(&actual, &expected_settings)
+    } else {
+        actual == expected_settings
+    }) {
         return false;
     }
     if lease_valid(lease, lease_name, token, parent_birth)
@@ -379,7 +396,7 @@ pub(super) fn run(
                 if grip.state() != SessionState::Running {
                     break;
                 }
-                if last != settings {
+                if !telemetry_controls_equal(&last, &settings) {
                     receiver.clear().map_err(|_| "FLYDIGI_DIRECT_TELEMETRY")?;
                     grip.invalidate_quantized(now);
                     last = settings;
@@ -400,9 +417,9 @@ pub(super) fn run(
                     gate(&after, true, u64::from(snapshot.endpoint_generation), true),
                 );
                 grip.host_heartbeat(now);
-                if after != last || reading.lost {
+                if !telemetry_controls_equal(&after, &last) || reading.lost {
                     grip.invalidate_quantized(now);
-                    if after != last {
+                    if !telemetry_controls_equal(&after, &last) {
                         receiver.clear().map_err(|_| "FLYDIGI_DIRECT_TELEMETRY")?;
                         last = after;
                     }
@@ -426,6 +443,7 @@ pub(super) fn run(
                             parent_birth,
                             expected_generation,
                             expected_settings,
+                            true,
                         )
                     };
                     grip.on_quantized_authorized(
@@ -716,6 +734,7 @@ pub(super) fn run(
                     parent_birth,
                     expected_generation,
                     expected_settings,
+                    false,
                 )
             };
             if grip.on_quantized_authorized(now, levels[0], levels[1], fresh, &mut authorize) {
@@ -776,6 +795,21 @@ pub(super) fn run(
 #[cfg(test)]
 mod source_age_tests {
     use super::*;
+    #[test]
+    fn telemetry_controls_ignore_audio_only_settings_but_not_gain_or_gate() {
+        let a = crate::protocol::Settings::default();
+        let mut b = a;
+        b.sound.voice = 2;
+        b.sound.auto_gain = true;
+        b.grip[0].threshold = 0.5;
+        assert!(telemetry_controls_equal(&a, &b));
+        b.grip[0].gain += 0.1;
+        assert!(!telemetry_controls_equal(&a, &b));
+        b = a;
+        b.grip_enabled = !a.grip_enabled;
+        assert!(!telemetry_controls_equal(&a, &b));
+    }
+
     #[test]
     fn absolute_source_window_not_extended_by_latest_arrival() {
         let t = Instant::now();

@@ -79,8 +79,10 @@ export function adapterInputChange(profile, checked, running, device) {
       ok: false, profile: null, changedMode: false,
       issue: "飞智 APEX 5 不支持北通旧外部适配器开关；如需授权 ApexAudio 来源，请在自定义来源中选择飞智输入来源。"
     };
+  if (running && next !== (profile.adapterInput === true))
+    return { ok: false, issue: "运行中不能切换外部适配器音源；请先停止当前会话。", profile: null, changedMode: false };
   if (sourceModeOf(profile) === "custom")
-    return { ok: true, issue: "", profile: { ...profile, adapterInput: next }, changedMode: false };
+    return { ok: true, issue: "", profile: { ...profile, adapterInput: next, audioSourceExplicit: next ? false : profile.audioSourceExplicit }, changedMode: false };
   if (next === (profile.adapterInput === true))
     return { ok: true, issue: "", profile, changedMode: false };
   if (running)
@@ -90,7 +92,7 @@ export function adapterInputChange(profile, checked, running, device) {
     };
   return {
     ok: true, issue: "", changedMode: true,
-    profile: { ...profile, adapterInput: next, sourceMode: "custom" }
+    profile: { ...profile, adapterInput: next, sourceMode: "custom", audioSourceExplicit: next ? false : profile.audioSourceExplicit }
   };
 }
 
@@ -352,7 +354,7 @@ export function applySourceMode(profile, requested, device) {
     // feedback is a separate, currently locked capability. Deep mode is a
     // continuous two-grip audio mode: it never enables a closed grip output
     // and it never advertises shoulder/trigger/native rhythm channels.
-    next = { ...profile, ...(["rear","apex-ring","telemetry"].includes(profile.flydigiInputSource) && { flydigiInputSource: "system" }), sourceMode: mode, audioResponse: "continuous", previousChannels: null,
+    next = { ...profile, ...(["rear","apex-ring","telemetry"].includes(profile.flydigiInputSource) && { flydigiInputSource: "process", audioSourceExplicit:false }), sourceMode: mode, audioResponse: "continuous", previousChannels: null,
       dialogueStrength: 0, dialogue: false, bgm: false, gripBgm: false, shoulderBgm: false,
       shoulder: false, trigger: false, adaptiveTriggers: false, triggerPress: false,
       triggerVibration: false, audioGrip: true, mixGrip: false, adapterInput: false, gamePreset: null };
@@ -427,7 +429,10 @@ export function applyReplacementSourceMode(settings, current, device) {
       ok: false, profile: null, changes: [], changedMode: false,
       issue: "当前是纯净模式，音频预设或游戏方案不会替换它。请先在来源模式中明确切换到其他模式并保存，再应用音频方案。"
     };
-  const plan = applySourceMode({ ...settings, sourceMode: requested }, requested, device);
+  const sameSystem = current?.audioSourceExplicit === true && settings.audioSourceExplicit === true;
+  const replacement = { ...settings, sourceMode: requested, audioSourceExplicit: sameSystem };
+  if (device?.brand === "flydigi" && replacement.flydigiInputSource === "system" && !sameSystem) replacement.flydigiInputSource = "process";
+  const plan = applySourceMode(replacement, requested, device);
   let clearedAdapter = false;
   if (plan.ok && requested !== "custom") {
     clearedAdapter = plan.profile.adapterInput === true

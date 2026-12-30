@@ -209,12 +209,12 @@ impl Peer {
             && peer_image(self._handle.0).ok().as_ref() == Some(&self.image)
     }
 }
-struct Pipe(Handle, AtomicBool);
+struct Pipe(Handle, AtomicBool, Arc<AtomicBool>);
 // Unique owner; I/O owns its memory. Unconfirmed cancellation is terminal and
 // retains the one in-flight allocation until this dedicated process exits.
 unsafe impl Send for Pipe {}
 impl Pipe {
-    fn server(name: &str, control: bool, sd: &Descriptor) -> Result<Self> {
+    fn server(name: &str, control: bool, sd: &Descriptor, cancel: Arc<AtomicBool>) -> Result<Self> {
         let full = wide(&format!(r"\\.\pipe\{name}"));
         let flags = (if control {
             PIPE_ACCESS_DUPLEX
@@ -238,7 +238,7 @@ impl Pipe {
         if h == INVALID_HANDLE_VALUE {
             return Err(fail("create private pipe"));
         }
-        Ok(Self(Handle(h), AtomicBool::new(false)))
+        Ok(Self(Handle(h), AtomicBool::new(false), cancel))
     }
     fn owned_io(
         &self,
@@ -247,7 +247,10 @@ impl Pipe {
         mut buffer: Box<[u8]>,
         io: impl FnOnce(&mut [u8], &mut OVERLAPPED) -> windows::core::Result<()>,
     ) -> Result<(u32, Box<[u8]>)> {
-        if self.1.load(Ordering::Acquire) || Instant::now() >= deadline {
+        if self.1.load(Ordering::Acquire)
+            || self.2.load(Ordering::Acquire)
+            || Instant::now() >= deadline
+        {
             return Err(fail("pipe terminal or deadline"));
         }
         let event = Handle(unsafe { CreateEventW(None, true, false, None)? });
@@ -263,11 +266,22 @@ impl Pipe {
                 self.1.store(true, Ordering::Release);
                 return Err(fail("pipe I/O failed"));
             }
-            let ms = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(u32::MAX as u128) as u32;
-            if unsafe { WaitForSingleObject(event.0, ms) } != WAIT_OBJECT_0 {
+            let mut cancelled = false;
+            loop {
+                if self.2.load(Ordering::Acquire) {
+                    cancelled = true;
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let ms = remaining.as_millis().clamp(1, 25) as u32;
+                if unsafe { WaitForSingleObject(event.0, ms) } == WAIT_OBJECT_0 {
+                    break;
+                }
+            }
+            if unsafe { WaitForSingleObject(event.0, 0) } != WAIT_OBJECT_0 {
                 self.1.store(true, Ordering::Release);
                 unsafe {
                     let _ = CancelIoEx(self.0.0, Some(&*ov));
@@ -281,7 +295,11 @@ impl Pipe {
                         return Err(fail("pipe cancellation unconfirmed"));
                     }
                 }
-                return Err(fail("pipe I/O deadline"));
+                return Err(fail(if cancelled {
+                    "pipe I/O cancelled"
+                } else {
+                    "pipe I/O deadline"
+                }));
             }
         }
         let mut transferred = 0;
@@ -368,6 +386,7 @@ impl Pipe {
 struct Control {
     pipe: Pipe,
     id: u64,
+    cancel: Arc<AtomicBool>,
     connected: bool,
     capturing: bool,
     poisoned: bool,
@@ -383,6 +402,9 @@ impl Control {
         if !affected {
             return true;
         }
+        // The stop/EOF cancel signal aborts waiting RPCs, but bounded cleanup
+        // is explicitly allowed to use the still-known framing once.
+        self.pipe.2 = Arc::new(AtomicBool::new(false));
         if !self.poisoned
             && self.capturing
             && let Ok(s) =
@@ -407,6 +429,9 @@ impl Control {
             return Err(fail(
                 "provider control framing is uncertain; no further command sent; manually stop the trusted provider",
             ));
+        }
+        if !self.cleaned && self.cancel.load(Ordering::Acquire) {
+            return Err(fail("provider control cancelled before submission"));
         }
         self.id = self
             .id
@@ -474,7 +499,11 @@ impl Control {
 }
 impl Drop for Control {
     fn drop(&mut self) {
-        self.cleanup();
+        let unfinished = !self.cleaned;
+        let cancelled = self.cancel.load(Ordering::Acquire);
+        if self.cleanup() && unfinished && cancelled {
+            let _ = publish_event(json!({"event":"stopped"}));
+        }
     }
 }
 struct RingWriter {
@@ -640,33 +669,61 @@ fn publish_event(value: Value) -> Result<()> {
     out.flush()?;
     Ok(())
 }
-fn read_commands() -> mpsc::Receiver<Value> {
+fn read_commands() -> (mpsc::Receiver<Value>, Arc<AtomicBool>) {
     let (tx, rx) = mpsc::sync_channel(4);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let thread_cancel = Arc::clone(&cancel);
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         loop {
+            if thread_cancel.load(Ordering::Acquire) {
+                break;
+            }
             let mut line = Vec::new();
             let n = std::io::Read::by_ref(&mut stdin)
                 .take(65_537)
                 .read_until(b'\n', &mut line);
-            let Ok(n) = n else { break };
+            let Ok(n) = n else {
+                thread_cancel.store(true, Ordering::Release);
+                break;
+            };
             if n == 0 || n > 65_536 || line.last() != Some(&b'\n') {
+                thread_cancel.store(true, Ordering::Release);
                 break;
             }
             let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                thread_cancel.store(true, Ordering::Release);
                 break;
             };
+            if value["cmd"] == "stop" {
+                thread_cancel.store(true, Ordering::Release);
+                break;
+            }
             if tx.try_send(value).is_err() {
+                thread_cancel.store(true, Ordering::Release);
                 break;
             }
         }
     });
-    rx
+    (rx, cancel)
 }
-fn await_cmd(rx: &mpsc::Receiver<Value>, command: &str) -> Result<Value> {
-    let v = rx
-        .recv_timeout(Duration::from_secs(120))
-        .map_err(|_| fail("user command timeout/closed"))?;
+fn await_cmd(rx: &mpsc::Receiver<Value>, command: &str, cancel: &AtomicBool) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let v = loop {
+        ensure_not_cancelled(cancel)?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(fail("user command timeout/closed"));
+        }
+        match rx.recv_timeout(left.min(Duration::from_millis(25))) {
+            Ok(v) => break v,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(fail("user command timeout/closed"));
+            }
+        }
+    };
+    ensure_not_cancelled(cancel)?;
     if v["cmd"] != command {
         return Err(fail("unexpected user command"));
     }
@@ -684,19 +741,50 @@ fn validate_info(info: &AdapterInfo) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn run(game_identity: &str) -> Result<()> {
+fn ensure_not_cancelled(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        Err(fail("provider session cancelled"))
+    } else {
+        Ok(())
+    }
+}
+pub(crate) fn run(game_identity: &str, parent_identity: &str) -> Result<()> {
     let game = Peer::exact(game_identity)?;
-    let rx = read_commands();
+    let parent = Peer::exact(parent_identity)?;
+    let (rx, cancel) = read_commands();
+    let parent_watch = parent_identity.to_owned();
+    let watchdog_cancel = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        let Ok(owner) = Peer::exact(&parent_watch) else {
+            watchdog_cancel.store(true, Ordering::Release);
+            return;
+        };
+        while !watchdog_cancel.load(Ordering::Acquire) {
+            if !owner.alive() {
+                watchdog_cancel.store(true, Ordering::Release);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    });
     let sd = Descriptor::current()?;
     let key = format!("BTHaptics-Apex-{}", nonce()?);
     let cn = format!("{key}-control");
     let an = format!("{key}-audio");
-    let control = Pipe::server(&cn, true, &sd)?;
-    let audio = Pipe::server(&an, false, &sd)?;
+    let control = Pipe::server(&cn, true, &sd, Arc::clone(&cancel))?;
+    let audio = Pipe::server(&an, false, &sd, Arc::clone(&cancel))?;
     publish_event(json!({"event":"pipes","control":cn,"audio":an}))?;
     let deadline = Instant::now() + Duration::from_secs(30);
-    control.connect(deadline)?;
-    audio.connect(deadline)?;
+    if let Err(e) = control
+        .connect(deadline)
+        .and_then(|_| audio.connect(deadline))
+    {
+        if cancel.load(Ordering::Acquire) {
+            publish_event(json!({"event":"stopped"}))?;
+            return Ok(());
+        }
+        return Err(e);
+    }
     let cp = control.peer()?;
     let ap = audio.peer()?;
     if cp != ap {
@@ -707,7 +795,14 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
         return Err(fail("pipe peer invalid"));
     }
     publish_event(json!({"event":"peer","identity":peer.identity(),"image":peer.image}))?;
-    let approval = await_cmd(&rx, "approve")?;
+    let approval = match await_cmd(&rx, "approve", &cancel) {
+        Ok(v) => v,
+        Err(_) if cancel.load(Ordering::Acquire) => {
+            publish_event(json!({"event":"stopped"}))?;
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     if approval["identity"] != peer.identity()
         || !peer.verified()
         || !game.verified()
@@ -719,13 +814,27 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
     let mut control = Control {
         pipe: control,
         id: 0,
+        cancel: Arc::clone(&cancel),
         connected: false,
         capturing: false,
         poisoned: false,
         cleaned: false,
     };
-    let info: AdapterInfo = control.call("GetInfo", Value::Null, Duration::from_secs(8))?;
+    let info: AdapterInfo = match control.call("GetInfo", Value::Null, Duration::from_secs(8)) {
+        Ok(v) => v,
+        Err(_) if cancel.load(Ordering::Acquire) => {
+            // No external Connect was submitted: cancellation is clean.
+            let _ = control.cleanup();
+            publish_event(json!({"event":"stopped"}))?;
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     validate_info(&info)?;
+    ensure_not_cancelled(&cancel)?;
+    if !parent.alive() || !parent.verified() {
+        return Err(fail("desktop parent ended before Connect"));
+    }
     if !peer.verified() || !game.verified() || control.pipe.peer()? != cp || audio.peer()? != cp {
         return Err(fail("peer/game changed after provider info"));
     }
@@ -742,12 +851,16 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
         return Err(fail("Connect returned invalid state"));
     }
     control.connected = true;
+    ensure_not_cancelled(&cancel)?;
+    if !parent.alive() || !parent.verified() {
+        return Err(fail("desktop parent ended before capture"));
+    }
     let groups: Vec<Group> = control.call("GetAudioGroups", Value::Null, Duration::from_secs(8))?;
     let table = GroupTable::new(groups).map_err(fail)?;
     publish_event(
         json!({"event":"groups","providerId":info.id,"providerName":info.name,"capabilities":info.capabilities,"groups":table.groups()}),
     )?;
-    let selection = await_cmd(&rx, "select")?;
+    let selection = await_cmd(&rx, "select", &cancel)?;
     let mode = match selection["mode"].as_str() {
         Some("independent") => Mode::Independent,
         Some("whole") => Mode::Whole,
@@ -759,9 +872,14 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
         .iter()
         .map(|&i| table.groups()[i].id.clone())
         .collect();
+    ensure_not_cancelled(&cancel)?;
     if !peer.verified() || !game.verified() || control.pipe.peer()? != cp || audio.peer()? != cp {
         return Err(fail("peer or game ended before capture"));
     }
+    if !parent.alive() || !parent.verified() {
+        return Err(fail("desktop parent ended before StartCapture"));
+    }
+    ensure_not_cancelled(&cancel)?;
     // No local game opening, injection or adapter launch; only the approved
     // provider receives the explicit public Connect/StartCapture requests.
     let start_tick = apex_ring::qpc_now()?;
@@ -791,6 +909,8 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
     };
     let stop = Arc::new(AtomicBool::new(false));
     let healthy = Arc::new(AtomicBool::new(true));
+    let producer_dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let thread_dropped = Arc::clone(&producer_dropped);
     let thread_stop = Arc::clone(&stop);
     let thread_health = Arc::clone(&healthy);
     let monitor = std::thread::spawn(move || {
@@ -800,9 +920,11 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
                 match control.call::<AdapterStatus>(
                     "GetStatus",
                     Value::Null,
-                    Duration::from_secs(1),
+                    Duration::from_secs(2),
                 ) {
-                    Ok(s) if s.connected && s.capturing && s.dropped_blocks >= 0 => {}
+                    Ok(s) if s.connected && s.capturing && s.dropped_blocks >= 0 => {
+                        thread_dropped.store(s.dropped_blocks as u64, Ordering::Release);
+                    }
                     _ => {
                         thread_health.store(false, Ordering::Release);
                         return control.cleanup();
@@ -825,6 +947,9 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
         let bind_deadline = Instant::now() + Duration::from_secs(120);
         let mut bound = false;
         loop {
+            if cancel.load(Ordering::Acquire) {
+                return Ok(());
+            }
             match rx.try_recv() {
                 Ok(v) if v["cmd"] == "stop" => return Ok(()),
                 Ok(v) if v["cmd"] == "bind" && !bound => {
@@ -838,11 +963,12 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
             if !bound && Instant::now() >= bind_deadline {
                 return Err(fail("unbound capture expired"));
             }
-            if !peer.alive() || !game.alive() || !healthy.load(Ordering::Acquire) {
+            if !peer.alive() || !game.alive() || !parent.alive() || !healthy.load(Ordering::Acquire)
+            {
                 return Err(fail("provider or game ended / status unhealthy"));
             }
             if identity_at.elapsed() >= Duration::from_secs(1) {
-                if !peer.verified() || !game.verified() {
+                if !peer.verified() || !game.verified() || !parent.verified() {
                     return Err(fail("identity changed"));
                 }
                 identity_at = Instant::now();
@@ -861,7 +987,7 @@ pub(crate) fn run(game_identity: &str) -> Result<()> {
                 let s = mix.stats();
                 let (current_groups, pcm_phase) = mix.pcm_status(apex_ring::qpc_now()?);
                 publish_event(
-                    json!({"event":"status","receivedGroups":s.received_groups,"currentGroups":current_groups,"pcmPhase":pcm_phase,"validPackets":s.valid,"stalePackets":s.stale,"droppedSequence":s.skipped_seq,"overlapPackets":s.overlap,"renderedBlocks":s.emitted_blocks}),
+                    json!({"event":"status","receivedGroups":s.received_groups,"currentGroups":current_groups,"pcmPhase":pcm_phase,"validPackets":s.valid,"stalePackets":s.stale,"droppedSequence":s.skipped_seq,"overlapPackets":s.overlap,"renderedBlocks":s.emitted_blocks,"renderedFrames":s.consumed_frames,"overlapFrames":s.overlap_frames,"staleFrames":s.stale_frames,"windowDroppedFrames":s.window_dropped_frames,"expiredOutputFrames":s.expired_output_frames,"skippedTimelineFrames":s.skipped_timeline_frames,"producerDroppedBlocks":producer_dropped.load(Ordering::Acquire)}),
                 )?;
                 status_at = Instant::now();
             }
@@ -901,7 +1027,9 @@ mod tests {
     #[ignore = "invoked only by isolated synthetic parent fixture"]
     fn synthetic_provider_host_child() {
         if let Ok(game) = std::env::var("BTH_SYNTHETIC_PROVIDER_GAME") {
-            run(&game).unwrap();
+            let parent =
+                std::env::var("BTH_SYNTHETIC_PROVIDER_PARENT").unwrap_or_else(|_| game.clone());
+            run(&game, &parent).unwrap();
         }
     }
     fn read_request(pipe: &mut std::fs::File) -> Value {
@@ -1034,6 +1162,7 @@ mod tests {
                     "--nocapture",
                 ])
                 .env("BTH_SYNTHETIC_PROVIDER_GAME", owner.identity())
+                .env("BTH_SYNTHETIC_PROVIDER_PARENT", owner.identity())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -1100,7 +1229,7 @@ mod tests {
     fn actual_pipe_read_timeout_is_terminal_and_bounded() {
         let sd = Descriptor::current().unwrap();
         let name = format!("BTHaptics-Apex-{}-timeout", nonce().unwrap());
-        let pipe = Pipe::server(&name, true, &sd).unwrap();
+        let pipe = Pipe::server(&name, true, &sd, Arc::new(AtomicBool::new(false))).unwrap();
         let (tx, rx) = mpsc::channel();
         let peer = thread::spawn(move || {
             let _client = OpenOptions::new()
@@ -1141,6 +1270,7 @@ mod tests {
                 "--nocapture",
             ])
             .env("BTH_SYNTHETIC_PROVIDER_GAME", owner.identity())
+            .env("BTH_SYNTHETIC_PROVIDER_PARENT", owner.identity())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

@@ -1,10 +1,9 @@
 #![allow(dead_code)]
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-//! Offline-integration core for a future continuous direct-HID APEX 5 grip
-//! session. This module is intentionally NOT wired into the existing
-//! `win/flydigi.rs` worker or any CLI/host path. The old XInput-gated worker
-//! remains hard-refused until a later explicitly reviewed integration.
+//! Continuous direct-HID APEX 5 grip session used by the verified V2 worker.
+//! The retired XInput-gated route remains hard-refused. Only a live host lease
+//! and validated exclusive physical owner allow output.
 //!
 //! The core reuses `direct_vendor::DirectHidOwner` for exclusive handle/lock
 //! ownership, strict typed metadata/INFO verification and typed 0x12 frames.
@@ -95,8 +94,7 @@ pub(super) trait GripOwnerFactory {
     fn open(&mut self, target: &GripTarget) -> std::result::Result<Self::Owner, ProbeError>;
 }
 
-/// Real factory for a later integration point. It is deliberately not called
-/// by any current worker/CLI; using it requires the host to establish the
+/// Real factory for the V2 worker; using it requires the host to establish the
 /// normal audio/parent/lease/name lifecycle and pass an allowing SessionGate.
 pub(super) struct DirectGripOwnerFactory;
 
@@ -549,10 +547,11 @@ impl<O: OutputTransport> DirectGripSession<O> {
         if !self.possible_dirty && self.last_confirmed_output.is_zero() {
             return;
         }
-        let result = if self.owner.revalidate().is_ok() {
-            self.owner.write_grip(GripLevel::ZERO, now)
-        } else {
-            self.owner.emergency_zero().map(|_| now)
+        let result = match self.owner.write_grip(GripLevel::ZERO, now) {
+            Err(failure) if failure.code() == "FLYDIGI_GRIP_IDENTITY_PREREJECT" => {
+                self.owner.emergency_zero().map(|_| Instant::now().max(now))
+            }
+            other => other,
         };
         match result {
             Ok(completed) => {
@@ -668,6 +667,7 @@ mod tests {
         emergency_seen: std::rc::Rc<std::cell::Cell<usize>>,
         revoke_after_revalidate: bool,
         revoked: std::rc::Rc<std::cell::Cell<bool>>,
+        prereject_zero: bool,
     }
 
     impl FakeOwner {
@@ -685,6 +685,7 @@ mod tests {
                 emergency_seen: Default::default(),
                 revoke_after_revalidate: false,
                 revoked: Default::default(),
+                prereject_zero: false,
             }
         }
     }
@@ -712,6 +713,12 @@ mod tests {
             level: GripLevel,
             now: Instant,
         ) -> std::result::Result<Instant, ProbeError> {
+            if level.is_zero() && (self.prereject_zero || self.revalidate().is_err()) {
+                return Err(session_error(
+                    "FLYDIGI_GRIP_IDENTITY_PREREJECT",
+                    "zero identity denied before submission",
+                ));
+            }
             self.writes.push(level);
             if self.fail_write_at == Some(self.writes.len()) {
                 Err(session_error(
@@ -1336,5 +1343,26 @@ mod tests {
         assert!(!session.zero_uncertain());
         session.stop(at);
         assert_eq!(session.owner().writes.len(), 2);
+    }
+
+    #[test]
+    fn zero_identity_prereject_uses_one_same_handle_emergency_zero() {
+        let now = Instant::now();
+        let mut owner = FakeOwner::new();
+        owner.prereject_zero = true;
+        let (mut session, factory) = start(owner, gate(), GripSessionConfig::default(), now);
+        session.host_heartbeat(now);
+        session.on_audio(now, 0x4000, 0, true);
+        assert_eq!(session.owner().writes, vec![GripLevel::new(44, 0)]);
+        session.stop(now + Duration::from_millis(10));
+        assert_eq!(session.state(), SessionState::Stopped);
+        assert_eq!(session.owner().emergency_calls, 1);
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(44, 0), GripLevel::ZERO]
+        );
+        assert!(session.zero_write_success());
+        assert!(!session.zero_uncertain());
+        assert_eq!(factory.calls, 1);
     }
 }

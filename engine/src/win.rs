@@ -61,10 +61,10 @@ fn product(text: &str) -> Result<u16> {
 
 fn dispatch() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [cmd, game] = args.as_slice()
+    if let [cmd, game, parent] = args.as_slice()
         && cmd == "--apex-provider-host"
     {
-        return apex_provider_host::run(game);
+        return apex_provider_host::run(game, parent);
     }
     if args
         .first()

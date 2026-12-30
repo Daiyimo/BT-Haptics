@@ -12,7 +12,7 @@ use std::{
         mpsc::{self, SyncSender},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub(crate) fn valid_identity(s: &str) -> bool {
@@ -100,6 +100,13 @@ fn accept_event(status: &mut Value, event: Value) {
                 "droppedSequence",
                 "overlapPackets",
                 "renderedBlocks",
+                "renderedFrames",
+                "overlapFrames",
+                "staleFrames",
+                "windowDroppedFrames",
+                "expiredOutputFrames",
+                "skippedTimelineFrames",
+                "producerDroppedBlocks",
             ] {
                 if let Some(n) = event[key].as_u64() {
                     status[key] = json!(n);
@@ -112,7 +119,7 @@ fn accept_event(status: &mut Value, event: Value) {
             status["mapping"] = Value::Null;
             status["identity"] = Value::Null;
         }
-        ("stopped", _) => {
+        ("stopped", _) if status["cleanupUnknown"] != true => {
             status["stage"] = json!("stopped");
             status["mapping"] = Value::Null;
             status["identity"] = Value::Null;
@@ -125,10 +132,20 @@ fn accept_event(status: &mut Value, event: Value) {
         _ => {}
     }
 }
+fn finish_stdout(s: &mut Value) {
+    if s["stage"] != "stopped" {
+        s["stage"] = json!("error");
+        s["cleanupUnknown"] = json!(true);
+    }
+    s["mapping"] = Value::Null;
+    s["identity"] = Value::Null;
+}
+
 pub(crate) struct ProviderHost {
     child: Option<Child>,
     writer: Option<SyncSender<Vec<u8>>>,
     cancel_writer: Arc<AtomicBool>,
+    reaped: Arc<AtomicBool>,
     state: Arc<Mutex<Value>>,
 }
 impl ProviderHost {
@@ -138,8 +155,9 @@ impl ProviderHost {
             config::invalid("请选择确定的游戏 PID 与创建时间。")
         );
         let id = Uuid::new_v4().to_string();
+        let parent_identity = format!("{}:{}", std::process::id(), platform::start_time()?);
         let mut child = hidden(engine())
-            .args(["--apex-provider-host", game])
+            .args(["--apex-provider-host", game, &parent_identity])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -149,6 +167,7 @@ impl ProviderHost {
         let state = Arc::new(Mutex::new(fresh_state(&id, device)));
         let (writer, rx) = mpsc::sync_channel::<Vec<u8>>(4);
         let cancel_writer = Arc::new(AtomicBool::new(false));
+        let reaped = Arc::new(AtomicBool::new(false));
         let cancel = cancel_writer.clone();
         let writer_state = state.clone();
         thread::spawn(move || {
@@ -186,26 +205,33 @@ impl ProviderHost {
                 accept_event(&mut copy.lock().unwrap_or_else(|e| e.into_inner()), v);
             }
             let mut s = copy.lock().unwrap_or_else(|e| e.into_inner());
-            if s["stage"] == "stopping" && s["cleanupUnknown"] != true {
-                s["stage"] = json!("stopped");
-            } else if s["stage"] != "stopped" {
-                s["stage"] = json!("error");
-            }
-            s["mapping"] = Value::Null;
-            s["identity"] = Value::Null;
+            finish_stdout(&mut s);
         });
         Ok(Self {
             child: Some(child),
             writer: Some(writer),
             cancel_writer,
+            reaped,
             state,
         })
     }
     pub(crate) fn status(&self) -> Value {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let mut status = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        status["relayReaped"] = json!(self.reaped.load(Ordering::Acquire));
+        status
     }
-    pub(crate) fn terminal(&self) -> bool {
-        matches!(self.status()["stage"].as_str(), Some("stopped" | "error"))
+    pub(crate) fn terminal(&mut self) -> bool {
+        if !matches!(self.status()["stage"].as_str(), Some("stopped" | "error")) {
+            return false;
+        }
+        if self
+            .child
+            .as_mut()
+            .is_some_and(|child| child.try_wait().is_ok_and(|v| v.is_some()))
+        {
+            self.reaped.store(true, Ordering::Release);
+        }
+        self.reaped.load(Ordering::Acquire)
     }
     fn send(&mut self, id: &str, stage: &str, next: &str, value: Value) -> Result<()> {
         let payload = {
@@ -226,6 +252,9 @@ impl ProviderHost {
             st["stage"] = json!("error");
             st["mapping"] = Value::Null;
             st["identity"] = Value::Null;
+            st["cleanupUnknown"] = json!(true);
+            drop(st);
+            self.stop();
             return Err(config::conflict("分轨宿主写队列已满或已关闭；不再重试。"));
         }
         Ok(())
@@ -289,10 +318,12 @@ impl ProviderHost {
             return;
         };
         let state = self.state.clone();
+        let reaped = self.reaped.clone();
         thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(4);
             while Instant::now() < deadline {
                 if child.try_wait().is_ok_and(|x| x.is_some()) {
+                    reaped.store(true, Ordering::Release);
                     return;
                 }
                 thread::sleep(Duration::from_millis(20));
@@ -308,11 +339,25 @@ impl ProviderHost {
             let end = Instant::now() + Duration::from_millis(250);
             while Instant::now() < end {
                 if child.try_wait().is_ok_and(|x| x.is_some()) {
+                    reaped.store(true, Ordering::Release);
                     break;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
+            if child.try_wait().is_ok_and(|x| x.is_some()) {
+                reaped.store(true, Ordering::Release);
+            }
         });
+    }
+    pub(crate) fn wait_reaped(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.reaped.load(Ordering::Acquire) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.reaped.load(Ordering::Acquire)
     }
 }
 impl Drop for ProviderHost {
@@ -353,4 +398,27 @@ pub(crate) fn stop_matching(provider: &Mutex<Option<ProviderHost>>, id: &str) {
     {
         p.stop();
     }
+}
+
+#[test]
+fn eof_is_never_proof_of_remote_cleanup() {
+    for stage in ["starting", "ready", "stopping", "error"] {
+        let mut s = fresh_state("1", "d");
+        s["stage"] = json!(stage);
+        finish_stdout(&mut s);
+        assert_eq!(s["stage"], "error");
+        assert_eq!(s["cleanupUnknown"], true);
+    }
+    let mut s = fresh_state("1", "d");
+    s["stage"] = json!("stopping");
+    accept_event(&mut s, json!({"event":"stopped"}));
+    finish_stdout(&mut s);
+    assert_eq!(s["stage"], "stopped");
+    assert_ne!(s["cleanupUnknown"], true);
+    let mut s = fresh_state("1", "d");
+    accept_event(&mut s, json!({"event":"cleanup-unknown"}));
+    accept_event(&mut s, json!({"event":"stopped"}));
+    finish_stdout(&mut s);
+    assert_eq!(s["stage"], "error");
+    assert_eq!(s["cleanupUnknown"], true);
 }

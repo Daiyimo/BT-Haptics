@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
-import { renderApexProvider } from "./apex-provider.js";
+import { renderApexProvider, managedApexTargetAllowed } from "./apex-provider.js";
 import { syncResponsePicker, updateFlydigiGripStyleControl, updateModeAvailability, updateSourceModeControls } from "./audio-controls.js";
 import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
@@ -13,7 +13,7 @@ import { editableDevice, renderSaveState, savedMixLocked, selectedDevice } from 
 let playbackPolling = false;
 let audioProcessRequest = 0;
 let rearRequest = 0;
-export function flydigiSource() { return state.mode === "audio" && editableDevice()?.brand === "flydigi" ? ($("flydigiInputSource")?.value || "system") : "system"; }
+export function flydigiSource() { return state.mode === "audio" && editableDevice()?.brand === "flydigi" ? ($("flydigiInputSource")?.value || "process") : "system"; }
 export function usesRearPcm() { return !!state.profile && !gameOnly() && flydigiSource() === "rear"; }
 export function rearTarget() { return usesRearPcm() && state.rearSelection?.deviceId === state.selectedId && state.rearSelection?.revision === state.loadRevision ? state.rearSelection.target : null; }
 export function usesApexRing() {return !!state.profile && !gameOnly() && flydigiSource()==="apex-ring";}
@@ -22,7 +22,7 @@ export function validApexTarget(mapping, identity) {
  if (!name || mapping.length>127 || name.trim()!==name || /[\\/\x00-\x1f\x7f-\x9f]/u.test(name) || typeof identity!=="string" || !/^\d{1,10}:\d{1,20}$/.test(identity)) return false;
  try {const [pid,birth]=identity.split(":").map(BigInt);return pid>0n&&pid<=4294967295n&&birth>0n&&birth<=18446744073709551615n;}catch{return false;}
 }
-export function apexTarget() { const s=state.apexRingSelection;return usesApexRing() && s?.deviceId===state.selectedId && s?.revision===state.loadRevision && validApexTarget(s.mapping,s.identity)?s:null; }
+export function apexTarget() { const s=state.apexRingSelection;return usesApexRing() && s?.deviceId===state.selectedId && s?.revision===state.loadRevision && validApexTarget(s.mapping,s.identity)&&managedApexTargetAllowed(s.mapping,s.identity)?s:null; }
 export function usesTelemetry(){return !!state.profile&&!gameOnly()&&flydigiSource()==="telemetry";}
 export function telemetryTarget(){
  if(!usesTelemetry())return null;
@@ -32,7 +32,27 @@ export function telemetryTarget(){
  if(port<1024||port>65535||senderPort<0||senderPort>65535||(format==="fh6"&&port>=5200&&port<=5300))return null;
  return {telemetryFormat:format,telemetryPort:port,telemetrySenderPort:senderPort};
 }
-export function sourceTargetBlocked() { return (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading)) || (usesRearPcm() && (!rearTarget() || state.rearLoading)) || (usesApexRing() && !apexTarget()) || (usesTelemetry()&&!telemetryTarget()); }
+export function usesLegacyAdapter() {
+  return state.mode === "audio" && !!state.profile && !gameOnly() && editableDevice()?.brand !== "flydigi" &&
+    state.profile.adapterInput === true && sourceModeOf(state.profile) === "custom" &&
+    ["rhythm","adaptive"].includes($("audioResponse").value);
+}
+export function audioSourceScope() {
+  if (state.mode !== "audio" || !state.profile || gameOnly()) return "";
+  if (editableDevice()?.brand === "flydigi") {
+    const source = flydigiSource();
+    return source === "system" && state.profile.audioSourceExplicit !== true ? "" : source;
+  }
+  const response = $("audioResponse").value;
+  if (response === "forza") return "telemetry";
+  if (usesLegacyAdapter()) return "adapter";
+  if (response === "adaptive" || (response === "rhythm" && state.profile.audioSourceExplicit !== true)) return "process";
+  return state.profile.audioSourceExplicit === true ? "system" : "";
+}
+export function sourceTargetBlocked() { return (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading)) || (usesRearPcm() && (!rearTarget() || state.rearLoading)) || (usesApexRing() && !apexTarget()) || (usesTelemetry()&&!telemetryTarget()) || systemSourceBlocked(); }
+export function systemSourceBlocked() {
+  return state.mode === "audio" && !!state.profile && !gameOnly() && !audioSourceScope();
+}
 
 async function refreshDefaultPlayback() {
   if (playbackPolling || $("workspace").hidden || document.hidden) return;
@@ -54,17 +74,18 @@ export function gameOnly() {
 }
 
 export function usesGameAudio() {
-  return state.mode === "audio" && !!state.profile && !gameOnly() && ($("audioResponse").value === "adaptive" || flydigiSource() === "process");
+  return audioSourceScope() === "process";
 }
 
 export function refreshSetupAudio() {
   if (state.mode === "dualsense") return;
   if (state.mode === "audio" && sourceModeOf(state.profile) === "pure") return renderSetupPlayback();
   if ($("audioResponse").value === "forza") return renderSetupPlayback();
-  if (usesTelemetry()||usesApexRing()) renderSetupPlayback();
+  if (usesTelemetry()||usesApexRing()||usesLegacyAdapter()) renderSetupPlayback();
   else if (usesRearPcm()) refreshRearEndpoints();
   else if (usesGameAudio()) refreshAudioProcesses();
-  else refreshDefaultPlayback();
+  else if (audioSourceScope() === "system") refreshDefaultPlayback();
+  else renderSetupPlayback();
 }
 
 export async function refreshAudioProcesses() {
@@ -88,20 +109,20 @@ export async function refreshAudioProcesses() {
     const previous = state.audioProcessId;
     const keepSelection = sources.some(process => process.id === previous);
     const game = gameMixes.find(item => item.id === state.profile?.gamePreset);
-    const suggested = flydigiSource() !== "process" && state.suggestGame && usesGameAudio() && !previous ? suggestedProcess(game, sources) : "";
-    state.suggestGame = false;
+    const suggested = state.suggestGame && usesGameAudio() && !previous ? suggestedProcess(game, sources) : "";
+    if (suggested || keepSelection) state.suggestGame = false;
     state.audioProcessId = keepSelection ? previous : suggested;
-    select.replaceChildren(new Option(sources.length ? "请选择游戏进程" : "没有可选的音频进程", ""));
+    select.replaceChildren(new Option(sources.length ? "请选择游戏或音频播放器进程" : "没有可选的音频进程", ""));
     for (const process of sources) select.add(new Option(`${process.name} · PID ${process.pid}`, process.id));
     select.value = state.audioProcessId;
-    state.audioProcessHint = sources.length ? "播放游戏声音后可在列表中找到它。" : "请先让游戏播放声音，再刷新进程。";
+    state.audioProcessHint = sources.length ? "播放游戏或音乐后选择对应进程；其他应用声音不会被采集。" : "请先让目标游戏或播放器发声，再刷新；不会切到全电脑声音。";
     if (previous && !keepSelection) state.audioProcessHint = "之前选择的进程已离开列表，请重新选择。";
     if (suggested) state.audioProcessHint = "已匹配游戏进程，请核对后启动。";
   } catch (error) {
     if (!current()) return;
     state.audioProcessId = "";
     select.replaceChildren(new Option("音频进程不可用", ""));
-    state.audioProcessHint = error.message + " 也可以切到节奏模式，采集系统播放声音。";
+    state.audioProcessHint = error.message + "；当前没有授权目标，不会自动采集全电脑声音。";
   } finally {
     if (requestId === audioProcessRequest) {
       state.audioProcessesLoading = false;
@@ -140,6 +161,13 @@ function renderSetupPlayback() {
   if ($("setupTelemetryRow")) $("setupTelemetryRow").hidden=true;
   const running = activeSession();
   const ds = state.mode === "dualsense";
+  const sourceChoice = $("setupSystemAudio");
+  if (sourceChoice) {
+    $("setupSystemAudioRow").hidden = ds || gameOnly() || usesLegacyAdapter() ||
+      (editableDevice()?.brand === "flydigi" ? !["system","process"].includes(flydigiSource()) : ["adaptive","forza"].includes($("audioResponse").value));
+    sourceChoice.disabled = !!running || state.busy || state.loading || state.saving;
+    sourceChoice.checked = state.profile?.audioSourceExplicit === true && (editableDevice()?.brand !== "flydigi" || flydigiSource() === "system");
+  }
   $("setupPlaybackLabel").textContent = ds ? "虚拟手柄" : "音源";
   $("setupDsSettings").hidden = !ds;
   if (ds) {
@@ -215,10 +243,19 @@ function renderSetupPlayback() {
     $("setupPlaybackHint").textContent = running ? "仅后两声道；非已验证游戏原生信号。" : state.rearLoading ? "读取四声道端点…" : state.rearHint || "刷新后明确选择端点。";
     return;
   }
+  if (usesLegacyAdapter() || running && state.session.audioSourceScope === "adapter") {
+    $("setupPlaybackLabel").textContent = "本机外部适配器（BTH1）";
+    $("setupProcessRow").hidden = true;
+    $("setupPlaybackRow").hidden = false;
+    $("setupSoundSettings").hidden = true;
+    $("setupPlayback").value = $("setupPlayback").title = "UDP 127.0.0.1:5301";
+    $("setupPlaybackHint").textContent = "仅接收已授权本机提供端，未认证具体游戏；无有效数据、端口占用或过期时不使用系统音频。";
+    return;
+  }
   // Live presets switch the DSP without changing the captured endpoint.
   const adaptive = running ? (state.session.playbackEndpoint
     ? state.session.playbackEndpoint.startsWith("game-process:")
-    : state.session.engine === "Rust · 自适应游戏触觉") : usesGameAudio();
+    : state.session.audioSourceScope === "process" || state.session.engine === "Rust · 自适应游戏触觉") : usesGameAudio();
   const picking = adaptive && !running && !state.demo;
   const current = running && state.session.playbackEndpointName;
   $("setupProcessRow").hidden = !picking;
@@ -347,7 +384,7 @@ export function renderSession(session) {
   const otherTarget = activeSession() && state.activeDevice && state.activeDevice.id !== state.selectedId;
   const sound = !otherTarget && !state.serviceDisconnected && session.sound;
   const sides = ["无","左","右","双侧"];
-  const sources = ["系统或进程","等待适配器 · 普通采集","独立音轨","原生触觉","端口占用 · 自动重试中"];
+  const sources = ["系统或进程","等待适配器 · 无有效输出","独立音轨","原生触觉","端口占用 · 无有效输出"];
   const flydigiSound = editableDevice()?.brand === "flydigi";
   if (flydigiSound) {
     const enabled = state.profile?.voiceFilter === "balanced" || state.profile?.voiceFilter === "strict"
@@ -420,7 +457,7 @@ export function renderSession(session) {
   typedTelemetry.hidden=!typedRace;
   if(typedRace){
     const t=session.flydigiTelemetry||{};
-    const phase={waiting:"等待首个合法包",active:"收到游戏遥测",stale:"遥测已过期（输出归零）","race-off":"非驾驶状态（输出归零）"}[t.phase]||"等待遥测";
+    const phase={waiting:"等待首个合法包",active:"收到游戏遥测",stale:"遥测已过期（停止使用，等待确认归零）","race-off":"非驾驶状态（停止使用，等待确认归零）"}[t.phase]||"等待遥测";
     typedTelemetry.textContent=phase+" · 有效 "+(t.accepted||0)+" 包 · 拒绝 "+(t.rejected||0)+" 包。仅本机来源，不认证游戏进程；双握把输出见右侧。";
   }
   $("liveDualSense").hidden = !virtual;
@@ -480,6 +517,10 @@ export function renderSession(session) {
   const stopUnavailable = state.busy || state.motorTesting || ["stopping", "restoring"].includes(session.state);
   $("dsAudioRow").hidden = state.mode !== "dualsense";
   $("dsAudioVibration").disabled = !!running || state.busy || state.loading || state.saving || !state.dualSense;
+  if ($("dsSystemAudio")) {
+    $("dsSystemAudio").disabled = $("dsAudioVibration").disabled || !$("dsAudioVibration").checked;
+    $("dsSystemAudioRow").hidden = !$("dsAudioVibration").checked;
+  }
   $("previewOpen").disabled = !!running || state.busy || state.loading || state.motorTesting || pureSource;
   $("nodeSolo").disabled = $("previewOpen").disabled;
   $("engineTrial").disabled = $("previewOpen").disabled;
@@ -509,7 +550,7 @@ export function renderSession(session) {
   const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices, state.drivers, isolationRequested()) : "";
   button.title = bridgeIssue || (!running ? sourceBlock : "");
   button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !hasModeProfile() || state.loading || state.saving || state.resetting || !!bridgeIssue
-    || (!running && !!sourceBlock) || (gameOnly() && !state.dirty.has("audio")) || sourceTargetBlocked();
+    || (!running && !!sourceBlock) || (gameOnly() && !state.dirty.has("audio")) || (!running && sourceTargetBlocked());
   button.classList.toggle("stop", running);
   button.querySelector("use").setAttribute("href", running ? "#i-stop" : "#i-play");
   button.querySelector("span").textContent = running
@@ -517,7 +558,7 @@ export function renderSession(session) {
     : pureSource ? "物理直通 · 无需启动"
     : sourceBlock ? "来源模式不可用"
     : gameOnly() ? (state.dirty.has("audio") ? "保存原生模式" : "游戏控制震动")
-    : state.mode === "dualsense" ? "启动 DualSense 兼容" : ($("audioResponse").value === "forza" || usesTelemetry()) ? "启动遥测" : "启动音频震动";
+    : state.mode === "dualsense" ? "启动 DualSense 兼容" : systemSourceBlocked() ? "请先明确选择音源" : ($("audioResponse").value === "forza" || usesTelemetry()) ? "启动遥测" : audioSourceScope() === "system" ? "开始全电脑音频" : usesLegacyAdapter() ? "启动专用适配器" : usesGameAudio() ? "启动指定进程触觉" : "启动音频震动";
   const device = editableDevice();
   const dsState = currentDsDecision(device);
   applyDsDecision(dsState);

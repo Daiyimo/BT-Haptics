@@ -15,6 +15,7 @@ async function saveTemplate(gameName=""){
  const name=Array.from((gameName?gameName+" · ":"")+template.name).slice(0,40).join("").trim();
  if(!actions)return;const issue=actions.presetNameError(name);if(issue){toast(issue,true);return;}
  const settings=buildGameProfile(template,[],state.profile,selectedDevice());
+ if(gameName){settings.flydigiInputSource="process";settings.audioSourceExplicit=false;}
  await actions.savePresetList([...state.presets,{name,settings}]);
  renderFlydigiCatalog();
 }

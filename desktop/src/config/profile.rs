@@ -57,7 +57,8 @@ record!(Profile {
     blend_enabled: bool = false,
     adaptive_share: i32 = 50,
     flydigi_grip_style: String = "clear".into(),
-    flydigi_input_source: String = "system".into()
+    flydigi_input_source: String = "system".into(),
+    audio_source_explicit: bool = false
 });
 record!(Switches {
     shoulder: bool = false,
@@ -320,6 +321,13 @@ impl Profile {
             self.flydigi_input_source = "system".into();
         }
         if d.grip_continuous {
+            // Old system defaults were not authorization to capture all applications.
+            if self.flydigi_input_source == "system" && !self.audio_source_explicit {
+                self.flydigi_input_source = "process".into();
+            }
+            if self.flydigi_input_source != "system" {
+                self.audio_source_explicit = false;
+            }
             // APEX 5 evidence only covers the two XInput grip motors driven by
             // the already verified continuous WASAPI/GripDsp path. Never carry
             // native/rhythm/adaptive channels into this provider.
@@ -339,6 +347,13 @@ impl Profile {
             self.grip_bgm = false;
             self.shoulder_bgm = false;
             self.low_latency_dialogue = false;
+        }
+        if !d.grip_continuous
+            && (self.audio_response == "adaptive"
+                || self.audio_response == "forza"
+                || self.adapter_input)
+        {
+            self.audio_source_explicit = false;
         }
         let force = d.supports_force();
         let triggers = d.supports_triggers();

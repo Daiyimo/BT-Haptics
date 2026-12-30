@@ -169,6 +169,7 @@
                   <select id="setupAudioProcess" aria-labelledby="setupPlaybackLabel" aria-describedby="setupPlaybackHint"><option value="">请选择游戏进程</option></select>
                   <button class="secondary-button compact-button setup-refresh" id="setupProcessRefresh" type="button" aria-label="刷新音频进程" title="刷新音频进程"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
                 </div>
+                <label class="check-row" id="setupSystemAudioRow"><input type="checkbox" id="setupSystemAudio"><span>全电脑声音（含音乐、其他应用和系统提示）；不勾选则仅指定的游戏/播放器</span></label>
                 <div class="setup-field-row" id="setupRearRow" hidden>
                   <select id="setupRearEndpoint" aria-label="四声道后置 PCM 端点"><option value="">请选择明确的四声道播放端点</option></select>
                   <button class="secondary-button compact-button setup-refresh" id="setupRearRefresh" type="button" aria-label="刷新后置 PCM 端点"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
@@ -226,8 +227,9 @@
             <div class="ds-option" id="dsAudioRow" hidden>
               <svg aria-hidden="true"><use href="#i-tune"></use></svg>
               <div>
-                <label for="dsAudioVibration">同时开启音频震动</label>
+                <label for="dsAudioVibration">附加全电脑音频震动</label>
                 <small id="dsAudioNote">使用已保存的音频设置，跟随 Windows 默认播放设备的全部声音。肩键和握把取较强信号。启用 DS 自适应扳机后，扳机只响应游戏。</small>
+                <label class="check-row" id="dsSystemAudioRow" hidden><input type="checkbox" id="dsSystemAudio"><span>明确允许附加全电脑声音（含其他应用/系统提示）</span></label>
               </div>
               <label class="switch">
                 <input type="checkbox" role="switch" id="dsAudioVibration" aria-label="同时开启音频震动" aria-describedby="dsAudioNote" disabled>
@@ -458,9 +460,9 @@
                 <div class="control-grid">
                   <label class="check-row"><input type="checkbox" id="harmonicSuppression"><span>减弱持续谐波</span></label>
                   <label class="check-row"><input type="checkbox" id="autoGain"><span>自动增益 · ±6 dB</span></label>
-                  <label class="check-row"><input type="checkbox" id="adapterInput"><span>允许本机游戏适配器</span></label>
+                  <label class="check-row"><input type="checkbox" id="adapterInput"><span>仅使用授权本机适配器</span></label>
                 </div>
-                <p id="adapterInputHint" class="panel-hint">启用适配器后，本机程序可通过 UDP 5301 发送音轨或六路触觉。仅在信任发送端时开启，断流后恢复普通采集。</p>
+                <p id="adapterInputHint" class="panel-hint">启用适配器后，本机程序可通过 UDP 5301 发送音轨或六路触觉。仅在信任发送端时开启；无有效数据、端口占用或断流时不使用系统音频，等待并归零。</p>
               </details>
             </div>
             <div class="control-grid" id="adaptiveControls" hidden>

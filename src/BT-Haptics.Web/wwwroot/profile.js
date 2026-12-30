@@ -29,7 +29,8 @@ export function applyProfileToForm() {
   const controls = capabilityControls(editableDevice());
   $("audioResponse").value = profile.audioResponse || "continuous";
   if ($("flydigiGripStyle")) $("flydigiGripStyle").value = flydigiGripStyle(profile.flydigiGripStyle);
-  if ($("flydigiInputSource")) $("flydigiInputSource").value = flydigiInputSource(profile.flydigiInputSource);
+  if ($("flydigiInputSource")) $("flydigiInputSource").value = flydigiInputSource(profile.flydigiInputSource === "system" && profile.audioSourceExplicit !== true ? "process" : profile.flydigiInputSource);
+  if ($("setupSystemAudio")) $("setupSystemAudio").checked = profile.audioSourceExplicit === true;
   $("blendEnabled").checked = !!profile.blendEnabled;
   $("blendRatio").value = profile.adaptiveShare ?? 50;
   for (const key of effectFields) setRange("mix-" + key, profile.effects?.[key] ?? 100, "mix-" + key + "-value");
@@ -73,6 +74,7 @@ export function applyDualSenseToForm() {
   if (!profile) return;
   loadSticks(profile.sticks);
   $("dsAudioVibration").checked = !!profile.audioVibration;
+  if ($("dsSystemAudio")) { $("dsSystemAudio").checked = profile.audioSourceExplicit === true; $("dsSystemAudioRow").hidden = !profile.audioVibration; }
   $("dsMotion").checked = !!profile.motionEnabled;
   $("dsTouch").checked = !!profile.touchEnabled;
   $("dsEffects").checked = !!profile.triggerEffects;
@@ -91,6 +93,7 @@ export function readDualSenseFromForm() {
     enabled: [0, 1, 2, 3].map((index) => $(`dsEnabled${index}`).checked),
     ...(sticks.enabled || state.dualSense?.sticks ? { sticks } : {}),
     audioVibration: $("dsAudioVibration").checked,
+    audioSourceExplicit: $("dsSystemAudio")?.checked === true && $("dsAudioVibration").checked,
     motionEnabled: $("dsMotion").checked, touchEnabled: $("dsTouch").checked,
     triggerEffects: $("dsEffects").checked, triggerVibration: $("dsTriggerVibration").checked
   };

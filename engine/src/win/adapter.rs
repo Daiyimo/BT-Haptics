@@ -73,21 +73,27 @@ impl Adapter {
             .unwrap_or_default()
             .as_millis() as u64;
         let mut packet = [0; 978];
+        let mut invalid = false;
         for _ in 0..8 {
             let Ok(n) = socket.recv(&mut packet) else {
                 break;
             };
             if !matches!(n, 23 | 977) || &packet[..4] != b"BTH1" {
+                invalid = true;
                 continue;
             }
             let seq = u32::from_le_bytes(packet[4..8].try_into().unwrap());
             let stamp = u64::from_le_bytes(packet[8..16].try_into().unwrap());
             if clock.abs_diff(stamp) >= 100 {
+                invalid = true;
                 continue;
             }
             let native = packet[16] == 1 && n == 23;
             let audio = packet[16] == 2 && n == 977;
             if !native && (!audio || self.native.is_some()) {
+                if !audio {
+                    invalid = true;
+                }
                 continue;
             }
             if native == self.native.is_some()
@@ -117,6 +123,9 @@ impl Adapter {
                     );
                 }
             }
+        }
+        if invalid {
+            self.clear();
         }
     }
 }
@@ -180,5 +189,44 @@ mod tests {
         s.sound.adapter = false;
         input.poll(now, &s, true, 1.);
         assert_eq!(input.source(), 0);
+    }
+
+    #[test]
+    fn invalid_packet_clears_previous_native_and_never_creates_default_output() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_nonblocking(true).unwrap();
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        let mut input = Adapter {
+            enabled: true,
+            socket: Some(rx),
+            ..Default::default()
+        };
+        let mut s = Settings::default();
+        s.sound.adapter = true;
+        let now = Instant::now();
+        let mut packet = [0u8; 23];
+        packet[..4].copy_from_slice(b"BTH1");
+        packet[8..16].copy_from_slice(
+            &(SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64)
+                .to_le_bytes(),
+        );
+        packet[16] = 1;
+        packet[17] = 255;
+        tx.send(&packet).unwrap();
+        input.poll(now, &s, false, 1.);
+        assert!(input.native.is_some());
+        tx.send(b"bad").unwrap();
+        input.poll(now + Duration::from_millis(1), &s, false, 1.);
+        assert!(input.native.is_none());
+        assert!(input.pcm.is_none());
+        assert_eq!(input.source(), 1, "bound socket, waiting without fallback");
+        let mut idle = Adapter::default();
+        idle.poll(now, &s, false, 1.);
+        assert!(idle.native.is_none() && idle.pcm.is_none());
+        assert!(matches!(idle.source(), 1 | 4));
     }
 }

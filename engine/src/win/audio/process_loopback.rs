@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, mem::ManuallyDrop, path::Path, sync::mpsc, time::Duration};
 
 use windows::Win32::{
-    Foundation::{FILETIME, S_OK, WAIT_OBJECT_0},
+    Foundation::{FILETIME, S_OK, WAIT_TIMEOUT},
     Media::Audio::{
         AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
         AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
@@ -88,7 +88,7 @@ impl ProcessTarget {
     }
 
     pub fn exited(&self) -> bool {
-        unsafe { WaitForSingleObject(self.handle.0, 0) == WAIT_OBJECT_0 }
+        unsafe { WaitForSingleObject(self.handle.0, 0) != WAIT_TIMEOUT }
     }
 }
 
@@ -254,5 +254,19 @@ impl Capture {
                 name: format!("{} · PID {}", target.name, target.pid),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    #[test]
+    fn exact_process_birth_rejects_stale_identity_without_opening_audio() {
+        let pid = std::process::id();
+        let target = ProcessTarget::read(pid).unwrap();
+        let exact = format!("{}:{}", pid, target.created);
+        assert!(!ProcessTarget::open(&exact).unwrap().exited());
+        let wrong = format!("{}:{}", pid, target.created.saturating_add(1));
+        assert!(ProcessTarget::open(&wrong).is_err());
     }
 }

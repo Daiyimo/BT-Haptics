@@ -690,7 +690,15 @@ pub fn run(
     let Some(initial) = session.startup_settings()? else {
         return Ok(());
     };
-    let _com = Com::initialize()?;
+    let adapter_only = initial.sound.adapter;
+    if adapter_only && source.is_some() {
+        return Err("AUDIO_SOURCE_CHANGED".into());
+    }
+    let _com = if adapter_only {
+        None
+    } else {
+        Some(Com::initialize()?)
+    };
     let target = source.map(ProcessTarget::open).transpose()?;
     // The bridge already samples the selected physical controller once
     // per report. Reuse that sample for press gating in combined mode.
@@ -714,18 +722,35 @@ pub fn run(
         } else {
             reconnect_until
         };
-        let Some(capture) = super::open_capture(&session, retry_until, target.as_ref())? else {
+        let capture = capture_for_scope(adapter_only, || {
+            super::open_capture(&session, retry_until, target.as_ref())
+        })?;
+        if !adapter_only && capture.is_none() {
             break;
-        };
+        }
         generation = generation.saturating_add(1);
+        let (endpoint_id, endpoint_name, capture_rate, ready_event) = match capture.as_ref() {
+            Some(capture) => (
+                capture.id.clone(),
+                capture.name.clone(),
+                capture.rate(),
+                capture.ready_event.is_some(),
+            ),
+            None => (
+                "bth1-local-udp".to_owned(),
+                "本机 BTH1 adapter（未认证发送方身份）".to_owned(),
+                48_000,
+                false,
+            ),
+        };
         crate::win::report::control(format!(
             "AUDIO_ENDPOINT {generation}\t{}\t{}",
-            super::field(&capture.id),
-            super::field(&capture.name)
+            super::field(&endpoint_id),
+            super::field(&endpoint_name)
         ))?;
         crate::win::report::control("READY".into())?;
         let mut dsp = Pipeline::new(
-            capture.rate(),
+            capture_rate,
             initial.adaptive_mode.unwrap_or(target.is_some()),
             true,
         );
@@ -747,13 +772,14 @@ pub fn run(
         let mut map_timing = Timing::default();
         crate::win::report::control(format!(
             "AUDIO_WAKE {}",
-            if capture.ready_event.is_some() {
-                "event"
-            } else {
-                "timer"
-            }
+            if ready_event { "event" } else { "timer" }
         ))?;
-        while !session.wait_for_audio_or_stop(capture.ready_event.as_ref(), 5)? {
+        while !session.wait_for_audio_or_stop(
+            capture
+                .as_ref()
+                .and_then(|capture| capture.ready_event.as_ref()),
+            5,
+        )? {
             let now = Instant::now();
             if now >= stable_at {
                 reconnect_until = None;
@@ -762,6 +788,15 @@ pub fn run(
                 return Err("AUDIO_PROCESS_EXITED".into());
             }
             let mut settings = session.settings(0)?;
+            if settings.sound.adapter != adapter_only {
+                if let Some(mix) = &mix {
+                    mix.clear();
+                }
+                if let Some(motors) = &mut motors {
+                    motors.finish()?;
+                }
+                return Err("AUDIO_SOURCE_CHANGED".into());
+            }
             let bridge_buttons = mix.as_ref().map(|audio| audio.input(&mut settings));
             let adaptive = settings.adaptive_mode.unwrap_or(target.is_some());
             if previous_settings != Some(settings) {
@@ -805,7 +840,9 @@ pub fn run(
                 }
             }
             let capture_begin = Instant::now();
-            let captured = capture.drain(|frame| dsp.push(frame, gain));
+            let captured = capture.as_ref().map_or(Ok(false), |capture| {
+                capture.drain(|frame| dsp.push(frame, gain))
+            });
             capture_dsp_timing.add(capture_begin.elapsed());
             match captured {
                 Ok(true) => {
@@ -827,6 +864,15 @@ pub fn run(
                     crate::win::report::control(format!("AUDIO_CAPTURE_ERROR {error}"))?;
                     break;
                 }
+            }
+            if target.as_ref().is_some_and(ProcessTarget::exited) {
+                if let Some(mix) = &mix {
+                    mix.clear();
+                }
+                if let Some(motors) = &mut motors {
+                    motors.finish()?;
+                }
+                return Err("AUDIO_PROCESS_EXITED".into());
             }
             let map_begin = Instant::now();
             let selected = adapter.pcm.as_ref().unwrap_or(&dsp);
@@ -862,7 +908,9 @@ pub fn run(
                     crate::dsp::percent(native.into_iter().fold(0., f32::max)),
                     Default::default(),
                 )
-            } else if adapter.pcm.is_some() || target.is_some() || last_audio.is_some() {
+            } else if adapter.pcm.is_some()
+                || (!adapter_only && (target.is_some() || last_audio.is_some()))
+            {
                 (
                     selected.render(&settings, &mut gate_rhythm),
                     selected.resistance(),
@@ -879,6 +927,15 @@ pub fn run(
             let blocked = gate_buttons(&settings, &mut output, buttons);
             if settings.adaptive_share.is_none() {
                 gate_rhythm(&mut output);
+            }
+            if target.as_ref().is_some_and(ProcessTarget::exited) {
+                if let Some(mix) = &mix {
+                    mix.clear();
+                }
+                if let Some(motors) = &mut motors {
+                    motors.finish()?;
+                }
+                return Err("AUDIO_PROCESS_EXITED".into());
             }
             diagnostics.observe(&settings, output, &effects, blocked, bound);
             map_timing.add(map_begin.elapsed());
@@ -919,7 +976,10 @@ pub fn run(
                 report_levels(bound, level, output, &effects);
                 report = now;
             }
-            if target.is_none() && now.duration_since(endpoint) >= Duration::from_secs(1) {
+            if let Some(capture) = &capture
+                && target.is_none()
+                && now.duration_since(endpoint) >= Duration::from_secs(1)
+            {
                 endpoint = now;
                 if Capture::default_endpoint_id().is_ok_and(|id| id != capture.id) {
                     break;
@@ -942,9 +1002,37 @@ pub fn run(
     Ok(())
 }
 
+// External input is independent of Windows audio. Keep the actual opener
+// behind this branch so the no-capture contract is regression-testable.
+fn capture_for_scope<T, E>(
+    adapter_only: bool,
+    open: impl FnOnce() -> std::result::Result<Option<T>, E>,
+) -> std::result::Result<Option<T>, E> {
+    if adapter_only { Ok(None) } else { open() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_only_never_calls_wasapi_opener() {
+        let mut calls = 0;
+        let none = capture_for_scope(true, || {
+            calls += 1;
+            Ok::<_, ()>(Some(1))
+        })
+        .unwrap();
+        assert_eq!(none, None);
+        assert_eq!(calls, 0);
+        let some = capture_for_scope(false, || {
+            calls += 1;
+            Ok::<_, ()>(Some(1))
+        })
+        .unwrap();
+        assert_eq!(some, Some(1));
+        assert_eq!(calls, 1);
+    }
 
     #[test]
     fn gap_clears_output_but_keeps_the_voice_front_end() {

@@ -9,7 +9,7 @@ import { bindGameLibrary } from "./game-library.js";
 import { addPreset, importPresets, savePresetList } from "./presets.js";
 import { applyGripCompatible, applyProfileToForm, applySavedProfile, changeResponse, resetProfile, saveProfile, setMode } from "./profile.js";
 import { navigateTo, renderRoute, setView } from "./routing.js";
-import { gameOnly, refreshAudioProcesses, refreshRearEndpoints, refreshSetupAudio, renderSession, apexTarget, validApexTarget, rearTarget, telemetryTarget, sourceTargetBlocked, usesGameAudio } from "./session-view.js";
+import { gameOnly, refreshAudioProcesses, refreshRearEndpoints, refreshSetupAudio, renderSession, apexTarget, validApexTarget, rearTarget, telemetryTarget, sourceTargetBlocked, usesGameAudio, audioSourceScope } from "./session-view.js";
 import { adapterInputChange, adapterInputSwitchNotice, applyReplacementSourceMode, applySourceMode, markManualSourceMode, restoreSourceModeUndo, sourceModeDescription, sourceModeLabel, sourceModeMotorIssue, sourceModeOf, sourceModeStartBlocker, sourceModeSwitchNotice, sourceModeUndoSnapshot } from "./source-modes.js";
 import { bindRack } from "./effect-rack.js";
 import { bindSticks } from "./stick-tuning.js";
@@ -28,6 +28,7 @@ export async function toggleSession() {
   const device = selectedDevice();
   const mode = state.mode;
   const selection = state.loadRevision, edit = state.editRevision;
+  const scope = mode === "dualsense" ? ($("dsAudioVibration").checked ? "ds-system" : "ds-native") : audioSourceScope();
   const audioProcessId = usesGameAudio() ? state.audioProcessId : "";
   const rear = rearTarget();
   const ring = apexTarget();
@@ -37,6 +38,9 @@ export async function toggleSession() {
   if (!activeSession() && (!device || selectedDevice()?.id !== device.id)) return;
   const isolatePhysical = mode === "dualsense" && isolationRequested();
   if (!activeSession() && mode === "dualsense") {
+    if ($("dsAudioVibration").checked && $("dsSystemAudio")?.checked !== true) {
+      toast("请先明确授权 DualSense 全电脑声音附加震动，或关闭附加音频。", true); return;
+    }
     if (!isolatePhysical && !await confirmVisiblePad()) return;
     // Polling continues behind the dialog. Never interpret confirmation as a stop
     // or start another device if the selection changed in the meantime.
@@ -56,7 +60,7 @@ export async function toggleSession() {
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;
       if (!device || device.id !== state.selectedId || selectedDevice()?.id !== device.id
-          || selection !== state.loadRevision || edit !== state.editRevision || (rear && rear !== rearTarget()) || (ring && ring !== apexTarget()) || (telemetry && JSON.stringify(telemetry)!==JSON.stringify(telemetryTarget())) || (audioProcessId && audioProcessId !== state.audioProcessId)) return;
+          || selection !== state.loadRevision || edit !== state.editRevision || (rear && rear !== rearTarget()) || (ring && ring !== apexTarget()) || (telemetry && JSON.stringify(telemetry)!==JSON.stringify(telemetryTarget())) || (audioProcessId && audioProcessId !== state.audioProcessId) || (mode === "audio" && (scope !== audioSourceScope() || sourceTargetBlocked())) || (mode === "dualsense" && (scope !== (state.dualSense?.audioVibration ? "ds-system" : "ds-native") || scope === "ds-system" && state.dualSense?.audioSourceExplicit !== true))) return;
       const sourceIssue = mode === "audio" ? sourceModeStartBlocker(state.profile, editableDevice()) : "";
       if (sourceIssue) {
         toast(sourceIssue, true);
@@ -71,7 +75,7 @@ export async function toggleSession() {
       await request("/api/session/start", {
         method: "POST",
         headers: tag ? { "If-Match": tag } : {},
-        body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id,
+        body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id, audioSourceScope: scope,
           ...(mode === "dualsense" && { isolatePhysical }), ...(audioProcessId && { audioProcessId }), ...(rear && { rearEndpointId:rear.id, rearChannelMask:rear.mask }), ...(ring && {apexMappingName:ring.mapping,apexProducerIdentity:ring.identity}),...(telemetry||{}) })
       });
     }
@@ -199,6 +203,8 @@ export function changeAdapterInput() {
     return false;
   }
   state.profile = plan.profile;
+  state.audioProcessId = ""; state.suggestGame = false;
+  if ($("setupSystemAudio")) $("setupSystemAudio").checked = state.profile.audioSourceExplicit === true;
   markDirty();
   renderSession(state.session);
   return true;
@@ -380,6 +386,19 @@ export function bindEvents() {
     if (["rear","apex-ring","telemetry"].includes($("flydigiInputSource").value) && sourceModeOf(state.profile) !== "custom") { applyProfileToForm(); return; }
     state.audioProcessId = ""; state.rearSelection = null; state.apexRingSelection=null; $("setupTelemetryFormat").value=""; $("setupApexMapping").value=""; $("setupApexIdentity").value=""; state.suggestGame = false;
     state.profile.flydigiInputSource = $("flydigiInputSource").value;
+    state.profile.audioSourceExplicit = state.profile.flydigiInputSource === "system";
+    if ($("setupSystemAudio")) $("setupSystemAudio").checked = state.profile.audioSourceExplicit;
+    updateAudioResponseControls(); loadChannel(); markDirty("audio"); renderSession(state.session); refreshSetupAudio();
+  });
+  $("setupSystemAudio")?.addEventListener("change", () => {
+    if (activeSession() || state.loading || state.saving || state.busy || !state.profile) { applyProfileToForm(); return; }
+    const enabled = $("setupSystemAudio").checked;
+    state.profile.audioSourceExplicit = enabled;
+    state.audioProcessId = ""; state.suggestGame = false;
+    if (editableDevice()?.brand === "flydigi") {
+      state.profile.flydigiInputSource = enabled ? "system" : "process";
+      $("flydigiInputSource").value = state.profile.flydigiInputSource;
+    }
     markDirty("audio"); renderSession(state.session); refreshSetupAudio();
   });
   $("flydigiGripStyle")?.addEventListener("change", () => {
@@ -396,9 +415,9 @@ export function bindEvents() {
     const current = readProfileFromForm();
     state.profile = changeResponse(current, response);
     state.profile = sanitizeProfileForDevice(state.profile, editableDevice());
-    if (response !== "adaptive") {
-      state.audioProcessId = "";
-      state.suggestGame = false;
+    if (response !== current.audioResponse) {
+      state.audioProcessId = ""; state.suggestGame = false;
+      if (["adaptive","forza"].includes(response)) state.profile.audioSourceExplicit = false;
     }
     applyProfileToForm();
     markDirty();
@@ -415,7 +434,7 @@ export function bindEvents() {
       return;
     }
     if (!confirmDiscardUnsaved("套用音乐节奏方案会替换未保存的音频参数。继续吗？", "audio")) return;
-    const candidate = { ...buildMusicRhythmProfile(current, device), sourceMode: "custom" };
+    const candidate = { ...buildMusicRhythmProfile(current, device), sourceMode: "custom", audioSourceExplicit: current.audioSourceExplicit === true };
     const plan = applyReplacementSourceMode(candidate, current, device);
     if (!plan.ok) return toast(plan.issue, true);
     if (plan.changedMode && !confirm(sourceModeSwitchNotice(sourceModeOf(current), sourceModeOf(plan.profile)))) return;
@@ -425,7 +444,8 @@ export function bindEvents() {
     state.suggestGame = false;
     applyProfileToForm(); markDirty();
     renderSession(state.session);
-    toast("已套用六通道音乐节奏方案，保存配置后启动；左右参数与频段曲线已一起更新。");
+    refreshSetupAudio();
+    toast("已套用六通道音乐节奏方案。请选择播放器进程，或明确开启全电脑声音后启动。");
   });
   $("gripCompatible").addEventListener("click", applyGripCompatible);
   $("restoreAudioGrip").addEventListener("click", () => {
@@ -465,7 +485,12 @@ export function bindEvents() {
     });
   }
 
-  for (const id of ["dsMotion","dsTouch","dsEffects","dsTriggerVibration","dsAudioVibration"]) $(id).addEventListener("change", () => markDirty("dualsense"));
+  for (const id of ["dsMotion","dsTouch","dsEffects","dsTriggerVibration"]) $(id).addEventListener("change", () => markDirty("dualsense"));
+  $("dsAudioVibration").addEventListener("change", () => {
+    if ($("dsSystemAudio")) { $("dsSystemAudio").checked = false; $("dsSystemAudioRow").hidden = !$("dsAudioVibration").checked; }
+    markDirty("dualsense"); renderSession(state.session);
+  });
+  $("dsSystemAudio")?.addEventListener("change", () => { markDirty("dualsense"); renderSession(state.session); });
   $("dsIsolationClear").addEventListener("click", () => {
     setIsolationChoice(false);
     renderSession(state.session);

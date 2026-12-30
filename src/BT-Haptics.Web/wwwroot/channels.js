@@ -18,7 +18,7 @@ export function flydigiGripStyle(value) {
   return value === "rich" ? "rich" : "clear";
 }
 
-export function flydigiInputSource(value) { return ["process", "rear", "apex-ring", "telemetry"].includes(value) ? value : "system"; }
+export function flydigiInputSource(value) { return ["system", "rear", "apex-ring", "telemetry"].includes(value) ? value : "process"; }
 
 export function cloneProfile(profile) {
   return {
@@ -147,7 +147,8 @@ export function readProfileFromForm() {
   const controls = capabilityControls(device);
   profile.sourceMode = sourceModeOf(profile);
   profile.audioResponse = $("audioResponse").value;
-  if (flydigiGripStyleAvailable(device)) { profile.flydigiGripStyle = flydigiGripStyle($("flydigiGripStyle")?.value ?? profile.flydigiGripStyle); profile.flydigiInputSource = flydigiInputSource($("flydigiInputSource")?.value ?? profile.flydigiInputSource); }
+  if ($("setupSystemAudio")) profile.audioSourceExplicit = $("setupSystemAudio").checked;
+  if (flydigiGripStyleAvailable(device)) { profile.flydigiGripStyle = flydigiGripStyle($("flydigiGripStyle")?.value ?? profile.flydigiGripStyle); profile.flydigiInputSource = flydigiInputSource($("flydigiInputSource")?.value ?? profile.flydigiInputSource); profile.audioSourceExplicit = profile.flydigiInputSource === "system" && profile.audioSourceExplicit === true; }
   profile.blendEnabled = $("blendEnabled").checked;
   profile.adaptiveShare = Number($("blendRatio").value);
   profile.rack = readRack();
@@ -239,9 +240,12 @@ export function loadChannel() {
     : override || common;
   $("channelOverride").checked = !!override;
   $("channelGain").closest(".range-field").hidden = index >= 4;
+  const telemetry=editableDevice()?.brand==="flydigi"&&$("flydigiInputSource")?.value==="telemetry";
   for (const input of [$("channelGain"), $("channelSensitivity"), $("channelThreshold"), ...document.querySelectorAll("#bandGrid input")]) {
-    input.disabled = !override;
+    input.disabled = !override || telemetry&&input!==$("channelGain");
   }
+  for(const id of ["channelSensitivity","channelThreshold"]) {const row=$(id).closest?.("label");if(row)row.hidden=telemetry;}
+  if($("bandGrid"))$("bandGrid").hidden=telemetry;
   setRange("channelGain", channel.gain, "channelGainValue");
   setRange("channelSensitivity", channel.sensitivity, "channelSensitivityValue");
   setRange("channelThreshold", channel.threshold, "channelThresholdValue");
@@ -263,15 +267,16 @@ export function updateChannelFromForm(editCurve = false) {
     channels[index] = null;
   } else {
     const existing = channels[index] || commonChannel(readProfileFromForm(), index);
+    const telemetry=editableDevice()?.brand==="flydigi"&&$("flydigiInputSource")?.value==="telemetry";
     const curve = [...document.querySelectorAll("#bandGrid input")].map((input) => Number(input.value));
     channels[index] = {
       ...existing,
       followTriggerResponse: index >= 4 && editCurve && !!existing.followTriggerResponse,
       gain: Number($("channelGain").value),
-      sensitivity: Number($("channelSensitivity").value),
-      threshold: Number($("channelThreshold").value),
-      curve: editCurve ? curve : existing.curve,
-      points: editCurve ? null : existing.points
+      sensitivity: telemetry ? existing.sensitivity : Number($("channelSensitivity").value),
+      threshold: telemetry ? existing.threshold : Number($("channelThreshold").value),
+      curve: !telemetry&&editCurve ? curve : existing.curve,
+      points: !telemetry&&editCurve ? null : existing.points
     };
   }
   state.profile.channels = channels;

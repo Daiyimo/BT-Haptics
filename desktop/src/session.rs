@@ -173,9 +173,76 @@ fn flydigi_worker_args(
     ]
 }
 
+// The saved intent and this start request must agree. A preset title is never
+// an authorization to capture the full Windows mix.
+pub(crate) fn requested_audio_scope(
+    device: &Value,
+    profile: &Value,
+    request: &Value,
+) -> Result<&'static str> {
+    let explicit = profile["audioSourceExplicit"] == true;
+    let response = field(profile, "audioResponse");
+    let adapter = profile["adapterInput"] == true && config::source_mode(profile) == "custom";
+    let scope = if device["brand"] == "flydigi" {
+        match field(profile, "flydigiInputSource") {
+            "system" if explicit => "system",
+            "process" => "process",
+            "rear" => "rear",
+            "apex-ring" => "apex-ring",
+            "telemetry" => "telemetry",
+            _ => {
+                return Err(config::invalid(
+                    "请先明确选择飞智音源；不会自动采集全电脑声音。",
+                ));
+            }
+        }
+    } else if response == "forza" {
+        ensure!(
+            !adapter,
+            config::conflict("遥测与外部适配器不能同时作为音源。")
+        );
+        "telemetry"
+    } else if adapter {
+        ensure!(
+            matches!(response, "rhythm" | "adaptive"),
+            config::invalid("外部适配器仅支持节奏/自适应管线。")
+        );
+        "adapter"
+    } else if response == "adaptive" || (response == "rhythm" && !explicit) {
+        "process"
+    } else if explicit {
+        "system"
+    } else {
+        return Err(config::invalid(
+            "请先明确选择全电脑声音；当前连续握把模式不支持指定进程。",
+        ));
+    };
+    ensure!(
+        field(request, "audioSourceScope") == scope,
+        config::conflict("音源选择已变更，请重新核对后启动。")
+    );
+    let target = field(request, "audioProcessId");
+    let process_valid = target.len() <= 32
+        && target.split_once(':').is_some_and(|(a, b)| {
+            a.bytes().all(|c| c.is_ascii_digit())
+                && b.bytes().all(|c| c.is_ascii_digit())
+                && a.parse::<u32>().unwrap_or(0) > 0
+                && b.parse::<u64>().unwrap_or(0) > 0
+        });
+    ensure!(
+        if scope == "process" {
+            process_valid
+        } else {
+            request["audioProcessId"].is_null()
+        },
+        config::invalid("请先选择有效音频进程，或在其他音源中移除进程目标。")
+    );
+    Ok(scope)
+}
+
 // Mutually exclusive, exact source arguments. Never turn a missing target into system playback.
 fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> {
-    let source = profile["flydigiInputSource"].as_str().unwrap_or("system");
+    let source = profile["flydigiInputSource"].as_str().unwrap_or("");
     let process = field(request, "audioProcessId");
     let rear = field(request, "rearEndpointId");
     let mask = request["rearChannelMask"].as_u64();
@@ -223,7 +290,15 @@ fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> 
     let valid_rear =
         !rear.is_empty() && rear.len() <= 256 && rear.bytes().all(|b| b.is_ascii_graphic());
     match source {
-        "system" if no_telemetry && no_process && no_rear && no_ring => Ok(vec!["system".into()]),
+        "system"
+            if profile["audioSourceExplicit"] == true
+                && no_telemetry
+                && no_process
+                && no_rear
+                && no_ring =>
+        {
+            Ok(vec!["system".into()])
+        }
         "process" if no_telemetry && valid_process && no_rear && no_ring => {
             Ok(vec!["process".into(), process.into()])
         }
@@ -630,9 +705,21 @@ impl Session {
         } else {
             Mode::Native
         };
-        if mode == Mode::Audio {
+        let audio_scope = if mode == Mode::Audio {
             config::start_guard(&device, &profile)?;
-        }
+            Some(requested_audio_scope(&device, &profile, request)?)
+        } else {
+            if mode == Mode::Native && profile["audioVibration"] == true {
+                ensure!(
+                    profile["audioSourceExplicit"] == true
+                        && field(request, "audioSourceScope") == "ds-system",
+                    config::invalid(
+                        "DualSense 附加音频包含全电脑声音，请先明确授权；原生 DS 触觉可单独使用。"
+                    )
+                );
+            }
+            None
+        };
         let isolated =
             mode == Mode::Native && (app.opt.isolated || request["isolatePhysical"] == true);
         if mode == Mode::Native
@@ -738,28 +825,25 @@ impl Session {
             } else {
                 cmd.args(["--studio-calibration", &name, &host, pid, path]);
             }
-            if !flydigi && response == "adaptive" {
-                let process = field(request, "audioProcessId");
-                if !(process.len() <= 32
-                    && process.split_once(':').is_some_and(|(a, b)| {
-                        a.parse::<u32>().unwrap_or(0) > 0 && b.parse::<u64>().unwrap_or(0) > 0
-                    }))
-                {
-                    return Err(config::invalid("请先选择正在播放声音的游戏进程。"));
-                }
-                cmd.args(["--adaptive-process", process]);
-            } else if !flydigi {
-                if !request["audioProcessId"].is_null() {
-                    return Err(config::conflict("音频响应方式已切换，请重新选择音源。"));
-                }
-                if native {
-                    cmd.arg(if response == "forza" {
-                        "--forza-horizon-5"
-                    } else {
-                        "--native-rhythm"
-                    });
+            if !flydigi {
+                match audio_scope {
+                    Some("process") => {
+                        cmd.args(["--adaptive-process", field(request, "audioProcessId")]);
+                    }
+                    Some("telemetry") => {
+                        cmd.arg("--forza-horizon-5");
+                    }
+                    Some("adapter") => {
+                        cmd.arg("--native-rhythm");
+                    }
+                    Some("system") if native => {
+                        cmd.arg("--native-rhythm");
+                    }
+                    Some("system") => {}
+                    _ => return Err(config::invalid("不支持的北通音源。")),
                 }
             }
+            status["audioSourceScope"] = json!(audio_scope);
             status["engine"] = json!(label(&device, &profile));
             let link = Link::audio(&name)?;
             (
@@ -1011,10 +1095,18 @@ impl Session {
                         config::conflict("请先停止飞智音频会话再切换握把层次风格。")
                     );
                 }
+                ensure!(
+                    (r.profile["audioSourceExplicit"] == true)
+                        == (body["audioSourceExplicit"] == true)
+                        && (r.profile["adapterInput"] == true) == (body["adapterInput"] == true)
+                        && r.profile["gamePreset"] == body["gamePreset"],
+                    config::conflict("请先停止会话再切换音源或游戏。")
+                );
                 let a = field(&r.profile, "audioResponse");
                 let b = field(&body, "audioResponse");
-                let mixed =
-                    session.is_some() && [a, b].iter().all(|m| matches!(*m, "rhythm" | "adaptive"));
+                let mixed = session.is_some()
+                    && r.status["audioSourceScope"] == "process"
+                    && [a, b].iter().all(|m| matches!(*m, "rhythm" | "adaptive"));
                 ensure!(
                     mixed
                         || (a == b
@@ -2418,7 +2510,7 @@ mod tests {
         let profile = json!({"audioResponse":"rhythm","trigger":true,"triggerPress":true,
             "grip":true,"audioGrip":true});
         let request = json!({"mode":"audio","pid":"5173","deviceId":"a".repeat(64),
-            "audioProcessId":"123:456"});
+            "audioProcessId":"123:456","audioSourceScope":"system"});
         let mut session = Session::default();
         let error = session.start(&app, &request, device, profile).unwrap_err();
         assert_eq!(config::error_status(&error), Some(412), "{error}");
@@ -2463,8 +2555,90 @@ mod tests {
     }
 
     #[test]
+    fn explicit_source_scope_disallows_implicit_system_and_wrong_target() {
+        let north = json!({"brand":"beitong"});
+        let fly = json!({"brand":"flydigi"});
+        let process = json!({"audioSourceScope":"process","audioProcessId":"12:34"});
+        let system = json!({"audioSourceScope":"system"});
+        let bare = json!({"audioResponse":"rhythm","sourceMode":"custom"});
+        assert!(requested_audio_scope(&north, &bare, &json!({})).is_err());
+        assert!(requested_audio_scope(&north, &bare, &system).is_err());
+        assert_eq!(
+            requested_audio_scope(&north, &bare, &process).unwrap(),
+            "process"
+        );
+        let explicit = json!({"audioResponse":"rhythm","audioSourceExplicit":true});
+        assert_eq!(
+            requested_audio_scope(&north, &explicit, &system).unwrap(),
+            "system"
+        );
+        assert!(requested_audio_scope(&north, &explicit, &process).is_err());
+        for response in ["rhythm", "adaptive"] {
+            let adapter =
+                json!({"audioResponse":response,"sourceMode":"custom","adapterInput":true});
+            assert_eq!(
+                requested_audio_scope(&north, &adapter, &json!({"audioSourceScope":"adapter"}))
+                    .unwrap(),
+                "adapter"
+            );
+            assert!(requested_audio_scope(&north, &adapter, &system).is_err());
+            assert!(requested_audio_scope(&north, &adapter, &process).is_err());
+        }
+        assert!(
+            requested_audio_scope(&north, &json!({"audioResponse":"continuous"}), &process)
+                .is_err()
+        );
+        assert_eq!(
+            requested_audio_scope(
+                &north,
+                &json!({"audioResponse":"continuous","audioSourceExplicit":true}),
+                &system
+            )
+            .unwrap(),
+            "system"
+        );
+        assert!(requested_audio_scope(&fly, &json!({}), &system).is_err());
+        assert!(
+            requested_audio_scope(&fly, &json!({"flydigiInputSource":"system"}), &system).is_err()
+        );
+        assert_eq!(
+            requested_audio_scope(
+                &fly,
+                &json!({"flydigiInputSource":"system","audioSourceExplicit":true}),
+                &system
+            )
+            .unwrap(),
+            "system"
+        );
+        for bad in [
+            "",
+            "12:0",
+            "0:34",
+            "12:+34",
+            "12:99999999999999999999999999",
+        ] {
+            assert!(
+                requested_audio_scope(
+                    &fly,
+                    &json!({"flydigiInputSource":"process"}),
+                    &json!({"audioSourceScope":"process","audioProcessId":bad})
+                )
+                .is_err()
+            );
+        }
+        for scope in ["rear", "apex-ring", "telemetry"] {
+            let p = json!({"flydigiInputSource":scope});
+            assert!(requested_audio_scope(&fly, &p, &system).is_err());
+            assert_eq!(
+                requested_audio_scope(&fly, &p, &json!({"audioSourceScope":scope})).unwrap(),
+                scope
+            );
+        }
+    }
+
+    #[test]
     fn flydigi_source_targets_are_explicit_exclusive_and_never_fallback() {
-        let system = json!({});
+        let system = json!({"flydigiInputSource":"system","audioSourceExplicit":true});
         let process = json!({"flydigiInputSource":"process","sourceMode":"deep"});
         let rear = json!({"flydigiInputSource":"rear","sourceMode":"custom"});
         assert_eq!(
@@ -2660,10 +2834,10 @@ X","rearChannelMask":0x33}),
             r.mode = Mode::Audio;
             r.device = device.clone();
             r.profile = json!({"audioResponse":"continuous","sourceMode":"deep",
-                "grip":true,"audioGrip":true,"flydigiGripStyle":"clear"});
+                "grip":true,"audioGrip":true,"flydigiGripStyle":"clear","flydigiInputSource":"process"});
         }
         let error=session.save(&root,&device,"profile",
-            json!({"audioResponse":"continuous","sourceMode":"deep","grip":true,"audioGrip":true,"flydigiGripStyle":"rich"}),
+            json!({"audioResponse":"continuous","sourceMode":"deep","grip":true,"audioGrip":true,"flydigiGripStyle":"rich","flydigiInputSource":"process"}),
             Some(&id),None).unwrap_err();
         assert!(error.to_string().contains("握把层次"), "{error}");
         assert_eq!(

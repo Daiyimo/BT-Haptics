@@ -7,7 +7,10 @@ use std::collections::{HashMap, HashSet};
 pub const RATE: u32 = 48000;
 const MAX_GROUPS: usize = 2000;
 const MAX_SELECTED: usize = 8;
-const MAX_WINDOW: usize = 4800;
+const SOURCE_MAX_AGE: u64 = 4800;
+const SLOT_CAPACITY: usize = 8192;
+// Consumer rejects ring frames at 75ms. Never publish a block already too old.
+const MAX_PUBLISH_AGE: u64 = 3600;
 const BLOCK: usize = 480;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -192,6 +195,12 @@ pub struct MixStats {
     pub overlap: u64,
     pub received_groups: usize,
     pub emitted_blocks: u64,
+    pub consumed_frames: u64,
+    pub overlap_frames: u64,
+    pub stale_frames: u64,
+    pub window_dropped_frames: u64,
+    pub expired_output_frames: u64,
+    pub skipped_timeline_frames: u64,
 }
 pub struct Mixer {
     table: GroupTable,
@@ -239,7 +248,7 @@ impl Mixer {
             last_end: vec![0; n],
             current_pcm: vec![None; n],
             received: HashSet::new(),
-            samples: vec![None; MAX_WINDOW],
+            samples: vec![None; SLOT_CAPACITY],
             freq,
             playout_samples: u64::from(playout_ms) * u64::from(RATE) / 1000,
             next: frame,
@@ -320,21 +329,40 @@ impl Mixer {
             return Err("future audio");
         }
         if h.tick < self.started
-            || current.saturating_sub(start) > MAX_WINDOW as u64
+            || current.saturating_sub(start) > SOURCE_MAX_AGE
             || end <= self.next
         {
             self.stats.stale += 1;
+            self.stats.stale_frames += h.frames as u64;
             return Ok(());
         }
-        let from = start.max(self.next).max(self.last_end[h.group]);
-        if from > start {
-            self.stats.overlap += 1
+        self.advance_expired(current);
+        if end <= self.next {
+            self.stats.stale += 1;
+            self.stats.stale_frames += h.frames as u64;
+            return Ok(());
         }
+        let consumed = start.max(self.next).min(end);
+        self.stats.stale_frames = self
+            .stats
+            .stale_frames
+            .saturating_add(consumed.saturating_sub(start));
+        let from = consumed.max(self.last_end[h.group]).min(end);
+        if from > consumed {
+            self.stats.overlap += 1;
+            self.stats.overlap_frames = self.stats.overlap_frames.saturating_add(from - consumed);
+        }
+        let accepted_end = end.min(self.next.saturating_add(SLOT_CAPACITY as u64));
+        self.stats.window_dropped_frames = self
+            .stats
+            .window_dropped_frames
+            .saturating_add(end.saturating_sub(accepted_end.max(from)));
+        // Recorded rejected tail cannot be replayed by a new sequence.
         self.last_end[h.group] = self.last_end[h.group].max(end);
-        let end = end.min(self.next.saturating_add(MAX_WINDOW as u64));
-        if from >= end {
+        if from >= accepted_end {
             return Ok(());
         }
+        let end = accepted_end;
         self.received.insert(h.group);
         self.stats.received_groups = self.received.len();
         let mut audible = false;
@@ -345,7 +373,7 @@ impl Mixer {
             let r =
                 i16::from_le_bytes(payload[off + 2..off + 4].try_into().unwrap()) as f32 / 32768.;
             audible |= l != 0. || r != 0.;
-            let slot = &mut self.samples[(i % MAX_WINDOW as u64) as usize];
+            let slot = &mut self.samples[(i % SLOT_CAPACITY as u64) as usize];
             if slot.is_none_or(|(tag, _)| tag != i) {
                 *slot = Some((i, [0.; 2]));
             }
@@ -369,12 +397,8 @@ impl Mixer {
             return Err("closed epoch");
         }
         let current = sample_at(now, self.freq)?;
+        self.advance_expired(current);
         let deadline = current.saturating_sub(self.playout_samples);
-        if deadline.saturating_sub(self.next) > MAX_WINDOW as u64 {
-            self.next = deadline.saturating_sub(BLOCK as u64);
-            self.samples.fill(None);
-            self.stats.stale += 1;
-        }
         if self.next.saturating_add(BLOCK as u64) > deadline {
             return Ok(None);
         }
@@ -383,7 +407,7 @@ impl Mixer {
         let selected_count = self.selected.len();
         for (i, dst) in out.iter_mut().enumerate() {
             let index = self.next + i as u64;
-            let slot = &mut self.samples[(index % MAX_WINDOW as u64) as usize];
+            let slot = &mut self.samples[(index % SLOT_CAPACITY as u64) as usize];
             if let Some((_, s)) = slot.take().filter(|(tag, _)| *tag == index) {
                 *dst = if selected_count <= 1 {
                     s.map(|x| x.clamp(-1., 1.))
@@ -395,9 +419,52 @@ impl Mixer {
         }
         self.next += BLOCK as u64;
         self.stats.emitted_blocks += 1;
+        self.stats.consumed_frames += BLOCK as u64;
         let tick = u64::try_from((start as u128 * self.freq as u128) / RATE as u128)
             .map_err(|_| "QPC range")?;
         Ok(Some((tick, out)))
+    }
+
+    fn advance_expired(&mut self, current: u64) {
+        // Skip an arbitrarily long pause in bounded O(capacity), never loop
+        // across elapsed wall time or emit frames older than ring admission.
+        let oldest = current.saturating_sub(MAX_PUBLISH_AGE);
+        if self.next < oldest {
+            let blocks = (oldest - self.next).div_ceil(BLOCK as u64);
+            let next = self
+                .next
+                .saturating_add(blocks.saturating_mul(BLOCK as u64));
+            for slot in &mut self.samples {
+                if slot.is_some_and(|(tag, _)| tag < next) {
+                    *slot = None;
+                    self.stats.expired_output_frames =
+                        self.stats.expired_output_frames.saturating_add(1);
+                }
+            }
+            self.stats.skipped_timeline_frames = self
+                .stats
+                .skipped_timeline_frames
+                .saturating_add(next.saturating_sub(self.next));
+            self.next = next;
+        }
+        let deadline = current.saturating_sub(self.playout_samples);
+        // Lag is now at most 75ms; skip empty blocks until a still-admissible
+        // accepted frame or the next complete-block deadline. New PCM survives.
+        while deadline.saturating_sub(self.next) > BLOCK as u64 {
+            let start = self.next;
+            let end = start.saturating_add(BLOCK as u64);
+            if (start..end).any(|index| {
+                self.samples[(index % SLOT_CAPACITY as u64) as usize]
+                    .is_some_and(|(tag, _)| tag == index)
+            }) {
+                break;
+            }
+            self.next = end;
+            self.stats.skipped_timeline_frames = self
+                .stats
+                .skipped_timeline_frames
+                .saturating_add(BLOCK as u64);
+        }
     }
 
     #[cfg(test)]
@@ -691,5 +758,180 @@ mod tests {
                 .iter()
                 .all(|s| *s == [0.75, -0.5])
         );
+    }
+
+    fn window_mixer(n: usize) -> Mixer {
+        let table = GroupTable::new(
+            (0..n)
+                .map(|i| group(&format!("w{i}"), None, false))
+                .collect(),
+        )
+        .unwrap();
+        Mixer::new_with_playout(table, (0..n).collect(), 48_000, 10_000, 50).unwrap()
+    }
+    fn put_window(m: &mut Mixer, group: usize, frames: usize, tick: u64, seq: u64, now: u64) {
+        let mut payload = Vec::with_capacity(frames * 4);
+        for _ in 0..frames {
+            payload.extend(8192i16.to_le_bytes());
+            payload.extend((-16384i16).to_le_bytes());
+        }
+        m.ingest(
+            AudioHeader {
+                group,
+                frames,
+                tick,
+                seq,
+            },
+            &payload,
+            now,
+        )
+        .unwrap();
+    }
+    fn render_window(
+        m: &mut Mixer,
+        first: u64,
+        last: u64,
+    ) -> std::collections::BTreeMap<u64, [f32; 2]> {
+        let mut nonzero = std::collections::BTreeMap::new();
+        for now in (first..=last).step_by(144) {
+            for _ in 0..4 {
+                let Some((tick, block)) = m.render_timed(now).unwrap() else {
+                    break;
+                };
+                assert!(tick <= now);
+                for (i, sample) in block.into_iter().enumerate() {
+                    if sample != [0., 0.] {
+                        assert!(nonzero.insert(tick + i as u64, sample).is_none());
+                    }
+                }
+            }
+        }
+        nonzero
+    }
+    fn assert_window_packet(out: &std::collections::BTreeMap<u64, [f32; 2]>, tick: u64) {
+        assert_eq!(out.len(), 2048);
+        for i in tick..tick + 2048 {
+            let sample = out.get(&i).expect("hole in accepted frame span");
+            assert!((sample[0] - 0.25).abs() < 1e-6 && (sample[1] + 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn max_packet_window_survives_steady_and_stall_arrival() {
+        for now in [12_800, 12_879] {
+            for future in [0, 240] {
+                let mut m = window_mixer(1);
+                assert!(m.render_timed(now).unwrap().is_none());
+                let tick = now + future;
+                put_window(&mut m, 0, 2048, tick, 0, now);
+                let out = render_window(&mut m, now, tick + 2048 + 2400 + 480 + 144);
+                assert_window_packet(&out, tick);
+                assert_eq!(m.stats().valid, 1);
+                assert_eq!(m.stats().stale, 0);
+                assert_eq!(m.stats().overlap, 0);
+            }
+        }
+        let now = 12_800 + 70 * 48;
+        for tick in [now - 2048, now, now + 240] {
+            let mut m = window_mixer(1);
+            assert!(m.render_timed(12_800).unwrap().is_none());
+            put_window(&mut m, 0, 2048, tick, 0, now);
+            let out = render_window(&mut m, now, tick + 2048 + 2400 + 480 + 144);
+            assert_window_packet(&out, tick);
+            assert_eq!(m.stats().valid, 1);
+            assert_eq!(m.stats().overlap, 0);
+        }
+    }
+
+    #[test]
+    fn max_packet_window_survives_long_handshake_and_eight_same_tick_groups() {
+        let now = 10_000 + 500 * 48;
+        let mut m = window_mixer(1);
+        put_window(&mut m, 0, 480, 10_000, 0, now);
+        let tick = now - 2048;
+        put_window(&mut m, 0, 2048, tick, 1, now);
+        let out = render_window(&mut m, now, tick + 2048 + 2400 + 480 + 144);
+        assert_window_packet(&out, tick);
+        assert_eq!(m.stats().valid, 1);
+        assert!(m.stats().stale >= 1);
+        assert_eq!(m.stats().overlap, 0);
+
+        let now = 12_879;
+        let tick = now + 240;
+        let mut m = window_mixer(8);
+        assert!(m.render_timed(now).unwrap().is_none());
+        for group in 0..8 {
+            put_window(&mut m, group, 2048, tick, group as u64, now);
+        }
+        let out = render_window(&mut m, now, tick + 2048 + 2400 + 480 + 144);
+        assert_eq!(out.len(), 2048);
+        assert_eq!(m.stats().received_groups, 8);
+        assert_eq!(m.stats().valid, 8);
+        assert_eq!(m.stats().stale, 0);
+        assert_eq!(m.stats().overlap, 0);
+    }
+
+    #[test]
+    fn window_accounting_counts_overlap_stale_and_consumed_frames_without_replay() {
+        let mut m = window_mixer(1);
+        let payload = |l: i16| {
+            let mut p = Vec::new();
+            for _ in 0..480 {
+                p.extend(l.to_le_bytes());
+                p.extend(0i16.to_le_bytes());
+            }
+            p
+        };
+        m.ingest(
+            AudioHeader {
+                group: 0,
+                frames: 480,
+                tick: 10_000,
+                seq: 0,
+            },
+            &payload(4096),
+            10_500,
+        )
+        .unwrap();
+        m.ingest(
+            AudioHeader {
+                group: 0,
+                frames: 480,
+                tick: 10_400,
+                seq: 2,
+            },
+            &payload(8192),
+            10_880,
+        )
+        .unwrap();
+        let out = render_window(&mut m, 12_880, 17_440);
+        assert_eq!(out.len(), 880);
+        for t in 10_000..10_480 {
+            assert_eq!(out[&t], [0.125, 0.]);
+        }
+        for t in 10_480..10_880 {
+            assert_eq!(out[&t], [0.25, 0.]);
+        }
+        m.ingest(
+            AudioHeader {
+                group: 0,
+                frames: 480,
+                tick: 10_880,
+                seq: 3,
+            },
+            &payload(16384),
+            17_440,
+        )
+        .unwrap();
+        assert!(render_window(&mut m, 17_440, 22_240).is_empty());
+        let s = m.stats();
+        assert_eq!(s.valid, 2);
+        assert_eq!(s.stale, 1);
+        assert_eq!(s.overlap, 1);
+        assert_eq!(s.skipped_seq, 1);
+        assert!(s.overlap_frames >= 80);
+        assert!(s.stale_frames >= 480);
+        assert!(s.consumed_frames >= 880);
+        assert!(s.skipped_timeline_frames > 0);
     }
 }

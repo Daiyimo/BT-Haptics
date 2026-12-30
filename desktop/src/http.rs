@@ -25,6 +25,8 @@ struct StartRequest {
     #[serde(default)]
     audio_process_id: Option<String>,
     #[serde(default)]
+    audio_source_scope: Option<String>,
+    #[serde(default)]
     rear_endpoint_id: Option<String>,
     #[serde(default)]
     rear_channel_mask: Option<u32>,
@@ -268,6 +270,16 @@ fn motor_test_guard(profile: &Value) -> Result<()> {
         "纯净模式不发送测试震动；请在游戏内测试，或先切换到其他来源模式。"
     );
     Ok(())
+}
+fn managed_apex_name(name: &str) -> bool {
+    name.to_ascii_lowercase()
+        .starts_with(r"local\bthaptics-apex-")
+}
+#[test]
+fn managed_apex_namespace_is_reserved_after_stop() {
+    assert!(managed_apex_name(r"Local\BTHaptics-Apex-old-mix"));
+    assert!(managed_apex_name(r"local\bthaptics-apex-OLD"));
+    assert!(!managed_apex_name(r"Local\external-provider"));
 }
 fn session_start_guard(device: &Value, ds: bool, profile: &Value) -> Result<()> {
     if !ds {
@@ -529,7 +541,10 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             return Ok(Json(json!({"softwareValidated":true,"exactInputStages":9,"feedbackRoles":true,"zeroBarriers":true,"realHardwareValidated":false,"deviceTouched":false,"virtualDeviceAttached":false})).into_response());
         }
         ("GET", ["apex-provider", "status"]) => {
-            let provider = app.provider.lock().unwrap_or_else(|e| e.into_inner());
+            let mut provider = app.provider.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = provider.as_mut() {
+                let _ = p.terminal();
+            }
             return Ok(Json(
                 provider
                     .as_ref()
@@ -552,7 +567,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                     config::conflict("请先结束当前触觉会话。")
                 );
                 ensure!(
-                    provider.as_ref().is_none_or(|p| p.terminal()),
+                    provider.as_mut().is_none_or(|p| p.terminal()),
                     config::conflict("请先停止当前分轨宿主。")
                 );
                 let device_id = field(&body, "deviceId");
@@ -825,6 +840,15 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 return Ok(stale());
             }
             session_start_guard(&d, ds, &profile)?;
+            if !ds {
+                session::requested_audio_scope(&d, &profile, &body)?;
+            } else if profile["audioVibration"] == true {
+                ensure!(
+                    profile["audioSourceExplicit"] == true
+                        && request.audio_source_scope.as_deref() == Some("ds-system"),
+                    config::invalid("请先明确授权 DualSense 全电脑附加音频，或关闭附加音频。")
+                );
+            }
             let managed = {
                 let provider = app.provider.lock().unwrap_or_else(|e| e.into_inner());
                 let snapshot = provider.as_ref().map(|p| p.status());
@@ -840,6 +864,13 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                     );
                     s["sessionId"].as_str().map(str::to_owned)
                 } else {
+                    ensure!(
+                        !request
+                            .apex_mapping_name
+                            .as_deref()
+                            .is_some_and(managed_apex_name),
+                        config::conflict("受管分轨映射已失效或未授权；请重新选择当前提供端。")
+                    );
                     None
                 }
             };
@@ -852,6 +883,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "mode": request.mode,
                 "deviceId": request.device_id,
                 "audioProcessId": request.audio_process_id,
+                "audioSourceScope": request.audio_source_scope,
                 "rearEndpointId": request.rear_endpoint_id,
                 "rearChannelMask": request.rear_channel_mask,
                 "apexMappingName": request.apex_mapping_name,

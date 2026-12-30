@@ -104,7 +104,21 @@ fn exit(app: &App) -> Result<()> {
         let _probe = app.wait_probe();
         let _audio_list = app.wait_audio_list();
         app.session().stop(None)?;
-        *app.provider.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let provider = app
+            .provider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(mut host) = provider {
+            host.stop();
+            if !host.wait_reaped(Duration::from_secs(5)) {
+                *app.provider.lock().unwrap_or_else(|e| e.into_inner()) = Some(host);
+                bail!("未能确认分轨宿主已退出；请手动停止受信任的提供者。");
+            }
+            if host.status()["cleanupUnknown"] == true {
+                alert("分轨宿主已退出，但外部提供者停止未确认。请手动停止该受信任程序。");
+            }
+        }
     }
     let start = Instant::now();
     while app.session().active() {
