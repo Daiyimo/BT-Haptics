@@ -54,9 +54,9 @@ bt-haptics-engine --flydigi-grip-probe-v1 `
 - 运行前关闭旧 BT-Haptics worker、飞智空间站、Steam 等可能占用同一 HID 的软件；探针不会强制关闭它们。不要在用户正在使用手柄或播放器时运行。
 - 自动化单测全部使用 fake transport，不运行真实 CLI 或 HID。独立用户授权真机短脉冲见下。
 
-## 正式连续握把会话核心（未接入）
+## 正式连续握把音频路径（产品集成）
 
-`engine/src/win/direct_grip.rs` 提供下一阶段可复用的 `DirectGripSession`/`OutputTransport`/`GripOwnerFactory` 核心；它**没有**接入 `win/flydigi.rs`、CLI 或 Web/host，因此现有真实 worker 仍保持 `FLYDIGI_OUTPUT_UNVERIFIED` 硬拒绝。
+`engine/src/win/direct_grip.rs` 的 `DirectGripSession`/`OutputTransport`/`GripOwnerFactory` 已由新的产品 typed route `--flydigi-direct-grip-v1` 使用，worker 在 `engine/src/win/flydigi_direct.rs`。旧 `--flydigi-grip` XInput 槽位 worker 仍保持 `FLYDIGI_OUTPUT_UNVERIFIED` 硬拒绝，不自动启动，不依赖 XInput 槽位绑定。
 
 - 正式 owner 复用 `direct_vendor::DirectHidOwner`：同一跨进程专用锁、独占原 handle、相同 PnP/容器/BusReportedDeviceDesc、HIDP typed caps、唯一性、严格 INFO `0x01` 校验；正式连续会话另外限制已真机验证的标准款 type 128、固件 `7.0.4.5`，不把可识别的其他SKU/版本直接开放。`verify_info` 成功前不创建任何 `0x12` 写入路径。
 - `SessionGate` 要求音频已启动、握把设置开启、非纯净模式、正常 session name、父进程存活、host lease 有效；门控不通过时不会调用 `GripOwnerFactory::open`，也不会持续写零。正式入口需由 host 先建立正常 session name/parent lease/audio settings 生命周期，再调用 `start_with_factory`；本轮没有解除任何旧 gate。
@@ -64,12 +64,23 @@ bt-haptics-engine --flydigi-grip-probe-v1 `
 - `last_confirmed_output` 只在写入返回成功后更新；`possible_dirty` 在任何非零写尝试之前置位（超时/错误也可能已输出）。stop、设置关闭、纯净模式、父进程/lease 失效、端点 generation 变化、音频断流/暂停、身份变化或写错误都只对原 owner 做一次归零；不确定时进入终态 `Faulted` 并报告 `zero_uncertain`，不静默重试、不重开、不选择其他 path。`zero_ack_confirmed` 与 `user_feel_verified` 固定为 false；新非零尝试清除过去的zero成功状态。显式停止为主，Drop仅对仍dirty的活跃原owner一次紧急零化。
 - fake `OutputTransport` 测试覆盖：纯/无握把/未启动不打开 owner、INFO 失败无非零、高字节限幅、20 Hz 与最新值合并、稳定音频不误关、stop 零优先、写失败/超时后的单次归零、断连归零失败、owner/身份变化、端点切换和 host/audio freshness。所有单测均为 mock，不创建真实 HID 或输出。
 
+### 产品启动、lease 与状态边界
+
+- Desktop 扫描使用零权限 metadata 验证精确有线 `37D7:2501`、`MI_02&COL01` FFA0:0001、32/32/0、input report04/output report03 typed ValueCaps、同非零容器 USB composite/MI02 父链、present/started、精确 wired bus 描述、唯一物理父设备/唯一 FFA0；不发送 INFO、不读输入、不写设备。`directGripCandidate` 只是候选；启动时 `Session::start` 再调用 `hardware::direct_grip_ready` fresh metadata 复验，不信任客户端 JSON。
+- Host 为 Flydigi 创建独立共享 lease mapping（`engine/src/flydigi_lease.rs`，64 字节，magic `FLGR`、version 1、state、u64 owner token、host `GetTickCount` u32、endpoint generation、u64 parent birth；名称固定前缀 `Local\BTHaptics.FlydigiDirectGripLease.`）。Host 在 active run 的后台监控 tick 刷新；stop、错误、纯净/非 direct route 立即 invalidate。engine 只读验证前缀、token、parent birth、state 和 `GetTickCount` wrapping 1 秒 freshness；不刷新 lease。启动还通过原 parent handle 与 `GetProcessTimes` 校验 parent birth。
+- Host 新 typed route 参数为：`--flydigi-direct-grip-v1 NAME PARENT_PID PRODUCT_ID PATH CONTAINER LEASE_NAME TOKEN_HEX PARENT_BIRTH`；只有严格 profile/settings、正常 WASAPI capture、lease、parent、owner 身份与 INFO 全部通过后才发送 `READY` 或非零输出。worker 不自动重连或切换 path。
+- 默认不自动运行；用户必须显式启动 custom/deep 双握把连续音频。Pure 仍是无应用输出的传统直通；肩键、扳机、机械阻力、适配器输入、全感、DS、浏览器 rumble、4 路马达和厂商 API 均未启用。UI 文案显示 4 个物理反馈位置，但可控握把 2 位置仅为已验证短脉冲候选，持续音频待验收，兼容硬上限 25%；只有真正 `READY` 后显示运行/owner verified。
+
 ## 后续整合边界
 
-- 当前没有正式连续音频 session 入口；后续集成点是把 `DirectGripSession` 放进正常 host/audio worker 生命周期，并保留旧 `FLYDIGI_OUTPUT_UNVERIFIED` gate 直到明确批准。已完成真实低幅单侧短脉冲，正式接入仍需连续音频、拔线停止、长时间watchdog及用户恢复流程验收。
+- 现已接入正式候选入口（仅用户主动启动、精确有线型号/固件复核）。旧 XInput route 仍拒绝真实输出。真实低幅左右单独短脉冲已验；持续音频、拔线停止、长时间 watchdog 及用户恢复流程仍需真机验收。
 - DS 兼容与机械扳机仍不在实写范围。纯离线 V2 decoder 已见 [飞智 DS V2 纯解析](flydigi-ds-v2.md)；`0x10` transport flags、机械 `0x51` Normal0/Race1 typed encoder/单侧归零仍为后续计划，不发送 raw enable/takeover、不尝试 mode 4/5 或 `0x52`，不把 IG 合并 Z 猜成独立 LT/RT；机械效果具有持久性，必须另行授权、回归和人工确认。
 - 正式 session 接入前仍需验证真实物理手感、断电/拔线后的停止时间、长期 watchdog、与桌面 host 的生命周期和用户手动恢复流程；本轮不声称这些已经验证。
 
 ## 独立真机短脉冲验收（2026-12-30）
 
 实际唯一有线 APEX5 `37D7:2501`、固件 `7.0.4.5`、MI02 COL01/FFA0:0001 通过零权限 metadata 预检。用户独立授权各次10%/200ms试验，所有左/右及归零写成功，无误发或自动重试；短间隔初次感知不清，第三次确认实感，第四次确认完全停止。用户再授权仅增加间隔至2秒，隔离实验从 `057ee66` 构建，SHA-256 `73ACFF1EA6FA615E897CD4865C9414E045CD7DA489BC21C6E45A07CC79CD5555`，真实过程2507ms，16:02:53用户明确确认左右单侧分别震动。故已验证**当前有线/固件的独立左右短脉冲**；不宣称连续音频、无线、机械扳机、DS或此次具体物理停止延迟已验。没有读取握把ACK，因此归零发送成功与物理手感分别记录。自动化仍只用mock，不发真机指令。
+
+## 产品候选独立回归（不接触实际设备）
+
+Host lease 固定会话 UUID / token / parent birth，头部只发布一次、仅原子刷新 tick；撤销不可被刷新复活。Engine 实际通过 Win32 进程查询权限测试，启动前及 INFO 后重新读 lease，捕获后再确认，故障/停止优先回零，实际写入频率及归零结果分开记录。Web 只接受完整 typed 有线扫描证据；真实页面的显式 start/stop 在隔离 Chromium mock 验证，未调用实际服务或手柄。尚未宣告连续音频真机通过。

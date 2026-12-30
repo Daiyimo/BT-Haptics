@@ -80,6 +80,8 @@ python -m py_compile tests/e2e/webui_e2e.py
 
 `engine/src/win/direct_grip.rs` 的 fake `OutputTransport` 用例覆盖正式会话门控（纯模式/无握把/未启动不创建 owner）、严格 INFO 前置、64/255 硬限幅、20 Hz 与最新值合并、稳定音频 freshness、stop 零优先、写失败/断线后的单次归零与终态 uncertain。`engine/src/flydigi_ds.rs` 的纯解析用例同时由 engine 与 PadLink 编译，覆盖 32B `04 5A A5 EF`、i16::MIN 保留、Y 派生方向、按钮/方向/独立扳机/IMU 原始偏移、Dpad 多互斥中性、stale 中性和非法帧拒绝。所有用例均为离线 mock/fixture，不打开真实 HID、不发送任何真实握把/DS/扳机命令；旧 `win/flydigi.rs` 真实 worker 仍保持拒绝。
 
+产品直接握把路径另有离线覆盖：Desktop 直接 HID metadata 路径/唯一 wired FFA0 链、`directGripCandidate` 候选与启动 fresh metadata 复验、`config::start_guard` 仅 custom/deep 双握把连续音频、独立 64 字节 lease schema/1 秒 wrapping freshness/host 刷新与失效、parent birth 校验和 `--flydigi-direct-grip-v1` 参数形状；Web `source-modes` 对 direct candidate/legacy/pure/full/适配器的门控，以及 hardware-capabilities 的 4 物理位置/2 可控候选/25% 上限文案。真实设备、正式 launcher、真实浏览器 E2E 和真机输出本轮均未运行。
+
 ### 有线握把 direct_vendor 一次性探针
 
 `engine/src/win/direct_vendor.rs` 的单测只使用 fake transport，不打开真实 HID、不运行 CLI、不发送任何输出。覆盖严格 info/grip typed 帧、Apex 5 SKU/有线/固件校验、HID report descriptor 的 input04/output03 caps、路径/父链/容器/bus/唯一性、16 位高字节转换、50ms pacer/零优先/watchdog，以及预归零、左右低幅 200ms、失败/取消/身份变化/断开时同 handle 归零和不确定状态。自动化不执行真实入口 `--flydigi-grip-probe-v1 <exact-hid-path> <container-hex> --confirm-wired-low-pulse`；独立用户授权的有线7.0.4.5左右短脉冲实际通过，连续音频仍未验；风险、紧急拔线和后续 DS/机械扳机计划见 [有线握把探针](flydigi-grip-probe.md)。
