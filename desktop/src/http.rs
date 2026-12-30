@@ -450,6 +450,84 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let _audio_list = app.begin_audio_list()?;
             return Ok(Json(probe::list(action)?).into_response());
         }
+        ("GET", ["games", "flydigi-catalog"]) => {
+            let rows = flydigi_catalog::load(&app.root).map_err(config::invalid)?;
+            return Ok(
+                Json(json!({"games":rows,"evidence":"catalog-metadata-only"})).into_response(),
+            );
+        }
+        (
+            "POST",
+            [
+                "games",
+                "flydigi-catalog",
+                action @ ("installed" | "import" | "clear"),
+            ],
+        ) => {
+            let _operation = app.begin_operation()?;
+            let rows = match *action {
+                "installed" => {
+                    flydigi_catalog::import_path(&flydigi_catalog::known_local_catalog_path())
+                        .map_err(config::invalid)?
+                }
+                "import" => flydigi_catalog::parse_catalog(
+                    body["text"].as_str().context("请选择JSON文件")?.as_bytes(),
+                )
+                .map_err(config::invalid)?,
+                "clear" => {
+                    flydigi_catalog::clear(&app.root).map_err(config::invalid)?;
+                    Vec::new()
+                }
+                _ => unreachable!(),
+            };
+            if *action != "clear" {
+                flydigi_catalog::save(&app.root, &rows).map_err(config::invalid)?;
+            }
+            return Ok(
+                Json(json!({"games":rows,"evidence":"catalog-metadata-only"})).into_response(),
+            );
+        }
+        ("POST", ["test", "flydigi-ds-software"]) => {
+            let _operation = app.begin_operation()?;
+            let _probe = app.begin_probe()?;
+            ensure!(
+                !app.session().active(),
+                config::conflict("请先停止运行中的触觉会话。")
+            );
+            let bridge = app
+                .opt
+                .bridge
+                .as_ref()
+                .context("此构建没有附带软件桥接。")?;
+            ensure!(
+                !PAD.1.is_empty()
+                    && !ENGINE.1.is_empty()
+                    && fs::read(bridge).is_ok_and(|b| b == PAD.1)
+                    && fs::read(engine()).is_ok_and(|b| b == ENGINE.1),
+                config::conflict("软件自检只使用本项目内嵌且校验一致的桥接。")
+            );
+            let dll = bridge.with_file_name("libVIIPER.dll");
+            let report = probe::execute(
+                bridge,
+                &[
+                    "--flydigi-ds-mock-loopback",
+                    &dll.to_string_lossy(),
+                    &engine().to_string_lossy(),
+                    "--confirm-driverless-software-loopback",
+                ],
+                vec![],
+                12,
+            )?;
+            ensure!(
+                report.contains("exact_asb=9")
+                    && report.contains("native_feedback_roles=verified_fake")
+                    && report.contains("zero_barriers=verified_fake")
+                    && report.contains("raw_lifecycle=verified_fake")
+                    && report.contains("PASS: Flydigi mock-only DS software loopback"),
+                "驱动无关软件自检没有通过。"
+            );
+            return Ok(Json(json!({"softwareValidated":true,"exactInputStages":9,"feedbackRoles":true,"zeroBarriers":true,"realHardwareValidated":false,"deviceTouched":false,"virtualDeviceAttached":false})).into_response());
+        }
         ("GET", ["apex-provider", "status"]) => {
             let provider = app.provider.lock().unwrap_or_else(|e| e.into_inner());
             return Ok(Json(

@@ -6,6 +6,7 @@ mod apex_provider;
 #[path = "../../engine/src/capability.rs"]
 mod capability;
 mod config;
+mod flydigi_catalog;
 #[path = "../../engine/src/flydigi_lease.rs"]
 mod flydigi_lease;
 mod hardware;

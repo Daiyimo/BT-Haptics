@@ -9,6 +9,19 @@ import { activeSession, state } from "./state.js";
 import { audioRoute, capabilityControls, mappedInput as mappedInputEvidence } from "./hardware-capabilities.js";
 
 export function bindGamepadMonitor() {
+  const softwarePanel=document.getElementById("flydigiDsSoftwarePanel");
+  if(softwarePanel){
+    softwarePanel.hidden=!document.documentElement.classList.contains("bridge-native");
+    const button=document.getElementById("flydigiDsSoftwareCheck"),result=document.getElementById("flydigiDsSoftwareResult");
+    button.addEventListener("click",async()=>{
+      if(button.disabled)return;button.disabled=true;result.textContent="正在执行合成输入/反馈回环……";
+      try{
+        const r=await request("/api/test/flydigi-ds-software",{method:"POST",body:"{}",timeoutMs:16000});
+        result.textContent=r.softwareValidated&&r.deviceTouched===false&&r.virtualDeviceAttached===false?`软件通过：${r.exactInputStages}段输入、独立反馈及归零；真实DS设备、独立LT/RT、机械扳机仍未验收。`:"软件自检未通过。";
+      }catch(e){result.textContent=e.message;}finally{button.disabled=false;}
+    });
+  }
+
   "use strict";
   const el = id => document.getElementById(id);
   const page = el("gamepad-test");

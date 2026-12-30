@@ -262,3 +262,21 @@ test("Flydigi grip style is per verified wired route, legacy-safe and guarded du
     assert.equal(nodes.flydigiGripStyleRow.hidden,true);
   } finally {globalThis.document=beforeDoc;Object.assign(state,before);}
 });
+
+
+test("Flydigi catalog templates are independent continuous grip-only presets and never activate native/force paths", async()=>{
+  const {flydigiTemplates,buildGameProfile,gameMixes,gameLevels}=await import("../../src/BT-Haptics.Web/wwwroot/game-presets.js");
+  const d=apexDirect();
+  for(const template of flydigiTemplates){
+    const p=buildGameProfile(template,[],{sourceMode:"custom",flydigiInputSource:"process"},d);
+    assert.equal(p.audioResponse,"continuous");assert.equal(p.flydigiInputSource,"process");
+    assert.ok(p.grip&&p.audioGrip&&!p.shoulder&&!p.trigger&&!p.adaptiveTriggers&&!p.adaptiveResistance&&!p.adapterInput);
+  }
+  for(const game of gameMixes){
+    const p=buildGameProfile(game,gameLevels(game),{sourceMode:"pure"},d);
+    assert.equal(p.sourceMode,"pure");assert.equal(p.audioResponse,"continuous");
+    assert.notEqual(p.adaptiveResistance,true);
+  }
+  const north=buildGameProfile(gameMixes[0],gameLevels(gameMixes[0]),{},devices.S6);
+  assert.equal(north.audioResponse,"adaptive");
+});

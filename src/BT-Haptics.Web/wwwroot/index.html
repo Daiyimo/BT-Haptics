@@ -431,7 +431,7 @@
               <label class="field"><span>飞智输入来源</span><select id="flydigiInputSource" aria-describedby="flydigiInputSourceHint">
                 <option value="system">系统全混音</option><option value="process">指定游戏进程混音</option><option value="rear">四声道后置 PCM（手动）</option><option value="apex-ring">ApexAudio 外部实时混音（手动）</option><option value="telemetry">Forza 公开 UDP 遥测（非音频）</option>
               </select></label>
-              <p id="flydigiInputSourceHint" class="panel-hint">进程混音不等于独立音轨；指定四声道后置只读取明确的后两声道，不代表游戏原生触觉已验证。外部实时混音需要已经运行、明确授权的提供端及其映射，组选择由提供端负责；不是已证明的独立音轨。后置/外部仅自定义可选，切换前停止会话。</p>
+              <p id="flydigiInputSourceHint" class="panel-hint">进程混音不等于独立音轨；指定四声道后置只读取明确的后两声道，不代表游戏原生触觉已验证。外部实时混音需要已经运行、明确授权的提供端及其映射，组选择由提供端负责；不是已证明的独立音轨。飞智直连应用不排他控制游戏自己的 XInput 震动，若只想体验本应用反馈，请在游戏内关闭传统震动；不能称全感混合。后置/外部仅自定义可选，切换前停止会话。</p>
               <p id="flydigiGripStyleHint" class="panel-hint">低频与中高频动态提取，突出短击并抑制持续震动；只控制两个握把的幅值，不等同独立音轨。保存后生效，切换前停止会话。</p>
             </section>
             <p class="panel-hint" id="audioOutputIssue" role="status" hidden></p>
@@ -762,6 +762,18 @@
             <p class="panel-hint public-only">社区预设使用统一档位基线，不提供厂商预设。也可从本机 .cfg 导入震动档位。</p>
           </div>
         </section>
+        <section class="panel" id="flydigiCatalogPanel">
+          <header class="panel-head"><div><h2>飞智本地游戏目录</h2><span>仅导入元数据，不导入厂商效果参数</span></div>
+            <div class="panel-actions"><button type="button" class="secondary-button" id="flydigiCatalogLocal">读取已安装目录</button><button type="button" class="secondary-button" id="flydigiCatalogImport">选择 JSON 文件</button><input type="file" accept=".json" id="flydigiCatalogFile" hidden><button type="button" class="secondary-button" id="flydigiCatalogClear">清除本地目录</button></div></header>
+          <div class="panel-body">
+            <p class="panel-hint">厂商标记仅用于查阅。没有导入下载链接、游戏路径、场景原文、力反馈参数或资产；不代表BT-Haptics已适配该游戏。可自选原创双握把模板保存到当前飞智设备，不自动开启。</p>
+            <p id="flydigiCatalogStatus" aria-live="polite">未读取目录。</p>
+            <div class="setup-field-row"><input id="flydigiCatalogSearch" type="search" placeholder="搜索游戏名称" aria-label="搜索本地游戏目录"><select id="flydigiCatalogTemplate" aria-label="原创握把模板"></select></div>
+            <div id="flydigiTemplateActions" class="panel-actions"><button id="flydigiTemplateSave" type="button" class="secondary-button">为当前飞智保存所选原创模板</button></div>
+            <div id="flydigiCatalogCards" class="game-library"></div>
+            <div class="panel-actions"><button type="button" id="flydigiCatalogPrev" class="secondary-button">上一页</button><span id="flydigiCatalogPage"></span><button type="button" id="flydigiCatalogNext" class="secondary-button">下一页</button></div>
+          </div>
+        </section>
         <div class="panel">
           <header class="panel-head">
             <div><h2>音频触觉预设</h2><span class="bridge-only">DualSense 参数在触觉调节页单独保存</span></div>
@@ -790,6 +802,7 @@
           </div>
           <button class="secondary-button" id="testReset" type="button">重置测试记录</button>
         </div>
+        <section id="flydigiDsSoftwarePanel" class="panel-hint" hidden><button type="button" id="flydigiDsSoftwareCheck" class="secondary-button">飞智 DS 软件兼容自检</button> <span id="flydigiDsSoftwareResult" aria-live="polite">仅合成输入和反馈软件回环，不启用虚拟设备、真实手柄输出或机械扳机。</span></section>
         <p class="test-mode-hint" id="testModeHint">未识别型号仅显示浏览器 XInput 输入与映射表，不点亮物理手柄图，也不读取厂商扩展键。</p>
         <section class="panel test-connection" aria-label="测试设备">
           <div><span class="eyebrow" id="testModeLabel">XINPUT · INPUT TEST</span><h2 id="testConnectionState" aria-live="polite">等待手柄输入</h2><p id="testDeviceName">正在检测手柄输入。</p></div>

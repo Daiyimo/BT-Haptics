@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request, toast } from "./api.js";
+import { renderFlydigiCatalog } from "./flydigi-catalog.js";
 import { cloneProfile, readProfileFromForm, sanitizeProfileForDevice } from "./channels.js";
 import { updateGameAvailability } from "./game-presets.js";
 import { applyLiveMix, applyProfileToForm, setMode } from "./profile.js";
@@ -20,6 +21,7 @@ export function presetApplyIssue(preset) {
 }
 
 export function renderPresets() {
+  renderFlydigiCatalog();
   updateGameAvailability();
   refreshTriggerPresets();
   const list = $("presetList");

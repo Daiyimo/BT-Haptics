@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { toast } from "./api.js";
+import { bindFlydigiCatalog } from "./flydigi-catalog.js";
 import { buildGameProfile, gameBusy, gameLevels, gameMixes, readBetopLevels, updateGameAvailability } from "./game-presets.js";
 import { presetNameError, savePresetList } from "./presets.js";
 import { applyLiveMix, applyProfileToForm, setMode } from "./profile.js";
@@ -68,6 +69,7 @@ async function importBetopFile(file) {
 }
 
 export function bindGameLibrary() {
+  bindFlydigiCatalog({presetNameError,savePresetList});
   const quick = $("quickMix");
   quick.add(new Option("选择游戏方案", ""));
   for (const game of gameMixes) {
@@ -84,7 +86,7 @@ export function bindGameLibrary() {
     add("h3", game.name);
     add("p", game.note);
     const values = add("p", "");
-    values.className = "game-mix";
+    values.className = "game-mix"; values.dataset.gameMixSummary="";
     for (const label of ["肩键 " + mix.shoulderGain + "%", "握把 " + mix.gripGain + "%",
       mix.adaptiveTriggers && mix.triggers ? "LT " + mix.triggers.left.strength + " / RT " + mix.triggers.right.strength : "扳机关闭"]) {
       const value = document.createElement("span");
@@ -98,7 +100,7 @@ export function bindGameLibrary() {
     }
     const footer = add("footer", "");
     const source = document.createElement("small");
-    source.textContent = game.response === "rhythm" ? "节奏脉冲 · 建议起点" : game.source === "BT-Haptics" ? "自适应 · 建议起点" : game.levels ? "自适应 · Fusion-XHaptics" : "自适应 · 统一基线";
+    source.dataset.gameSource=""; source.textContent = game.response === "rhythm" ? "节奏脉冲 · 建议起点" : game.source === "BT-Haptics" ? "自适应 · 建议起点" : game.levels ? "自适应 · Fusion-XHaptics" : "自适应 · 统一基线";
     const apply = document.createElement("button");
     apply.className = "secondary-button";
     apply.type = "button";

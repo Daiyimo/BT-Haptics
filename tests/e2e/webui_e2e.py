@@ -447,6 +447,10 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
     writes = []
     style_writes = []
     provider_writes=[]
+    catalog_writes=[]
+    catalog=[]
+    preset_writes=[]
+    diag_writes=[]
     provider={"stage":"idle"}
     profile_tag = ['"fixture"']
     scan = dict(devices=[device], issue=None)
@@ -468,7 +472,21 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
             profile_tag[0]='"fixture-rich"'
             return route.fulfill(json=profile,headers={'ETag':profile_tag[0]})
         if req.method=='GET' and path=='/api/devices/apex-direct-fixture/presets':
-            return route.fulfill(json=[], headers={'ETag':'"fixture"'})
+            return route.fulfill(json=preset_writes[-1] if preset_writes else [], headers={'ETag':'"fixture"'})
+        if req.method=='PUT' and path=='/api/devices/apex-direct-fixture/presets':
+            preset_writes.append(req.post_data_json)
+            return route.fulfill(json=req.post_data_json,headers={'ETag':'"fixture"'})
+        if req.method=='GET' and path=='/api/games/flydigi-catalog':
+            return route.fulfill(json=dict(games=catalog,evidence='catalog-metadata-only'))
+        if req.method=='POST' and path.startswith('/api/games/flydigi-catalog/'):
+            catalog_writes.append(path);catalog.clear()
+            if path.endswith('/installed'):
+                catalog.extend([dict(gameId='1',name='Synthetic Action',englishName='Action',evidence='catalog-metadata-only',vendorPs5Hint=True),dict(gameId='2',name='Synthetic Racing',englishName='Racing',evidence='catalog-metadata-only',vendorVibrationHint=True)])
+            return route.fulfill(json=dict(games=catalog,evidence='catalog-metadata-only'))
+        if req.method=='POST' and path=='/api/test/flydigi-ds-software':
+            diag_writes.append(req.post_data_json)
+            return route.fulfill(json=dict(softwareValidated=True,exactInputStages=9,feedbackRoles=True,zeroBarriers=True,realHardwareValidated=False,deviceTouched=False,virtualDeviceAttached=False))
+
         if req.method=='GET' and path=='/api/devices/apex-direct-fixture/dualsense':
             return route.fulfill(json=dict(gains=[65]*4,enabled=[True]*4,triggerVibration=False), headers={'ETag':'"fixture"'})
         if req.method=='GET' and path=='/api/audio/default-playback':
@@ -671,6 +689,32 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js');return state.session.state==='stopped';}")
         check('Telemetry stop controls exact fixture session',writes[-1][0]=='/api/session/stop' and len(writes)==10)
+        page.evaluate("location.hash='#presets'")
+        page.locator('#flydigiCatalogLocal').wait_for(state='visible')
+        check('Catalog never imports installed data automatically',not catalog_writes)
+        page.locator('#flydigiCatalogLocal').click()
+        wait_until(page,"document.querySelectorAll('#flydigiCatalogCards article').length===2")
+        check('Metadata cards never present vendor hints as verified game support',
+              '未验BT适配' in page.locator('#flydigiCatalogCards').inner_text() and len(writes)==10)
+        page.locator('#flydigiCatalogSearch').fill('Racing')
+        wait_until(page,"document.querySelectorAll('#flydigiCatalogCards article').length===1")
+        page.locator('#flydigiCatalogTemplate').select_option('flydigi-rich')
+        page.locator('#flydigiCatalogCards button').click()
+        wait_until(page,"async()=>{const {state}=await import('/state.js');return state.presets.length===1;}")
+        p=preset_writes[-1][0]['settings']
+        check('Catalog creates original grip-only preset, not vendor effect data',
+              p.get('flydigiGripStyle')=='rich' and p.get('audioResponse')=='continuous' and p.get('grip') is True and not p.get('adaptiveResistance') and not p.get('trigger') and not p.get('shoulder') and len(writes)==10,repr(preset_writes))
+        page.locator('#flydigiCatalogClear').click()
+        wait_until(page,"document.querySelectorAll('#flydigiCatalogCards article').length===0")
+        check('Catalog clear does not delete saved original presets',len(preset_writes)==1 and catalog_writes[-1].endswith('/clear'))
+        page.evaluate("location.hash='#gamepad-test'")
+        page.locator('#flydigiDsSoftwareCheck').wait_for(state='visible')
+        check('DS software diagnostics never run automatically',not diag_writes)
+        page.locator('#flydigiDsSoftwareCheck').click()
+        wait_until(page,"document.querySelector('#flydigiDsSoftwareResult').textContent.includes('9')")
+        check('Explicit DS software diagnostic reports only mock, no real hardware claim',
+              len(diag_writes)==1 and '未验收' in page.locator('#flydigiDsSoftwareResult').inner_text() and len(writes)==10)
+
 
 
 
@@ -1742,6 +1786,7 @@ def check_706d_ui(page, base, check, out, native):
     wait_until(page, "document.querySelector('#reportRateStatus').textContent.includes('1000Hz')")
     check('KP70C report rate setting loads for the selected fixture',
           page.locator('#reportRate').input_value() == '1000')
+    wait_until(page, "document.querySelector('#usbDriverStatus').textContent.includes('已安装') && document.querySelector('#hidHideDriverStatus').textContent.includes('已安装')")
     check('driver cards distinguish installed from enabled',
           '已安装' in page.locator('#usbDriverStatus').inner_text()
           and '已安装' in page.locator('#hidHideDriverStatus').inner_text())

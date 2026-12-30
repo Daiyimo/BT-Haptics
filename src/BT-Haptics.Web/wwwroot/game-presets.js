@@ -47,6 +47,16 @@ export const gameMixes = [
     kick:[15,20], frequency:27, curve:"soft", echo:true}
 ];
 
+// Original Flydigi grip-only templates. These are not vendor game data and do
+// not claim independent stems, native haptics, force triggers or DS support.
+export const flydigiTemplates = [
+  {id:"flydigi-clear", name:"飞智 · 动作清晰（原创）", flydigiStyle:"clear", response:"continuous"},
+  {id:"flydigi-rich", name:"飞智 · 环境丰富（原创）", flydigiStyle:"rich", response:"continuous"},
+  {id:"flydigi-voice", name:"飞智 · 低语音混合（原创）", flydigiStyle:"rich", response:"continuous",
+    voice:"balanced", harmonic:true},
+  {id:"flydigi-racing", name:"飞智 · 赛车原创（非遥测格式）", flydigiStyle:"clear", response:"continuous"}
+];
+
 export function gameLevels(game) {
   return game.levels ?? betopLevels[game.id];
 }
@@ -69,6 +79,49 @@ export function readBetopLevels(text) {
 }
 
 export function buildGameProfile(game, levels, current = {}, device = null) {
+  if (device?.brand === "flydigi" && device?.provider === "flydigi" && device?.gripContinuous === true) {
+    const style = game.flydigiStyle === "rich" || ["horizon","sim-racing","mecha"].includes(game.id) ? "rich" : "clear";
+    const originalGain=style==="rich"?45:50;
+    return {
+      closeAction: current.closeAction || "ask",
+      audioResponse: "continuous",
+      sourceMode: ["custom","deep","pure"].includes(current.sourceMode)?current.sourceMode:"custom",
+      flydigiInputSource: current.flydigiInputSource ?? "system",
+      gamePreset: game.id,
+      grip: true,
+      audioGrip: true,
+      gripGain: originalGain,
+      gripThreshold: 5,
+      shoulder: false,
+      shoulderGain: 0,
+      trigger: false,
+      kick: 0,
+      base: 0,
+      start: 0,
+      frequency: 0,
+      sensitivity: 100,
+      triggerThreshold: 0,
+      triggerPress: false,
+      shoulderPress: false,
+      adaptiveTriggers: false,
+      adaptiveResistance: false,
+      adaptiveShoulderEcho: false,
+      adaptiveGripCurve: "linear",
+      blendEnabled: false,
+      adaptiveShare: 0,
+      mixGrip: false,
+      adapterInput: false,
+      channels: null,
+      dialogueStrength: 0,
+      bgm: false,
+      voiceFilter: game.voice ?? "off",
+      impactProtection: true,
+      focusEffects: true,
+      harmonicSuppression: game.harmonic === true,
+      autoGain: false,
+      flydigiGripStyle: style
+    };
+  }
   const controls = device ? capabilityControls(device) : null;
   const canShoulder = !controls || controls.shoulders;
   const canGrip = !controls || controls.grips;
@@ -123,7 +176,7 @@ export function suggestedProcess(game, sources) {
 }
 
 export function gameBusy() {
-  return !state.profile || state.loading || state.saving || state.presetsBusy || state.motorTesting ||
+  return (activeSession()&&selectedDevice()?.gripContinuous===true) || !state.profile || state.loading || state.saving || state.presetsBusy || state.motorTesting ||
     state.busy || state.resetting || state.serviceDisconnected || !!liveMixIssue();
 }
 
@@ -142,6 +195,15 @@ export function updateGameAvailability() {
   for (const button of $("gameCards").querySelectorAll("button")) {
     button.disabled = !!busy || (!state.demo && !supported);
   }
+  const flydigi=selectedDevice()?.brand==="flydigi"&&selectedDevice()?.gripContinuous===true;
+  for(const node of $("gameCards").querySelectorAll("[data-game-mix-summary]")){
+    node.hidden=flydigi;
+  }
+  if(flydigi) $("gameHelp").textContent=busy?"请先结束当前会话再应用飞智原创模板。":"这些游戏名称仅作索引；飞智将应用原创双握把连续模板，不继承北通六通道或厂商专有预设。";
   $("copyGameMixes").disabled = !!busy || !supported || !state.presetTag;
-  $("importBetop").disabled = !!busy || !supported || !state.presetTag;
+  $("importBetop").disabled = flydigi || !!busy || !supported || !state.presetTag;
+  for(const node of $("gameCards").querySelectorAll("[data-game-source]")){
+    if(flydigi){node.dataset.northLabel??=node.textContent;node.textContent="飞智原创 · 双握把连续模板";}
+    else if(node.dataset.northLabel){node.textContent=node.dataset.northLabel;}
+  }
 }
