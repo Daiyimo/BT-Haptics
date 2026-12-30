@@ -10,7 +10,7 @@ import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio 
 import { $, activeSession, demoProfile, state } from "./state.js";
 import { renderSaveState, selectedDevice } from "./ui.js";
 import { productImage } from "./gamepad-model.js";
-import { hardwareCapabilities } from "./hardware-capabilities.js";
+import { hardwareCapabilities, mappedInput } from "./hardware-capabilities.js";
 
 let browsingSession = null;
 let statusRequest = 0;
@@ -40,6 +40,8 @@ function sameDeviceList(devices, previousDevices) {
     d.id === previousDevices[i].id && d.pid === previousDevices[i].pid &&
     d.art === previousDevices[i].art && d.name === previousDevices[i].name &&
     d.input === previousDevices[i].input && d.access === previousDevices[i].access &&
+    d.mappedPhysicalBindingVerified === previousDevices[i].mappedPhysicalBindingVerified &&
+    JSON.stringify(d.mappedInput) === JSON.stringify(previousDevices[i].mappedInput) &&
     d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status &&
     JSON.stringify(d.dsBridge) === JSON.stringify(previousDevices[i].dsBridge) &&
     JSON.stringify(d.hardwareCapabilities) === JSON.stringify(previousDevices[i].hardwareCapabilities) &&
@@ -51,7 +53,8 @@ function preferredDevice(devices) {
     const capabilities = hardwareCapabilities(device);
     const observedInput = device?.input === true ||
       (capabilities.trusted && capabilities.evidence?.inputObserved === true);
-    if (!observedInput) return 0;
+    const mapped = capabilities.trusted && mappedInput(device) !== null;
+    if (!observedInput && !mapped) return 0;
     const observation = isFlydigiDevice(device) || device?.access === "readonly" ||
       device?.access === "candidate" || device?.candidate === true ||
       device?.outputVerified === false || device?.verified === false ||

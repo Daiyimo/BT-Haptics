@@ -3,8 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
-import { audioRoute, capabilityControls } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
-import { s6 as s6Capabilities, deviceFor } from "./hardware-capabilities-fixtures.mjs";
+import { audioRoute, capabilityControls, mappedInput } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
+import { s6 as s6Capabilities, apexMapped, deviceFor } from "./hardware-capabilities-fixtures.mjs";
 import * as M from "../../src/BT-Haptics.Web/wwwroot/gamepad-model.js";
 import { sourceModeMotorIssue } from "../../src/BT-Haptics.Web/wwwroot/source-modes.js";
 
@@ -167,6 +167,7 @@ function gamepadHarness() {
     sourceModeMotorIssue,
     capabilityControls,
     audioRoute,
+    mappedInputEvidence: mappedInput,
     request(path, options) {
       return new Promise((resolve, reject) => requests.push({ path, options, resolve, reject }));
     },
@@ -204,6 +205,28 @@ const reply = overrides => ({
   mask: 0x10, buttons: 0x10, axes: [0, 0, 0, 0], triggers: [0, 0], extraButtons: 1,
   lastValidAgeMs: 0, retryAfterMs: 100, ...overrides
 });
+
+function mappedTarget(overrides = {}) {
+  const dto = apexMapped();
+  return {
+    ...deviceFor(dto),
+    id: "apex-a", pid: "2501", name: "飞智八爪鱼5（APEX 5）",
+    details: "APEX5 · IG00 固件映射只读 · 2.4G 接收端已识别（控制器唤醒未确认）",
+    access: "readonly", mappedPhysicalBindingVerified: true,
+    mappedInput: dto.mappedInput, sessionAttached: false, ...overrides
+  };
+}
+
+function mappedReply(overrides = {}) {
+  return {
+    deviceId: "apex-a", source: "ig00-hid-mapped", available: true, state: "valid",
+    physicalBindingVerified: false, mappedPhysicalBindingVerified: true, outputVerified: false,
+    buttons: 0x0001 | 0x0010 | 0x0100 | 0x0200 | 0x0400 | 0x0800 | 0x1000 | 0x8000,
+    axes: [0.5, -0.5, 0, 0], hat: 2, z: 32768,
+    triggers: null, extraButtons: null, message: "IG00 只读映射输入已连接。",
+    lastValidAgeMs: 0, retryAfterMs: 25, ...overrides
+  };
+}
 
 test("late physical button replies are aged from the request start and never light the diagram", async () => {
   const { clock, requests, dispatch, runFrame, poll, el, mkeyNodes, svg } = gamepadHarness();
@@ -615,6 +638,188 @@ test("unbound observation inputs never light the physical diagram or authorize b
   h.click(h.rumbleButtons[0]);
   await flush();
   assert.equal(flydigiPad.effects.length, 0);
+});
+
+test("fresh strictly bound IG00 sample lights only the mapped APEX 5 diagram and Z", async () => {
+  const h = gamepadHarness();
+  const target = mappedTarget();
+  assert.equal(target.input, false);
+  assert.equal(target.mappedPhysicalBindingVerified, true);
+  h.state.devices = [target];
+  h.state.selectedId = target.id;
+  h.dispatch("bth:device", target);
+  assert.equal(h.requests.length, 1);
+  assert.match(h.requests[0].path, /^\/api\/test\/input\/2501\?deviceId=apex-a$/);
+  h.clock.value = 1_000;
+  h.requests[0].resolve(mappedReply());
+  await flush();
+  h.dispatch("visibilitychange");
+  h.clock.value = 1_025;
+  h.runFrame();
+
+  for (const index of [0, 4, 8, 9, 10, 11, 12, 15]) {
+    assert.equal(h.svg.buttons[index].classList.contains("pressed"), true, `button ${index}`);
+    assert.equal(h.svg.buttons[index].classList.contains("tested"), true, `tested ${index}`);
+  }
+  for (const index of [1, 6, 7, 16]) {
+    assert.equal(h.svg.buttons[index].classList.contains("pressed"), false, `button ${index}`);
+  }
+  assert.equal(h.svg.sticks[0].classList.contains("moved"), true);
+  assert.notEqual(h.svg.sticks[0].getAttribute("transform"), "translate(0 0)");
+  assert.equal(h.svg.sticks[1].classList.contains("moved"), false);
+  assert.equal(h.el("testZTrigger").hidden, false);
+  assert.match(h.el("testZValue").textContent, /^50\.0/);
+  assert.match(h.el("testZBar").style.width, /^50\.0/);
+  for (const side of ["Lt", "Rt"]) {
+    assert.match(h.el(`test${side}Label`).textContent, /不可读取/);
+    assert.equal(h.el(`test${side}Value`).textContent, "—");
+    assert.equal(h.el(`test${side}Bar`).style.width, "0%");
+    assert.match(h.el(`test${side}Peak`).textContent, /不可独立读取/);
+  }
+  assert.match(h.el("testLayoutHint").textContent, /固件映射/);
+  assert.match(h.el("testLayoutHint").textContent, /独立 LT\/RT、M、Home、体感不可读取/);
+  assert.equal(h.el("testMapping").textContent, "IG00 固件映射（只读）");
+  assert.equal(h.el("testConnectionState").textContent, "IG00 样本新鲜");
+  assert.match(h.el("testDeviceName").textContent, /IG00 固件映射只读样本/);
+  assert.equal(h.rumbleButtons[0].disabled, true);
+  assert.equal(h.rumbleButtons[1].disabled, true);
+});
+
+test("expired mapped sample clears the diagram, Z and identity state without zero filling", async () => {
+  const h = gamepadHarness();
+  const target = mappedTarget();
+  h.state.devices = [target];
+  h.state.selectedId = target.id;
+  h.dispatch("bth:device", target);
+  h.clock.value = 1_000;
+  h.requests[0].resolve(mappedReply());
+  await flush();
+  h.dispatch("visibilitychange");
+  h.clock.value = 1_025;
+  h.runFrame();
+  assert.equal(h.svg.buttons[0].classList.contains("pressed"), true);
+  assert.equal(h.el("testZTrigger").hidden, false);
+
+  h.clock.value = 1_250;
+  h.runFrame();
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") ||
+    node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.deepEqual(h.svg.sticks.map(node => node.getAttribute("transform")),
+    ["translate(0 0)", "translate(0 0)"]);
+  assert.equal(h.el("testZTrigger").hidden, true);
+  assert.equal(h.el("testZValue").textContent, "—");
+  for (const side of ["Lt", "Rt"]) {
+    assert.match(h.el(`test${side}Label`).textContent, /不可读取/);
+    assert.equal(h.el(`test${side}Value`).textContent, "—");
+  }
+  assert.equal(h.el("testConnectionState").textContent, "IG00 样本已过期");
+  assert.match(h.el("testDeviceName").textContent, /IG00 样本已过期/);
+  assert.match(h.el("testLayoutHint").textContent, /IG00 样本已过期/);
+  assert.doesNotMatch(h.el("testLayoutHint").textContent, /样本新鲜/);
+});
+
+test("reinsert or identity switch aborts the old mapped request and drops its late sample", async () => {
+  const h = gamepadHarness();
+  const first = mappedTarget();
+  h.state.devices = [first];
+  h.state.selectedId = first.id;
+  h.dispatch("bth:device", first);
+  h.clock.value = 1_000;
+  const oldRequest = h.requests[0];
+  const replacement = mappedTarget({ containerId: "02".repeat(16) });
+  h.state.devices = [replacement];
+  h.dispatch("bth:device", replacement);
+  assert.equal(h.requests.length, 2, "the replacement starts a new single request");
+  oldRequest.resolve(mappedReply({ buttons: 0xffff }));
+  await flush();
+  h.dispatch("visibilitychange");
+  h.clock.value = 1_025;
+  h.runFrame();
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") ||
+    node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.equal(h.el("testZTrigger").hidden, true);
+  assert.match(h.el("testConnectionState").textContent, /等待控制器样本/);
+});
+
+test("changed or missing mapped binding evidence clears old mapped highlights", async () => {
+  const h = gamepadHarness();
+  const target = mappedTarget();
+  h.state.devices = [target];
+  h.state.selectedId = target.id;
+  h.dispatch("bth:device", target);
+  h.clock.value = 1_000;
+  h.requests[0].resolve(mappedReply());
+  await flush();
+  h.dispatch("visibilitychange");
+  h.clock.value = 1_025;
+  h.runFrame();
+  assert.equal(h.svg.buttons[0].classList.contains("pressed"), true);
+  assert.equal(h.svg.sticks[0].classList.contains("moved"), true);
+  assert.equal(h.el("testZTrigger").hidden, false);
+
+  const changed = {
+    ...target, mappedPhysicalBindingVerified: false,
+    mappedInput: { ...target.mappedInput, mappedPhysicalBindingVerified: false, descriptor: null }
+  };
+  h.state.devices = [changed];
+  h.dispatch("bth:device", changed);
+  h.clock.value = 1_050;
+  h.runFrame();
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") ||
+    node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.equal(h.el("testZTrigger").hidden, true);
+  assert.match(h.el("testLayoutHint").textContent, /未绑定 XInput 观察/);
+});
+
+test("forged mapped evidence never authorizes a mapped sample to light the diagram", async () => {
+  const h = gamepadHarness();
+  const target = mappedTarget();
+  target.mappedInput = { ...target.mappedInput, source: "xinput" };
+  target.input = true; // an old unique XInput observation may still be polled
+  h.state.devices = [target];
+  h.state.selectedId = target.id;
+  h.dispatch("bth:device", target);
+  assert.equal(h.requests.length, 1);
+  h.requests[0].resolve(mappedReply({ buttons: 0xffff }));
+  await flush();
+  h.dispatch("visibilitychange");
+  h.clock.value = 1_025;
+  h.runFrame();
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") ||
+    node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.equal(h.el("testZTrigger").hidden, true);
+  assert.match(h.el("testLayoutHint").textContent, /未绑定 XInput 观察/);
+});
+
+test("browser XInput numbers on a mapped target stay numeric and never light the physical diagram", async () => {
+  const h = gamepadHarness();
+  const target = mappedTarget();
+  const pad = browserPad("2501", "Xbox 360 Controller (XInput STANDARD GAMEPAD) Vendor: 045e Product: 02e0");
+  pad.buttons[0].pressed = true;
+  pad.buttons[0].value = 1;
+  pad.axes = [.8, -.5, .4, .6];
+  h.state.devices = [target];
+  h.state.selectedId = target.id;
+  h.pads.push(pad);
+  h.dispatch("bth:device", target);
+  h.dispatch("visibilitychange");
+  const select = h.el("testDeviceSelect");
+  select.value = M.key(pad);
+  for (const handler of select.listeners.change || []) await handler({ target: select });
+  h.clock.value += 25;
+  h.runFrame();
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") ||
+    node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.equal(h.el("testZTrigger").hidden, true);
+  assert.equal(h.el("testPressed").children.some(node => node.textContent === "A"), true);
+  assert.match(h.el("testLayoutHint").textContent, /XInput 数字观察/);
+  assert.match(h.el("testMapping").textContent, /XInput 观察/);
+  assert.equal(h.rumbleButtons[0].disabled, true);
 });
 
 test("DualSense compatibility ignores a Flydigi native observation target", async () => {

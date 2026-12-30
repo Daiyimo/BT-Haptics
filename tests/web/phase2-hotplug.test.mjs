@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { productImage } from "../../src/BT-Haptics.Web/wwwroot/gamepad-model.js";
-import { hardwareCapabilities } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
-import { apex as apexCapability, deviceFor, s6 } from "./hardware-capabilities-fixtures.mjs";
+import { hardwareCapabilities, mappedInput } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
+import { apex as apexCapability, apexMapped, deviceFor, s6 } from "./hardware-capabilities-fixtures.mjs";
 
 const code = readFileSync(new URL("../../src/BT-Haptics.Web/wwwroot/workspace.js", import.meta.url), "utf8");
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -133,7 +133,7 @@ function harness({ confirmResult = false } = {}) {
     renderPresets() {}, renderSaveState() {}, renderSession() {}, updateModeAvailability() {},
     refreshAudioProcesses() {}, refreshSetupAudio() {}, renderDsChecks() {}, resetFormatScan() {},
     usesGameAudio: () => false, loadOptions: async () => {},
-    productImage, hardwareCapabilities
+    productImage, hardwareCapabilities, mappedInput
   };
   const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
   const workspace = runInContext(source + "\n({ refreshDevices, selectDevice, loadDeviceData, renderDevicePresentation, loadReportRate, bindReportRate })",
@@ -408,6 +408,18 @@ test("preferred device treats a readonly observed Flydigi as an observation cand
     brand: "flydigi", provider: "flydigi", access: "readonly", input: true,
     candidate: true, outputVerified: false, nativeButtons: false
   });
+  await driveRefresh(h, h.workspace.refreshDevices(null, true), [standby, apex]);
+  assert.equal(h.state.selectedId, apex.id);
+  assert.equal(h.state.selectedByUser, false);
+});
+
+test("preferred device can choose verified mapped IG00 evidence without a slot observation", async () => {
+  const h = harness();
+  const standby = device("standby", "5177", { access: "standby" });
+  const apex = deviceFor(apexMapped(), {
+    id: "apex-mapped", name: "飞智 APEX 5", art: "flydigi/apex5-generic"
+  });
+  assert.equal(apex.input, false);
   await driveRefresh(h, h.workspace.refreshDevices(null, true), [standby, apex]);
   assert.equal(h.state.selectedId, apex.id);
   assert.equal(h.state.selectedByUser, false);

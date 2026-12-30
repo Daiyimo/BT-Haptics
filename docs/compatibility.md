@@ -101,7 +101,7 @@ Windows 的 Xbox 360 名称可能来自兼容接口。程序用 VID 20BC、PID �
 - DualSense 自动路由能力表、`dsBridge` DTO、隔离/伪造能力拒绝、热保存所有权预检、R4 合包调度与 12 组 JSON 报文向量测试。
 - 设备能力 DTO v1 的序列化、旧顶层字段兼容、S6/F4/R4/G4/APEX 5/PG01A/未知与阻断证据矩阵，以及 Web 纯辅助的可信/回退/伪造输入测试（全部离线）。
 - KP70C 回报率配置请求编码、写入校验和、独占 HID 预约与 HTTP 路由测试。
-- 飞智 APEX 5 只读身份、候选/重复/虚拟/键鼠/别名负例、独立配置键、连续双握把 fake 输出、失联/迁移/slot 复用/零值原则与浏览器 fail-closed 测试。
+- 飞智 APEX 5 只读身份、候选/重复/虚拟/键鼠/别名负例、独立配置键、连续双握把 fake 输出、失联/迁移/slot 复用/零值原则与浏览器 fail-closed 测试；Phase 4 另覆盖严格 IG00 实体祖先链、实测 HID descriptor（按钮 ReportCount=1/BitField=0x0002、轴 link collection、Hat 0..15 中性值）、15 字节/Report ID 0、单飞/取消 drain、50ms 预取与 250ms 缓存、完成时刻、超时 TTL、descriptor/arrival/重插代际、mapped 与 XInput slot 语义分离、DTO/API 隐私和 Node fake actual handlers。
 - 前端纯逻辑测试。
 - Release 构建。
 - 无手柄浏览器加载、模拟双设备切换与独立回报率、M 键和游戏映射分离、DS 图示高亮、音频与 DS 配置部分读取失败后的保存及桥接软件回环启停。

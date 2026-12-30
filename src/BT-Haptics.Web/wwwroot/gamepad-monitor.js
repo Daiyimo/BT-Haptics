@@ -6,7 +6,7 @@ import { sourceModeMotorIssue } from "./source-modes.js";
 import { selectDevice } from "./workspace.js";
 import * as M from "./gamepad-model.js";
 import { activeSession, state } from "./state.js";
-import { audioRoute, capabilityControls } from "./hardware-capabilities.js";
+import { audioRoute, capabilityControls, mappedInput as mappedInputEvidence } from "./hardware-capabilities.js";
 
 export function bindGamepadMonitor() {
   "use strict";
@@ -23,6 +23,7 @@ export function bindGamepadMonitor() {
   let nativeDiagramKind = "neutral";
   let keyRequest = null, physicalInput = null, physicalInputAt = 0, nativeKeyRetryAt = 0, physicalKeyState = "waiting";
   let gameRequest = null, gameInput = null, gameInputAt = 0, gameRetryAt = 0;
+  let gameMappedSample = null, gameInputSource = null, gameInputState = "waiting", gameInputMessage = "";
   let nativeSeen = 0, diagramSeen = 0, extraSeen = 0;
   const extras = el("testExtraButtons");
   let nativeKeyMessage = "正在读取物理按键。";
@@ -58,8 +59,15 @@ export function bindGamepadMonitor() {
 
   function clearPhysicalInput() {
     keyRequest?.abort();
+    keyRequest = null;
     gameRequest?.abort();
+    gameRequest = null;
     gameInput = null;
+    gameMappedSample = null;
+    diagramSeen = 0;
+    gameInputSource = null;
+    gameInputState = "waiting";
+    gameInputMessage = "";
     gameRetryAt = 0;
     physicalInput = null;
     physicalInputAt = 0;
@@ -67,6 +75,41 @@ export function bindGamepadMonitor() {
     heldFaces = mappedFromM = heldBeforeM = 0;
     nativeKeyRetryAt = 0;
     nativeKeyMessage = "正在读取物理按键。";
+  }
+  function clearGameInput() {
+    gameRequest?.abort();
+    gameRequest = null;
+    gameInput = null;
+    gameInputAt = 0;
+    gameMappedSample = null;
+    diagramSeen = 0;
+    gameInputSource = null;
+    gameInputState = "waiting";
+    gameInputMessage = "";
+    gameRetryAt = 0;
+  }
+  const mappedTargetEvidence = target => M.isFlydigi(target) && target?.mappedPhysicalBindingVerified === true
+    ? mappedInputEvidence(target) : null;
+  const mappedIdentityKey = target => JSON.stringify([
+    target?.id, target?.containerId, target?.mappedPhysicalBindingVerified,
+    target?.mappedInput ?? null, target?.hardwareCapabilities?.mappedInput ?? null
+  ]);
+  function mappedTiming(report, requestStartedAt, receivedAt) {
+    // Server age is measured when the response is built. Anchoring to request
+    // start is conservative: round-trip latency cannot extend freshness.
+    const sampleAt = requestStartedAt - report.lastValidAgeMs;
+    const fresh = receivedAt - sampleAt < PHYSICAL_FRESH_MS;
+    const retryAfter = Math.max(KEY_RETRY_MIN_MS, report.retryAfterMs ?? KEY_RETRY_DEFAULT_MS);
+    return { sampleAt, fresh, retryAt: receivedAt + retryAfter };
+  }
+  function mappedStateText(state) {
+    return state === "valid" ? "IG00 样本新鲜"
+      : state === "waiting" ? "IG00 等待控制器样本"
+      : state === "busy" ? "IG00 只读读取忙"
+      : state === "timeout" ? "IG00 读取超时"
+      : state === "disconnected" ? "IG00 已断开"
+      : state === "invalid" ? "IG00 映射或报告无效"
+      : state === "stale" ? "IG00 样本已过期" : "IG00 等待只读样本";
   }
 
   function renderMultiKeys() {
@@ -102,31 +145,88 @@ export function bindGamepadMonitor() {
     el("testMultiKeyHint").textContent = mode !== "native"
       ? "DualSense 兼容测试使用独立标准布局，不读取北通或飞智原生按键。"
       : !nativeTarget ? "在侧栏选择手柄以查看输入；未识别型号不读取物理按键。"
-        : M.isFlydigi(nativeTarget) ? "飞智 APEX 5 此阶段不读取厂商 HID 按键，仅显示标准 XInput 输入。"
+        : M.isFlydigi(nativeTarget) ? (mappedTargetEvidence(nativeTarget)
+          ? "飞智 APEX 5 不读取厂商扩展 M 键；IG00 固件映射只读样本在下方「按键检查」单独显示。"
+          : "飞智 APEX 5 当前未绑定 IG00，仅显示标准 XInput 观察。")
         : !M.isKnownBeitong(nativeTarget) ? "未识别型号仅显示 XInput 输入，不读取物理按键。"
         : !nativeTarget.nativeButtons ? "所选型号尚未支持独立 M1–M6 物理输入。"
         : `${nativeTarget.name} · ${nativeTarget.details}。${nativeSessionActive ? "停止触觉或 DS 会话后可读取物理按键。" : stateMessage}`;
   }
   async function pollGameInput() {
     if (mode !== "native" || !nativeTarget || selected || page.hidden || document.hidden ||
-        nativeSessionActive || nativeMotorBusy || nativeTarget.sessionAttached || nativeTarget.input !== true ||
+        nativeSessionActive || nativeMotorBusy || nativeTarget.sessionAttached ||
+        (nativeTarget.input !== true && !mappedTargetEvidence(nativeTarget)) ||
         gameRequest || performance.now() < gameRetryAt ||
-        state.devices.filter(d => d.pid === nativeTarget.pid).length !== 1) return;
+        (!mappedTargetEvidence(nativeTarget) &&
+          state.devices.filter(d => d.pid === nativeTarget.pid).length !== 1)) return;
     const target = nativeTarget;
+    const mappedMode = !!mappedTargetEvidence(target);
     const controller = gameRequest = new AbortController();
+    const requestStartedAt = performance.now();
     try {
       const report = await request("/api/test/input/" + target.pid + "?deviceId=" + encodeURIComponent(target.id),
         { cache:"no-store", signal:controller.signal, timeoutMs:800 });
       if (controller.signal.aborted || target.id !== nativeTarget?.id || selected) return;
-      gameInput = report?.deviceId === target.id ? M.reportPad(report, target.name) : null;
-      gameInputAt = performance.now();
-      gameRetryAt = gameInput ? 0 : gameInputAt + 120;
+      const receivedAt = performance.now();
+      const mappedSource = report?.source === "ig00-hid-mapped";
+      if (mappedSource || mappedMode) {
+        const sample = mappedMode ? M.mappedInputReport(report, target.id) : null;
+        const status = mappedMode ? M.mappedInputStatus(report, target.id) : null;
+        gameInputSource = "mapped";
+        if (sample) {
+          const timing = mappedTiming(sample, requestStartedAt, receivedAt);
+          gameRetryAt = timing.retryAt;
+          if (timing.fresh) {
+            gameInput = M.reportPad({ ...sample, available: true }, target.name);
+            gameInputAt = timing.sampleAt;
+            gameMappedSample = sample;
+            gameInputState = "valid";
+            gameInputMessage = sample.message;
+          } else {
+            gameInput = null;
+            gameInputAt = 0;
+            gameMappedSample = null;
+            gameInputState = "stale";
+            gameInputMessage = "IG00 只读样本已过期，等待新鲜样本。";
+          }
+        } else if (status) {
+          gameInput = null;
+          gameInputAt = 0;
+          gameMappedSample = null;
+          gameInputState = status.state;
+          gameInputMessage = status.message;
+          gameRetryAt = receivedAt + Math.max(KEY_RETRY_MIN_MS, status.retryAfterMs);
+        } else {
+          gameInput = null;
+          gameInputAt = 0;
+          gameMappedSample = null;
+          gameInputState = "invalid";
+          gameInputMessage = "IG00 映射样本或状态 DTO 无效，已丢弃。";
+          gameRetryAt = receivedAt + KEY_RETRY_DEFAULT_MS;
+        }
+      } else {
+        gameMappedSample = null;
+        gameInputSource = "xinput-observation";
+        gameInput = report?.deviceId === target.id ? M.reportPad(report, target.name) : null;
+        gameInputAt = receivedAt;
+        gameInputState = gameInput ? "valid" : "waiting";
+        gameInputMessage = "";
+        gameRetryAt = gameInput ? 0 : gameInputAt + 120;
+      }
     } catch {
       if (!controller.signal.aborted) {
         gameInput = null;
+        gameMappedSample = null;
+        gameInputSource = null;
+        gameInputState = "busy";
+        gameInputMessage = mappedMode
+          ? "IG00 只读输入请求中断，请检查服务与手柄连接。"
+          : "输入请求中断，请检查服务与手柄连接。";
         gameRetryAt = performance.now() + 250;
       }
-    } finally { gameRequest = null; }
+    } finally {
+      if (gameRequest === controller) gameRequest = null;
+    }
   }
 
   function pollInputs() {
@@ -172,7 +272,9 @@ export function bindGamepadMonitor() {
       nativeKeyMessage = error?.status ? (error.message || "物理按键接口不可用。")
         : (error?.message?.includes("请求超时") || error?.message?.includes("访问令牌")) ? error.message
         : "原生输入读取中断，请检查服务与手柄连接。";
-    } finally { keyRequest = null; }
+    } finally {
+      if (keyRequest === controller) keyRequest = null;
+    }
   }
 
   function pads() {
@@ -363,13 +465,16 @@ export function bindGamepadMonitor() {
         || !state.devices.some(device => device.id === selectedTargetId))) {
       selectedTargetId = "";
     }
-    if (selected || !nativeTarget || state.devices.filter(d => d.pid === nativeTarget.pid).length !== 1) {
-      gameRequest?.abort();
-      gameInput = null;
+    if (selected || !nativeTarget ||
+        (state.devices.filter(d => d.pid === nativeTarget.pid).length !== 1 &&
+          !mappedTargetEvidence(nativeTarget))) {
+      if (gameRequest || gameInput || gameMappedSample) clearGameInput();
     }
     const select = el("testDeviceSelect"); select.replaceChildren();
     const direct = mode === "native" && nativeTarget && !nativeSessionActive;
-    const directLabel = mode === "native" && M.isFlydigi(nativeTarget) ? "本机 XInput 观察（未绑定）" : "本机输入";
+    const directLabel = mode === "native" && M.isFlydigi(nativeTarget)
+      ? mappedTargetEvidence(nativeTarget) ? "本机 IG00 只读（固件映射）" : "本机 XInput 观察（未绑定）"
+      : "本机输入";
     select.add(new Option(direct ? nativeTarget.name + " · " + directLabel : list.length ? "请选择要测试的手柄" : "尚未识别到设备", ""));
     for (const pad of list) select.add(new Option(`${pad.index + 1} · ${M.displayName(pad, state.devices, list.length)}`, M.key(pad)));
     select.value = selected;
@@ -402,16 +507,38 @@ export function bindGamepadMonitor() {
     const nativeMode = mode === "native";
     const flydigiTarget = nativeMode && M.isFlydigi(nativeTarget);
     const observationOnly = nativeMode && M.physicalBinding(nativeTarget).mode === "observation";
+    const mappedMode = flydigiTarget && !!mappedTargetEvidence(nativeTarget);
     const keyState = input ? "valid" : physicalKeyState === "valid" ? "stale" : physicalKeyState;
     const keyStateText = input ? "" : keyState === "stale" ? "物理按键数据已过期，等待重新读取。" : nativeKeyMessage;
-    const local = !pad && !selected && mode === "native" && nativeTarget?.input === true && !nativeSessionActive;
-    const xinput = local && !nativeMotorBusy && performance.now() - gameInputAt < 200 && gameInput;
+    const local = !pad && !selected && mode === "native" &&
+      (nativeTarget?.input === true || mappedMode) && !nativeSessionActive;
+    const mappedReadOnly = mappedMode && !selected;
+    const sampleAge = performance.now() - gameInputAt;
+    const mappedFresh = mappedMode && local && !nativeMotorBusy && gameInputSource === "mapped" &&
+      !!gameMappedSample && !!gameInput && sampleAge < PHYSICAL_FRESH_MS;
+    const mappedEffectiveState = mappedFresh ? "valid"
+      : gameInputState === "valid" ? "stale" : gameInputState;
+    const mappedMessage = mappedEffectiveState === "stale"
+      ? "IG00 只读样本已过期，等待新鲜样本。" : gameInputMessage;
+    // A mapped target that is no longer backed by a fresh matching sample must
+    // not retain lit/moved/tested diagram state from an older generation.
+    if ((mappedMode || observationOnly) && !mappedFresh) diagramSeen = 0;
+    const xinput = local && !nativeMotorBusy && gameInput &&
+      sampleAge < (mappedMode ? PHYSICAL_FRESH_MS : 200) && (!mappedMode || mappedFresh)
+      ? gameInput : null;
+    const diagramBlocked = observationOnly && !mappedFresh;
     if (local) pad = xinput || M.reportPad(input, nativeTarget.name, nativeDiagramButtons(input));
     const standard = pad?.mapping === "standard";
     // Wait for the initial HID reply before interpreting a mapped M-button as ABXY.
     const mapped = standard && (local || !!input || !canReadNativeKeys() || physicalInputAt > 0 || nativeKeyRetryAt > 0);
     el("testController").classList.toggle("unmapped", !input && !standard);
-    el("testLayoutHint").textContent = flydigiTarget
+    el("testLayoutHint").textContent = mappedMode
+      ? (selected || (pad && !local)
+        ? "当前显示浏览器 XInput 数字观察；不点亮飞智 APEX 5 物理图。"
+        : mappedFresh
+          ? "飞智 APEX 5 经严格绑定的 IG00 HID 只读读取固件映射（非物理原始）：ABXY、方向键、双摇杆、LB/RB、View/Menu、LS/RS 可亮；Z 为组合扳机，独立 LT/RT、M、Home、体感不可读取，输出仍未验证。"
+          : `IG00 固件映射只读未就绪（${mappedStateText(mappedEffectiveState)}）：${mappedMessage || "等待控制器样本，物理图已清除。"}`)
+      : flydigiTarget
       ? (local || pad
         ? "飞智 APEX 5 当前仅作未绑定 XInput 观察：下方数字和映射表可显示，未绑定物理图不点亮，不读取厂商扩展键。"
         : "飞智 APEX 5 当前仅作未绑定 XInput 观察，等待输入。")
@@ -430,29 +557,42 @@ export function bindGamepadMonitor() {
       : "此设备未提供标准布局，请按 B 编号和原始轴值测试。";
     const shape = `${selected}:${pad?.mapping}:${pad?.buttons.length}`;
     if (shape !== layout) { layout = shape; buildButtons(pad); }
-    el("testConnectionState").textContent = pad ? "手柄已连接" : local ? "正在连接手柄" : "等待手柄输入";
-    el("testDeviceName").textContent = local ? (pad ? nativeTarget.name : nativeTarget.name + " · 请按 Home 唤醒手柄，或按任意键让浏览器识别。")
+    el("testConnectionState").textContent = mappedMode && local
+      ? mappedStateText(mappedEffectiveState)
+      : pad ? "手柄已连接" : local ? "正在连接手柄" : "等待手柄输入";
+    el("testDeviceName").textContent = local ? (mappedMode
+      ? (mappedFresh
+        ? nativeTarget.name + " · IG00 固件映射只读样本"
+        : nativeTarget.name + " · " + mappedStateText(mappedEffectiveState) +
+          (mappedMessage ? "：" + mappedMessage : "（仅用户打开测试时按需读取）"))
+      : pad ? nativeTarget.name : nativeTarget.name + " · 请按 Home 唤醒手柄，或按任意键让浏览器识别。")
       : pad ? M.displayName(pad, state.devices, pads().length)
       : pads().length ? "从右侧选择设备，按一下手柄确认对应关系。"
       : mode === "dualsense" ? "先启动 DualSense 兼容，再按一下手柄按键。此处仅检测 DualSense 设备。"
       : "请接入手柄并按任意键。若 DS 兼容正在运行，请先停止并等待实体手柄恢复。";
-    el("testMapping").textContent = !pad ? "—"
+    el("testMapping").textContent = mappedMode
+      ? (local ? (mappedFresh ? "IG00 固件映射（只读）" : "IG00 固件映射 · 未就绪")
+        : selected ? "浏览器 XInput 观察" : "IG00 固件映射 · 未就绪")
+      : !pad ? "—"
       : observationOnly ? (flydigiTarget && local && xinput ? "本机 XInput（未绑定观察）" : "XInput 观察（未绑定）")
       : local ? (xinput ? "本机 XInput" : "物理输入")
       : standard ? "标准布局" : "原始布局";
     const pressed = [];
     let gameButtons = 0;
     [...el("testButtons").children].forEach((node, i) => {
-      const value = M.buttonValue(pad.buttons[i]), down = pad.buttons[i].pressed || value > .5;
+      const button = pad?.buttons?.[i];
+      const unreadable = mappedReadOnly && (i === 6 || i === 7);
+      const value = unreadable || !button ? 0 : M.buttonValue(button);
+      const down = !unreadable && !!button && (button.pressed || value > .5);
       if (down) {
         if (standard && i < 32) gameButtons |= 1 << i;
         seen.add(i);
         pressed.push(M.label(i, mode, standard));
       }
       node.classList.toggle("pressed", down); node.classList.toggle("tested", seen.has(i));
-      node.lastElementChild.textContent = value.toFixed(3);
+      node.lastElementChild.textContent = unreadable || !button ? "—" : value.toFixed(3);
     });
-    el("testButtonCount").textContent = `${seen.size} / ${pad?.buttons.length || 0}`;
+    el("testButtonCount").textContent = `${seen.size} / ${pad?.buttons?.length || 0}`;
     const pressedKey = pressed.join("|");
     if (pressedKey !== pressedSignature) {
       pressedSignature = pressedKey;
@@ -474,7 +614,8 @@ export function bindGamepadMonitor() {
     } else if (input) heldBeforeM = gameButtons & ~mappedFromM;
     else heldBeforeM = 0;
     const blocked = input && !rawCombo.checked ? mappedFromM : 0;
-    const lit = observationOnly ? 0
+    const lit = mappedFresh ? (gameButtons & ~0x000100c0)
+      : diagramBlocked ? 0
       : physicalOnly ? physicalButtons : physicalButtons | (mapped ? gameButtons & ~blocked : 0);
     diagrams.get(mode).querySelectorAll("[data-test-button], [data-callout]").forEach(node => {
       const i = Number(node.dataset.testButton ?? node.dataset.callout), bit = 1 << i;
@@ -489,11 +630,22 @@ export function bindGamepadMonitor() {
       const x = M.axis(axes?.[offset]), y = M.axis(axes?.[offset + 1]);
       // An unbound observation may show numeric axes and the mapping table,
       // but it must not move or light any part of the physical diagram.
-      node.classList.toggle("moved", !observationOnly && Math.hypot(x, y) > .03);
-      node.setAttribute("transform", `translate(${observationOnly ? 0 : x * 15} ${observationOnly ? 0 : y * 15})`);
+      node.classList.toggle("moved", !diagramBlocked && Math.hypot(x, y) > .03);
+      node.setAttribute("transform", `translate(${diagramBlocked ? 0 : x * 15} ${diagramBlocked ? 0 : y * 15})`);
     });
     for (let side = 0; side < 2; side++) {
-      const tag = side ? "Rt" : "Lt", valid = standard && pad.buttons.length > side + 6;
+      const tag = side ? "Rt" : "Lt";
+      if (mappedReadOnly) {
+        el(`test${tag}Label`).textContent = (side ? "RT" : "LT") + " · 不可读取";
+        el(`test${tag}Value`).textContent = "—";
+        el(`test${tag}Bar`).style.width = "0%";
+        el(`test${tag}Peak`).textContent = "最大 —（不可独立读取）";
+        drawStick(side, standard && pad.axes.length >= side * 2 + 2 ? M.axis(pad.axes[side * 2]) : 0,
+          standard && pad.axes.length >= side * 2 + 2 ? M.axis(pad.axes[side * 2 + 1]) : 0,
+          standard && pad.axes.length >= side * 2 + 2 && mappedFresh);
+        continue;
+      }
+      const valid = standard && pad.buttons.length > side + 6;
       const value = valid ? M.buttonValue(pad.buttons[side + 6]) : 0;
       peaks[side] = Math.max(peaks[side], value);
       el(`test${tag}Label`).textContent = mode === "dualsense" ? side ? "R2" : "L2" : side ? "RT" : "LT";
@@ -503,11 +655,26 @@ export function bindGamepadMonitor() {
       const axesValid = standard && pad.axes.length >= side * 2 + 2;
       drawStick(side, axesValid ? M.axis(pad.axes[side * 2]) : 0, axesValid ? M.axis(pad.axes[side * 2 + 1]) : 0, axesValid);
     }
+    const mappedZ = mappedReadOnly && mappedFresh && gameMappedSample ? gameMappedSample.z : null;
+    const zRow = el("testZTrigger");
+    if (zRow) {
+      zRow.hidden = mappedZ === null;
+      if (mappedZ !== null) {
+        el("testZValue").textContent = `${(mappedZ / 65535 * 100).toFixed(1)}%`;
+        el("testZBar").style.width = `${mappedZ / 65535 * 100}%`;
+      } else {
+        el("testZValue").textContent = "—";
+        el("testZBar").style.width = "0%";
+      }
+    }
     el("testRawInfo").textContent = `${pad?.buttons.length || 0} 键 · ${pad?.axes.length || 0} 轴`;
     el("testRaw").textContent = pad ? [
-      ...pad.buttons.map((button, i) => `B${i}: ${M.buttonValue(button).toFixed(3)}`),
-      ...pad.axes.map((value, i) => `A${i}: ${M.axis(value).toFixed(4)}`)
-    ].join("    ") : "等待设备输入";
+      ...pad.buttons.map((button, i) => mappedReadOnly && (i === 6 || i === 7)
+        ? `B${i}: —（${i === 6 ? "LT" : "RT"} 不可读取）`
+        : `B${i}: ${M.buttonValue(button).toFixed(3)}`),
+      ...pad.axes.map((value, i) => `A${i}: ${M.axis(value).toFixed(4)}`),
+      ...(mappedZ !== null ? [`Z(组合扳机): ${mappedZ}/65535`] : [])
+    ].join("    ") : mappedReadOnly ? "等待 IG00 只读输入" : "等待设备输入";
     const output = M.rumbleOutput(pad);
     const pulseOnly = output?.type === "pulse";
     const rumbleIssue = browserRumbleIssue(pad);
@@ -585,6 +752,8 @@ export function bindGamepadMonitor() {
     }
   }
   function nativeModeHint(target) {
+    if (M.isFlydigi(target) && mappedTargetEvidence(target))
+      return "飞智 APEX 5 已严格绑定 IG00 HID 固件映射只读输入：仅用户打开测试时按需读取，只读不写；ABXY、方向键、双摇杆、LB/RB、View/Menu、LS/RS 来自固件映射，Z 为组合扳机，独立 LT/RT、M、Home、体感不可读取，XInput 槽位和真实输出仍未验证。";
     if (M.isFlydigi(target))
       return "飞智 APEX 5 当前仅作未绑定 XInput 观察：显示标准按键、摇杆、扳机数值和映射表，不读取厂商 HID，不点亮物理手柄图，不发送震动。";
     if (M.isKnownBeitong(target))
@@ -592,10 +761,12 @@ export function bindGamepadMonitor() {
     return "未识别型号仅显示浏览器 XInput 输入与映射表，不点亮物理手柄图，也不读取厂商扩展键。";
   }
   function updateModeLabels() {
+    const mappedMode = !!mappedTargetEvidence(nativeTarget);
     const nativeButton = [...document.querySelectorAll("[data-test-mode]")]
       .find(item => item.dataset.testMode === "native");
-    if (nativeButton) nativeButton.textContent = M.nativeTestName(nativeTarget);
-    el("testModeLabel").textContent = mode === "dualsense" ? "DUALSENSE · COMPATIBILITY" : M.nativeTestLabel(nativeTarget);
+    if (nativeButton) nativeButton.textContent = mappedMode ? "飞智 APEX 5 · IG00 只读映射" : M.nativeTestName(nativeTarget);
+    el("testModeLabel").textContent = mode === "dualsense" ? "DUALSENSE · COMPATIBILITY"
+      : mappedMode ? "FLYDIGI · IG00 MAPPED READ-ONLY" : M.nativeTestLabel(nativeTarget);
     el("testModeHint").textContent = mode === "dualsense"
       ? "先在触觉调节页启动 DS 兼容，再测试虚拟手柄输入。若同时连接了实体 DualSense，请按设备列表选择并按键确认；浏览器无法区分同型号的实体与虚拟手柄。"
       : nativeModeHint(nativeTarget);
@@ -632,7 +803,8 @@ export function bindGamepadMonitor() {
   el("testReset").addEventListener("click", () => { reset(); render(currentPad()); });
   document.addEventListener("bth:device", event => {
     const nextTarget = event.detail ?? null;
-    if (nativeTarget?.id !== nextTarget?.id) {
+    if (nativeTarget?.id !== nextTarget?.id ||
+        mappedIdentityKey(nativeTarget) !== mappedIdentityKey(nextTarget)) {
       rawCombo.checked = false;
       clearPhysicalInput();
       if (mode === "native") {

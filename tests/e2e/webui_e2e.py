@@ -42,6 +42,89 @@ def s6_hardware_capabilities(pid='5173', code='KP70C', name='北通鲲鹏70 6D�
         'native': {'input': True, 'rawM': True, 'gyro': True, 'dualSense': True, 'driver': True},
     }
 
+def apex5_mapped_descriptor():
+    return {
+        'version': 1, 'usagePage': '0001', 'usage': '0005',
+        'inputReportBytes': 15, 'outputReportBytes': 0, 'featureReportBytes': 0,
+        'reportId': 0, 'buttonPage': '0009', 'buttonUsageMin': 1, 'buttonUsageMax': 10,
+        'values': [
+            {'page': '0001', 'usage': usage, 'bits': bits,
+             'logicalMin': logical_min, 'logicalMax': logical_max, 'hasNull': has_null}
+            for usage, bits, logical_min, logical_max, has_null in (
+                ('0030', 16, 0, 65535, False), ('0031', 16, 0, 65535, False),
+                ('0032', 16, 0, 65535, False), ('0033', 16, 0, 65535, False),
+                ('0034', 16, 0, 65535, False), ('0039', 4, 1, 8, True),
+            )
+        ],
+    }
+
+def apex5_hardware_capabilities(receiver=True, input=False):
+    positions = [
+        ('leftShoulder', 'shoulder', 'absent'),
+        ('rightShoulder', 'shoulder', 'absent'),
+        ('leftGrip', 'grip', 'present'), ('rightGrip', 'grip', 'present'),
+        ('leftTrigger', 'trigger', 'unknown'), ('rightTrigger', 'trigger', 'unknown'),
+    ]
+    mapped = {
+        'source': 'ig00-hid-mapped', 'mappedPhysicalBindingVerified': True,
+        'descriptor': apex5_mapped_descriptor(),
+    }
+    return {
+        'version': 1,
+        'model': {'brand': 'flydigi', 'code': 'APEX5', 'name': '飞智八爪鱼5（APEX 5）',
+                  'vendorId': '37D7', 'productId': '2501', 'identity': 'flydigiVendorPid',
+                  'policy': None},
+        'evidence': {
+            'physicalDevice': 'present', 'receiver': 'present' if receiver else 'unknown',
+            'controllerConnection': 'unknown', 'transport': 'receiver' if receiver else 'unknown',
+            'inputObserved': input, 'physicalBinding': 'unverified', 'directControl': False,
+            'sessionAttached': False, 'hardwareVerified': False,
+        },
+        'physical': {'positions': [
+            {'id': key, 'kind': kind, 'presence': presence}
+            for key, kind, presence in positions
+        ]},
+        'audio': {'maxChannels': 0, 'relation': 'unknown', 'positions': [
+            {'id': key, 'kind': kind, 'availability': 'unavailable',
+             'independent': False, 'effect': 'none'} for key, kind, _ in positions
+        ]},
+        'triggers': {
+            'vibration': 'unknown', 'mechanicalResistance': 'documentedIntent',
+            'sharedTriggers': False, 'gamePulseCandidate': False,
+            'gamePulseEnabled': False, 'gamePulseDefaultEnabled': False,
+        },
+        'dsp': {'nominalShape': 'dualGripContinuous', 'enabledOutput': 'none'},
+        'output': {'applicationEligible': False, 'hardwareVerified': False,
+                   'reason': 'readonly_candidate'},
+        'native': {'input': False, 'rawM': False, 'gyro': False,
+                   'dualSense': False, 'driver': False},
+        'mappedInput': mapped,
+    }
+
+def mapped_input_fixture(device_id, *, state='valid', buttons=0, axes=None, hat=None, z=0,
+                         last_valid_age_ms=0, retry_after_ms=25):
+    """Build a fake /api/test/input payload; never touch real HID or XInput."""
+    if state == 'valid':
+        return {
+            'deviceId': device_id, 'source': 'ig00-hid-mapped', 'available': True,
+            'state': 'valid', 'message': 'IG00 只读映射输入已连接（固件映射，不是物理原始按键）。',
+            'lastValidAgeMs': last_valid_age_ms, 'retryAfterMs': retry_after_ms,
+            'physicalBindingVerified': False, 'mappedPhysicalBindingVerified': True,
+            'outputVerified': False, 'buttons': buttons,
+            'axes': list(axes) if axes is not None else [0.0, 0.0, 0.0, 0.0],
+            'hat': hat, 'z': z, 'triggers': None, 'extraButtons': None,
+        }
+    if state not in ('waiting', 'busy', 'timeout', 'disconnected', 'invalid', 'stale'):
+        raise ValueError(f'unsupported mapped report state: {state}')
+    return {
+        'deviceId': device_id, 'source': 'ig00-hid-mapped', 'available': False,
+        'state': state, 'message': 'IG00 只读映射输入当前没有新鲜样本。',
+        'lastValidAgeMs': None, 'retryAfterMs': retry_after_ms,
+        'physicalBindingVerified': False, 'mappedPhysicalBindingVerified': True,
+        'outputVerified': False, 'buttons': None, 'axes': None, 'hat': None, 'z': None,
+        'triggers': None, 'extraButtons': None,
+    }
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -311,6 +394,122 @@ def check_browser_rumble(browser, base, token, check, issues):
           copied.locator('.access-help').is_visible() and '默认浏览器' in copied.locator('.access-help').inner_text()
           and not copied.locator('#sessionButton').count())
     copied.close()
+    page.close()
+
+def check_apex5_mapped_ui(browser, base, token, check, issues):
+    """Offline APEX 5 mapped-input fixture; every API call is intercepted."""
+    page = browser.new_page()
+    attach(page, issues)
+    page.add_init_script("navigator.getGamepads = () => []")
+    mapped = mapped_input_fixture(
+        'apex-fixture', buttons=0x0001, axes=[0.5, -0.5, 0.0, 0.0], hat=2, z=32768)
+    hardware = apex5_hardware_capabilities()
+    device = {
+        'id': 'apex-fixture', 'settingsKey': 'apex-fixture', 'pid': '2501',
+        'modelCode': 'APEX5', 'name': '飞智八爪鱼5（APEX 5）',
+        'brand': 'flydigi', 'provider': 'flydigi', 'vendorId': '37D7',
+        'containerId': '01' * 16, 'art': 'flydigi/apex5-generic',
+        'transport': 'receiver', 'access': 'readonly', 'input': False,
+        'inputObserved': False, 'verified': False, 'candidate': True,
+        'outputVerified': False, 'mappedPhysicalBindingVerified': True,
+        'mappedInput': hardware['mappedInput'],
+        'sessionAttached': False, 'direct': False, 'nativeButtons': False,
+        'shoulders': False, 'channelCount': 2,
+        'details': 'APEX5 · IG00 固件映射只读 · 2.4G 接收端已识别（控制器唤醒未确认）',
+        'status': '已绑定 IG00 固件映射只读输入（XInput 槽位仍未绑定，禁止输出）',
+        'hardwareCapabilities': hardware,
+    }
+    profile = dict(
+        sourceMode='custom', audioResponse='continuous', shoulder=False, shoulderGain=65,
+        shoulderThreshold=2, grip=True, audioGrip=True, gripGain=50, gripThreshold=5,
+        trigger=False, triggerPress=False, adaptiveTriggers=False, triggerGain=65,
+        triggerThreshold=20, base=9, kick=30, start=12, frequency=20, sensitivity=100,
+        channels=[None] * 6, effects={}, dialogue=False, bgm=False, gripBgm=False,
+        shoulderBgm=False)
+    dualsense = dict(gains=[65] * 4, enabled=[True] * 4, triggerVibration=False)
+    status = dict(
+        version='fixture', build='fixture', port=0,
+        profileDirectory='fixture', logDirectory='fixture',
+        session=dict(state='stopped', running=False, workerActive=False, sessionId=None,
+                     engine=None, message=''),
+        activeDevice=None,
+        inputRates=[dict(deviceId='apex-fixture', hertz=0,
+                         battery=dict(percent=50, charging=False))],
+        drivers=dict(), keepAwake=dict(responding=False, message='fixture'),
+        configurationWarning='')
+    scan = dict(devices=[device], issue=None)
+    def handle(route):
+        req = route.request
+        path = urllib.parse.urlsplit(req.url).path
+        if req.method == 'GET' and is_device_scan(req.url):
+            return route.fulfill(json=scan, content_type='application/json',
+                                 headers={'ETag': '"fixture"'})
+        if req.method == 'GET' and path == '/api/status':
+            return route.fulfill(json=status, content_type='application/json')
+        if req.method == 'GET' and path == '/api/options':
+            return route.fulfill(json=dict(startAtLogin=False, keepAwake=True),
+                                 content_type='application/json',
+                                 headers={'ETag': '"fixture"'})
+        if req.method == 'GET' and path == '/api/devices/apex-fixture/profile':
+            return route.fulfill(json=profile, content_type='application/json',
+                                 headers={'ETag': '"fixture"'})
+        if req.method == 'GET' and path == '/api/devices/apex-fixture/presets':
+            return route.fulfill(json=[], content_type='application/json',
+                                 headers={'ETag': '"fixture"'})
+        if req.method == 'GET' and path == '/api/devices/apex-fixture/dualsense':
+            return route.fulfill(json=dualsense, content_type='application/json',
+                                 headers={'ETag': '"fixture"'})
+        if req.method == 'GET' and path == '/api/audio/default-playback':
+            return route.fulfill(json=dict(name='fixture playback'),
+                                 content_type='application/json')
+        if req.method == 'GET' and path == '/api/audio/processes':
+            return route.fulfill(json=[], content_type='application/json')
+        if req.method == 'GET' and path == '/api/test/input/2501':
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query)
+            if query.get('deviceId') == ['apex-fixture']:
+                return route.fulfill(json=data['mapped'], content_type='application/json')
+        return route.fulfill(status=404, json=dict(error='E2E fixture: API blocked'))
+    data = {'mapped': mapped}
+    page.route('**/api/**', handle)
+    page.goto(base + '/release/#gamepad-test')
+    wait_until(page, "async () => { const {state} = await import('/state.js'); "
+                     "return state.devices.length === 1 && state.selectedId === 'apex-fixture'; }")
+    wait_until(page, "document.querySelector('#testModeLabel')?.textContent === "
+                     "'FLYDIGI · IG00 MAPPED READ-ONLY'")
+    wait_until(page, "document.querySelector('#testConnectionState')?.textContent === 'IG00 样本新鲜'")
+    snapshot = page.evaluate("""() => {
+        const text = id => document.getElementById(id)?.textContent ?? '';
+        return {
+            pressed: Array.from(document.querySelectorAll(
+                '#testController .test-native-art [data-test-button].pressed'),
+                node => node.dataset.testButton),
+            ltLabel: text('testLtLabel'), rtLabel: text('testRtLabel'),
+            lt: text('testLtValue'), rt: text('testRtValue'),
+            zHidden: document.getElementById('testZTrigger')?.hidden !== false,
+            z: text('testZValue'), mapping: text('testMapping'),
+            rumbleDisabled: Array.from(document.querySelectorAll('[data-test-rumble]'))
+                .every(button => button.disabled),
+        };
+    }""")
+    check('APEX5 mapped fixture lights only the mapped standard diagram',
+          snapshot['pressed'] == ['0'] and snapshot['mapping'] == 'IG00 固件映射（只读）',
+          json.dumps(snapshot, ensure_ascii=False))
+    check('APEX5 mapped fixture shows Z but marks independent LT/RT unreadable',
+          not snapshot['zHidden'] and snapshot['z'] != '—'
+          and '不可读取' in snapshot['ltLabel'] and '不可读取' in snapshot['rtLabel']
+          and snapshot['lt'] == '—' and snapshot['rt'] == '—')
+    check('APEX5 mapped fixture never enables browser rumble', snapshot['rumbleDisabled'])
+    data['mapped'] = mapped_input_fixture('apex-fixture', state='waiting')
+    wait_until(page, "document.querySelector('#testConnectionState')?.textContent === "
+                     "'IG00 等待控制器样本'")
+    check('APEX5 mapped waiting state clears diagram and Z',
+          page.locator('#testZTrigger').is_hidden()
+          and page.locator('#testController .test-native-art [data-test-button].pressed').count() == 0)
+    data['mapped'] = mapped_input_fixture('apex-fixture', state='disconnected')
+    wait_until(page, "document.querySelector('#testConnectionState')?.textContent === 'IG00 已断开'")
+    check('APEX5 mapped disconnect state clears diagram and Z',
+          page.locator('#testZTrigger').is_hidden()
+          and page.locator('#testController .test-native-art [data-test-button].pressed').count() == 0)
     page.close()
 
 def check_706d_ui(page, base, check, out, native):
@@ -1156,6 +1355,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
         data_dir = Path(tempfile.mkdtemp(prefix='profile-', dir=out)).resolve()
         with launch(app, [], out, 'release', data_dir) as (base, token):
             check_browser_rumble(browser, base, token, check, issues)
+            check_apex5_mapped_ui(browser, base, token, check, issues)
             context = browser.new_context(viewport={'width': 1440, 'height': 1000})
             page = context.new_page()
             attach(page, issues)

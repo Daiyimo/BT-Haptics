@@ -43,6 +43,59 @@ const object = value => value !== null && typeof value === "object" && !Array.is
 const bool = value => typeof value === "boolean";
 const nullableString = value => value === null || typeof value === "string";
 const oneOf = (value, values) => values.includes(value);
+const has = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+const exactKeys = (value, keys) =>
+  object(value) && Object.keys(value).length === keys.length && keys.every(key => has(value, key));
+const MAPPED_VALUE_CAPS = [
+  ["0030", 16, 0, 65535, false], ["0031", 16, 0, 65535, false],
+  ["0032", 16, 0, 65535, false], ["0033", 16, 0, 65535, false],
+  ["0034", 16, 0, 65535, false], ["0039", 4, 1, 8, true]
+];
+
+function validMappedDescriptor(descriptor) {
+  if (!exactKeys(descriptor, [
+    "version", "usagePage", "usage", "inputReportBytes", "outputReportBytes",
+    "featureReportBytes", "reportId", "buttonPage", "buttonUsageMin",
+    "buttonUsageMax", "values"
+  ])) return false;
+  if (descriptor.version !== 1 || descriptor.usagePage !== "0001" || descriptor.usage !== "0005" ||
+      descriptor.inputReportBytes !== 15 || descriptor.outputReportBytes !== 0 ||
+      descriptor.featureReportBytes !== 0 || descriptor.reportId !== 0 ||
+      descriptor.buttonPage !== "0009" || descriptor.buttonUsageMin !== 1 ||
+      descriptor.buttonUsageMax !== 10 || !Array.isArray(descriptor.values) ||
+      descriptor.values.length !== MAPPED_VALUE_CAPS.length) return false;
+  return descriptor.values.every((value, i) => {
+    const [usage, bits, min, max, hasNull] = MAPPED_VALUE_CAPS[i];
+    return exactKeys(value, ["page", "usage", "bits", "logicalMin", "logicalMax", "hasNull"]) &&
+      value.page === "0001" && value.usage === usage && value.bits === bits &&
+      value.logicalMin === min && value.logicalMax === max && value.hasNull === hasNull;
+  });
+}
+
+// Phase 4's mapped IG00 evidence is independent of v1.physicalBinding, which
+// remains reserved for the unverified XInput slot binding. Old payloads that
+// omit both new fields stay displayable; partial, forged or unknown DTOs do not.
+function validMappedInput(raw, device) {
+  const dtoHas = has(raw, "mappedInput");
+  const deviceHas = has(device, "mappedInput") || has(device, "mappedPhysicalBindingVerified");
+  if (!dtoHas && !deviceHas) return true;
+  if (!dtoHas || !has(device, "mappedInput") || !has(device, "mappedPhysicalBindingVerified") ||
+      raw.model.brand !== "flydigi" || !exactKeys(raw.mappedInput, [
+        "source", "mappedPhysicalBindingVerified", "descriptor"
+      ]) || !exactKeys(device.mappedInput, [
+        "source", "mappedPhysicalBindingVerified", "descriptor"
+      ])) return false;
+  const dto = raw.mappedInput, local = device.mappedInput;
+  if (dto.source !== "ig00-hid-mapped" || local.source !== dto.source ||
+      !bool(dto.mappedPhysicalBindingVerified) ||
+      local.mappedPhysicalBindingVerified !== dto.mappedPhysicalBindingVerified ||
+      device.mappedPhysicalBindingVerified !== dto.mappedPhysicalBindingVerified) return false;
+  if (dto.mappedPhysicalBindingVerified) {
+    if (!validMappedDescriptor(dto.descriptor) || !validMappedDescriptor(local.descriptor) ||
+        JSON.stringify(local.descriptor) !== JSON.stringify(dto.descriptor)) return false;
+  } else if (dto.descriptor !== null || local.descriptor !== null) return false;
+  return true;
+}
 
 function validV1(raw) {
   if (!object(raw) || raw.version !== 1) return false;
@@ -183,9 +236,12 @@ function validV1(raw) {
     if (output.applicationEligible || audio.maxChannels > 0 || audio.relation !== "unknown" ||
         dsp.enabledOutput !== "none" || dsp.nominalShape !== "dualGripContinuous") return false;
     if (output.reason !== "readonly_candidate" || evidence.directControl ||
-        evidence.physicalDevice !== "present" || evidence.receiver !== "unknown" ||
-        evidence.controllerConnection !== "unknown" || evidence.transport !== "unknown" ||
+        evidence.physicalDevice !== "present" || evidence.controllerConnection !== "unknown" ||
         evidence.physicalBinding !== "unverified") return false;
+    // Receiver presence is proved only by the exact USB bus description. It
+    // never confirms controller wake-up or authorizes output.
+    if (!((evidence.receiver === "present" && evidence.transport === "receiver") ||
+      (evidence.receiver === "unknown" && evidence.transport === "unknown"))) return false;
     if (physical.positions.map(position => position.presence).join(",") !==
         "absent,absent,present,present,unknown,unknown") return false;
     if (audio.positions.some(position => position.availability !== "unavailable" ||
@@ -297,7 +353,8 @@ function legacy(device, source) {
 export function hardwareCapabilities(device) {
   const raw = device?.hardwareCapabilities;
   if (raw === undefined || raw === null) return legacy(device, "legacy");
-  if (!validV1(raw) || !validEnvelope(raw, device)) return legacy(device, "unrecognized");
+  if (!validV1(raw) || !validEnvelope(raw, device) || !validMappedInput(raw, device))
+    return legacy(device, "unrecognized");
 
   const physical = raw.physical.positions;
   const audio = raw.audio.positions;
@@ -365,6 +422,16 @@ export function hardwareCapabilities(device) {
     summary: `${physicalText}；${audioText}；${triggerText}；${dspText}；${pendingText}`,
     note
   };
+}
+
+// Return only the strictly validated, read-only IG00 evidence. It is never an
+// output eligibility signal and does not alter physicalBinding's slot boundary.
+export function mappedInput(device) {
+  const raw = device?.hardwareCapabilities;
+  if (!raw || !validV1(raw) || !validEnvelope(raw, device) || !validMappedInput(raw, device)) return null;
+  const evidence = raw.mappedInput;
+  return evidence?.mappedPhysicalBindingVerified === true && validMappedDescriptor(evidence.descriptor)
+    ? evidence : null;
 }
 
 // Presentation-only projection of the verified DTO. A missing/forged DTO is

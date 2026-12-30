@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hardwareCapabilities } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
-import { s6, g4, r4, apex, audio, deviceFor } from "./hardware-capabilities-fixtures.mjs";
+import { hardwareCapabilities, mappedInput } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
+import { s6, g4, r4, apex, apexMapped, mappedDescriptor, audio, deviceFor } from "./hardware-capabilities-fixtures.mjs";
 
 function unknown() {
   const d = apex();
@@ -346,4 +346,49 @@ test("unknown read-only candidate is not falsely named Flydigi APEX5", () => {
   assert.match(view.note, /只读设备候选/);
   assert.match(view.summary, /物理位置待确认/);
   assert.doesNotMatch(view.note + view.meta, /APEX|飞智/);
+});
+
+test("mapped IG00 evidence is strict, independent of slot binding and never authorizes output", () => {
+  const dto = apexMapped();
+  const device = deviceFor(dto);
+  const evidence = mappedInput(device);
+  assert.equal(evidence.source, "ig00-hid-mapped");
+  assert.equal(evidence.mappedPhysicalBindingVerified, true);
+  assert.deepEqual(evidence.descriptor, mappedDescriptor());
+  const caps = hardwareCapabilities(device);
+  assert.equal(caps.trusted, true);
+  assert.equal(caps.outputEligible, false);
+  assert.equal(device.input, false);
+  assert.equal(caps.evidence.inputObserved, false);
+  assert.equal(caps.evidence.physicalBinding, "unverified");
+  assert.equal(caps.evidence.receiver, "present");
+  assert.equal(caps.evidence.transport, "receiver");
+  assert.equal(caps.evidence.controllerConnection, "unknown");
+  assert.equal(caps.native.input, false);
+
+  const old = deviceFor(apex());
+  assert.equal(mappedInput(old), null);
+  assert.equal(hardwareCapabilities(old).trusted, true, "old payloads without mapped fields stay displayable");
+
+  for (const mutate of [
+    d => { delete d.mappedInput; },
+    d => { delete d.mappedPhysicalBindingVerified; },
+    d => { d.mappedPhysicalBindingVerified = false; },
+    d => { d.mappedInput.source = "xinput"; },
+    d => { d.mappedInput.mappedPhysicalBindingVerified = false; },
+    d => { d.mappedInput.descriptor.inputReportBytes = 16; },
+    d => { d.mappedInput.descriptor.values[0].logicalMax = 32767; },
+    d => { d.hardwareCapabilities.mappedInput.descriptor.inputReportBytes = 16; },
+    d => { d.hardwareCapabilities.evidence.receiver = "unknown"; },
+    d => { d.hardwareCapabilities.evidence.transport = "unknown"; },
+    d => { d.hardwareCapabilities.output.applicationEligible = true; },
+    d => { d.hardwareCapabilities.output.reason = null; },
+    d => { d.hardwareCapabilities.evidence.physicalBinding = "verified"; }
+  ]) {
+    const forged = structuredClone(device);
+    mutate(forged);
+    assert.equal(mappedInput(forged), null);
+    assert.equal(hardwareCapabilities(forged).trusted, false);
+    assert.equal(hardwareCapabilities(forged).outputEligible, false);
+  }
 });

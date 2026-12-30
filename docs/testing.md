@@ -66,6 +66,18 @@ python -m py_compile tests/e2e/webui_e2e.py
 
 这些用例只使用 fake/fixture，不调用真实 `XInputSetState`、不连接手柄、不运行驱动或 HidHide。覆盖 `37D7:2501` 的 USB/接收器同父 MI00/01/02、`045E:02E0`/`37D7:2502`/`37D7:2401`/`20BC:2501` 负例、缺失/重复容器与 slot、虚拟/键鼠集合、睡眠/迁移/slot 复用身份竞态、左右 16 位输出与静音、停止/失联不误归零、浏览器目标 fail-closed、独立配置键与旧北通配置兼容。桌面全量测试在当前 DSH 沙箱可能因 `ReplaceFileW` 拒绝访问出现既有配置覆盖失败，需区分沙箱限制与逻辑失败。详细说明与明日真机验收步骤见[飞智 APEX 5 Phase 2 离线适配记录](flydigi-apex5-phase2.md)。
 
+### Phase 4 IG00 只读映射回归
+
+```powershell
+cargo fmt --manifest-path desktop/Cargo.toml -- --check
+cargo test --manifest-path desktop/Cargo.toml --features full hardware::
+cargo test --manifest-path desktop/Cargo.toml --features full http::tests
+node --test --test-isolation=none "tests/web/*.test.mjs"
+python -m py_compile tests/e2e/webui_e2e.py
+```
+
+这些用例仍全部使用 fake/fixture，不运行真实探针、HID、XInput、浏览器或输出。覆盖实测 descriptor（按钮 ReportCount=1/BitField=0x0002、XY link=1、Rx/Ry link=2、Z link=3、Hat link=0/BitField=0x0042）、中立 Hat 0..15、15 字节/Report ID 0、采样完成时刻与 50ms 预取、超时 TTL、descriptor/arrival/路径代际、同 PID 多容器且 XInput slot 为 0、`inputObserved` 仅 slot 观察、Web 旧高亮清除、北通 M-only 与 DS 独立。显式 ignored 探针只编译不运行；真机手工清单见 [APEX 5 Phase 4](flydigi-apex5-phase4.md#手工验收清单尚未由本轮真机执行)。
+
 ### Phase 2 热插拔与共享型号图离线回归
 
 ```powershell

@@ -255,6 +255,47 @@ export function reportPad(report, name, bits = report?.buttons) {
   return { id: name, mapping: "standard", buttons, axes: report.axes?.map(axis) ?? [] };
 }
 
+// Validate the read-only IG00 mapped-input sample before it can reach the
+// APEX 5 diagram. The server never reports independent LT/RT, Home, M, motion
+// or output eligibility here; reject a sample that tries to add any of them.
+export function mappedInputReport(report, deviceId) {
+  if (!report || typeof report !== "object" || Array.isArray(report)) return null;
+  if (report.deviceId !== deviceId || report.source !== "ig00-hid-mapped" ||
+      report.mappedPhysicalBindingVerified !== true || report.physicalBindingVerified !== false ||
+      report.outputVerified !== false || report.available !== true || report.state !== "valid" ||
+      report.triggers !== null || report.extraButtons !== null || typeof report.message !== "string" ||
+      !Number.isInteger(report.lastValidAgeMs) || report.lastValidAgeMs < 0 ||
+      !Number.isInteger(report.retryAfterMs) || report.retryAfterMs < 0) return null;
+  if (!Number.isInteger(report.buttons) || report.buttons < 0 || report.buttons > 0xffff ||
+      (report.buttons & 0x00c0) !== 0) return null;
+  if (!Array.isArray(report.axes) || report.axes.length !== 4 ||
+      report.axes.some(value => !Number.isFinite(value) || value < -1 || value > 1)) return null;
+  if (!(report.hat === null || (Number.isInteger(report.hat) && report.hat >= 1 && report.hat <= 8))) return null;
+  if (!Number.isInteger(report.z) || report.z < 0 || report.z > 65535) return null;
+  return {
+    buttons: report.buttons, axes: report.axes.slice(), hat: report.hat, z: report.z,
+    lastValidAgeMs: report.lastValidAgeMs, retryAfterMs: report.retryAfterMs, message: report.message
+  };
+}
+
+// Non-sample mapped states must be explicit and carry no zero-filled payload.
+export function mappedInputStatus(report, deviceId) {
+  if (!report || typeof report !== "object" || Array.isArray(report)) return null;
+  if (report.deviceId !== deviceId || report.source !== "ig00-hid-mapped" ||
+      report.mappedPhysicalBindingVerified !== true || report.physicalBindingVerified !== false ||
+      report.outputVerified !== false || report.available !== false ||
+      !["waiting", "busy", "timeout", "disconnected", "invalid", "stale"].includes(report.state) ||
+      report.buttons !== null || report.axes !== null || report.hat !== null || report.z !== null ||
+      report.triggers !== null || report.extraButtons !== null || typeof report.message !== "string" ||
+      !Number.isInteger(report.retryAfterMs) || report.retryAfterMs < 0 ||
+      !(report.lastValidAgeMs === null ||
+        (Number.isInteger(report.lastValidAgeMs) && report.lastValidAgeMs >= 0))) return null;
+  return {
+    state: report.state, message: report.message, retryAfterMs: report.retryAfterMs,
+    lastValidAgeMs: report.lastValidAgeMs
+  };
+}
+
 // Only a fresh, verified native report may light the physical diagram.
 // M can be reported together with mapped face bits on some firmware; keep
 // ordinary non-face bits, and keep face bits only when they were already held

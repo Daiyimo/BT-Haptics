@@ -2,6 +2,8 @@
 
 **当前版本只提供检测、候选输入观察和诊断。物理 XInput 槽位绑定未经真机确认，因此应用主动马达输出保持关闭。** APEX 5 的传统游戏 XInput 震动不由本应用控制，纯净模式不会创建音频或输出 worker。测试中的双握把 DSP、模拟 16 位输出和归零只代表软件路径，不代表真机通过。力反馈扳机、原生 M 键、体感、配置写入、四路 VCM、DS 兼容、UDP 触觉均未开放。
 
+> **后续阶段更新：** Phase 4 已在严格实体验证后新增 IG00 HID 固件映射只读输入（`source=ig00-hid-mapped`），详见 [APEX 5 Phase 4](flydigi-apex5-phase4.md)。下文“不读取真实 HID/不扩大为 Phase 3/4”是 Phase 2 的历史范围说明；当前版本仍不开放真实飞智输出、XInput slot 绑定、厂商写入或原生反馈。
+
 ## 公开证据与边界
 
 - [飞智官方 PC 连接说明](https://help.flydigi.com/docs/tggqkqa75afq8qfo)：有线和 2.4G PC XInput；非 DInput。

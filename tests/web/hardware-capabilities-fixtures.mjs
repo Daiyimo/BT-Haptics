@@ -101,6 +101,34 @@ export function apex() {
   return d;
 }
 
+export function mappedDescriptor() {
+  return {
+    version: 1, usagePage: "0001", usage: "0005",
+    inputReportBytes: 15, outputReportBytes: 0, featureReportBytes: 0, reportId: 0,
+    buttonPage: "0009", buttonUsageMin: 1, buttonUsageMax: 10,
+    values: [
+      { page: "0001", usage: "0030", bits: 16, logicalMin: 0, logicalMax: 65535, hasNull: false },
+      { page: "0001", usage: "0031", bits: 16, logicalMin: 0, logicalMax: 65535, hasNull: false },
+      { page: "0001", usage: "0032", bits: 16, logicalMin: 0, logicalMax: 65535, hasNull: false },
+      { page: "0001", usage: "0033", bits: 16, logicalMin: 0, logicalMax: 65535, hasNull: false },
+      { page: "0001", usage: "0034", bits: 16, logicalMin: 0, logicalMax: 65535, hasNull: false },
+      { page: "0001", usage: "0039", bits: 4, logicalMin: 1, logicalMax: 8, hasNull: true }
+    ]
+  };
+}
+
+export function apexMapped({ receiver = true, input = false } = {}) {
+  const d = apex();
+  d.evidence = { ...d.evidence, inputObserved: input };
+  d.mappedInput = {
+    source: "ig00-hid-mapped",
+    mappedPhysicalBindingVerified: true,
+    descriptor: mappedDescriptor()
+  };
+  if (receiver) d.evidence = { ...d.evidence, receiver: "present", transport: "receiver" };
+  return d;
+}
+
 // Enclosing device fixture for the Web helper. The HTTP device payload has no
 // paths, so only the fields available to the browser are modeled here.
 export function deviceFor(dto, overrides = {}) {
@@ -130,8 +158,13 @@ export function deviceFor(dto, overrides = {}) {
     base.brand = "flydigi";
     base.provider = "flydigi";
     base.vendorId = "37D7";
+    base.containerId = "01".repeat(16);
     base.candidate = true;
     base.outputVerified = false;
+    if (dto.mappedInput) {
+      base.mappedInput = dto.mappedInput;
+      base.mappedPhysicalBindingVerified = dto.mappedInput.mappedPhysicalBindingVerified;
+    }
   }
   return { ...base, ...overrides };
 }

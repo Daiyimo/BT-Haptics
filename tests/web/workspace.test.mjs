@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { sessionRateStatus } from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
-import { hardwareCapabilities } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
+import { hardwareCapabilities, mappedInput } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
 import { s6, g4 as g4Capabilities, apex as apexCapabilities, deviceFor } from "./hardware-capabilities-fixtures.mjs";
 
 const code = readFileSync(new URL("../../src/BT-Haptics.Web/wwwroot/workspace.js", import.meta.url), "utf8");
@@ -91,7 +91,8 @@ function reportRateHarness({ now = 1_000_000 } = {}) {
     request(path, options = {}) {
       return new Promise((resolve, reject) => calls.push({ path, options, resolve, reject }));
     },
-    toast: (...args) => toasts.push(args)
+    toast: (...args) => toasts.push(args),
+    mappedInput
   };
   const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
   const workspace = runInContext(source + "\n({ bindReportRate, loadReportRate, pollStatus })",
@@ -353,6 +354,7 @@ function deviceCardHarness({ request = () => { throw new Error("device card test
     updateModeAvailability() {},
     CustomEvent: class {},
     hardwareCapabilities,
+    mappedInput,
     setTimeout, clearTimeout,
     request,
     toast() {}
@@ -744,7 +746,8 @@ function configurationHarness() {
     loadOptions: async () => {},
     productImage: () => "",
     isFlydigi: () => false,
-    hardwareCapabilities
+    hardwareCapabilities,
+    mappedInput
   };
   const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
   const workspace = runInContext(
@@ -965,6 +968,7 @@ function statusCatchHarness(session, mode) {
       documentElement: { classList: { toggle() {} } }
     },
     activeSession: () => false,
+    mappedInput,
     selectedDevice: () => null,
     resetFormatScan() {}, renderDsChecks() {}, renderDeviceReadings() {}, renderReportRate() {},
     renderSession(sessionValue) {
