@@ -339,10 +339,12 @@ pub fn defaults(device: &Value) -> Value {
     json!({"profile":Profile::factory(device.into()),"dualSense":DualSense::default().normalized()})
 }
 
-fn normalized_profile(device: &Value, mut profile: Value) -> Result<Profile> {
+fn normalized_profile(device: &Value, profile: Value) -> Result<Profile> {
+    normalized_profile_for(Device::from(device), profile)
+}
+fn normalized_profile_for(d: Device, mut profile: Value) -> Result<Profile> {
     canonicalize(&mut profile, Scope::Profile)?;
     let mut p = serde_json::from_value::<Profile>(profile)?;
-    let d = Device::from(device);
     if d.direct {
         p.normalize(d);
     } else {
@@ -603,14 +605,22 @@ pub fn audio_flags(device: &Value, profile: &Value) -> Result<(bool, bool, bool)
     Ok((requires_binding, blending, p.dialogue_level() > 0))
 }
 pub fn settings(device: &Value, profile: &Value, generation: i32, gain: i32) -> Result<Vec<u8>> {
-    let p = normalized_profile(device, profile.clone())?;
+    settings_for(Device::from(device), profile, generation, gain)
+}
+// This fixed model is used only by probe::audio's non-hardware worker.
+// The actual settings/session entry point above always checks the HID identity.
+pub(crate) fn preview_settings(profile: &Value) -> Result<Vec<u8>> {
+    settings_for(Device::offline_preview(), profile, 0, 0)
+}
+fn settings_for(d: Device, profile: &Value, generation: i32, gain: i32) -> Result<Vec<u8>> {
+    let p = normalized_profile_for(d, profile.clone())?;
     // Defense in depth: even a caller that skipped validate/start_guard must
     // never hand the engine an explicit mode with the loopback adapter bit set.
     ensure!(
         p.source_mode == "custom" || !p.adapter_input,
         "显式来源模式只使用本机音频（系统混音或选定游戏进程），不能启用外部适配器输入。"
     );
-    Ok(wire::encode(device.into(), &p, generation, gain))
+    Ok(wire::encode(d, &p, generation, gain))
 }
 
 const TOO_MANY: &str = "预设数量过多，请先删除部分预设。";

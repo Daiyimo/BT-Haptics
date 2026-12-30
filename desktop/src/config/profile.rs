@@ -206,6 +206,20 @@ impl From<&Value> for Device {
 }
 
 impl Device {
+    // Fixed synthetic S6 model for the pure DSP preview/replay entry point.
+    // Never make a fake HID path or allow this model to authorize live output.
+    pub(super) fn offline_preview() -> Self {
+        Self {
+            direct: true,
+            native: true,
+            shoulders: true,
+            linear: false,
+            linear_effects: false,
+            grip_continuous: false,
+            capability: capability::lookup(0x5173),
+        }
+    }
+
     pub(super) fn policy(&self) -> Option<Policy> {
         self.capability.map(|entry| entry.policy)
     }

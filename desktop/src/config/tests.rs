@@ -607,6 +607,25 @@ fn split_sticks_and_gains_are_bounded_and_backed_up() -> Result<()> {
 }
 
 #[test]
+fn offline_preview_uses_six_channel_policy_without_forging_live_identity() {
+    let p = json!({"audioResponse":"adaptive","sourceMode":"custom","shoulder":true,
+        "shoulderGain":65,"grip":true,"audioGrip":true,"gripGain":60,
+        "adaptiveTriggers":true,"adaptiveResistance":true,"base":10,"kick":24});
+    let preview = preview_settings(&p).unwrap();
+    assert_eq!(preview, settings(&device(), &p, 0, 0).unwrap());
+    assert_eq!(word(&preview, SHOULDER), 1);
+    assert_eq!(word(&preview, TRIGGER), 1);
+    let unbound = settings(&legacy_device(), &p, 0, 0).unwrap();
+    assert_eq!(word(&unbound, SHOULDER), 0);
+    assert_eq!(word(&unbound, TRIGGER), 0);
+    let mut wrong_brand = device();
+    wrong_brand["path"] = json!(r"\\?\hid#vid_37d7&pid_5173#fixture");
+    let unbound = settings(&wrong_brand, &p, 0, 0).unwrap();
+    assert_eq!(word(&unbound, SHOULDER), 0);
+    assert_eq!(word(&unbound, TRIGGER), 0);
+}
+
+#[test]
 fn wire_layout_preserves_flags_rack_and_generation() {
     let p = json!({"audioResponse":"adaptive","adaptiveTriggers":true,"adaptiveResistance":true,
         "grip":true,"audioGrip":true,
