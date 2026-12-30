@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use crate::{
     Result,
+    flydigi_ds::{Dpad, DsDecoded, decode_v2_fresh},
     sticks::{StickFilter, valid_sticks},
 };
 use serde_json::Value;
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::{FreeLibrary, HMODULE},
@@ -24,6 +26,69 @@ pub struct Pad {
     ly: i16,
     rx: i16,
     ry: i16,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub enum FlydigiSample {
+    // Timestamp is the actual validated report arrival, not poll time.
+    Frame {
+        decoded: DsDecoded,
+        arrived: Instant,
+    },
+    NoFrame,
+    Disconnected,
+}
+
+#[allow(dead_code)]
+pub trait FlydigiDsProvider {
+    fn sample(&mut self) -> FlydigiSample;
+}
+
+#[allow(dead_code)]
+#[derive(Default, Clone, Copy)]
+pub struct DsInput {
+    last: Option<(Instant, Pad)>,
+    watermark: Option<Instant>,
+}
+
+#[allow(dead_code)]
+impl DsInput {
+    pub fn accept(&mut self, decoded: DsDecoded, arrived: Instant, now: Instant) {
+        if arrived > now || self.watermark.is_some_and(|last| arrived <= last) {
+            return;
+        }
+        self.watermark = Some(arrived);
+        self.last = Some((arrived, Pad::from_ds(decoded)));
+    }
+    pub fn disconnect(&mut self, now: Instant) {
+        // No report captured prior to the disconnect may revive the virtual
+        // controller, even if the producer formerly queued it.
+        self.watermark = Some(self.watermark.map_or(now, |old| old.max(now)));
+        self.last = None;
+    }
+    pub fn sample(&self, now: Instant, stale_after: Duration) -> Pad {
+        let limit = stale_after.min(Duration::from_millis(120));
+        self.last
+            .filter(|(at, _)| {
+                now.checked_duration_since(*at)
+                    .is_some_and(|age| age < limit)
+            })
+            .map_or_else(Pad::default, |(_, pad)| pad)
+    }
+    pub fn poll(
+        &mut self,
+        provider: &mut impl FlydigiDsProvider,
+        now: Instant,
+        stale_after: Duration,
+    ) -> Pad {
+        match provider.sample() {
+            FlydigiSample::Frame { decoded, arrived } => self.accept(decoded, arrived, now),
+            FlydigiSample::NoFrame => (),
+            FlydigiSample::Disconnected => self.disconnect(now),
+        }
+        self.sample(now, stale_after)
+    }
 }
 
 type GetIdentity = unsafe extern "system" fn(u32, u32, u32, *mut [u32; 8]) -> u32;
@@ -123,6 +188,53 @@ fn unique_slot<T>(
 
 pub type Report = [u8; 33];
 impl Pad {
+    #[allow(dead_code)]
+    pub fn from_ds(decoded: DsDecoded) -> Self {
+        let b = decoded.buttons;
+        let mut buttons = 0u16;
+        for (pressed, bit) in [
+            (b.a, 0x1000u16),
+            (b.b, 0x2000),
+            (b.x, 0x4000),
+            (b.y, 0x8000),
+            (b.view, 0x0020),
+            (b.menu, 0x0010),
+            (b.left_shoulder, 0x0100),
+            (b.right_shoulder, 0x0200),
+            (b.left_stick, 0x0040),
+            (b.right_stick, 0x0080),
+        ] {
+            if pressed {
+                buttons |= bit;
+            }
+        }
+        buttons |= match decoded.dpad {
+            Dpad::Up => 0x0001,
+            Dpad::UpRight => 0x0001 | 0x0008,
+            Dpad::Right => 0x0008,
+            Dpad::DownRight => 0x0002 | 0x0008,
+            Dpad::Down => 0x0002,
+            Dpad::DownLeft => 0x0002 | 0x0004,
+            Dpad::Left => 0x0004,
+            Dpad::UpLeft => 0x0001 | 0x0004,
+            Dpad::Centered => 0,
+        };
+        let clamp = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let axes = decoded.xinput_axes();
+        Self {
+            buttons,
+            lt: decoded.left_trigger,
+            rt: decoded.right_trigger,
+            lx: clamp(axes[0]),
+            ly: clamp(axes[1]),
+            rx: clamp(axes[2]),
+            ry: clamp(axes[3]),
+        }
+    }
+    #[allow(dead_code)]
+    pub fn from_ds_v2(frame: &[u8], fresh: bool) -> Option<Self> {
+        decode_v2_fresh(frame, fresh).map(Self::from_ds)
+    }
     pub fn signature(&self) -> (u16, u8, u8) {
         (self.buttons, self.lt, self.rt)
     }
@@ -322,6 +434,152 @@ pub fn self_test() -> Result<()> {
     assert_eq!(p.report()[..9], [0, 0, 128, 128, 128, 0, 9, 32, 4]);
     assert!(Mapper::new(Some(r#"{"enabled":true,"inner":41}"#)).is_err());
     Ok(())
+}
+
+#[cfg(test)]
+mod flydigi_ds_tests {
+    use super::*;
+
+    fn frame(
+        raw12: u8,
+        raw13: u8,
+        raw14: u8,
+        raw15: u8,
+        lt: u8,
+        rt: u8,
+        axes: [i16; 4],
+    ) -> [u8; 32] {
+        let mut frame = [0u8; 32];
+        frame[..4].copy_from_slice(&[0x04, 0x5a, 0xa5, 0xef]);
+        for (i, value) in axes.into_iter().enumerate() {
+            let offset = 4 + i * 2;
+            frame[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        frame[12] = raw12;
+        frame[13] = raw13;
+        frame[14] = raw14;
+        frame[15] = raw15;
+        frame[16] = lt;
+        frame[17] = rt;
+        frame
+    }
+
+    struct MockProvider(FlydigiSample);
+    impl FlydigiDsProvider for MockProvider {
+        fn sample(&mut self) -> FlydigiSample {
+            self.0
+        }
+    }
+
+    #[test]
+    fn standard_flydigi_buttons_axes_and_independent_triggers_map_to_asb() {
+        let decoded = crate::flydigi_ds::decode_v2(&frame(
+            0x10 | 0x20 | 0x40 | 0x80 | 0x03,
+            0x01 | 0x02 | 0x04 | 0x08 | 0x40 | 0x80,
+            0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80,
+            0x08,
+            17,
+            201,
+            [i16::MIN, i16::MIN, i16::MAX, i16::MIN],
+        ))
+        .unwrap();
+        let pad = Pad::from_ds(decoded);
+        let report = pad.report();
+        assert_eq!((report[4], report[5]), (17, 201));
+        assert_eq!(report[6] & 0x0f, 0x09, "UpRight dpad");
+        assert_eq!(report[32], 0xc0);
+        assert!(pad.buttons & 0x1000 != 0 && pad.buttons & 0x2000 != 0);
+        assert!(pad.buttons & 0x4000 != 0 && pad.buttons & 0x8000 != 0);
+        assert!(pad.buttons & 0x0020 != 0 && pad.buttons & 0x0010 != 0);
+        assert!(pad.buttons & 0x0100 != 0 && pad.buttons & 0x0200 != 0);
+        assert!(pad.buttons & 0x0040 != 0 && pad.buttons & 0x0080 != 0);
+        // M1-M4, M5/M6, Home and touch/gyro are not synthesized as PS input.
+        assert_eq!(pad.buttons & 0x0c00, 0);
+        assert_eq!(pad.buttons & 0x00f0, 0x00f0);
+        assert_eq!(
+            (pad.lx, pad.ly, pad.rx, pad.ry),
+            (i16::MIN, i16::MAX, i16::MAX, i16::MAX)
+        );
+    }
+
+    #[test]
+    fn m_keys_home_and_unknown_extras_are_not_mapped_to_ps_buttons() {
+        let decoded = crate::flydigi_ds::decode_v2(&frame(
+            0,
+            0,
+            0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80,
+            0x08,
+            0,
+            0,
+            [0; 4],
+        ))
+        .unwrap();
+        let pad = Pad::from_ds(decoded);
+        assert_eq!(pad.buttons, 0);
+        assert_eq!(pad.report()[6..9], [0, 0, 0]);
+    }
+
+    #[test]
+    fn provider_stale_and_disconnect_return_neutral_asb_report() {
+        let decoded =
+            crate::flydigi_ds::decode_v2(&frame(0x10, 0, 0, 0, 12, 13, [1000, 2000, 3000, 4000]))
+                .unwrap();
+        let now = Instant::now();
+        let stale = Duration::from_millis(100);
+        let mut input = DsInput::default();
+        let mut provider = MockProvider(FlydigiSample::Frame {
+            decoded,
+            arrived: now,
+        });
+        let active = input.poll(&mut provider, now, stale);
+        assert_ne!(active.report(), Pad::default().report());
+        // Repeated cached report does not extend its original arrival time.
+        let held = input.poll(&mut provider, now + Duration::from_millis(50), stale);
+        assert_eq!(held.report(), active.report());
+        let neutral = input.poll(&mut provider, now + Duration::from_millis(101), stale);
+        assert_eq!(neutral.report(), Pad::default().report());
+        let newer = now + Duration::from_millis(102);
+        provider.0 = FlydigiSample::Frame {
+            decoded,
+            arrived: newer,
+        };
+        assert_ne!(
+            input.poll(&mut provider, newer, stale).report(),
+            Pad::default().report()
+        );
+        provider.0 = FlydigiSample::Disconnected;
+        assert_eq!(
+            input.poll(&mut provider, newer, stale).report(),
+            Pad::default().report()
+        );
+        provider.0 = FlydigiSample::Frame {
+            decoded,
+            arrived: newer,
+        };
+        assert_eq!(
+            input
+                .poll(&mut provider, newer + Duration::from_millis(1), stale)
+                .report(),
+            Pad::default().report()
+        );
+        provider.0 = FlydigiSample::Frame {
+            decoded,
+            arrived: newer + Duration::from_secs(1),
+        };
+        assert_eq!(
+            input
+                .poll(&mut provider, newer + Duration::from_millis(1), stale)
+                .report(),
+            Pad::default().report()
+        );
+        assert!(
+            Pad::from_ds_v2(&frame(0, 0, 0, 0, 0, 0, [0; 4]), false)
+                .unwrap()
+                .report()
+                == Pad::default().report()
+        );
+        assert!(Pad::from_ds_v2(&[0u8; 4], true).is_none());
+    }
 }
 #[test]
 fn mapped_input() {
