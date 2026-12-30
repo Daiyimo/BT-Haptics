@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Daiyimo
 import { toast } from "./api.js";
 import { bindFlydigiCatalog } from "./flydigi-catalog.js";
-import { buildGameProfile, gameBusy, gameLevels, gameMixes, readBetopLevels, updateGameAvailability } from "./game-presets.js";
+import { buildGameProfile, flydigiTemplates, gameChoices, gameBusy, gameLevels, gameMixes, readBetopLevels, updateGameAvailability } from "./game-presets.js";
 import { presetNameError, savePresetList } from "./presets.js";
 import { applyLiveMix, applyProfileToForm, setMode } from "./profile.js";
 import { navigateTo } from "./routing.js";
-import { renderSession } from "./session-view.js";
+import { flydigiSetupCopy, renderSession } from "./session-view.js";
 import { adapterInputSwitchNotice, applyReplacementSourceMode, sourceModeOf, sourceModeSwitchNotice } from "./source-modes.js";
 import { $, activeSession, state } from "./state.js";
 import { confirmDiscardUnsaved, editableDevice, markDirty, selectedDevice } from "./ui.js";
@@ -38,20 +38,24 @@ export function useGameMix(game) {
   if (!plan.changedMode && plan.clearedAdapter && !confirm(adapterInputSwitchNotice(true)))
     return;
   if (state.mode !== "audio") setMode("audio");
+  const sameFlydigiSource=editableDevice()?.brand==="flydigi"&&state.profile.flydigiInputSource===plan.profile.flydigiInputSource;
   state.profile = plan.profile;
-  state.audioProcessId = "";
+  if(!sameFlydigiSource)state.audioProcessId = "";
   state.suggestGame = !state.demo && state.profile.audioResponse === "adaptive";
   applyProfileToForm();
   markDirty();
   renderSession(state.session);
   navigateTo(state.demo ? "tuning" : "workspace");
+  const flydigi=editableDevice()?.brand==="flydigi"&&editableDevice()?.gripContinuous===true;
   toast(state.demo ? "已载入离线演示。" : "已套用「" + game.name + "」" +
-    (game.response === "rhythm" ? "，节奏脉冲使用系统声音，可直接启动。" : "，请选择游戏进程后启动。"));
+    (sourceModeOf(state.profile)==="pure" ? "，纯净模式由游戏控制震动，无需启动。"
+      : flydigi ? "（原创通用双握把模板）。"+flydigiSetupCopy(state.profile.flydigiInputSource).start
+      : state.profile.audioResponse === "rhythm" ? "，节奏脉冲使用系统声音，可直接启动。" : "，请选择游戏进程后启动。"));
 }
 
 async function importBetopFile(file) {
   const controls = capabilityControls(selectedDevice());
-  if (!file || gameBusy() || !controls.trusted || !state.presetTag) return;
+  if (!file || gameBusy() || selectedDevice()?.brand==="flydigi" || !controls.trusted || !state.presetTag) return;
   const revision = state.loadRevision;
   try {
     if (file.size > 524288) throw new Error("北通 .cfg 文件不能超过 512 KiB。");
@@ -71,9 +75,10 @@ async function importBetopFile(file) {
 export function bindGameLibrary() {
   bindFlydigiCatalog({presetNameError,savePresetList});
   const quick = $("quickMix");
-  quick.add(new Option("选择游戏方案", ""));
+  quick.dataset.family="betop";
+  quick.replaceChildren(new Option("选择游戏方案",""));
+  for(const game of gameMixes)quick.add(new Option(game.name,game.id));
   for (const game of gameMixes) {
-    quick.add(new Option(game.name, game.id));
     const mix = buildGameProfile(game, gameLevels(game), {}, editableDevice());
     const card = document.createElement("article");
     card.className = "game-card";
@@ -84,7 +89,7 @@ export function bindGameLibrary() {
       return element;
     };
     add("h3", game.name);
-    add("p", game.note);
+    add("p", game.note).dataset.gameNote=game.id;
     const values = add("p", "");
     values.className = "game-mix"; values.dataset.gameMixSummary="";
     for (const label of ["肩键 " + mix.shoulderGain + "%", "握把 " + mix.gripGain + "%",
@@ -112,15 +117,19 @@ export function bindGameLibrary() {
     $("gameCards").append(card);
   }
   quick.addEventListener("change", updateGameAvailability);
-  $("applyQuickMix").addEventListener("click", () => useGameMix(gameMixes.find(g => g.id === quick.value)));
+  $("applyQuickMix").addEventListener("click", () => useGameMix(gameChoices(selectedDevice()?.brand==="flydigi").find(g => g.id === quick.value)));
   $("copyGameMixes").addEventListener("click", async () => {
     if (gameBusy() || !capabilityControls(selectedDevice()).trusted || !state.presetTag) return;
-    const additions = gameMixes.map(game => ({
-      name:"鲲鹏 · " + game.name, settings:buildGameProfile(game, gameLevels(game), state.profile, editableDevice())
+    const device=editableDevice();
+    const flydigi=device?.brand==="flydigi"&&device?.gripContinuous===true;
+    const additions = (flydigi?flydigiTemplates:gameMixes).map(game => ({
+      name:flydigi?game.name:"鲲鹏 · " + game.name,
+      settings:buildGameProfile(game, flydigi?[]:gameLevels(game), state.profile, device)
     })).filter(item => !presetNameError(item.name));
     if (!additions.length) return toast("所有方案均已加入设备预设。");
     await savePresetList([...state.presets, ...additions]);
   });
+  updateGameAvailability();
   $("importBetop").addEventListener("click", () => $("betopFile").click());
   $("betopFile").addEventListener("change", event => {
     const file = event.target.files[0];

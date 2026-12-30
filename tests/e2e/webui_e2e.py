@@ -500,14 +500,14 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         if req.method=='POST' and path.startswith('/api/apex-provider/'):
             provider_writes.append((path,req.post_data_json))
             if path.endswith('/prepare'):
-                provider.update(stage='approve-peer',sessionId='synthetic-managed-1',deviceId=device['id'],peerIdentity='23:45')
+                provider.update(stage='approve-peer',sessionId='synthetic-managed-1',deviceId=device['id'],peerIdentity='23:45',peerImage=r'C:\Synthetic\trusted-provider.exe')
             elif path.endswith('/approve'):
-                provider.update(stage='select-groups',capabilities=dict(independentPcm=True,wholeMix=False),groups=[
+                provider.update(stage='select-groups',capabilities=dict(groups=True,independentPcm=True,wholeMix=False),groups=[
                     dict(id='effects',name='synthetic effects',category='effects',hasPcm=True),
                     dict(id='left_detail',name='synthetic left detail',category='effects',hasPcm=True),
                     dict(id='folder',name='no pcm',category='fixture',hasPcm=False)])
             elif path.endswith('/select'):
-                provider.update(stage='ready',mapping=r'Local\BTHaptics-Apex-fixture-mix',identity='24:46',receivedGroups=2)
+                provider.update(stage='ready',mapping=r'Local\BTHaptics-Apex-fixture-mix',identity='24:46',receivedGroups=2,currentGroups=0,pcmPhase='waiting')
             elif path.endswith('/stop'):
                 provider.clear();provider.update(stage='idle')
             return route.fulfill(json=provider)
@@ -521,6 +521,10 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
                 message='模拟运行',padBound=True,directGripRuntime='ready',directGripOwnerVerified=True,
                 directGripContinuousVerified=False,directGripMaxLevel=64,
                 sound=dict(voice=0,protected=0,muted=0,gainDb=0,unavailable=True,source=0))
+            if 'telemetryFormat' in req.post_data_json:
+                status['session'].update(engine='Rust · 飞智 APEX 5 遥测双握把',flydigiRequestedSource='telemetry',
+                    flydigiEffectiveSource='telemetry',playbackGeneration=1,playbackGainPending=False,
+                    playbackGain=9,playbackRevision='synthetic',flydigiTelemetry={'phase':'active','accepted':4,'rejected':0})
             status['activeDevice']=device
             return route.fulfill(json={})
         if req.method=='POST' and path=='/api/session/stop':
@@ -536,6 +540,9 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         wait_until(page,"!document.querySelector('#sessionButton').disabled")
         check('APEX5 typed wired candidate enables real audio start button, no automatic request',
               page.locator('#sessionButton').is_enabled() and not writes)
+        check('Flydigi basic quick selector has exactly three generic grip styles and no misleading Beitong game choices',
+              page.locator('#quickMix option').evaluate_all("options=>options.map(o=>o.value)") ==
+              ['', 'flydigi-clear', 'flydigi-rich', 'flydigi-voice'])
         check('APEX5 direct route offers grip controls, not DS or old native motor',
               page.locator('#basicGain').is_visible() and page.locator('#basicGain').is_enabled()
               and page.locator('[data-mode="dualsense"]').is_disabled()
@@ -686,6 +693,12 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
         check('Telemetry is exact typed source, no PCM target fallback',
               writes[-1]==('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture',telemetryFormat='fh6',telemetryPort=5310,telemetrySenderPort=0),'"fixture-rich"')
               and style_writes[-1][0].get('flydigiInputSource')=='telemetry',repr(writes[-1]))
+        page.locator('#proView').click()
+        wait_until(page,"document.querySelector('#liveAudioFooter').hidden && document.querySelector('#playbackGain').disabled")
+        check('Typed telemetry never shows audio gain, warning, or audio input waveform',
+              page.locator('#liveAudioFooter').is_hidden() and page.locator('#playbackGain').is_disabled()
+              and page.locator('#audioGainWarning').is_hidden()
+              and '遥测' in page.locator('#waveform').get_attribute('aria-label'))
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js');return state.session.state==='stopped';}")
         check('Telemetry stop controls exact fixture session',writes[-1][0]=='/api/session/stop' and len(writes)==10)

@@ -53,9 +53,12 @@ export const flydigiTemplates = [
   {id:"flydigi-clear", name:"飞智 · 动作清晰（原创）", flydigiStyle:"clear", response:"continuous"},
   {id:"flydigi-rich", name:"飞智 · 环境丰富（原创）", flydigiStyle:"rich", response:"continuous"},
   {id:"flydigi-voice", name:"飞智 · 低语音混合（原创）", flydigiStyle:"rich", response:"continuous",
-    voice:"balanced", harmonic:true},
-  {id:"flydigi-racing", name:"飞智 · 赛车原创（非遥测格式）", flydigiStyle:"clear", response:"continuous"}
-];
+    voice:"balanced", harmonic:true}
+]; // 赛车请显式选择公开 UDP 遥测；重复清晰模板不是赛车适配。
+
+export function flydigiGameStyle(game) {
+  return game.flydigiStyle === "rich" || ["horizon","sim-racing","mecha"].includes(game.id) ? "rich" : "clear";
+}
 
 export function gameLevels(game) {
   return game.levels ?? betopLevels[game.id];
@@ -80,7 +83,7 @@ export function readBetopLevels(text) {
 
 export function buildGameProfile(game, levels, current = {}, device = null) {
   if (device?.brand === "flydigi" && device?.provider === "flydigi" && device?.gripContinuous === true) {
-    const style = game.flydigiStyle === "rich" || ["horizon","sim-racing","mecha"].includes(game.id) ? "rich" : "clear";
+    const style = flydigiGameStyle(game);
     const originalGain=style==="rich"?45:50;
     return {
       closeAction: current.closeAction || "ask",
@@ -180,9 +183,22 @@ export function gameBusy() {
     state.busy || state.resetting || state.serviceDisconnected || !!liveMixIssue();
 }
 
+export function gameChoices(flydigi){return flydigi?flydigiTemplates:gameMixes;}
 export function updateGameAvailability() {
   const controls = capabilityControls(selectedDevice());
   const supported = controls.trusted && (controls.grips || controls.shoulders || controls.triggers);
+  const flydigiBrand=selectedDevice()?.brand==="flydigi";
+  const quick=$("quickMix"),family=flydigiBrand?"flydigi":"betop";
+  if((selectedDevice()||state.demo)&&quick.dataset.family!==family){
+    quick.dataset.family=family;
+    quick.replaceChildren(new Option(flydigiBrand?"选择握把风格":"选择游戏方案",""));
+    for(const game of gameChoices(flydigiBrand))quick.add(new Option(game.name,game.id));
+  }
+  $("gameCards").hidden=flydigiBrand;
+  $("betopLibraryHint").hidden=flydigiBrand;
+  $("gameLibraryTitle").textContent=flydigiBrand?"原创握把风格":"游戏方案";
+  $("gameLibrarySubtitle").textContent=flydigiBrand?"飞智 · 通用原创模板，不是专属原生适配":"鲲鹏系 · 游戏参考与自适应音频";
+  $("gameQuickLabel").textContent=flydigiBrand?"握把风格":"游戏方案";
   const busy = gameBusy();
   $("gameQuick").hidden = !supported || state.mode !== "audio";
   $("quickMix").disabled = !!busy;
@@ -195,15 +211,11 @@ export function updateGameAvailability() {
   for (const button of $("gameCards").querySelectorAll("button")) {
     button.disabled = !!busy || (!state.demo && !supported);
   }
-  const flydigi=selectedDevice()?.brand==="flydigi"&&selectedDevice()?.gripContinuous===true;
-  for(const node of $("gameCards").querySelectorAll("[data-game-mix-summary]")){
-    node.hidden=flydigi;
-  }
-  if(flydigi) $("gameHelp").textContent=busy?"请先结束当前会话再应用飞智原创模板。":"这些游戏名称仅作索引；飞智将应用原创双握把连续模板，不继承北通六通道或厂商专有预设。";
+  const flydigi=flydigiBrand;
+  if(flydigi) $("gameHelp").textContent=!supported?"当前飞智只支持观察输入；握把输出未就绪。可浏览独立游戏目录。"
+    :busy?"请先结束当前会话，再应用原创握把模板。":"清晰、丰富、对白抑制为三个双握把通用风格。真正赛车反馈请选择自定义来源中的公开 UDP 遥测；本机游戏目录只是索引。";
   $("copyGameMixes").disabled = !!busy || !supported || !state.presetTag;
+  $("copyGameMixes").textContent = flydigi ? "保存 3 个原创握把模板" : "全部加入设备预设";
   $("importBetop").disabled = flydigi || !!busy || !supported || !state.presetTag;
-  for(const node of $("gameCards").querySelectorAll("[data-game-source]")){
-    if(flydigi){node.dataset.northLabel??=node.textContent;node.textContent="飞智原创 · 双握把连续模板";}
-    else if(node.dataset.northLabel){node.textContent=node.dataset.northLabel;}
-  }
+  $("importBetop").hidden=flydigi;
 }

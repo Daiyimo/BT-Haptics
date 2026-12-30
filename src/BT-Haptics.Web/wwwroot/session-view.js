@@ -239,18 +239,30 @@ function renderSetupPlayback() {
   $("setupPlaybackHint").textContent = adaptive && running ? "播放增益按游戏进程名和方案保存" : current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
 }
 
+export function flydigiSetupCopy(source) {
+  switch (source) {
+    case "process": return {title:"跟随游戏声音",start:"让游戏先发出声音，选中上方进程后启动。"};
+    case "rear": return {title:"四声道后置 PCM",start:"明确选择四声道端点后启动；尚非已验证游戏原生触觉。"};
+    case "apex-ring": return {title:"外部授权 PCM / 分组混音",start:"准备并授权外部提供端、选择明确 PCM 分组或已授权映射，然后启动。无源不回退。"};
+    case "telemetry": return {title:"Forza 公开 UDP 遥测",start:"在游戏设置开启 Data Out，填入上方本机地址、端口和对应协议后启动。无需播放声音。"};
+    default: return {title:"跟随系统声音",start:"播放游戏声音或音乐，点「启动音频震动」。"};
+  }
+}
 function renderBasic(target, running, ds) {
   const response = $("audioResponse").value;
   const pure = !ds && state.mode === "audio" && sourceModeOf(state.profile) === "pure";
   const grip = !ds && !pure && !!state.profile && !$("gripGain").disabled;
   const native = gameOnly();
   const ready = !!target && !state.serviceDisconnected;
+  const flydigi = target?.brand === "flydigi" && target?.provider === "flydigi";
+  const ownRun = running && state.activeDevice?.id === target?.id;
+  const flydigiCopy = flydigi ? flydigiSetupCopy(ownRun ? state.session?.flydigiRequestedSource : flydigiSource()) : null;
   const snapshot = !target && !state.demo && !!state.selectedId;
   const text = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value; };
   const icon = ds ? "#i-controller" : "#i-tune";
   if ($("basicIcon").getAttribute("href") !== icon) $("basicIcon").setAttribute("href", icon);
   text("basicTitle", snapshot ? "手柄已断开" : !ready ? "先试试预览模式" : ds ? "DualSense 兼容" : pure ? "物理直通（纯净）" : native ? "游戏原生震动"
-    : response === "forza" ? "地平线 5 遥测" : usesGameAudio() ? "跟随游戏声音" : "跟随系统声音");
+    : flydigiCopy ? flydigiCopy.title : response === "forza" ? "地平线 5 遥测" : usesGameAudio() ? "跟随游戏声音" : "跟随系统声音");
   text("basicHint", state.serviceDisconnected ? "请从托盘重新打开控制台。"
     : snapshot ? "草稿已保留；重新连接同一手柄后恢复。当前不能保存、复位或启动。"
     : !target ? "无需手柄即可预览。连接后会自动识别手柄。"
@@ -261,6 +273,7 @@ function renderBasic(target, running, ds) {
     : response === "forza" ? "请在专业配置查看游戏数据输出设置。"
     : $("gripSource").value === "split" ? "握把由游戏控制，音频只补充其他部位。可在专业配置中调整。"
     : running ? "点保存应用力度。关闭网页后仍会运行，点顶部按钮停止。"
+    : flydigiCopy ? flydigiCopy.start
     : usesGameAudio() ? "让游戏先发出声音，选中上方进程后启动。"
     : "播放游戏声音或音乐，点「启动音频震动」。");
   $("basicStrength").hidden = !grip || !ready;

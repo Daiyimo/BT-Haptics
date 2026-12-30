@@ -19,7 +19,7 @@ export const SOURCE_MODE_INFO = {
   pure: {
     label: "纯净",
     short: "游戏物理 XInput 直通",
-    description: "本应用不启动音频、合成或输出工作线程，不写零、不主动向马达发送测试或触觉指令，不隐藏或虚拟化设备，也不读取游戏震动幅值。显式来源模式只使用本机音频，不使用外部适配器输入。全局「手柄防休眠」心跳与只读状态/电量查询独立于本模式，可能仍会运行；纯净模式不会自动关闭该全局设置。请在游戏内开启震动。"
+    description: "本应用不启动音频、合成或输出工作线程，不写零、不主动向马达发送测试或触觉指令，不隐藏或虚拟化设备，也不读取游戏震动幅值。不使用音频或外部适配器输入。全局「手柄防休眠」心跳与只读状态/电量查询独立于本模式，可能仍会运行；纯净模式不会自动关闭该全局设置。请在游戏内开启震动。"
   },
   full: {
     label: "全感",
@@ -77,7 +77,7 @@ export function adapterInputChange(profile, checked, running, device) {
   if (next && device?.gripContinuous === true)
     return {
       ok: false, profile: null, changedMode: false,
-      issue: "飞智 APEX 5 仅使用本机 WASAPI 音频，不支持外部适配器输入。"
+      issue: "飞智 APEX 5 不支持北通旧外部适配器开关；如需授权 ApexAudio 来源，请在自定义来源中选择飞智输入来源。"
     };
   if (sourceModeOf(profile) === "custom")
     return { ok: true, issue: "", profile: { ...profile, adapterInput: next }, changedMode: false };
@@ -210,7 +210,7 @@ export function validateSourceProfile(profile, device) {
   const mode = sourceModeOf(profile);
   if (mode === "custom") {
     if (device?.gripContinuous === true && profile.adapterInput === true)
-      return "飞智 APEX 5 仅使用本机 WASAPI 音频，不支持外部适配器输入；请关闭「允许本机游戏适配器」。";
+      return "飞智 APEX 5 不支持北通旧外部适配器开关；请关闭「允许本机游戏适配器」。ApexAudio 通过自定义来源的独立入口使用。";
     if (device?.gripContinuous === true && isFlydigiDirect(device)) {
       return flydigiGripOnly(profile)
         ? ""
@@ -228,7 +228,7 @@ export function validateSourceProfile(profile, device) {
       : "纯净模式需要唯一匹配的物理 XInput 输入；当前未检测到。";
   }
   if (mode === "deep" && device?.gripContinuous === true) {
-    if (["rear","apex-ring","telemetry"].includes(profile.flydigiInputSource)) return "后置 PCM 或外部实时混音仅支持自定义来源；请选择系统或指定进程混音。";
+    if (["rear","apex-ring","telemetry"].includes(profile.flydigiInputSource)) return "后置 PCM、外部实时混音和遥测仅支持自定义来源；请选择系统或指定进程混音。";
     if (!isFlydigiDirect(device) && !hasPhysicalInput(device))
       return "飞智 APEX 5 深感需要唯一在线且身份匹配的 XInput 手柄；请检查连接或断开同型号的其他手柄。";
     if (profile.audioResponse !== "continuous")

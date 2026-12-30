@@ -205,7 +205,7 @@
               </div>
             </div>
             <div class="game-quick" id="gameQuick" hidden>
-              <label for="quickMix">游戏方案</label>
+              <label id="gameQuickLabel" for="quickMix">游戏方案</label>
               <select id="quickMix"></select>
               <button class="secondary-button compact-button" type="button" id="applyQuickMix">套用</button>
               <a href="#presets" data-route="presets">浏览预设</a>
@@ -748,7 +748,7 @@
         </header>
         <section class="panel" id="gameLibrary">
           <header class="panel-head">
-            <div><h2>游戏触觉</h2><span>鲲鹏系列 · 节奏脉冲与自适应音频</span></div>
+            <div><h2 id="gameLibraryTitle">游戏触觉</h2><span id="gameLibrarySubtitle">鲲鹏系列 · 节奏脉冲与自适应音频</span></div>
             <div class="panel-actions">
               <button class="secondary-button" id="importBetop" type="button">导入北通 .cfg</button>
               <input id="betopFile" type="file" accept=".cfg" hidden>
@@ -756,7 +756,7 @@
             </div>
           </header>
           <div class="panel-body">
-            <p class="panel-hint">内置方案以 2 档为基准，按玩法分别设定握把强度、扳机反冲和过滤参数。游戏名供选型参考，未经逐款实机校准。找不到自己的游戏时，可先试「动作游戏 · 通用短击」。</p>
+            <p id="betopLibraryHint" class="panel-hint">内置方案以 2 档为基准，按玩法分别设定握把强度、扳机反冲和过滤参数。游戏名供选型参考，未经逐款实机校准。找不到自己的游戏时，可先试「动作游戏 · 通用短击」。</p>
             <p class="game-help" id="gameHelp"></p>
             <div class="game-library" id="gameCards"></div>
             <p class="panel-hint public-only">社区预设使用统一档位基线，不提供厂商预设。也可从本机 .cfg 导入震动档位。</p>
