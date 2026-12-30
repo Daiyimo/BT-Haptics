@@ -314,6 +314,7 @@ pub fn describe(error: &str) -> &str {
         "" => "输出进程异常退出，未确认清理。",
         "FORZA_PORT_BUSY" => "无法绑定本机 UDP 5300，请检查端口是否被占用。",
         "XBOX_MIX_DISCONNECTED" => "原生和音频混合输出已断开，请重新连接手柄。",
+        "FLYDIGI_DIRECT_TELEMETRY" => "指定本机UDP端口或遥测数据流不可用；已停止且不会回退音频。",
         "FLYDIGI_DIRECT_APEX_RING" => {
             "外部 ApexAudio 混音不可用、进程退出或协议异常；不会回退其他来源。"
         }

@@ -21,6 +21,7 @@ mod flydigi_front;
 mod flydigi_mock;
 mod flydigi_raw;
 mod forza;
+mod forza_telemetry;
 mod hid_output;
 mod ipc;
 mod native;
@@ -127,6 +128,9 @@ fn dispatch() -> Result<()> {
                         let mask = u32::from_str_radix(mask.trim_start_matches("0x"), 16)?;
                         flydigi_direct::FlydigiSource::Rear((*id).to_owned(), mask)
                     }
+                    ("telemetry",[format,port,sender_port])=>flydigi_direct::FlydigiSource::Telemetry(
+                        forza_telemetry::Format::from_id(format).ok_or("Explicit telemetry format required")?,port.parse()?,sender_port.parse()?
+                    ),
                     ("apex-ring", [name, pid, creation])
                         if name.starts_with(r"Local\") && !name.is_empty() =>
                     {

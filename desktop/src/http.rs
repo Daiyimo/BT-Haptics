@@ -33,6 +33,12 @@ struct StartRequest {
     #[serde(default)]
     apex_producer_identity: Option<String>,
     #[serde(default)]
+    telemetry_format: Option<String>,
+    #[serde(default)]
+    telemetry_port: Option<u16>,
+    #[serde(default)]
+    telemetry_sender_port: Option<u16>,
+    #[serde(default)]
     isolate_physical: bool,
 }
 
@@ -521,6 +527,9 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                         || request.rear_channel_mask.is_some()))
                 || (request.rear_endpoint_id.is_some() != request.rear_channel_mask.is_some())
                 || (request.apex_mapping_name.is_some() != request.apex_producer_identity.is_some())
+                || (request.telemetry_format.is_some() != request.telemetry_port.is_some())
+                || (request.telemetry_format.is_some() != request.telemetry_sender_port.is_some())
+                || (mode != "audio" && request.telemetry_format.is_some())
                 || (mode != "audio" && request.apex_mapping_name.is_some())
                 || (mode == "dualsense" && !app.opt.native)
                 || request.pid.as_deref().unwrap_or_default().trim().is_empty()
@@ -770,6 +779,9 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "rearChannelMask": request.rear_channel_mask,
                 "apexMappingName": request.apex_mapping_name,
                 "apexProducerIdentity": request.apex_producer_identity,
+                "telemetryFormat":request.telemetry_format,
+                "telemetryPort":request.telemetry_port,
+                "telemetrySenderPort":request.telemetry_sender_port,
                 "managedProviderSessionId":managed,
                 "isolatePhysical": request.isolate_physical,
             });

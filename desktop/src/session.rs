@@ -133,6 +133,9 @@ struct Run {
 }
 fn label(device: &Value, p: &Value) -> &'static str {
     if device["brand"] == "flydigi" {
+        if p["flydigiInputSource"] == "telemetry" {
+            return "Rust · 飞智 APEX 5 遥测双握把";
+        }
         return "Rust · 飞智 APEX 5 双握把音频";
     }
     match field(p, "audioResponse") {
@@ -177,6 +180,17 @@ fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> 
     let rear = field(request, "rearEndpointId");
     let mask = request["rearChannelMask"].as_u64();
     let no_ring = request["apexMappingName"].is_null() && request["apexProducerIdentity"].is_null();
+    let no_telemetry = request["telemetryFormat"].is_null()
+        && request["telemetryPort"].is_null()
+        && request["telemetrySenderPort"].is_null();
+    let tf = field(request, "telemetryFormat");
+    let tp = request["telemetryPort"].as_u64();
+    let tsp = request["telemetrySenderPort"].as_u64();
+    let valid_telemetry = matches!(tf, "fh5" | "fh6" | "fm-sled" | "fm-dash")
+        && tp.is_some_and(|p| {
+            (1024..=65535).contains(&p) && !(tf == "fh6" && (5200..=5300).contains(&p))
+        })
+        && tsp.is_some_and(|p| p <= 65535);
     let mapping = field(request, "apexMappingName");
     let producer = field(request, "apexProducerIdentity");
     let valid_mapping = mapping.encode_utf16().count() <= 127
@@ -209,12 +223,13 @@ fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> 
     let valid_rear =
         !rear.is_empty() && rear.len() <= 256 && rear.bytes().all(|b| b.is_ascii_graphic());
     match source {
-        "system" if no_process && no_rear && no_ring => Ok(vec!["system".into()]),
-        "process" if valid_process && no_rear && no_ring => {
+        "system" if no_telemetry && no_process && no_rear && no_ring => Ok(vec!["system".into()]),
+        "process" if no_telemetry && valid_process && no_rear && no_ring => {
             Ok(vec!["process".into(), process.into()])
         }
         "rear"
-            if no_ring
+            if no_telemetry
+                && no_ring
                 && no_process
                 && valid_rear
                 && matches!(mask, Some(0x33 | 0x603))
@@ -227,7 +242,8 @@ fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> 
             ])
         }
         "apex-ring"
-            if no_process
+            if no_telemetry
+                && no_process
                 && no_rear
                 && valid_mapping
                 && producer_identity.is_some()
@@ -239,6 +255,20 @@ fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> 
                 mapping.into(),
                 pid.to_string(),
                 birth.to_string(),
+            ])
+        }
+        "telemetry"
+            if no_process
+                && no_rear
+                && no_ring
+                && valid_telemetry
+                && config::source_mode(profile) == "custom" =>
+        {
+            Ok(vec![
+                "telemetry".into(),
+                tf.into(),
+                tp.unwrap().to_string(),
+                tsp.unwrap().to_string(),
             ])
         }
         _ => Err(config::invalid(
@@ -631,7 +661,10 @@ impl Session {
                 || (request["rearEndpointId"].is_null()
                     && request["rearChannelMask"].is_null()
                     && request["apexMappingName"].is_null()
-                    && request["apexProducerIdentity"].is_null()),
+                    && request["apexProducerIdentity"].is_null()
+                    && request["telemetryFormat"].is_null()
+                    && request["telemetryPort"].is_null()
+                    && request["telemetrySenderPort"].is_null()),
             config::invalid("此设备或模式不支持后置 PCM／外部实时混音来源。")
         );
         let (mut command, link, gains) = if mode == Mode::Audio {
@@ -1151,6 +1184,19 @@ impl Run {
                     "原生输出已就绪，实体手柄仍可见，游戏可能收到重复输入。"
                 });
             }
+            line if line.starts_with("FLYDIGI_TELEMETRY ")
+                && self.status["flydigiRequestedSource"] == "telemetry" =>
+            {
+                let mut p = line.split_ascii_whitespace();
+                p.next();
+                if let (Some(phase), Some(ok), Some(bad), None) =
+                    (p.next(), p.next(), p.next(), p.next())
+                    && matches!(phase, "waiting" | "active" | "race-off" | "stale")
+                    && let (Ok(ok), Ok(bad)) = (ok.parse::<u64>(), bad.parse::<u64>())
+                {
+                    self.status["flydigiTelemetry"] = json!({"phase":phase,"accepted":ok,"rejected":bad,"localOnly":true,"processAuthenticated":false});
+                }
+            }
             "READY" if self.device["directGripCandidate"] == true => {
                 self.status["state"] = json!("running");
                 self.status["running"] = json!(true);
@@ -1162,9 +1208,15 @@ impl Run {
                 self.status["directGripOwnerVerified"] = json!(true);
                 self.status["directGripContinuousVerified"] = json!(false);
                 self.status["directGripMaxLevel"] = json!(64);
-                self.status["message"] = json!(
-                    "飞智 APEX 5 双握把连续音频已就绪（仅握把 2 位置；机械扳机/DS/全感仍锁定；25% 兼容硬上限；持续音频物理验收待确认）。"
-                );
+                self.status["message"] = if self.status["flydigiRequestedSource"] == "telemetry" {
+                    json!(
+                        "飞智双握把公开UDP遥测已启动；非音频、非进程认证，仅等待明确格式的本机数据。"
+                    )
+                } else {
+                    json!(
+                        "飞智 APEX 5 双握把连续音频已就绪（仅握把 2 位置；机械扳机/DS/全感仍锁定；25% 兼容硬上限；持续音频物理验收待确认）。"
+                    )
+                };
             }
             "BTH_DS_ATTACH_RETRY" => {
                 self.status["message"] = json!("正在重新连接 USB/IP 虚拟控制器…")
@@ -2422,6 +2474,22 @@ X","rearChannelMask":0x33}),
             assert!(flydigi_source_args(&rear, &bad).is_err());
         }
         assert!(flydigi_source_args(&system, &json!({"audioProcessId":"12:34"})).is_err());
+        let telemetry = json!({"flydigiInputSource":"telemetry","sourceMode":"custom"});
+        let telemetry_target =
+            json!({"telemetryFormat":"fh6","telemetryPort":5310,"telemetrySenderPort":0});
+        assert_eq!(
+            flydigi_source_args(&telemetry, &telemetry_target).unwrap(),
+            ["telemetry", "fh6", "5310", "0"]
+        );
+        assert!(flydigi_source_args(&system, &telemetry_target).is_err());
+        for bad in [
+            json!({"telemetryFormat":"auto","telemetryPort":5310,"telemetrySenderPort":0}),
+            json!({"telemetryFormat":"fh6","telemetryPort":5300,"telemetrySenderPort":0}),
+            json!({"telemetryFormat":"fh5","telemetryPort":5310,"telemetrySenderPort":0,"audioProcessId":"12:34"}),
+            json!({"telemetryFormat":"fh5","telemetryPort":5310}),
+        ] {
+            assert!(flydigi_source_args(&telemetry, &bad).is_err());
+        }
         let ring = json!({"flydigiInputSource":"apex-ring","sourceMode":"custom"});
         let target =
             json!({"apexMappingName":r"Local\my-approved-provider","apexProducerIdentity":"12:34"});

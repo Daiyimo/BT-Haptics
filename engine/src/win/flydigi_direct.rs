@@ -32,41 +32,46 @@ pub(super) enum FlydigiSource {
     Process(String),
     Rear(String, u32),
     ApexRing(String, u32, u64),
+    Telemetry(super::forza_telemetry::Format, u16, u16),
 }
 
 enum ActiveCapture {
     Wasapi(super::audio::Capture, u8),
     Ring(ApexRing),
+    Telemetry(super::forza_telemetry::Receiver),
 }
 impl ActiveCapture {
     fn rate(&self) -> u32 {
         match self {
             Self::Wasapi(c, _) => c.rate(),
-            Self::Ring(_) => 48_000,
+            Self::Ring(_) | Self::Telemetry(_) => 48_000,
         }
     }
     fn id(&self) -> String {
         match self {
             Self::Wasapi(c, _) => c.id.clone(),
             Self::Ring(r) => r.mapping_id(),
+            Self::Telemetry(_) => "forza-telemetry".into(),
         }
     }
     fn name(&self) -> String {
         match self {
             Self::Wasapi(c, _) => c.name.clone(),
             Self::Ring(_) => "ApexAudio realtimeMix".into(),
+            Self::Telemetry(_) => "Forza 本机 UDP 遥测（非音频）".into(),
         }
     }
     fn ready_event(&self) -> Option<&Handle> {
         match self {
             Self::Wasapi(c, _) => c.ready_event.as_ref(),
-            Self::Ring(_) => None,
+            Self::Ring(_) | Self::Telemetry(_) => None,
         }
     }
     fn drain(&mut self, mut process: impl FnMut([f32; 2])) -> super::Result<bool> {
         match self {
             Self::Wasapi(c, 2) => c.drain_rear(&mut process),
             Self::Wasapi(c, _) => c.drain(&mut process),
+            Self::Telemetry(_) => Err("Telemetry is not PCM".into()),
             Self::Ring(r) => {
                 let frames = r.poll()?;
                 let fresh = !frames.is_empty();
@@ -192,7 +197,11 @@ pub(super) fn run(
     if lease_valid(&lease, lease_name, token, parent_birth).is_none() {
         return Err("FLYDIGI_DIRECT_LEASE".into());
     }
-    let _com = super::audio::Com::initialize()?;
+    let _com = if matches!(&source, FlydigiSource::Telemetry(..)) {
+        None
+    } else {
+        Some(super::audio::Com::initialize()?)
+    };
     let process_target = match &source {
         FlydigiSource::Process(id) => {
             Some(super::audio::ProcessTarget::open(id).map_err(|_| "AUDIO_PROCESS_EXITED")?)
@@ -217,6 +226,10 @@ pub(super) fn run(
         FlydigiSource::Rear(id, mask) => ActiveCapture::Wasapi(
             super::audio::Capture::start_rear(id, *mask).map_err(|_| "FLYDIGI_DIRECT_REAR")?,
             2,
+        ),
+        FlydigiSource::Telemetry(format, port, sender) => ActiveCapture::Telemetry(
+            super::forza_telemetry::Receiver::bind(*format, *port, *sender)
+                .map_err(|_| "FLYDIGI_DIRECT_TELEMETRY")?,
         ),
         FlydigiSource::ApexRing(name, pid, creation) => ActiveCapture::Ring(
             ApexRing::open(name, *pid, *creation).map_err(|_| "FLYDIGI_DIRECT_APEX_RING")?,
@@ -306,6 +319,86 @@ pub(super) fn run(
             }
         ))?;
         super::report::control("READY".into())?;
+        if let ActiveCapture::Telemetry(receiver) = &mut active {
+            let mut last = settings;
+            let mut report_at = Instant::now();
+            let mut rate_started = Instant::now();
+            while !session.wait_for_stop(super::POLL_MS)? {
+                let settings = session.settings(0)?;
+                let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
+                    return Err("FLYDIGI_DIRECT_LEASE".into());
+                };
+                let now = Instant::now();
+                grip.update_gate(
+                    now,
+                    gate(
+                        &settings,
+                        true,
+                        u64::from(snapshot.endpoint_generation),
+                        true,
+                    ),
+                );
+                if grip.state() != SessionState::Running {
+                    break;
+                }
+                if last != settings {
+                    receiver.clear();
+                    grip.invalidate_quantized(now);
+                    last = settings;
+                }
+                let reading = receiver.poll(now).map_err(|_| "FLYDIGI_DIRECT_TELEMETRY")?;
+                if session.wait_for_stop(0)? {
+                    break;
+                }
+                let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
+                    return Err("FLYDIGI_DIRECT_LEASE".into());
+                };
+                let after = session.settings(0)?;
+                let now = Instant::now();
+                grip.update_gate(
+                    now,
+                    gate(&after, true, u64::from(snapshot.endpoint_generation), true),
+                );
+                grip.host_heartbeat(now);
+                if after != last || reading.lost {
+                    grip.invalidate_quantized(now);
+                    if after != last {
+                        receiver.clear();
+                        last = after;
+                    }
+                } else {
+                    let levels = std::array::from_fn::<_, 2, _>(|i| {
+                        (f32::from(reading.levels[i]) * after.grip[i].gain.clamp(0., 1.))
+                            .round()
+                            .min(64.) as u8
+                    });
+                    grip.on_quantized(now, levels[0], levels[1], reading.fresh);
+                }
+                if grip.state() != SessionState::Running {
+                    break;
+                }
+                if now >= report_at {
+                    report_at = now + super::REPORT_PERIOD;
+                    let confirmed = grip.last_confirmed_output();
+                    super::report::level(format!(
+                        "FLYDIGI_TELEMETRY {} {} {}",
+                        reading.phase, reading.accepted, reading.rejected
+                    ));
+                    super::report::level(format!(
+                        "STUDIO 1 0 0 0 {} {} 0 0 0 0",
+                        u32::from(confirmed.left) * 100 / 255,
+                        u32::from(confirmed.right) * 100 / 255
+                    ));
+                }
+                let elapsed = now.duration_since(rate_started);
+                if elapsed >= Duration::from_secs(1) {
+                    let rate = grip.take_successful_writes() as f64 / elapsed.as_secs_f64();
+                    super::report::level(format!("OUTPUT_RATE {rate:.1}"));
+                    rate_started = now;
+                }
+            }
+            return Ok(());
+        }
         let mut layers = FlydigiLayers::new(active.rate());
         layers.set_focus_effects(settings.focus_effects);
         let mut front = FlydigiFront::new(active.rate(), &settings, true);
@@ -357,6 +450,9 @@ pub(super) fn run(
                         {
                             return Err("FLYDIGI_DIRECT_REAR".into());
                         }
+                    }
+                    FlydigiSource::Telemetry(..) => {
+                        return Err("Telemetry cannot enter PCM loop".into());
                     }
                     FlydigiSource::ApexRing(_, _, _) => {
                         if let ActiveCapture::Ring(ring) = &active {

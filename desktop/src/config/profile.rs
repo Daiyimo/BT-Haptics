@@ -526,14 +526,17 @@ impl Profile {
         ensure!(
             matches!(
                 self.flydigi_input_source.as_str(),
-                "system" | "process" | "rear" | "apex-ring"
+                "system" | "process" | "rear" | "apex-ring" | "telemetry"
             ),
             super::invalid_data("未知的飞智输入来源。")
         );
-        if matches!(self.flydigi_input_source.as_str(), "rear" | "apex-ring") {
+        if matches!(
+            self.flydigi_input_source.as_str(),
+            "rear" | "apex-ring" | "telemetry"
+        ) {
             ensure!(
                 matches!(self.source_mode.as_str(), "custom" | "pure"),
-                super::invalid_data("飞智后置 PCM 或外部实时混音仅支持自定义来源。")
+                super::invalid_data("飞智后置PCM、外部混音和遥测仅支持自定义来源。")
             );
         }
         ensure!(
