@@ -4,7 +4,7 @@ import { getApiToken, toast } from "./api.js";
 import { selectedDevice } from "./ui.js";
 import { bindEvents, runMotorTest } from "./events.js";
 import { bindGamepadMonitor } from "./gamepad-monitor.js";
-import { $, activeSession, state } from "./state.js";
+import { $, state } from "./state.js";
 import { loadOptions, pollStatus, refreshDevices } from "./workspace.js";
 
 async function init() {
@@ -21,8 +21,8 @@ async function init() {
     // A sleeping dongle can wake before the browser grants Gamepad API access.
     let lastScan = performance.now();
     setInterval(() => {
-      if (document.hidden || state.dirty.size || state.loading || state.busy || state.saving ||
-          activeSession() || state.serviceDisconnected || $("offlinePreview").open) return;
+      if (document.hidden || state.busy || state.saving ||
+          state.serviceDisconnected || $("offlinePreview").open) return;
       const waiting = !state.devices.length || state.devices.some(d => !d.input &&
         state.devices.filter(other => other.pid === d.pid).length === 1);
       if (performance.now() - lastScan < (waiting ? 700 : 4500)) return;

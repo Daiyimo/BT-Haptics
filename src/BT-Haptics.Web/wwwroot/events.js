@@ -29,13 +29,14 @@ export async function toggleSession() {
   const audioProcessId = usesGameAudio() ? state.audioProcessId : "";
   if (state.busy || state.motorTesting || state.resetting || (!activeSession() && (!device || !hasModeProfile(mode) || state.loading || state.saving
       || (usesGameAudio() && (!audioProcessId || state.audioProcessesLoading))))) return;
+  if (!activeSession() && (!device || selectedDevice()?.id !== device.id)) return;
   const isolatePhysical = mode === "dualsense" && isolationRequested();
   if (!activeSession() && mode === "dualsense") {
     if (!isolatePhysical && !await confirmVisiblePad()) return;
     // Polling continues behind the dialog. Never interpret confirmation as a stop
     // or start another device if the selection changed in the meantime.
     if (activeSession() || state.busy || mode !== state.mode || selection !== state.loadRevision
-        || edit !== state.editRevision || device.id !== state.selectedId || state.loading || state.saving
+        || edit !== state.editRevision || !device || device.id !== state.selectedId || selectedDevice()?.id !== device.id || state.loading || state.saving
         || dsStartIssue(selectedDevice(), state.devices, state.drivers, isolatePhysical)) return;
   }
   state.busy = true;
@@ -49,7 +50,8 @@ export async function toggleSession() {
       });
     } else {
       if (state.dirty.has(mode) && !await saveProfile()) return;
-      if (device.id !== state.selectedId || selection !== state.loadRevision || edit !== state.editRevision) return;
+      if (!device || device.id !== state.selectedId || selectedDevice()?.id !== device.id
+          || selection !== state.loadRevision || edit !== state.editRevision) return;
       const sourceIssue = mode === "audio" ? sourceModeStartBlocker(state.profile, editableDevice()) : "";
       if (sourceIssue) {
         toast(sourceIssue, true);
@@ -95,8 +97,14 @@ export async function toggleSession() {
 }
 
 export async function runMotorTest(device, channel) {
+  const target = selectedDevice();
+  if (!device || !target || target.id !== device.id || state.selectedId !== device.id)
+    throw new Error("设备已断开，草稿已保留；重新连接后再测试震动。");
   if (state.busy || state.motorTesting || activeSession() || state.selectedId !== device.id)
     throw new Error("请等待当前设备操作结束再测试震动。");
+  if (target.brand === "flydigi" || target.provider === "flydigi" || target.access === "readonly"
+      || target.candidate === true || target.outputVerified === false)
+    throw new Error("候选或未绑定观察设备禁止应用马达输出。");
   if (!state.profile || state.loading || !Object.prototype.hasOwnProperty.call(state.savedSourceModes || {}, device.id))
     throw new Error("当前设备的来源模式尚未确认，请重新读取配置后再测试震动。");
   const sourceIssue = sourceModeMotorIssue(state.profile, state.savedSourceModes?.[device.id]);

@@ -38,6 +38,7 @@ function gamepadHarness() {
     tagName: String(tag).toUpperCase(), id, hidden: false, textContent: "", title: "",
     value: "", checked: false, disabled: false, dataset: {}, style: {}, children: [], options: [],
     className: "", src: "", alt: "", type: "", parentElement: null, lastElementChild: null,
+    attrs: {},
     listeners: {},
     classList: classListOf(),
     append(...nodes) { this.children.push(...nodes); this.lastElementChild = this.children.at(-1) ?? null; },
@@ -53,8 +54,15 @@ function gamepadHarness() {
     click() {
       for (const handler of this.listeners.click || []) handler({ target: this, currentTarget: this });
     },
-    removeAttribute() {}, setAttribute() {}, getAttribute() { return ""; },
-    toggleAttribute() {}, querySelector() { return makeNode("stub"); }, querySelectorAll() { return []; },
+    removeAttribute(name) { delete this.attrs[name]; },
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    getAttribute(name) { return this.attrs[name] ?? ""; },
+    toggleAttribute(name, force) {
+      const on = force === undefined ? !(name in this.attrs) : !!force;
+      if (on) this.attrs[name] = ""; else delete this.attrs[name];
+      return on;
+    },
+    querySelector() { return makeNode("stub"); }, querySelectorAll() { return []; },
     getContext() { return context2d(); }, cloneNode() { return makeNode(tag); }
   });
   function makeDiagram() {
@@ -71,12 +79,22 @@ function gamepadHarness() {
     const image = makeNode("image");
     const use = makeNode("use");
     const extra = makeNode("g");
+    const overlay = makeNode("g");
+    const shoulders = makeNode("g");
     const svg = makeNode("svg");
     svg.querySelectorAll = selector => selector.includes("[data-stick]") ? sticks
       : selector.includes("[data-test-button]") ? buttons : [];
     svg.querySelector = selector => selector === "image" ? image : selector === "use" ? use
-      : selector === ".test-native-extra" ? extra : makeNode("stub");
+      : selector === ".test-native-extra" ? extra
+      : selector === ".test-native-overlay" ? overlay
+      : selector === ".test-native-shoulders" ? shoulders : makeNode("stub");
     svg.buttons = buttons;
+    svg.sticks = sticks;
+    svg.image = image;
+    svg.use = use;
+    svg.extra = extra;
+    svg.overlay = overlay;
+    svg.shoulders = shoulders;
     return svg;
   }
   const el = id => {
@@ -489,4 +507,225 @@ test("browser rumble fails closed for Flydigi APEX 5 and unverified candidates",
   h.click(h.rumbleButtons[0]);
   await flush();
   assert.equal(pad.effects.length, 0, "a candidate target must not be bound by the browser");
+});
+
+test("native test labels and shared artwork follow the target and return to neutral when it disappears", async () => {
+  const h = gamepadHarness();
+  const paint = () => { h.clock.value += 25; h.runFrame(); };
+  const apex = {
+    id: "apex-a", pid: "2501", name: "飞智八爪鱼5（APEX 5）", brand: "flydigi", provider: "flydigi",
+    input: true, verified: true, candidate: false, nativeRhythm: false, gripContinuous: true,
+    shoulders: false, direct: false, channelCount: 2, access: "grip", sessionAttached: false
+  };
+  h.state.devices = [apex];
+  h.state.selectedId = "apex-a";
+  h.dispatch("bth:device", apex);
+  h.dispatch("visibilitychange");
+  paint();
+  assert.equal(h.svg.image.getAttribute("href"), "/flydigi-apex5-generic.svg");
+  assert.equal(h.el("testModeLabel").textContent, "FLYDIGI · UNBOUND XINPUT");
+  assert.equal(h.el("testModeHint").textContent.includes("未绑定 XInput 观察"), true);
+  assert.equal(h.el("testNativeMotorPanel").hidden, true);
+  assert.equal("hidden" in h.svg.extra.attrs, true);
+  assert.equal(h.el("testLayoutHint").textContent.includes("未绑定 XInput 观察"), true);
+
+  h.state.devices = [];
+  h.dispatch("bth:device", null);
+  paint();
+  assert.equal(h.svg.image.getAttribute("href"), "/public-pad.svg");
+  assert.equal(h.el("testModeLabel").textContent, "XINPUT · INPUT TEST");
+  assert.equal(h.el("testNativeTarget").textContent, "输出目标：请先在侧栏选择手柄");
+  assert.equal(h.el("testModeHint").textContent.includes("未识别型号仅显示浏览器 XInput"), true);
+  assert.equal("hidden" in h.svg.extra.attrs, true);
+
+  const beitong = motorTarget({
+    id: "dev-a", pid: "5174", name: "北通测试", nativeButtons: true, art: "kunpeng706d.png"
+  });
+  h.state.devices = [beitong];
+  h.state.selectedId = beitong.id;
+  h.dispatch("bth:device", beitong);
+  paint();
+  assert.equal(h.svg.image.getAttribute("href"), "/kunpeng706d.png");
+  assert.equal(h.el("testModeLabel").textContent, "BEITONG · NATIVE");
+  assert.equal("hidden" in h.svg.extra.attrs, false, "Beitong keeps the M-only overlay");
+});
+
+test("unbound observation inputs never light the physical diagram or authorize browser rumble", async () => {
+  const h = gamepadHarness();
+  const paint = () => { h.clock.value += 25; h.runFrame(); };
+  const candidate = motorTarget({
+    id: "dev-a", pid: "5174", name: "候选北通", nativeButtons: true,
+    access: "candidate", candidate: true, outputVerified: false
+  });
+  h.state.devices = [candidate];
+  h.state.selectedId = candidate.id;
+  h.state.profile = { sourceMode: "custom" };
+  h.state.savedSourceModes = { [candidate.id]: "custom" };
+  const pad = browserPad("5174", "北通 20bc:5174");
+  pad.buttons[0].pressed = true;
+  pad.buttons[0].value = 1;
+  pad.axes = [.8, -.5, .4, .6];
+  h.pads.push(pad);
+  h.dispatch("bth:device", candidate);
+  h.dispatch("visibilitychange");
+  paint();
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.deepEqual(h.svg.sticks.map(node => node.getAttribute("transform")), ["translate(0 0)", "translate(0 0)"]);
+  assert.equal(h.rumbleButtons[0].disabled, true);
+  h.rumbleButtons[0].disabled = false;
+  h.click(h.rumbleButtons[0]);
+  await flush();
+  assert.equal(pad.effects.length, 0);
+
+  const apex = {
+    id: "apex-a", pid: "2501", name: "飞智八爪鱼5（APEX 5）", brand: "flydigi", provider: "flydigi",
+    input: true, access: "grip", outputVerified: false, nativeButtons: false, sessionAttached: false
+  };
+  const flydigiPad = browserPad("2501", "Xbox 360 Controller (XInput STANDARD GAMEPAD) Vendor: 045e Product: 02e0");
+  flydigiPad.buttons[0].pressed = true;
+  flydigiPad.buttons[0].value = 1;
+  flydigiPad.axes = [.8, -.5, .4, .6];
+  h.state.devices = [apex];
+  h.state.selectedId = apex.id;
+  h.state.profile = { sourceMode: "custom" };
+  h.state.savedSourceModes = { [apex.id]: "custom" };
+  h.pads.splice(0, h.pads.length, flydigiPad);
+  h.dispatch("bth:device", apex);
+  h.dispatch("visibilitychange");
+  paint();
+  const select = h.el("testDeviceSelect");
+  select.value = M.key(flydigiPad);
+  for (const handler of select.listeners.change || []) await handler({ target: select });
+  paint();
+  assert.equal(h.svg.buttons.some(node => node.classList.contains("pressed") || node.classList.contains("tested")), false);
+  assert.equal(h.svg.sticks.some(node => node.classList.contains("moved")), false);
+  assert.deepEqual(h.svg.sticks.map(node => node.getAttribute("transform")), ["translate(0 0)", "translate(0 0)"]);
+  assert.equal(h.rumbleButtons[0].disabled, true);
+  assert.match(h.el("testMapping").textContent, /XInput 观察（未绑定）/);
+  h.rumbleButtons[0].disabled = false;
+  h.click(h.rumbleButtons[0]);
+  await flush();
+  assert.equal(flydigiPad.effects.length, 0);
+});
+
+test("DualSense compatibility ignores a Flydigi native observation target", async () => {
+  const h = gamepadHarness();
+  const paint = () => { h.clock.value += 25; h.runFrame(); };
+  const apex = {
+    id: "apex-a", pid: "2501", name: "飞智八爪鱼5（APEX 5）", brand: "flydigi", provider: "flydigi",
+    input: true, access: "grip", outputVerified: false, nativeButtons: false, sessionAttached: false
+  };
+  const dsPad = browserPad("0ce6", "054c:0ce6 DualSense");
+  h.state.devices = [apex];
+  h.state.selectedId = apex.id;
+  h.state.profile = { sourceMode: "custom" };
+  h.state.savedSourceModes = { [apex.id]: "custom" };
+  h.pads.push(dsPad);
+  h.dispatch("bth:device", apex);
+  h.dispatch("visibilitychange");
+  paint();
+
+  h.click(h.modeButtons[1]);
+  paint();
+  dsPad.buttons[0].pressed = true;
+  dsPad.buttons[0].value = 1;
+  dsPad.axes = [.8, -.5, .4, .6];
+  paint();
+
+  const ds = h.el("testController").children[1];
+  assert.equal(ds.buttons[0].classList.contains("pressed"), true);
+  assert.equal(ds.sticks[0].classList.contains("moved"), true);
+  assert.notEqual(ds.sticks[0].getAttribute("transform"), "translate(0 0)");
+  assert.equal(h.el("testMapping").textContent, "标准布局");
+  assert.match(h.el("testLayoutHint").textContent, /按下时对应位置亮起/);
+  assert.doesNotMatch(h.el("testLayoutHint").textContent, /飞智|未绑定/);
+  assert.doesNotMatch(h.el("testRumbleHint").textContent, /飞智/);
+  assert.equal(h.rumbleButtons[0].disabled, false);
+});
+
+test("browser generic XInput fallback requires a unique clean Beitong target and rejects explicit identity conflicts", async () => {
+  const a = motorTarget({ id: "dev-a", pid: "5174", name: "设备 A" });
+  const setup = (devices, selectedId, pad) => {
+    const h = gamepadHarness();
+    const paint = () => { h.clock.value += 25; h.runFrame(); };
+    h.state.devices = devices;
+    h.state.selectedId = selectedId;
+    h.state.profile = { sourceMode: "custom" };
+    h.state.savedSourceModes = Object.fromEntries(devices.map(device => [device.id, "custom"]));
+    h.pads.push(pad);
+    h.dispatch("bth:device", devices.find(device => device.id === selectedId) || devices[0]);
+    h.dispatch("visibilitychange");
+    paint();
+    return { h, paint };
+  };
+
+  const generic = browserPad("5174", "Xbox 360 Controller (XInput STANDARD GAMEPAD)");
+  const valid = setup([a], a.id, generic);
+  assert.equal(valid.h.el("testDeviceSelect").value, M.key(generic));
+  assert.equal(valid.h.rumbleButtons[0].disabled, false);
+  valid.h.click(valid.h.rumbleButtons[0]);
+  await flush();
+  await flush();
+  assert.equal(generic.effects.length, 1);
+
+  const wrongPid = browserPad("5175", "北通 20bc:5175");
+  const different = setup([a], a.id, wrongPid);
+  assert.equal(different.h.el("testDeviceSelect").value, "");
+  assert.equal(different.h.rumbleButtons[0].disabled, true);
+  different.h.rumbleButtons[0].disabled = false;
+  different.h.click(different.h.rumbleButtons[0]);
+  await flush();
+  assert.equal(wrongPid.effects.length, 0);
+  const wrongSelect = different.h.el("testDeviceSelect");
+  wrongSelect.value = M.key(wrongPid);
+  for (const handler of wrongSelect.listeners.change || []) await handler({ target: wrongSelect });
+  different.paint();
+  different.h.rumbleButtons[0].disabled = false;
+  different.h.click(different.h.rumbleButtons[0]);
+  await flush();
+  assert.equal(wrongPid.effects.length, 0, "a conflicting explicit PID must fail closed even after manual selection");
+
+  const vendorConflict = browserPad(
+    "045e", "Xbox 360 Controller (XInput STANDARD GAMEPAD) Vendor: 045e Product: 02e0"
+  );
+  const conflict = setup([a], a.id, vendorConflict);
+  assert.equal(conflict.h.el("testDeviceSelect").value, "");
+  assert.equal(conflict.h.rumbleButtons[0].disabled, true);
+  conflict.h.rumbleButtons[0].disabled = false;
+  conflict.h.click(conflict.h.rumbleButtons[0]);
+  await flush();
+  assert.equal(vendorConflict.effects.length, 0);
+
+  const b = motorTarget({ id: "dev-b", pid: "5174", name: "设备 B" });
+  const genericSamePid = browserPad("5174", "Xbox 360 Controller (XInput STANDARD GAMEPAD)");
+  const duplicated = setup([a, b], a.id, genericSamePid);
+  assert.equal(duplicated.h.el("testDeviceSelect").value, "");
+  assert.equal(duplicated.h.rumbleButtons[0].disabled, true);
+  duplicated.h.rumbleButtons[0].disabled = false;
+  duplicated.h.click(duplicated.h.rumbleButtons[0]);
+  await flush();
+  assert.equal(genericSamePid.effects.length, 0, "two same-PID physical entities must not use the generic fallback");
+
+  const explicitSamePid = browserPad("5174", "北通 20bc:5174");
+  const duplicatedExplicit = setup([a, b], a.id, explicitSamePid);
+  assert.equal(duplicatedExplicit.h.el("testDeviceSelect").value, "");
+  assert.equal(duplicatedExplicit.h.rumbleButtons[0].disabled, true);
+  duplicatedExplicit.h.rumbleButtons[0].disabled = false;
+  duplicatedExplicit.h.click(duplicatedExplicit.h.rumbleButtons[0]);
+  await flush();
+  assert.equal(explicitSamePid.effects.length, 0);
+
+  const apex = {
+    id: "apex-a", pid: "2501", name: "飞智八爪鱼5（APEX 5）", brand: "flydigi", provider: "flydigi",
+    input: true, access: "grip", outputVerified: false, nativeButtons: false, sessionAttached: false
+  };
+  const flydigiPad = browserPad("2501", "Xbox 360 Controller (XInput STANDARD GAMEPAD)");
+  const flydigi = setup([apex], apex.id, flydigiPad);
+  assert.equal(flydigi.h.el("testDeviceSelect").value, "");
+  assert.equal(flydigi.h.rumbleButtons[0].disabled, true);
+  flydigi.h.rumbleButtons[0].disabled = false;
+  flydigi.h.click(flydigi.h.rumbleButtons[0]);
+  await flush();
+  assert.equal(flydigiPad.effects.length, 0, "Flydigi still rejects generic XInput fallback and browser output");
 });

@@ -1441,9 +1441,9 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             attach(page, issues)
             page.goto(base + '/release/#gamepad-test', wait_until='domcontentloaded')
             wait_until(page, "!document.querySelector('#gamepad-test').hidden", timeout=5000)
-            wait_until(page, "document.querySelector('#testController').innerHTML.includes('kunpeng706d.png')", timeout=5000)
-            dims = image_dimensions(page, '/kunpeng706d.png')
-            check('native test diagram shows the authorized controller image', bool(dims) and dims[0] > 0, str(dims))
+            wait_until(page, "document.querySelector('#testController').innerHTML.includes('/public-pad.svg')", timeout=5000)
+            dims = image_dimensions(page, '/public-pad.svg')
+            check('native test diagram without a device shows the neutral controller image', bool(dims) and dims[0] > 0, str(dims))
             native_art = page.locator('#testController.unmapped .test-native-art image')
             check('native controller image has no fade even before controller input',
                   native_art.is_visible() and native_art.evaluate("""node => {

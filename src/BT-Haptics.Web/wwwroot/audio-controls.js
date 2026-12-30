@@ -5,7 +5,7 @@ import { applyDsDecision, currentDsDecision } from "./dualsense.js";
 import { applySourceMode, sourceModeDescription, sourceModeLabel, sourceModeOf, sourceModeStartBlocker, validateSourceProfile } from "./source-modes.js";
 import { $, activeSession, state } from "./state.js";
 import { renderTriggerTuning } from "./trigger-tuning.js";
-import { editableDevice } from "./ui.js";
+import { editableDevice, selectedDevice } from "./ui.js";
 
 export function updateModeAvailability() {
   const device = editableDevice();
@@ -175,7 +175,9 @@ export function updateAudioResponseControls() {
   const gripButton = $("gripCompatible");
   const savedPure = sourceModeOf({ sourceMode: state.savedSourceModes?.[device?.id] }) === "pure";
   const pure = sourceModeOf(state.profile) === "pure" || savedPure;
-  gripButton.disabled = state.loading || !state.profile || !device?.input || pure || device?.brand === "flydigi";
+  const physical = selectedDevice();
+  gripButton.disabled = state.loading || !state.profile || !device?.input || pure || device?.brand === "flydigi"
+    || (!state.demo && !physical);
   gripButton.title = pure ? "纯净模式是独立保存的来源选择；请先切换到自定义来源并保存，再使用双握把兼容模式。"
     : !device ? "请先选择手柄"
     : !device.input ? "需要唯一在线且身份匹配的 XInput 手柄；请检查连接或断开同型号的其他手柄"

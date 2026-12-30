@@ -92,17 +92,25 @@ export function readDualSenseFromForm() {
 
 export async function resetProfile(backup = false) {
   if ($("resetProfile").disabled) return;
+  const device = selectedDevice();
+  if (!device && !state.demo) {
+    toast("设备已断开，草稿已保留；重新连接后再恢复默认。", true);
+    return;
+  }
+  if (!device && backup) return;
   const selection = state.loadRevision, edit = state.editRevision, mode = state.mode;
   if (!confirmDiscardUnsaved(backup
     ? "载入上一版会替换当前尚未保存的修改，继续？"
     : "恢复默认会替换当前尚未保存的修改，继续？", mode)) return;
   state.resetting = true; renderSaveState();
   try {
-    const defaults = backup
-      ? { [mode === "audio" ? "profile" : "dualSense"]: await request('/api/devices/' + (selectedDevice().settingsKey ?? selectedDevice().pid) + '/backup/' + mode, {cache:"no-store"}) }
-      : state.demo ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true],triggerVibration:false}}
-      : await request(`/api/devices/${selectedDevice().settingsKey ?? selectedDevice().pid}/defaults`);
-    if (selection !== state.loadRevision || edit !== state.editRevision || mode !== state.mode || activeSession()) return;
+    const defaults = state.demo && !backup
+      ? {profile:cloneProfile(demoProfile),dualSense:{gains:[65,65,65,65],enabled:[true,true,true,true],triggerVibration:false}}
+      : backup
+        ? { [mode === "audio" ? "profile" : "dualSense"]: await request('/api/devices/' + (device.settingsKey ?? device.pid) + '/backup/' + mode, {cache:"no-store"}) }
+        : await request(`/api/devices/${device.settingsKey ?? device.pid}/defaults`);
+    if (selection !== state.loadRevision || edit !== state.editRevision || mode !== state.mode || activeSession()
+        || (device && selectedDevice()?.id !== device.id)) return;
     if (mode === "audio") {
       const nextMode = sourceModeOf(defaults.profile);
       if (nextMode !== sourceModeOf(state.profile)
@@ -140,7 +148,7 @@ export async function saveProfile() {
       headers: tag ? { "If-Match": tag } : {},
       body: JSON.stringify(payload)
     }, true);
-    if (selection !== state.loadRevision) return false;
+    if (selection !== state.loadRevision || selectedDevice()?.id !== device.id) return false;
     state.profileTags[mode] = saved.tag;
     if (edit !== state.editRevision) return false;
     applySavedProfile(mode, saved);
@@ -187,7 +195,7 @@ export async function applyLiveMix(settings, name) {
     const saved = await request(path, {
       method:"PUT", headers:{ "If-Match":tag }, body:JSON.stringify(settings)
     }, true);
-    if (revision !== state.loadRevision || device.id !== state.selectedId) return;
+    if (revision !== state.loadRevision || device.id !== state.selectedId || selectedDevice()?.id !== device.id) return;
     state.profileTags.audio = saved.tag;
     if (edit !== state.editRevision) return toast("方案已保存，保留了随后在页面上的修改。");
     applySavedProfile("audio", saved);
@@ -195,7 +203,8 @@ export async function applyLiveMix(settings, name) {
       return toast("方案已保存，原音频会话已结束。");
     toast("「" + name + "」已生效并保存，继续采集" + (state.session.playbackEndpointName || "当前音源") + "。");
   } catch (error) {
-    if (revision === state.loadRevision && edit === state.editRevision && device.id === state.selectedId)
+    if (revision === state.loadRevision && edit === state.editRevision && device.id === state.selectedId
+        && selectedDevice()?.id === device.id)
       $("quickMix").value = state.profile?.gamePreset || "";
     toast(error.status === 412 ? "配置已在其他窗口更新，请刷新页面后再套用。" : error.message, true);
   } finally {
@@ -230,7 +239,7 @@ export async function applyGripCompatible() {
     const saved = await request(`/api/devices/${device.settingsKey ?? device.pid}/grip-compatible?deviceId=${encodeURIComponent(device.id)}`, {
       method: "POST", timeoutMs: state.session?.dualSenseIsolation ? 120000 : 25000, headers: tag ? { "If-Match": tag } : {}, body: JSON.stringify({ sessionId: observed })
     }, true);
-    if (selection !== state.loadRevision) return;
+    if (selection !== state.loadRevision || selectedDevice()?.id !== device.id) return;
     state.profileTags.audio = saved.tag;
     (state.savedSourceModes ??= {})[device.id] = sourceModeOf(saved.data);
     state.sourceModeUndo = null;

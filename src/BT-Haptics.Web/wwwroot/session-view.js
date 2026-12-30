@@ -160,12 +160,14 @@ function renderBasic(target, running, ds) {
   const grip = !ds && !pure && !!state.profile && !$("gripGain").disabled;
   const native = gameOnly();
   const ready = !!target && !state.serviceDisconnected;
+  const snapshot = !target && !state.demo && !!state.selectedId;
   const text = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value; };
   const icon = ds ? "#i-controller" : "#i-tune";
   if ($("basicIcon").getAttribute("href") !== icon) $("basicIcon").setAttribute("href", icon);
-  text("basicTitle", !ready ? "先试试预览模式" : ds ? "DualSense 兼容" : pure ? "物理直通（纯净）" : native ? "游戏原生震动"
+  text("basicTitle", snapshot ? "手柄已断开" : !ready ? "先试试预览模式" : ds ? "DualSense 兼容" : pure ? "物理直通（纯净）" : native ? "游戏原生震动"
     : response === "forza" ? "地平线 5 遥测" : usesGameAudio() ? "跟随游戏声音" : "跟随系统声音");
   text("basicHint", state.serviceDisconnected ? "请从托盘重新打开控制台。"
+    : snapshot ? "草稿已保留；重新连接同一手柄后恢复。当前不能保存、复位或启动。"
     : !target ? "无需手柄即可预览。连接后会自动识别手柄。"
     : ds && running ? "在「手柄测试」确认按键输入。停止兼容后可切回音频触觉。"
     : ds ? "启动后，支持 DualSense 的游戏可识别虚拟手柄。摇杆和扳机参数可在专业配置中调整。"
@@ -366,6 +368,7 @@ export function renderSession(session) {
     : "无需连接手柄，单独试调各通道";
   $("livePanel").hidden = otherTarget || (state.demo && !running);
   const target = selectedDevice();
+  const missingTarget = !state.demo && !target && !!state.selectedId;
   updateGameAvailability();
   const presetLocked = savedMixLocked();
   for (const apply of $("presetList").querySelectorAll("[data-apply-mix]")) {
@@ -405,7 +408,7 @@ export function renderSession(session) {
   });
   $("audioResponse").disabled = running || state.loading;
   syncResponsePicker();
-  $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !hasModeProfile();
+  $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !hasModeProfile() || missingTarget;
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   renderBasic(target, running, ds);
   $("applyMusicRhythm").disabled = running || state.loading || pureSource || (!state.demo && !device?.nativeRhythm);

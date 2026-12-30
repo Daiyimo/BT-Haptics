@@ -11,6 +11,7 @@ import { refreshTriggerPresets } from "./trigger-tuning.js";
 import { confirmDiscardUnsaved, editableDevice, markDirty, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
 
 export function presetApplyIssue(preset) {
+  if (!state.demo && !selectedDevice()) return "设备已断开，草稿已保留；重新连接后再应用预设。";
   if (!state.profile) return "手柄配置尚未加载，请重新读取后再应用预设。";
   if (!state.profileTags?.audio) return "配置版本尚未加载，请重新读取后再应用预设。";
   if (!preset?.settings) return "预设数据不完整，请重新读取后再应用预设。";
@@ -46,6 +47,8 @@ export function renderPresets() {
     apply.dataset.applyMix = "";
     apply.disabled = savedMixLocked() || !preset.settings;
     apply.addEventListener("click", () => {
+      if (!selectedDevice() || selectedDevice().id !== device.id)
+        return toast("设备已断开，草稿已保留；重新连接后再应用预设。", true);
       const issue = presetApplyIssue(preset);
       if (issue) return toast(issue, true);
       if (savedMixLocked() || !state.presets.includes(preset)) return;
@@ -159,7 +162,7 @@ async function persistPresets(send) {
   renderSaveState();
   try {
     const result = await send(path);
-    if (selection === state.loadRevision) {
+    if (selection === state.loadRevision && selectedDevice()?.id === device.id) {
       state.presets = result.presets;
       state.presetTag = result.tag;
     }

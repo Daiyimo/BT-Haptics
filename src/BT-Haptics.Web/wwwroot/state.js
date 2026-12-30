@@ -6,6 +6,10 @@ export const state = {
   devices: [],
   scanIssue: null,
   selectedId: "",
+  // Display-only copy of a temporarily absent selected device. It is never
+  // inserted into state.devices and never authorizes a physical action.
+  selectedSnapshot: null,
+  selectedByUser: false,
   demo: false,
   loading: false,
   saving: false,

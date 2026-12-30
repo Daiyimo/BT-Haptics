@@ -19,7 +19,7 @@ export function bindGamepadMonitor() {
   let pressedSignature = null;
   let nativeTarget = null, nativeSessionActive = false, nativeMotorBusy = false;
   let selectedTargetId = "";
-  let nativeDiagramBrand = "betong";
+  let nativeDiagramKind = "neutral";
   let keyRequest = null, physicalInput = null, physicalInputAt = 0, nativeKeyRetryAt = 0, physicalKeyState = "waiting";
   let gameRequest = null, gameInput = null, gameInputAt = 0, gameRetryAt = 0;
   let nativeSeen = 0, diagramSeen = 0, extraSeen = 0;
@@ -42,7 +42,8 @@ export function bindGamepadMonitor() {
     return { sampleAt, fresh, retryAt: receivedAt + retryAfter };
   }
 
-  const physicalDiagram = () => mode === "native" && !!nativeTarget?.nativeButtons;
+  const physicalDiagram = () => mode === "native" && !!nativeTarget?.nativeButtons &&
+    M.physicalBinding(nativeTarget).mode !== "observation";
   const canReadNativeKeys = () => physicalDiagram() && !page.hidden && !document.hidden && !nativeSessionActive && !nativeMotorBusy;
   const currentPhysicalInput = () => canReadNativeKeys() && performance.now() - physicalInputAt < PHYSICAL_FRESH_MS &&
     physicalInput?.available && (physicalInput.state === undefined || physicalInput.state === "valid") ? physicalInput : null;
@@ -69,7 +70,8 @@ export function bindGamepadMonitor() {
 
   function renderMultiKeys() {
     const panel = el("testMultiKeys");
-    panel.hidden = mode !== "native" || nativeTarget?.nativeButtons === false;
+    const nativeButtonsSupported = physicalDiagram() && M.isKnownBeitong(nativeTarget) && nativeTarget?.nativeButtons === true;
+    panel.hidden = mode !== "native" || !nativeButtonsSupported;
     const input = currentPhysicalInput();
     const state = input ? "valid" : physicalKeyState === "valid" ? "stale" : physicalKeyState;
     panel.dataset.state = state;
@@ -96,10 +98,13 @@ export function bindGamepadMonitor() {
       node.classList.toggle("tested", !!(nativeSeen & bit));
     });
     const stateMessage = !input && state === "stale" ? "物理按键数据已过期，等待重新读取。" : nativeKeyMessage;
-    el("testMultiKeyHint").textContent = !nativeTarget ? "在侧栏选择要读取物理按键的北通手柄。"
-      : M.isFlydigi(nativeTarget) ? "飞智 APEX 5 此阶段不读取厂商 HID 按键，仅显示标准 XInput 输入。"
-      : !nativeTarget.nativeButtons ? "所选型号尚未支持独立 M1–M6 物理输入。"
-      : `${nativeTarget.name} · ${nativeTarget.details}。${nativeSessionActive ? "停止触觉或 DS 会话后可读取物理按键。" : stateMessage}`;
+    el("testMultiKeyHint").textContent = mode !== "native"
+      ? "DualSense 兼容测试使用独立标准布局，不读取北通或飞智原生按键。"
+      : !nativeTarget ? "在侧栏选择手柄以查看输入；未识别型号不读取物理按键。"
+        : M.isFlydigi(nativeTarget) ? "飞智 APEX 5 此阶段不读取厂商 HID 按键，仅显示标准 XInput 输入。"
+        : !M.isKnownBeitong(nativeTarget) ? "未识别型号仅显示 XInput 输入，不读取物理按键。"
+        : !nativeTarget.nativeButtons ? "所选型号尚未支持独立 M1–M6 物理输入。"
+        : `${nativeTarget.name} · ${nativeTarget.details}。${nativeSessionActive ? "停止触觉或 DS 会话后可读取物理按键。" : stateMessage}`;
   }
   async function pollGameInput() {
     if (mode !== "native" || !nativeTarget || selected || page.hidden || document.hidden ||
@@ -173,6 +178,29 @@ export function bindGamepadMonitor() {
     try { return M.candidates(navigator.getGamepads?.() || [], mode); }
     catch { return []; }
   }
+  // A generic Xbox/XInput alias can be used only when it carries no explicit
+  // vendor/product identity. Any explicit VID/PID or brand conflict must be
+  // resolved by M.matchesProduct, never by this fallback.
+  function isGenericXInputPad(pad) {
+    if (!pad || pad.mapping !== "standard") return false;
+    const id = String(pad.id || "");
+    if (!/xinput|xbox/i.test(id)) return false;
+    if (/(?:^|[^0-9a-z])(?:vid|pid|vendor|product)(?:[^0-9a-z]|$)/i.test(id)) return false;
+    if (/(?:^|[^0-9a-f])[0-9a-f]{4}\s*[:&-]\s*[0-9a-f]{4}(?![0-9a-f])/i.test(id)) return false;
+    return !/(?:20bc|37d7|045e|054c|beitong|betop|北通|flydigi|飞智|dualsense|playstation|sony)/i.test(id);
+  }
+  function canUseGenericXInputTarget(target) {
+    if (mode !== "native" || !target) return false;
+    const current = state.devices.find(device => device.id === target.id);
+    return !!current && current.id === state.selectedId &&
+      state.devices.length === 1 && state.devices[0].id === current.id &&
+      state.devices.filter(device => device.pid === current.pid).length === 1 &&
+      M.isKnownBeitong(current) && !M.isFlydigi(current) &&
+      current.input === true && !current.sessionAttached && !nativeSessionActive &&
+      current.access !== "readonly" && current.candidate !== true &&
+      current.outputVerified !== false && current.verified !== false &&
+      M.physicalBinding(current).mode !== "observation";
+  }
   function currentPad() { return pads().find(pad => M.key(pad) === selected); }
   function savedModeFor(id) {
     return state.savedSourceModes?.[id];
@@ -191,12 +219,15 @@ export function bindGamepadMonitor() {
     return sourceModeMotorIssue(current, savedModeFor(id));
   }
   function currentNativeTarget() {
-    return nativeTarget && nativeTarget.id === state.selectedId ? nativeTarget : null;
+    return nativeTarget && nativeTarget.id === state.selectedId &&
+      state.devices.some(device => device.id === nativeTarget.id) ? nativeTarget : null;
   }
   function nativeMotorIssue() {
     if (mode !== "native") return "";
     const target = currentNativeTarget();
     if (!target) return "测试目标已切换，请等待当前设备配置加载后再测试震动。";
+    if (M.isFlydigi(target) || target.access === "readonly" || target.candidate === true || target.outputVerified === false)
+      return "候选只读设备尚未完成物理绑定，禁止应用马达输出。";
     return sourceIssueFor(target.id);
   }
   function matchingDevices(pad) {
@@ -211,15 +242,18 @@ export function bindGamepadMonitor() {
       return issue || "无法确认浏览器震动目标是哪一台同型号手柄，暂不发送测试震动。";
     }
     let target = matches.length === 1 ? matches[0] : null;
-    if (!target && selectedTargetId)
-      target = state.devices.find(device => device.id === selectedTargetId) || null;
-    if (!target) return "无法确认浏览器震动目标是哪一台已选设备，暂不发送测试震动。";
+    if (!target && selectedTargetId && isGenericXInputPad(pad)) {
+      const candidate = state.devices.find(device => device.id === selectedTargetId) || null;
+      if (candidate && canUseGenericXInputTarget(candidate)) target = candidate;
+    }
+    if (!target || target.id !== state.selectedId || !state.devices.some(device => device.id === target.id))
+      return "无法确认浏览器震动目标是哪一台已选设备，暂不发送测试震动。";
     // The browser exposes only an XInput alias. It cannot prove the physical
     // container or unique slot of an APEX 5, so browser rumble always fails
     // closed for Flydigi and for any unverified/candidate target.
     if (M.isFlydigi(target))
       return "浏览器无法验证飞智 APEX 5 的物理容器与唯一 XInput 槽位；不通过浏览器发送震动。请使用本机身份验证后的双握把音频会话。";
-    if (target.candidate === true || target.input !== true)
+    if (target.access === "readonly" || target.candidate === true || target.outputVerified === false || target.input !== true)
       return "目标设备尚未完成唯一物理身份验证；不通过浏览器发送震动。";
     return sourceIssueFor(target.id);
   }
@@ -246,44 +280,28 @@ export function bindGamepadMonitor() {
   function diagram() {
     for (const [name, svg] of diagrams) svg.toggleAttribute("hidden", name !== mode);
   }
-  function buildDiagram(name, brand = "betong") {
+  function buildDiagram(name) {
     const ds = name === "dualsense";
     const stick = (index, x, y, r = 38) => `<g class="test-svg-button test-stick" data-test-button="${index}"><circle cx="${x}" cy="${y}" r="${r}"/><circle class="test-stick-knob" data-stick="${index === 10 ? 0 : 1}" cx="${x}" cy="${y}" r="${r * .68}"/></g>`;
     const round = (index, x, y, text, r = 19) => `<g class="test-svg-button" data-test-button="${index}"><circle cx="${x}" cy="${y}" r="${r}"/><text x="${x}" y="${y + 5}">${text}</text></g>`;
     const rect = (index, x, y, w, h, text) => `<g class="test-svg-button" data-test-button="${index}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/><text x="${x + w / 2}" y="${y + h / 2 + 5}">${text}</text></g>`;
     const mkey = (index, x, y) => `<g class="test-native-mkey" data-mkey-overlay="${index}"><title>背部多功能键 M${index + 1}</title><rect x="${x}" y="${y}" width="52" height="30" rx="4"/><text x="${x + 26}" y="${y + 20}">M${index + 1}</text></g>`;
-    if (!ds && brand === "flydigi") {
-      // Project-drawn generic dual-grip diagram for the standard XInput layout.
-      // No vendor artwork, M keys, or invented report-rate/channel controls.
-      return `<svg class="test-native-art test-flydigi-art" viewBox="0 0 900 650" role="img" aria-label="飞智 APEX 5 双握把与标准按键高亮">
-        <g class="test-flydigi-body">
-          <path d="M250 170h400c110 0 180 80 205 185l28 125c18 80-40 120-100 72L665 465H235L117 552c-60 48-118 8-100-72l28-125c25-105 95-185 205-185Z" fill="#17253b" stroke="#5d7393" stroke-width="8"/>
-          <path d="M235 465c40 55 92 74 145 72l-5 61c-54 22-109 10-152-44Z" fill="#122037" stroke="#5d7393" stroke-width="6"/>
-          <path d="M665 465c-40 55-92 74-145 72l5 61c54 22 109 10 152-44Z" fill="#122037" stroke="#5d7393" stroke-width="6"/>
-          <path d="M330 124h240v42H330Z" fill="#1b2d4a" stroke="#7e97b8" stroke-width="5"/>
-          <text x="450" y="153" text-anchor="middle" font-size="22" fill="#b9cbe4">APEX 5 · XInput</text>
-        </g>
-        <g class="test-native-overlay">
-          ${stick(10,315,315,52)}${stick(11,565,395,48)}
-          ${round(0,695,285,"A",24)}${round(1,755,335,"B",24)}${round(2,635,335,"X",24)}${round(3,695,385,"Y",24)}
-          ${rect(8,386,214,58,28,"View")}${rect(9,456,214,58,28,"Menu")}${rect(16,430,252,40,26,"")}
-          ${round(12,450,300,"↑",18)}${round(13,450,360,"↓",18)}${round(14,420,330,"←",18)}${round(15,480,330,"→",18)}
-        </g>
-        <g class="test-native-shoulders">${rect(6,176,40,132,58,"LT")}${rect(7,592,40,132,58,"RT")}${rect(4,176,112,132,40,"LB")}${rect(5,592,112,132,40,"RB")}</g>
-      </svg>`;
-    }
     if (!ds) {
-      return `<svg class="test-native-art" viewBox="0 0 900 650" role="img" aria-label="北通手柄与按键高亮">
-        <image href="/kunpeng706d.png" x="81" y="76" width="738" height="552"/>
-        <use href="#kp70-dpad" x="81" y="76"/>
-        <g class="test-native-overlay">
-          ${stick(10,264,234,61)}${stick(11,539,352,62)}
-          ${round(0,631,290,"A",25)}${round(1,681,242,"B",25)}${round(2,584,243,"X",25)}${round(3,633,193,"Y",25)}
-          ${rect(8,345,182,47,31,"View")}${rect(9,514,182,47,31,"Menu")}${rect(16,424,231,51,30,"Home")}
-          ${round(12,362,315,"↑",19)}${round(13,362,391,"↓",19)}${round(14,325,354,"←",19)}${round(15,399,354,"→",19)}
+      // One stable native-test diagram. Artwork, geometry and visibility are
+      // updated in place so switching between Beitong, Flydigi and unknown
+      // models never invalidates the mounted SVG or its event handlers.
+      const L = M.APEX5_LAYOUT;
+      return `<svg class="test-native-art test-neutral-art" viewBox="${L.viewBox}" role="img" aria-label="未识别手柄输入示意">
+        <image href="/public-pad.svg" x="0" y="0" width="900" height="650" preserveAspectRatio="xMidYMid meet"/>
+        <use href="#kp70-dpad" x="81" y="76" visibility="hidden" hidden/>
+        <g class="test-native-overlay" hidden>
+          ${stick(10,L.leftStick.x,L.leftStick.y,L.leftStick.r)}${stick(11,L.rightStick.x,L.rightStick.y,L.rightStick.r)}
+          ${round(0,L.face.a.x,L.face.a.y,"A",L.face.a.r)}${round(1,L.face.b.x,L.face.b.y,"B",L.face.b.r)}${round(2,L.face.x.x,L.face.x.y,"X",L.face.x.r)}${round(3,L.face.y.x,L.face.y.y,"Y",L.face.y.r)}
+          ${rect(8,L.center.view.x,L.center.view.y,L.center.view.w,L.center.view.h,"View")}${rect(9,L.center.menu.x,L.center.menu.y,L.center.menu.w,L.center.menu.h,"Menu")}${rect(16,L.center.home.x,L.center.home.y,L.center.home.w,L.center.home.h,"")}
+          ${round(12,L.dpad.up.x,L.dpad.up.y,"↑",L.dpad.up.r)}${round(13,L.dpad.down.x,L.dpad.down.y,"↓",L.dpad.down.r)}${round(14,L.dpad.left.x,L.dpad.left.y,"←",L.dpad.left.r)}${round(15,L.dpad.right.x,L.dpad.right.y,"→",L.dpad.right.r)}
         </g>
-        <g class="test-native-shoulders">${rect(6,168,20,127,34,"LT")}${rect(7,606,20,127,34,"RT")}${rect(4,168,62,127,30,"LB")}${rect(5,606,62,127,30,"RB")}</g>
-        <g class="test-native-extra" aria-label="背部多功能键状态">${mkey(0,334,514)}${mkey(1,394,514)}${mkey(2,454,514)}${mkey(3,514,514)}${mkey(4,394,552)}${mkey(5,454,552)}</g>
+        <g class="test-native-shoulders" hidden>${rect(6,L.shoulders.lt.x,L.shoulders.lt.y,L.shoulders.lt.w,L.shoulders.lt.h,"LT")}${rect(7,L.shoulders.rt.x,L.shoulders.rt.y,L.shoulders.rt.w,L.shoulders.rt.h,"RT")}${rect(4,L.shoulders.lb.x,L.shoulders.lb.y,L.shoulders.lb.w,L.shoulders.lb.h,"LB")}${rect(5,L.shoulders.rb.x,L.shoulders.rb.y,L.shoulders.rb.w,L.shoulders.rb.h,"RB")}</g>
+        <g class="test-native-extra" aria-label="背部多功能键状态" hidden>${mkey(0,334,514)}${mkey(1,394,514)}${mkey(2,454,514)}${mkey(3,514,514)}${mkey(4,394,552)}${mkey(5,454,552)}</g>
       </svg>`;
     }
     const callout = (i, x, y, w, tx, ty) => `<g class="test-callout" data-callout="${i}">
@@ -333,15 +351,15 @@ export function bindGamepadMonitor() {
         selectedTargetId = nativeTarget.id;
       }
       // Chromium often exposes a single receiver only as "Xbox ... (XInput STANDARD GAMEPAD)".
-      else if (list.length === 1 && (mode === "dualsense" || (!nativeTarget && /20bc|beitong|betop|北通/i.test(list[0].id))
-        || (nativeTarget?.input && !nativeTarget.sessionAttached && !M.isFlydigi(nativeTarget)
-          && state.devices.length === 1 && list[0].mapping === "standard" && /xinput|xbox\s*360/i.test(list[0].id) && !/vendor:/i.test(list[0].id)))) {
+      // Never bind a browser alias without an authoritative physical target.
+      else if (list.length === 1 && (mode === "dualsense"
+        || (isGenericXInputPad(list[0]) && canUseGenericXInputTarget(nativeTarget)))) {
         selected = M.key(list[0]);
-        selectedTargetId = mode === "native"
-          ? (nativeTarget?.id || matchingDevices(list[0])[0]?.id || "") : "";
+        selectedTargetId = mode === "native" ? (nativeTarget?.id || "") : "";
       }
     }
-    if (selectedTargetId && !state.devices.some(device => device.id === selectedTargetId)) {
+    if (selectedTargetId && (selectedTargetId !== state.selectedId
+        || !state.devices.some(device => device.id === selectedTargetId))) {
       selectedTargetId = "";
     }
     if (selected || !nativeTarget || state.devices.filter(d => d.pid === nativeTarget.pid).length !== 1) {
@@ -350,7 +368,8 @@ export function bindGamepadMonitor() {
     }
     const select = el("testDeviceSelect"); select.replaceChildren();
     const direct = mode === "native" && nativeTarget && !nativeSessionActive;
-    select.add(new Option(direct ? nativeTarget.name + " · 本机输入" : list.length ? "请选择要测试的手柄" : "尚未识别到设备", ""));
+    const directLabel = mode === "native" && M.isFlydigi(nativeTarget) ? "本机 XInput 观察（未绑定）" : "本机输入";
+    select.add(new Option(direct ? nativeTarget.name + " · " + directLabel : list.length ? "请选择要测试的手柄" : "尚未识别到设备", ""));
     for (const pad of list) select.add(new Option(`${pad.index + 1} · ${M.displayName(pad, state.devices, list.length)}`, M.key(pad)));
     select.value = selected;
   }
@@ -379,6 +398,9 @@ export function bindGamepadMonitor() {
     renderMultiKeys();
     const input = currentPhysicalInput();
     const physicalOnly = physicalDiagram();
+    const nativeMode = mode === "native";
+    const flydigiTarget = nativeMode && M.isFlydigi(nativeTarget);
+    const observationOnly = nativeMode && M.physicalBinding(nativeTarget).mode === "observation";
     const keyState = input ? "valid" : physicalKeyState === "valid" ? "stale" : physicalKeyState;
     const keyStateText = input ? "" : keyState === "stale" ? "物理按键数据已过期，等待重新读取。" : nativeKeyMessage;
     const local = !pad && !selected && mode === "native" && nativeTarget?.input === true && !nativeSessionActive;
@@ -388,16 +410,21 @@ export function bindGamepadMonitor() {
     // Wait for the initial HID reply before interpreting a mapped M-button as ABXY.
     const mapped = standard && (local || !!input || !canReadNativeKeys() || physicalInputAt > 0 || nativeKeyRetryAt > 0);
     el("testController").classList.toggle("unmapped", !input && !standard);
-    el("testLayoutHint").textContent = input && local && !xinput
+    el("testLayoutHint").textContent = flydigiTarget
+      ? (local || pad
+        ? "飞智 APEX 5 当前仅作未绑定 XInput 观察：下方数字和映射表可显示，未绑定物理图不点亮，不读取厂商扩展键。"
+        : "飞智 APEX 5 当前仅作未绑定 XInput 观察，等待输入。")
+      : observationOnly
+      ? "该设备尚未完成唯一物理身份验证，仅显示 XInput 观察；未绑定物理图不点亮。"
+      : input && local && !xinput
       ? "正在显示映射前的物理按键、摇杆和扳机。按任意键可让浏览器识别游戏输入。"
       : input ? (rawCombo.checked
       ? "显示原始组合键。与 M 同时出现的 ABXY 位可能来自固件联动。"
       : "图中显示普通按键和物理 M1–M6。M 键产生的映射结果可在下方「按键检查」查看。")
       : physicalOnly ? `${keyStateText} XInput 或映射后的游戏输入在下方「按键检查」单独显示，不会点亮物理图。`
       : mode === "dualsense" && standard ? "按下时对应位置亮起，绿色边框表示已测试。"
-      : !pad ? "按一下手柄，或从「测试设备」选择手柄。" : mapped ? (M.isFlydigi(nativeTarget)
-        ? "图中显示标准 XInput 按键、摇杆和 LT/RT 模拟值；飞智 APEX 5 此阶段不显示厂商扩展键。"
-        : "图中显示所选手柄映射后的游戏输入，绿色边框表示已测试。M1–M6 需读取物理输入。")
+      : !pad ? "按一下手柄，或从「测试设备」选择手柄。" : mapped
+        ? "图中显示所选手柄映射后的游戏输入，绿色边框表示已测试。M1–M6 需读取物理输入。"
       : standard ? "正在读取物理按键…"
       : "此设备未提供标准布局，请按 B 编号和原始轴值测试。";
     const shape = `${selected}:${pad?.mapping}:${pad?.buttons.length}`;
@@ -408,7 +435,10 @@ export function bindGamepadMonitor() {
       : pads().length ? "从右侧选择设备，按一下手柄确认对应关系。"
       : mode === "dualsense" ? "先启动 DualSense 兼容，再按一下手柄按键。此处仅检测 DualSense 设备。"
       : "请接入手柄并按任意键。若 DS 兼容正在运行，请先停止并等待实体手柄恢复。";
-    el("testMapping").textContent = !pad ? "—" : local ? xinput ? (M.isFlydigi(nativeTarget) ? "本机 XInput（未绑定观察）" : "本机 XInput") : "物理输入" : standard ? "标准布局" : "原始布局";
+    el("testMapping").textContent = !pad ? "—"
+      : observationOnly ? (flydigiTarget && local && xinput ? "本机 XInput（未绑定观察）" : "XInput 观察（未绑定）")
+      : local ? (xinput ? "本机 XInput" : "物理输入")
+      : standard ? "标准布局" : "原始布局";
     const pressed = [];
     let gameButtons = 0;
     [...el("testButtons").children].forEach((node, i) => {
@@ -443,7 +473,8 @@ export function bindGamepadMonitor() {
     } else if (input) heldBeforeM = gameButtons & ~mappedFromM;
     else heldBeforeM = 0;
     const blocked = input && !rawCombo.checked ? mappedFromM : 0;
-    const lit = physicalOnly ? physicalButtons : physicalButtons | (mapped ? gameButtons & ~blocked : 0);
+    const lit = observationOnly ? 0
+      : physicalOnly ? physicalButtons : physicalButtons | (mapped ? gameButtons & ~blocked : 0);
     diagrams.get(mode).querySelectorAll("[data-test-button], [data-callout]").forEach(node => {
       const i = Number(node.dataset.testButton ?? node.dataset.callout), bit = 1 << i;
       const down = !!(lit & bit);
@@ -455,8 +486,10 @@ export function bindGamepadMonitor() {
     diagrams.get(mode).querySelectorAll("[data-stick]").forEach(node => {
       const offset = Number(node.dataset.stick) * 2;
       const x = M.axis(axes?.[offset]), y = M.axis(axes?.[offset + 1]);
-      node.classList.toggle("moved", Math.hypot(x, y) > .03);
-      node.setAttribute("transform", `translate(${x * 15} ${y * 15})`);
+      // An unbound observation may show numeric axes and the mapping table,
+      // but it must not move or light any part of the physical diagram.
+      node.classList.toggle("moved", !observationOnly && Math.hypot(x, y) > .03);
+      node.setAttribute("transform", `translate(${observationOnly ? 0 : x * 15} ${observationOnly ? 0 : y * 15})`);
     });
     for (let side = 0; side < 2; side++) {
       const tag = side ? "Rt" : "Lt", valid = standard && pad.buttons.length > side + 6;
@@ -486,7 +519,6 @@ export function bindGamepadMonitor() {
         if (button.textContent !== label) button.textContent = label;
       }
     });
-    const flydigiTarget = M.isFlydigi(nativeTarget);
     const hint = flydigiTarget
       ? "飞智 APEX 5 的浏览器手柄别名无法验证物理容器与唯一 XInput 槽位；不通过浏览器发送震动。请使用本机身份验证后的双握把音频会话。"
       : pulseOnly ? (flydigiTarget
@@ -501,8 +533,11 @@ export function bindGamepadMonitor() {
   }
   function renderNativeMotors() {
     document.querySelectorAll("[data-test-mode]").forEach(button => { button.disabled = nativeMotorBusy; });
-    el("testNativeMotorPanel").hidden = mode !== "native" || nativeTarget?.direct === false;
-    el("testNativeTarget").textContent = nativeTarget ? `输出目标：${nativeTarget.name} · ${nativeTarget.details}` : "输出目标：请先在侧栏选择手柄";
+    el("testNativeMotorPanel").hidden = mode !== "native"
+      || (nativeTarget && (!M.isKnownBeitong(nativeTarget) || nativeTarget.direct === false));
+    el("testNativeTarget").textContent = mode !== "native"
+      ? "输出目标：DualSense 兼容测试不使用原生马达"
+      : nativeTarget ? `输出目标：${nativeTarget.name} · ${nativeTarget.details}` : "输出目标：请先在侧栏选择手柄";
     const motorIssue = nativeMotorIssue();
     document.querySelectorAll("[data-native-motor]").forEach(button => {
       const channel = Number(button.dataset.nativeMotor);
@@ -543,14 +578,27 @@ export function bindGamepadMonitor() {
       stopRumble();
     }
   }
+  function nativeModeHint(target) {
+    if (M.isFlydigi(target))
+      return "飞智 APEX 5 当前仅作未绑定 XInput 观察：显示标准按键、摇杆、扳机数值和映射表，不读取厂商 HID，不点亮物理手柄图，不发送震动。";
+    if (M.isKnownBeitong(target))
+      return "在侧栏选择手柄以读取北通物理按键；标准接口可能显示为 Xbox / XInput，可在下方选择要检查的游戏输入设备。";
+    return "未识别型号仅显示浏览器 XInput 输入与映射表，不点亮物理手柄图，也不读取厂商扩展键。";
+  }
+  function updateModeLabels() {
+    const nativeButton = [...document.querySelectorAll("[data-test-mode]")]
+      .find(item => item.dataset.testMode === "native");
+    if (nativeButton) nativeButton.textContent = M.nativeTestName(nativeTarget);
+    el("testModeLabel").textContent = mode === "dualsense" ? "DUALSENSE · COMPATIBILITY" : M.nativeTestLabel(nativeTarget);
+    el("testModeHint").textContent = mode === "dualsense"
+      ? "先在触觉调节页启动 DS 兼容，再测试虚拟手柄输入。若同时连接了实体 DualSense，请按设备列表选择并按键确认；浏览器无法区分同型号的实体与虚拟手柄。"
+      : nativeModeHint(nativeTarget);
+  }
   document.querySelectorAll("[data-test-mode]").forEach(button => button.addEventListener("click", () => {
     if (!diagrams.has(button.dataset.testMode)) return;
     stopRumble(); clearPhysicalInput(); mode = button.dataset.testMode; selected = ""; selectedTargetId = ""; signature = ""; reset(); diagram();
     document.querySelectorAll("[data-test-mode]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
-    el("testModeLabel").textContent = mode === "dualsense" ? "DUALSENSE · COMPATIBILITY"
-      : M.isFlydigi(nativeTarget) ? "FLYDIGI · APEX 5" : "BEITONG · NATIVE";
-    el("testModeHint").textContent = mode === "dualsense" ? "先在触觉调节页启动 DS 兼容，再测试虚拟手柄输入。若同时连接了实体 DualSense，请按设备列表选择并按键确认；浏览器无法区分同型号的实体与虚拟手柄。"
-      : "在侧栏选择手柄以读取北通物理按键；飞智 APEX 5 仅显示标准 XInput 输入与自绘双握把视图。标准接口可能显示为 Xbox / XInput，可在下方选择要检查的游戏输入设备。";
+    updateModeLabels();
     updateDevices(); pollInputs(); render(currentPad());
   }));
   el("testDeviceSelect").addEventListener("change", async event => {
@@ -567,7 +615,9 @@ export function bindGamepadMonitor() {
     }
     stopRumble();
     selected = choice;
-    selectedTargetId = mode === "native" && matches.length === 1 ? matches[0].id : "";
+    selectedTargetId = mode === "native" && matches.length === 1 ? matches[0].id
+      : mode === "native" && matches.length === 0 && isGenericXInputPad(pad)
+        && canUseGenericXInputTarget(nativeTarget) ? nativeTarget.id : "";
     mappedFromM = heldBeforeM = 0;
     reset();
     render(currentPad());
@@ -575,7 +625,8 @@ export function bindGamepadMonitor() {
   el("dsLiveTest").addEventListener("click", () => document.querySelector('[data-test-mode="dualsense"]').click());
   el("testReset").addEventListener("click", () => { reset(); render(currentPad()); });
   document.addEventListener("bth:device", event => {
-    if (nativeTarget?.id !== event.detail?.id) {
+    const nextTarget = event.detail ?? null;
+    if (nativeTarget?.id !== nextTarget?.id) {
       rawCombo.checked = false;
       clearPhysicalInput();
       if (mode === "native") {
@@ -587,52 +638,55 @@ export function bindGamepadMonitor() {
       }
       el("testNativeMotorHint").textContent = "输出目标已更新，请先停止其他会话再选择通道。";
     }
-    nativeTarget = event.detail;
+    nativeTarget = nextTarget;
     signature = "";
     pollInputs();
-    const flydigi = M.isFlydigi(nativeTarget);
-    const brand = flydigi ? "flydigi" : "betong";
-    if (nativeDiagramBrand !== brand) {
-      const host = el("testController");
-      diagrams.get("native")?.remove();
-      host.insertAdjacentHTML("beforeend", buildDiagram("native", brand));
-      diagrams.set("native", host.lastElementChild);
-      nativeDiagramBrand = brand;
-      diagram();
-    }
+    const art = M.nativeArt(nativeTarget);
+    nativeDiagramKind = art.kind;
     const svg = diagrams.get("native");
-    if (flydigi) {
-      svg.setAttribute("aria-label", (nativeTarget?.name || "飞智 APEX 5") + "与按键高亮");
-    } else {
-      const image = svg.querySelector("image");
-      const use = svg.querySelector("use");
-      const art = M.productImage(nativeTarget, false);
-      const positions = M.nativePositions(nativeTarget?.face);
-      if (image && image.getAttribute("href") !== art) image.setAttribute("href", art);
-      svg.setAttribute("aria-label", (nativeTarget?.name || "北通手柄") + "与按键高亮");
-      use?.setAttribute("visibility", art.startsWith("/pad/") ? "hidden" : "visible");
-      // The 706D uses the original photo and direction pad. All other faces
-      // occupy the same rectangle as their calibrated button coordinates.
-      if (image) {
-        image.setAttribute("x", positions ? "47.5" : "81");
-        image.setAttribute("y", positions ? "52.75" : "76");
-        image.setAttribute("width", positions ? "805" : "738");
-        image.setAttribute("height", positions ? "598.5" : "552");
-      }
-      for (const node of svg.querySelectorAll(".test-native-overlay [data-test-button]")) {
-        const point = positions?.[node.dataset.testButton];
-        if (!point) {
-          node.removeAttribute("transform");
-          continue;
-        }
-        const shape = node.firstElementChild;
-        const x = shape.cx?.baseVal.value ?? shape.x.baseVal.value + shape.width.baseVal.value / 2;
-        const y = shape.cy?.baseVal.value ?? shape.y.baseVal.value + shape.height.baseVal.value / 2;
-        node.setAttribute("transform", "translate(" + (point[0]-x) + " " + (point[1]-y) + ")");
-      }
-      svg.querySelector(".test-native-extra")?.toggleAttribute("hidden", nativeTarget?.nativeButtons === false);
+    svg.setAttribute("aria-label", art.label);
+    svg.classList.toggle("test-neutral-art", art.kind === "neutral");
+    svg.classList.toggle("test-flydigi-art", art.kind === "apex5");
+    svg.classList.toggle("test-beitong-art", art.kind === "beitong");
+    const image = svg.querySelector("image");
+    const use = svg.querySelector("use");
+    if (image) {
+      if (image.getAttribute("href") !== art.src) image.setAttribute("href", art.src);
+      image.setAttribute("x", String(art.x));
+      image.setAttribute("y", String(art.y));
+      image.setAttribute("width", String(art.width));
+      image.setAttribute("height", String(art.height));
+      if (art.kind === "neutral") image.setAttribute("preserveAspectRatio", "xMidYMid meet");
+      else image.removeAttribute?.("preserveAspectRatio");
     }
-    if (mode === "native") el("testModeLabel").textContent = flydigi ? "FLYDIGI · APEX 5" : "BEITONG · NATIVE";
+    use?.setAttribute("visibility", art.useDpad ? "visible" : "hidden");
+    use?.toggleAttribute?.("hidden", !art.useDpad);
+    svg.querySelector(".test-native-overlay")?.toggleAttribute?.("hidden", art.kind === "neutral");
+    svg.querySelector(".test-native-shoulders")?.toggleAttribute?.("hidden", art.kind === "neutral");
+    svg.querySelector(".test-native-extra")?.toggleAttribute?.("hidden", art.kind !== "beitong" || nativeTarget?.nativeButtons === false);
+    for (const node of svg.querySelectorAll(".test-native-overlay [data-test-button]")) {
+      const point = art.positions?.[node.dataset.testButton];
+      const shape = node.firstElementChild;
+      if (!point || !shape) {
+        node.removeAttribute("transform");
+        continue;
+      }
+      const x = shape.cx?.baseVal.value ?? shape.x.baseVal.value + shape.width.baseVal.value / 2;
+      const y = shape.cy?.baseVal.value ?? shape.y.baseVal.value + shape.height.baseVal.value / 2;
+      node.setAttribute("transform", "translate(" + (point[0]-x) + " " + (point[1]-y) + ")");
+    }
+    for (const node of svg.querySelectorAll(".test-native-shoulders [data-test-button]")) {
+      const rect = art.shoulders?.[node.dataset.testButton];
+      const shape = node.firstElementChild;
+      if (!rect || !shape) continue;
+      shape.setAttribute?.("x", String(rect.x));
+      shape.setAttribute?.("y", String(rect.y));
+      shape.setAttribute?.("width", String(rect.w));
+      shape.setAttribute?.("height", String(rect.h));
+      node.querySelector?.("text")?.setAttribute?.("x", String(rect.x + rect.w / 2));
+      node.querySelector?.("text")?.setAttribute?.("y", String(rect.y + rect.h / 2 + 5));
+    }
+    updateModeLabels();
     renderNativeMotors();
   });
   document.addEventListener("bth:session", event => {
@@ -691,5 +745,6 @@ export function bindGamepadMonitor() {
       photo.addEventListener("error", () => photo.setAttribute("href", "/ds5.png"), { once: true });
     }
   }
+  updateModeLabels();
   diagram(); render(null);
 }

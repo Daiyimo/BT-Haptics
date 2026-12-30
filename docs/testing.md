@@ -66,6 +66,17 @@ python -m py_compile tests/e2e/webui_e2e.py
 
 这些用例只使用 fake/fixture，不调用真实 `XInputSetState`、不连接手柄、不运行驱动或 HidHide。覆盖 `37D7:2501` 的 USB/接收器同父 MI00/01/02、`045E:02E0`/`37D7:2502`/`37D7:2401`/`20BC:2501` 负例、缺失/重复容器与 slot、虚拟/键鼠集合、睡眠/迁移/slot 复用身份竞态、左右 16 位输出与静音、停止/失联不误归零、浏览器目标 fail-closed、独立配置键与旧北通配置兼容。桌面全量测试在当前 DSH 沙箱可能因 `ReplaceFileW` 拒绝访问出现既有配置覆盖失败，需区分沙箱限制与逻辑失败。详细说明与明日真机验收步骤见[飞智 APEX 5 Phase 2 离线适配记录](flydigi-apex5-phase2.md)。
 
+### Phase 2 热插拔与共享型号图离线回归
+
+```powershell
+node --test --test-isolation=none "tests/web/*.test.mjs"
+python -m py_compile tests/e2e/webui_e2e.py
+```
+
+Node fake DOM 用例覆盖初始选择优先级（含真实 `readonly+inputObserved` 飞智观察候选）与活动会话 owner、手动选择及确认、脏稿/活动会话下的后台扫描且不触发 `activity=1`、断线独立快照与同 ID 重连保留草稿、干净自动选择断开后跟随在线候选、手动/脏稿/会话 owner 保留快照、过期 `loadRevision`/请求竞态，以及保存、重置、预设、会话启动/停止、马达、序列号、档位和浏览器输出的真实 handler 守卫；同时检查快照提示的可访问性属性。型号图用例检查 APEX 5 矢量图与叠层坐标同源、A/Y 与 X/B 方向、右摇杆一致、未知型号中性图、北通缺失可信图的中性回退、显式 KP70C/706D 保留、演示 706D、北通真图/M 叠层及 DS 独立布局，以及飞智未绑定观察不点亮物理图。监测页回归还覆盖选中飞智后切 DualSense 仍点亮 DS 按键/摇杆、generic XInput 自动回退的严格条件，以及不同 PID、同 PID 多实体、显式厂商冲突和飞智强制点击均不调用浏览器震动。
+
+E2E mock 只同步了无设备时原生测试初始中性图预期，保留显式 706D 夹具；上述命令仅做 Python 语法检查，不运行浏览器、真实设备或驱动。
+
 ### DualSense 自动路由离线用例
 
 `engine/src/capability.rs` 与 `tests/fixtures/dualsense-auto-routing.matrix.json` 固定 50 个鲲鹏 PID 的 S6/F4/R4/G4 策略和 12 组报文向量；测试把 JSON 当独立预期值，生产代码不读取该文件。运行 `./tools/build-engine.ps1` 后依次执行 `cargo fmt --manifest-path engine/Cargo.toml --all -- --check`、`cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets -- -D warnings`、`cargo test --locked --manifest-path engine/Cargo.toml`、`cargo test --locked --manifest-path padlink/Cargo.toml`、`cargo test --locked --manifest-path desktop/Cargo.toml --features full`、`node --test "tests/web/*.test.mjs"`、`python tests/test_source_pack.py` 和 `git diff --check`。这些用例覆盖能力表与 DTO、路径/PID 边界、隔离与伪造能力拒绝、R4 合包释放/重试/限速与预算、G4 零写入、S6 等价输出、配置兼容与热保存预检；不连接物理 HID、不操作驱动或游戏。详细逐项状态见 [DualSense 自动路由验证记录](dualsense-auto-routing-verification.md)。

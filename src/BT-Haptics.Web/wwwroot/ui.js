@@ -28,8 +28,19 @@ export function selectedDevice() {
   return state.devices.find(device => device.id === state.selectedId) || null;
 }
 
+export function selectedSnapshotDevice() {
+  if (selectedDevice() || state.demo) return null;
+  return state.selectedSnapshot?.id === state.selectedId ? state.selectedSnapshot : null;
+}
+
+export function displayDevice() {
+  return selectedDevice() || selectedSnapshotDevice();
+}
+
 export function editableDevice() {
-  return state.demo ? demoDevice : selectedDevice();
+  // Draft editing keeps the last known capabilities, while every physical
+  // action continues to use selectedDevice() and therefore fails closed.
+  return state.demo ? demoDevice : displayDevice();
 }
 
 function defaultConfirm(message) {
@@ -67,18 +78,20 @@ export function markDirty(mode = "audio") {
 export function renderSaveState() {
   const dirty = state.dirty.has(state.mode);
   const ready = hasModeProfile();
+  const missingTarget = !state.demo && !selectedDevice() && !!state.selectedId;
   const status = $("saveState");
-  status.textContent = state.demo ? "仅供演示" : state.loading ? "正在读取配置" : !ready ? "配置未加载"
+  status.textContent = missingTarget ? "设备已断开 · 草稿已保留"
+    : state.demo ? "仅供演示" : state.loading ? "正在读取配置" : !ready ? "配置未加载"
     : state.saving ? "正在保存" : dirty ? "有未保存修改" : "配置已保存";
   status.classList.toggle("dirty", dirty);
-  $("saveProfile").disabled = state.demo || !ready || state.loading || state.saving || state.resetting || !dirty;
+  $("saveProfile").disabled = state.demo || missingTarget || !ready || state.loading || state.saving || state.resetting || !dirty;
   $("basicSave").disabled = $("saveProfile").disabled;
-  $("resetProfile").disabled = !ready || state.loading || state.saving || state.resetting || activeSession() || state.motorTesting;
+  $("resetProfile").disabled = missingTarget || !ready || state.loading || state.saving || state.resetting || activeSession() || state.motorTesting;
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   for (const id of ["addPreset", "importPresets"]) {
-    $(id).disabled = state.demo || !state.profile || state.loading || state.saving || state.resetting || state.presetsBusy || !state.presetTag;
+    $(id).disabled = state.demo || missingTarget || !state.profile || state.loading || state.saving || state.resetting || state.presetsBusy || !state.presetTag;
   }
-  $("exportPresets").disabled = state.demo || !state.profile || state.loading || state.saving || state.resetting || state.presetsBusy;
+  $("exportPresets").disabled = state.demo || missingTarget || !state.profile || state.loading || state.saving || state.resetting || state.presetsBusy;
   $("restorePresets").disabled = $("exportPresets").disabled || !state.presetTag;
   $("restorePresets").title = state.presetTag ? "" : "请先刷新设备，重新读取预设列表";
   renderChannelOverrides();

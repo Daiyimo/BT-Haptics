@@ -35,11 +35,50 @@ function loadVersioned(path, label) {
   return request(path, {}, true).then(result => requireRevision(result, label));
 }
 
+function sameDeviceList(devices, previousDevices) {
+  return devices.length === previousDevices.length && devices.every((d, i) =>
+    d.id === previousDevices[i].id && d.pid === previousDevices[i].pid &&
+    d.art === previousDevices[i].art && d.name === previousDevices[i].name &&
+    d.input === previousDevices[i].input && d.access === previousDevices[i].access &&
+    d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status &&
+    JSON.stringify(d.dsBridge) === JSON.stringify(previousDevices[i].dsBridge) &&
+    JSON.stringify(d.hardwareCapabilities) === JSON.stringify(previousDevices[i].hardwareCapabilities) &&
+    JSON.stringify(d.flydigiDiagnostics) === JSON.stringify(previousDevices[i].flydigiDiagnostics));
+}
+
+function preferredDevice(devices) {
+  const score = device => {
+    const capabilities = hardwareCapabilities(device);
+    const observedInput = device?.input === true ||
+      (capabilities.trusted && capabilities.evidence?.inputObserved === true);
+    if (!observedInput) return 0;
+    const observation = isFlydigiDevice(device) || device?.access === "readonly" ||
+      device?.access === "candidate" || device?.candidate === true ||
+      device?.outputVerified === false || device?.verified === false ||
+      (capabilities.trusted && capabilities.output?.reason === "readonly_candidate");
+    if (device.access === "ready" && !observation) return 4;
+    if (device.access === "grip" && !observation) return 3;
+    if (observation) return 2;
+    return 1;
+  };
+  return devices.reduce((best, device) => !best || score(device) > score(best) ? device : best, null);
+}
+
+function snapshotOf(device) {
+  return device ? { ...device } : null;
+}
+
+function missingData() {
+  return !state.profile || !state.profileTags.audio || !state.dualSense ||
+    !state.profileTags.dualsense || !state.presetTag;
+}
+
 export async function refreshDevices(event, background = false, activity = false) {
   const buttons = [$("refreshDevices"), $("setupRefresh")];
-  if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting || reportRateBusy) return;
+  if (buttons[0].disabled || state.presetsBusy || state.motorTesting || state.resetting ||
+      state.saving || state.busy || reportRateBusy) return;
   for (const button of buttons) button.disabled = true;
-  if (event) {
+  if (event && !background) {
     refreshSetupAudio();
     if (!state.optionsTag) loadOptions().catch(error => toast(error.message, true));
   }
@@ -50,46 +89,94 @@ export async function refreshDevices(event, background = false, activity = false
     const revision = state.loadRevision;
     // Only an explicit refresh or a real user interaction grants one throttled
     // battery refresh; background rescans must not wake the receiver by themselves.
-    const scan = await request(`/api/devices?details=true${event || activity ? "&activity=1" : ""}`);
+    const scan = await request(`/api/devices?details=true${!background && (event || activity) ? "&activity=1" : ""}`);
     if (revision !== state.loadRevision || state.motorTesting || state.resetting || state.saving || reportRateBusy) return;
-    if (background && (activeSession() || state.dirty.size || state.loading || state.busy ||
-        (scan.issue === state.scanIssue && scan.devices.length === previousDevices.length &&
-         scan.devices.every((d,i) => d.id === previousDevices[i].id && d.art === previousDevices[i].art &&
-           d.name === previousDevices[i].name && d.input === previousDevices[i].input &&
-           d.sessionAttached === previousDevices[i].sessionAttached && d.status === previousDevices[i].status &&
-           JSON.stringify(d.dsBridge) === JSON.stringify(previousDevices[i].dsBridge) &&
-           JSON.stringify(d.hardwareCapabilities) === JSON.stringify(previousDevices[i].hardwareCapabilities) &&
-           JSON.stringify(d.flydigiDiagnostics) === JSON.stringify(previousDevices[i].flydigiDiagnostics))))) return;
+    const previousSnapshot = state.selectedSnapshot?.id === previous ? state.selectedSnapshot : null;
+    const previousSelected = previousDevices.find(device => device.id === previous) || null;
+    const unchanged = scan.issue === state.scanIssue && sameDeviceList(scan.devices, previousDevices);
+    const selectedNow = scan.devices.find(device => device.id === previous) || null;
     state.devices = scan.devices;
     state.scanIssue = scan.issue;
-    if (previous && selectedDevice() && (state.profile || state.profileTags.audio || state.dualSense ||
-        state.profileTags.dualsense || state.presetTag)) {
-      renderDevicePresentation(selectedDevice());
-      renderDevices();
-      renderSession(state.session);
-      if (!state.loading && (!state.profile || !state.profileTags.audio || !state.dualSense ||
-          !state.profileTags.dualsense || !state.presetTag)) await retryMissingData(selectedDevice());
-      if (event && !$("drivers").hidden && !reportRateBusy) loadReportRate(selectedDevice());
-      return;
-    }
-    if (state.demo && !state.devices.length) {
-      renderDevices();
-      renderDevicePresentation(null);
-      if (event) toast(state.scanIssue || "暂未检测到兼容手柄，可以继续离线试调。", !!state.scanIssue);
-      return;
-    }
-    const next = selectedDevice() ?? (activeSession() ? null : state.devices[0]);
-    if (state.dirty.size && previous && next?.id !== previous) {
-      if (!confirm("当前手柄已断开或切换，未保存的修改将丢失。继续切换？")) {
-        state.devices = previousDevices;
-        renderDevices();
-        renderDevicePresentation(selectedDevice());
-        toast("已保留当前设备和未保存修改。", true);
+    if (!previous) {
+      const owner = activeSession() && state.activeDevice
+        ? scan.devices.find(device => device.id === state.activeDevice.id) : null;
+      const next = owner || preferredDevice(scan.devices);
+      if (next) {
+        await loadDeviceData(next);
         return;
       }
-      toast("未保存的修改未应用。", true);
+      state.selectedSnapshot = null;
+      state.demo = true;
+      renderDevices();
+      renderDevicePresentation(null);
+      if (event && !background) toast(state.scanIssue || "暂未检测到兼容手柄，可以继续离线试调。", !!state.scanIssue);
+      return;
     }
-    await loadDeviceData(next ?? null);
+    if (!selectedNow && !state.selectedByUser && !state.dirty.size && !activeSession() &&
+        !state.loading && !state.saving && !state.resetting && !state.presetsBusy &&
+        !state.motorTesting && !state.busy && !reportRateBusy) {
+      const next = preferredDevice(scan.devices);
+      if (next) {
+        // A clean automatic selection may follow the best remaining online
+        // device. Explicit choices, drafts, active sessions and saves keep the
+        // disconnected snapshot path below instead.
+        await loadDeviceData(next);
+        return;
+      }
+    }
+    if (!selectedNow) {
+      // Keep the last known device and draft as a display-only snapshot. The
+      // authoritative list above never receives a ghost entry, and every
+      // physical action uses selectedDevice() which now returns null.
+      const snapshot = snapshotOf(previousSelected) || previousSnapshot || {
+        id: previous, name: "已断开的手柄", art: null, input: false, access: "standby"
+      };
+      if (previousSelected || previousSnapshot?.id !== previous) {
+        state.loadRevision++;
+        reportRateRequest++;
+      }
+      state.selectedSnapshot = snapshot;
+      state.demo = false;
+      state.loading = false;
+      state.reportRate = null;
+      state.reportRateUnknown = true;
+      state.reportRateLoading = false;
+      state.reportRateError = "设备已断开，当前配置档位未知。";
+      renderDevices();
+      renderPresets();
+      renderDevicePresentation(null, snapshot);
+      renderSaveState();
+      renderSession(state.session);
+      renderReportRate(null, "设备已断开，无法读取配置档位。", "warn");
+      if (event && !background) toast("所选手柄已断开，草稿已保留；重新连接同一设备后恢复。", true);
+      return;
+    }
+    if (previousSnapshot || !previousSelected) {
+      // Same-ID reconnect: restore the preserved draft and never write it back
+      // automatically. Missing sections may still be fetched read-only.
+      state.selectedSnapshot = null;
+      state.demo = false;
+      if (!previousSelected && !previousSnapshot && !state.profile && !state.dirty.size) {
+        await loadDeviceData(selectedNow);
+        return;
+      }
+      renderDevices();
+      renderPresets();
+      renderDevicePresentation(selectedNow);
+      renderSaveState();
+      renderSession(state.session);
+      if (state.reportRateUnknown)
+        renderReportRate(null, "设备已重新连接，配置档位待重新读取。", "warn");
+      if (!state.loading && !state.dirty.size && missingData()) await retryMissingData(selectedNow);
+      if (event && !background && !$("drivers").hidden && !reportRateBusy) loadReportRate(selectedNow);
+      return;
+    }
+    if (unchanged && state.loading) return;
+    renderDevicePresentation(selectedNow);
+    renderDevices();
+    renderSession(state.session);
+    if (!state.loading && missingData()) await retryMissingData(selectedNow);
+    if (event && !background && !$("drivers").hidden && !reportRateBusy) loadReportRate(selectedNow);
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -163,8 +250,10 @@ function renderDevices() {
     image.src = productImage(device);
     image.alt = "";
     icon.append(image);
-    if (!isFlydigiDevice(device) && !device.art?.startsWith("pad/"))
-      icon.append(document.querySelector("#liveProduct .product-art svg").cloneNode(true));
+    if (productImage(device) === "/kunpeng706d.png") {
+      const overlay = document.querySelector("#liveProduct .product-art svg");
+      if (overlay) icon.append(overlay.cloneNode(true));
+    }
     const copy = document.createElement("span");
     copy.className = "device-copy";
     const name = document.createElement("span");
@@ -221,7 +310,7 @@ function renderDevices() {
     list.append(item);
   }
   if (!selectedDevice()) select.prepend(new Option("请选择手柄", ""));
-  select.value = state.selectedId;
+  select.value = selectedDevice() ? state.selectedId : "";
   renderDeviceReadings(state.serviceDisconnected);
 }
 
@@ -298,12 +387,14 @@ function renderDeviceReadings(disconnected = false) {
 }
 
 export async function selectDevice(device) {
+  if (!device || !state.devices.some(entry => entry.id === device.id)) return;
   if (state.selectedId === device.id) return;
   if (state.busy || state.motorTesting || state.saving || state.presetsBusy || state.resetting || state.serviceDisconnected || reportRateBusy) {
     toast("请等待当前操作结束再切换设备。", true);
     return;
   }
   if (state.dirty.size && !confirm("切换设备会放弃当前未保存的修改。继续切换？")) return;
+  state.selectedByUser = true;
   browsingSession = activeSession() ? state.session.sessionId : null;
   await loadDeviceData(device);
 }
@@ -330,6 +421,7 @@ function serialRow(device, name) {
   }
   hide();
   button.onclick = async () => {
+    if (selectedDevice()?.id !== device.id) { hide(); return; }
     if (pending) return hide();
     const controller = pending = new AbortController();
     button.setAttribute("aria-expanded", "true");
@@ -340,6 +432,7 @@ function serialRow(device, name) {
       const { serial } = await request('/api/devices/' + device.id + '/serial',
         { cache: "no-store", signal: controller.signal, timeoutMs: 3000 });
       if (pending !== controller || !row.isConnected) return;
+      if (selectedDevice()?.id !== device.id) { hide(); return; }
       value.textContent = serial ? "SN " + serial
         : device.transport === "receiver" ? "接收器未提供 SN" : "设备未提供 SN";
       if (!serial && /^[0-9a-f]{64}$/i.test(device.id)) {
@@ -350,6 +443,7 @@ function serialRow(device, name) {
       }
     } catch {
       if (pending !== controller || !row.isConnected) return;
+      if (selectedDevice()?.id !== device.id) { hide(); return; }
       value.textContent = "SN 暂不可读";
     }
     expiry = setTimeout(hide, 15000);
@@ -357,27 +451,36 @@ function serialRow(device, name) {
   return row;
 }
 
-function renderDevicePresentation(device) {
-  document.dispatchEvent(new CustomEvent("bth:device", { detail: device }));
-  $("previewAudio").textContent = device?.channelCount === 2 ? "握把音频" : device?.shoulders === false ? "四通道音频" : "六通道音频";
-  $("brandModel").textContent = device?.name ?? "北通鲲鹏系列";
-  document.documentElement.classList.toggle("four-channel", device?.shoulders === false);
-  document.documentElement.classList.toggle("grip-only", device?.gripContinuous === true);
-  document.documentElement.classList.toggle("rumble-triggers", !!device?.linear);
-  $("deviceDetails").textContent = device ? device.status : state.scanIssue || "接上手柄或接收器后，点击刷新检测。";
-  const capabilities = hardwareCapabilities(device);
+function renderDevicePresentation(device, snapshot = null) {
+  const actual = device || null;
+  if (!snapshot && state.selectedSnapshot?.id === state.selectedId) snapshot = state.selectedSnapshot;
+  const disconnected = !actual && !!snapshot;
+  const shown = actual || snapshot || null;
+  // The monitor only receives an authoritative physical target. A preserved
+  // snapshot is rendered here but is never bound to native input or output.
+  document.dispatchEvent(new CustomEvent("bth:device", { detail: actual }));
+  $("previewAudio").textContent = shown?.channelCount === 2 ? "握把音频" : shown?.shoulders === false ? "四通道音频" : "六通道音频";
+  $("brandModel").textContent = shown?.name || (actual ? "未识别手柄" : "北通鲲鹏系列");
+  document.documentElement.classList.toggle("four-channel", shown?.shoulders === false);
+  document.documentElement.classList.toggle("grip-only", shown?.gripContinuous === true);
+  document.documentElement.classList.toggle("rumble-triggers", !!shown?.linear);
+  $("deviceDetails").textContent = actual ? actual.status
+    : disconnected ? `${shown.name} 已断开 · 草稿已保留，重新连接同一设备后恢复。`
+    : state.scanIssue || "接上手柄或接收器后，点击刷新检测。";
+  const capabilities = hardwareCapabilities(shown);
   const capabilitySummary = $("deviceCapabilities");
   if (capabilitySummary) {
-    capabilitySummary.hidden = !device;
-    capabilitySummary.textContent = device ? capabilities.summary : "";
+    capabilitySummary.hidden = !shown;
+    capabilitySummary.textContent = shown ? capabilities.summary : "";
     capabilitySummary.dataset.source = capabilities.source;
     capabilitySummary.dataset.trusted = String(capabilities.trusted);
+    capabilitySummary.dataset.snapshot = String(disconnected);
   }
   const evidence = $("flydigiEvidence");
   const evidenceText = $("flydigiEvidenceText");
   if (evidence && evidenceText) {
-    const diag = device?.flydigiDiagnostics;
-    evidence.hidden = !isFlydigiDevice(device) || !diag;
+    const diag = shown?.flydigiDiagnostics;
+    evidence.hidden = !isFlydigiDevice(shown) || !diag;
     if (!evidence.hidden) {
       const slots = (diag.xinputSlots || []).map(s => "槽位 " + s.slot + "：" + (s.online ? "在线" : "离线") + "  " + (s.vendorId ?? "?") + ":" + (s.productId ?? "?"));
       const collections = (diag.collections || []).map(c => "MI_" + c.mi + " · UsagePage " + (c.usagePage ?? "未知") + " · Usage " + (c.usage ?? "未知") + " · I/O/F " + (c.inputReportBytes ?? "?") + "/" + (c.outputReportBytes ?? "?") + "/" + (c.featureReportBytes ?? "?"));
@@ -385,25 +488,38 @@ function renderDevicePresentation(device) {
         "连接方式：USB / 2.4G 未区分；物理绑定未验证；禁止马达输出", ...slots, ...collections].join("\n");
     } else evidenceText.textContent = "";
   }
-  $("demoActions").hidden = !!device;
-  $("demoProduct").hidden = !!device;
-  $("liveProduct").hidden = !device;
-  $("livePanel").hidden = !device && !activeSession();
-  const product = device ? $("liveProduct") : $("demoProduct");
-  const image = device ? $("deviceImage") : $("demoProductImage");
-  const url = productImage(device);
+  const notice = $("deviceSnapshotNotice");
+  if (notice) {
+    notice.hidden = !disconnected;
+    notice.textContent = disconnected
+      ? `已断开：${shown.name}。已保留草稿；当前不能保存、复位、应用预设、启动会话或测试马达/档位/序列号，重新连接同一设备后恢复。`
+      : "";
+    notice.dataset.snapshot = String(disconnected);
+  }
+  $("demoActions").hidden = !!shown;
+  $("demoProduct").hidden = !!shown;
+  $("liveProduct").hidden = !shown;
+  $("livePanel").hidden = !shown && !activeSession();
+  const product = shown ? $("liveProduct") : $("demoProduct");
+  const image = shown ? $("deviceImage") : $("demoProductImage");
+  const url = productImage(shown);
   if (image.getAttribute("src") !== url) image.src = url;
-  product.classList.toggle("illustrated", !!device?.art?.startsWith("pad/"));
+  product.classList.toggle("illustrated", !!shown?.art?.startsWith("pad/"));
+  product.classList.toggle("snapshot", disconnected);
   const overlay = product.querySelector(".product-art svg");
-  if (typeof overlay?.toggleAttribute === "function") overlay.toggleAttribute("hidden", isFlydigiDevice(device));
-  if (device) image.alt = device.name;
+  if (typeof overlay?.toggleAttribute === "function") overlay.toggleAttribute("hidden", url !== "/kunpeng706d.png");
+  if (shown) image.alt = disconnected ? `${shown.name}（已断开快照，仅展示）` : shown.name;
   updateModeAvailability();
 }
 
 async function loadDeviceData(device) {
+  if (!device && state.selectedSnapshot?.id === state.selectedId) return;
   const revision = ++state.loadRevision;
+  const current = () => revision === state.loadRevision && (!device || selectedDevice()?.id === device.id);
   if (state.selectedId !== device?.id) $("setupFeedback").hidden = true;
   state.selectedId = device?.id ?? "";
+  state.selectedSnapshot = null;
+  if (!device) state.selectedByUser = false;
   $("quickMix").value = "";
   state.channelIndex = device?.shoulders === false ? 2 : 0;
   $("channelSelect").value = String(state.channelIndex);
@@ -443,7 +559,7 @@ async function loadDeviceData(device) {
       { status: "fulfilled", value: { data: [], tag: null } },
       { status: "fulfilled", value: { data: { gains: [65, 65, 65, 65], enabled: [true, true, true, true], triggerVibration: false }, tag: null } }
     ];
-    if (revision !== state.loadRevision) return;
+    if (!current()) return;
     const [profile, presetList, dualSense] = results;
     if (profile.status === "fulfilled") {
       state.profile = profile.value.data;
@@ -472,9 +588,9 @@ async function loadDeviceData(device) {
       ? `${names[index]}（${result.reason?.message || "请求失败"}）` : "").filter(Boolean);
     if (failures.length) toast(`部分配置读取失败，已载入其余数据：${failures.join("；")}`, true);
   } catch (error) {
-    if (revision === state.loadRevision) toast(error.message, true);
+    if (current()) toast(error.message, true);
   } finally {
-    if (revision === state.loadRevision) {
+    if (current()) {
       state.loading = false;
       updateModeAvailability();
       renderSaveState();
@@ -667,12 +783,22 @@ function renderReportRate(result = state.reportRate, message = "", tone = "") {
 export async function loadReportRate(device = selectedDevice()) {
   if (reportRateBusy) return;
   const revision = ++reportRateRequest;
-  if (!device || state.demo) {
+  if (device && selectedDevice()?.id !== device.id) {
     state.reportRate = null;
-    state.reportRateUnknown = false;
+    state.reportRateUnknown = true;
     state.reportRateLoading = false;
-    state.reportRateError = "";
-    renderReportRate(null, !device ? "请先选择手柄。" : "演示模式不读取真实手柄配置档位。");
+    state.reportRateError = "设备已断开，当前配置档位未知。";
+    renderReportRate(null, "设备已断开，无法读取配置档位。", "warn");
+    return;
+  }
+  if (!device || state.demo) {
+    const disconnected = !device && !!state.selectedSnapshot;
+    state.reportRate = null;
+    state.reportRateUnknown = disconnected;
+    state.reportRateLoading = false;
+    state.reportRateError = disconnected ? "设备已断开，当前配置档位未知。" : "";
+    renderReportRate(null, disconnected ? "设备已断开，无法读取配置档位。"
+      : !device ? "请先选择手柄。" : "演示模式不读取真实手柄配置档位。", disconnected ? "warn" : "");
     return;
   }
   if (isFlydigiDevice(device) || device.capabilities?.reportRate === false) {
@@ -698,7 +824,8 @@ export async function loadReportRate(device = selectedDevice()) {
   renderReportRate(null, "正在读取配置档位…");
   try {
     const result = await request(reportRatePath(device), { cache: "no-store", timeoutMs: 8000 });
-    if (revision !== reportRateRequest || device.id !== state.selectedId || state.serviceDisconnected) return;
+    if (revision !== reportRateRequest || device.id !== state.selectedId ||
+        selectedDevice()?.id !== device.id || state.serviceDisconnected) return;
     state.reportRateLoading = false;
     state.reportRate = result;
     if (result?.supported === true && Number.isInteger(result.rateHz)) {
@@ -716,7 +843,8 @@ export async function loadReportRate(device = selectedDevice()) {
     }
     renderReportRate(result);
   } catch (error) {
-    if (revision !== reportRateRequest || device.id !== state.selectedId || state.serviceDisconnected) return;
+    if (revision !== reportRateRequest || device.id !== state.selectedId ||
+        selectedDevice()?.id !== device.id || state.serviceDisconnected) return;
     state.reportRate = null;
     state.reportRateLoading = false;
     state.reportRateUnknown = true;
@@ -730,7 +858,7 @@ export function bindReportRate() {
     const device = selectedDevice();
     const select = $("reportRate");
     const rate = Number(select.value);
-    if (!device || !state.reportRate?.supported || ![500, 1000].includes(rate) ||
+    if (!device || selectedDevice()?.id !== device.id || !state.reportRate?.supported || ![500, 1000].includes(rate) ||
         !Number.isInteger(state.reportRate?.rateHz) || state.reportRateUnknown || state.reportRateLoading ||
         reportRateBusy || activeSession() || state.serviceDisconnected) return;
     const revision = ++reportRateRequest;
@@ -745,7 +873,8 @@ export function bindReportRate() {
       const result = await request(reportRatePath(device), {
         method: "PUT", body: JSON.stringify({ rateHz: rate }), timeoutMs: 10000
       });
-      if (revision === reportRateRequest && device.id === state.selectedId && !state.serviceDisconnected) {
+      if (revision === reportRateRequest && device.id === state.selectedId &&
+          selectedDevice()?.id === device.id && !state.serviceDisconnected) {
         if (result?.supported === true && result.rateHz === rate) {
           state.reportRate = result;
           state.reportRateUnknown = false;
@@ -763,7 +892,8 @@ export function bindReportRate() {
         }
       }
     } catch (error) {
-      if (revision === reportRateRequest && device.id === state.selectedId && !state.serviceDisconnected) {
+      if (revision === reportRateRequest && device.id === state.selectedId &&
+          selectedDevice()?.id === device.id && !state.serviceDisconnected) {
         const message = error.message || "写入配置档位失败。";
         state.reportRate = null;
         state.reportRateUnknown = true;
@@ -880,7 +1010,6 @@ export async function pollStatus() {
   // Loading a device is a full page operation; never hold the status poll lock
   // while it runs. Recheck freshness and locks after releasing the poll.
   if (loadOwner && revision === statusApplied && ownerWithoutLoadedProfile()?.id === loadOwner.id) {
-    if (!state.devices.some(device => device.id === loadOwner.id)) state.devices.push(loadOwner);
     await loadDeviceData(loadOwner);
   }
 }
@@ -888,7 +1017,8 @@ export async function pollStatus() {
 function ownerWithoutLoadedProfile() {
   const owner = state.activeDevice;
   if (browsingSession && browsingSession === state.session?.sessionId && selectedDevice()) return null;
-  return activeSession() && owner && owner.id !== state.selectedId && !state.dirty.size
+  return activeSession() && owner && owner.id !== state.selectedId && !state.selectedByUser
+    && !state.selectedSnapshot && !state.dirty.size && state.devices.some(device => device.id === owner.id)
     && !state.loading && !state.saving && !state.presetsBusy && !state.motorTesting && !state.busy && !state.resetting && !reportRateBusy
     ? owner : null;
 }

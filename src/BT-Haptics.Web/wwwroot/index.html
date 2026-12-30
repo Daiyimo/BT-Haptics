@@ -150,11 +150,12 @@
               <div class="setup-field">
                 <label for="setupDevice">手柄</label>
                 <div class="setup-field-row">
-                  <select id="setupDevice" aria-describedby="deviceDetails" disabled><option value="">正在检测手柄…</option></select>
+                  <select id="setupDevice" aria-describedby="deviceDetails deviceSnapshotNotice" disabled><option value="">正在检测手柄…</option></select>
                   <button class="secondary-button compact-button setup-refresh" id="setupRefresh" type="button" aria-label="重新检测手柄" title="重新检测手柄"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
                 </div>
                 <small id="deviceDetails">正在扫描兼容手柄</small>
                 <small id="deviceCapabilities" class="device-capabilities" hidden></small>
+                <p id="deviceSnapshotNotice" class="session-target-notice" role="status" aria-live="polite" hidden></p>
                 <details id="flydigiEvidence" hidden><summary>飞智只读识别详情</summary><pre id="flydigiEvidenceText"></pre></details>
               </div>
               <div class="setup-field">
@@ -740,14 +741,14 @@
         <header class="page-heading"><h1 id="gamepadTestTitle" tabindex="-1">手柄测试</h1><p>按下每一颗按键，转动摇杆，检查扳机行程与握把震动。</p></header>
         <div class="test-toolbar">
           <div class="segmented" role="group" aria-label="测试模式">
-            <button type="button" data-test-mode="native" aria-pressed="true">北通原生测试</button>
+            <button type="button" data-test-mode="native" aria-pressed="true">手柄输入测试</button>
             <button type="button" data-test-mode="dualsense" aria-pressed="false">DS 兼容测试</button>
           </div>
           <button class="secondary-button" id="testReset" type="button">重置测试记录</button>
         </div>
-        <p class="test-mode-hint" id="testModeHint">在侧栏选择手柄即可测试，无需启动音频震动。按键后浏览器也可显示游戏映射。</p>
+        <p class="test-mode-hint" id="testModeHint">未识别型号仅显示浏览器 XInput 输入与映射表，不点亮物理手柄图，也不读取厂商扩展键。</p>
         <section class="panel test-connection" aria-label="测试设备">
-          <div><span class="eyebrow" id="testModeLabel">BEITONG · NATIVE</span><h2 id="testConnectionState" aria-live="polite">等待手柄输入</h2><p id="testDeviceName">正在检测手柄输入。</p></div>
+          <div><span class="eyebrow" id="testModeLabel">XINPUT · INPUT TEST</span><h2 id="testConnectionState" aria-live="polite">等待手柄输入</h2><p id="testDeviceName">正在检测手柄输入。</p></div>
           <label class="field"><span>测试设备</span><select id="testDeviceSelect" aria-label="选择测试手柄"><option value="">尚未识别到设备</option></select></label>
         </section>
         <div class="test-summary" aria-label="测试概览">

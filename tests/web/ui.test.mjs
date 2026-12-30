@@ -2,7 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { activeSession, state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
-import { confirmDiscardUnsaved } from "../../src/BT-Haptics.Web/wwwroot/ui.js";
+import {
+  confirmDiscardUnsaved, displayDevice, editableDevice, renderSaveState, selectedDevice
+} from "../../src/BT-Haptics.Web/wwwroot/ui.js";
 
 test("confirmDiscardUnsaved asks only for the dirty mode", () => {
   state.dirty.clear();
@@ -86,7 +88,7 @@ test("product art and calibrated controls follow the selected controller", async
   const { productImage, nativePositions } = await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
   assert.equal(productImage(null), "/kunpeng706d.png");
   assert.equal(productImage({art:"pad/514A"}), "/pad/514A");
-  assert.equal(productImage({art:"pad/../../private"}), "/kunpeng706d.png");
+  assert.equal(productImage({art:"pad/../../private"}), "/public-pad.svg");
   assert.equal(nativePositions(null), null);
   const points = nativePositions({lx:110, ly:124, rx:283, ry:187, dx:176, dy:186,
     fx:351, fy:132, step:26, viewX:174, menuX:285, navY:236, homeX:248, homeY:236});
@@ -123,4 +125,61 @@ test("physical diagram uses only fresh native bits and isolates M mappings", asy
   const game = reportPad({ available:true, buttons:0x0f }, "本机 XInput");
   assert.deepEqual(game.buttons.slice(0, 4).map(button => button.pressed), [true, true, true, true]);
   assert.equal(physicalDiagramButtons(null, { fresh:true }), 0);
+});
+
+test("a disconnected snapshot stays editable for its draft while save and reset actions are disabled", () => {
+  const nodes = new Map();
+  const classList = () => ({
+    toggle() {}, add() {}, remove() {}, contains() { return false; }
+  });
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, {
+      textContent: "", title: "", hidden: false, disabled: false, value: "", checked: false,
+      style: {}, dataset: {}, children: [], firstChild: { textContent: "" },
+      classList: classList(), append() {}, add() {}, replaceChildren() {},
+      addEventListener() {}, setAttribute() {}, removeAttribute() {}, toggleAttribute() {},
+      querySelector() { return node(id + "-child"); }
+    });
+    return nodes.get(id);
+  };
+  const previousDocument = globalThis.document;
+  const previous = {
+    devices: state.devices, selectedId: state.selectedId, selectedSnapshot: state.selectedSnapshot,
+    demo: state.demo, loading: state.loading, saving: state.saving, resetting: state.resetting,
+    motorTesting: state.motorTesting, presetsBusy: state.presetsBusy, mode: state.mode,
+    profile: state.profile, presetTag: state.presetTag, dirty: new Set(state.dirty)
+  };
+  globalThis.document = {
+    getElementById: node, createElement: () => node("created"),
+    querySelectorAll: () => [], querySelector: () => node("query")
+  };
+  try {
+    Object.assign(state, {
+      devices: [], selectedId: "dev-a", selectedSnapshot: { id: "dev-a", name: "断线手柄", shoulders: true },
+      demo: false, loading: false, saving: false, resetting: false, motorTesting: false,
+      presetsBusy: false, mode: "audio", profile: { channels: [] }, presetTag: '"presets"',
+      dirty: new Set(["audio"])
+    });
+    assert.equal(selectedDevice(), null);
+    assert.equal(editableDevice().id, "dev-a");
+    assert.equal(displayDevice().id, "dev-a");
+    renderSaveState();
+    assert.equal(node("saveState").textContent, "设备已断开 · 草稿已保留");
+    for (const id of ["saveProfile", "basicSave", "resetProfile", "restoreProfile",
+      "addPreset", "importPresets", "exportPresets", "restorePresets"]) {
+      assert.equal(node(id).disabled, true, `${id} must be disabled for a snapshot`);
+    }
+
+    state.devices = [{ id: "dev-a", name: "已连接", shoulders: true }];
+    state.selectedSnapshot = null;
+    renderSaveState();
+    assert.equal(selectedDevice().id, "dev-a");
+    assert.equal(node("saveProfile").disabled, false);
+    assert.equal(node("resetProfile").disabled, false);
+    assert.equal(node("addPreset").disabled, false);
+  } finally {
+    globalThis.document = previousDocument;
+    Object.assign(state, previous);
+    state.dirty = previous.dirty;
+  }
 });
