@@ -560,7 +560,7 @@ mod tests {
             "Global\\x",
             "Local\\x\\y",
             "Local\\x/y",
-            "Local\\x suffix",
+            "Local\\x\0suffix",
             "Local\\ x",
         ] {
             assert!(!valid_mapping_name(name), "{name:?}");

@@ -128,6 +128,7 @@ impl RawTransport for DirectHidOwner {
 pub(super) enum RawPoll {
     Frame {
         decoded: DsDecoded,
+        wire: [u8; 32],
         seq: u64,
         arrived: Instant,
     },
@@ -344,6 +345,7 @@ impl<T: RawTransport> RawSession<T> {
                 self.last_frame = Some(arrived);
                 Ok(RawPoll::Frame {
                     decoded,
+                    wire: frame,
                     seq,
                     arrived,
                 })
@@ -373,6 +375,84 @@ impl<T: RawTransport> Drop for RawSession<T> {
     }
 }
 
+/// A deliberately synthetic implementation used only by the existing
+/// driverless software loopback. Cannot open real hardware; it exercises the
+/// same reversible RawSession and exact state parsing as a future owner.
+pub(super) struct SyntheticRawTransport {
+    raw: bool,
+    response: Option<[u8; 32]>,
+    pending: Option<[u8; 32]>,
+    enable_count: u8,
+    restore_count: u8,
+}
+impl SyntheticRawTransport {
+    pub(super) fn new() -> Self {
+        Self {
+            raw: false,
+            response: None,
+            pending: None,
+            enable_count: 0,
+            restore_count: 0,
+        }
+    }
+}
+impl RawTransport for SyntheticRawTransport {
+    fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
+        Ok(DeviceInfo {
+            device_type: 128,
+            model: "Synthetic Apex 5",
+            firmware: [7, 0, 4, 5],
+        })
+    }
+    fn revalidate(&mut self) -> std::result::Result<(), ProbeError> {
+        Ok(())
+    }
+    fn flush_queue(&mut self) -> std::result::Result<(), ProbeError> {
+        self.response = None;
+        Ok(())
+    }
+    fn write_query(&mut self) -> std::result::Result<(), ProbeError> {
+        let mut p = [0; 32];
+        p[..4].copy_from_slice(&[4, 0x5a, 0xa5, 0x10]);
+        p[6] = 1;
+        p[7] = u8::from(self.raw);
+        self.response = Some(p);
+        Ok(())
+    }
+    fn write_set_raw(&mut self, raw: bool) -> std::result::Result<(), ProbeError> {
+        self.raw = raw;
+        if raw {
+            self.enable_count += 1
+        } else {
+            self.restore_count += 1
+        }
+        Ok(())
+    }
+    fn read_report(&mut self, _: Duration) -> std::result::Result<[u8; 32], ProbeError> {
+        self.response
+            .take()
+            .or_else(|| self.pending.take())
+            .ok_or_else(|| error("FLYDIGI_GRIP_IO_TIMEOUT", "synthetic no frame"))
+    }
+}
+impl RawSession<SyntheticRawTransport> {
+    pub(super) fn inject_synthetic(
+        &mut self,
+        frame: [u8; 32],
+    ) -> std::result::Result<[u8; 32], ProbeError> {
+        self.transport.pending = Some(frame);
+        match self.poll(Instant::now(), Duration::ZERO)? {
+            RawPoll::Frame { wire, .. } => Ok(wire),
+            _ => Err(error("FLYDIGI_RAW_MOCK", "synthetic frame did not decode")),
+        }
+    }
+    pub(super) fn synthetic_restored(&self) -> bool {
+        !self.transport.raw
+            && self.transport.enable_count == 1
+            && self.transport.restore_count == 1
+            && !self.restore_uncertain
+    }
+}
 /// Strict 32-byte command-16 reply. ACK success bytes are intentionally not
 /// inferred; only the report header, five 0/1 flags and bounded holder tag are
 /// accepted. The holder is printable ASCII, NUL-padded with no hidden suffix.

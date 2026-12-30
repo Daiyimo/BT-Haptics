@@ -4,6 +4,7 @@
 //! any real/virtual output. It publishes a fixed synthetic script into the
 //! shared versioned snapshot for driverless PadLink tests.
 
+use super::flydigi_raw::{RawSession, SyntheticRawTransport};
 use super::ipc::Handle;
 use crate::flydigi_ds_ipc as ipc;
 use std::{
@@ -116,6 +117,7 @@ pub(super) fn run(name: &str, parent: u32, parent_birth: u64, token: u64) -> sup
         return Err("Flydigi mock parent birth mismatch".into());
     }
     let mut map = MockMap::create(name)?;
+    let mut raw = RawSession::start(SyntheticRawTransport::new())?;
     let start = Instant::now();
     let mut seq = 2u32;
     loop {
@@ -131,6 +133,15 @@ pub(super) fn run(name: &str, parent: u32, parent_birth: u64, token: u64) -> sup
         if let Some(stage) = stage {
             let tick = unsafe { GetTickCount() };
             let disconnected = stage == 7;
+            let frame = if disconnected {
+                raw.stop()?;
+                if !raw.synthetic_restored() {
+                    return Err("Synthetic raw restore was not exact".into());
+                }
+                ipc::script_frame(stage)
+            } else {
+                raw.inject_synthetic(ipc::script_frame(stage))?
+            };
             map.publish(&ipc::Snapshot {
                 magic: ipc::MAGIC,
                 version: ipc::VERSION,
@@ -145,7 +156,7 @@ pub(super) fn run(name: &str, parent: u32, parent_birth: u64, token: u64) -> sup
                 token,
                 parent_pid: parent,
                 parent_birth,
-                frame: ipc::script_frame(stage),
+                frame,
             });
             if disconnected {
                 return Ok(());
