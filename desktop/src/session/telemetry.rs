@@ -9,6 +9,7 @@ pub(super) struct Telemetry {
     output: Option<(Instant, f64)>,
     virtual_rate: Option<(Instant, f64)>,
     forza: bool,
+    native_telemetry: Option<(Instant, Value)>,
     lightbar: Option<(Instant, u64, Value)>,
 }
 fn recent<T>(data: &Option<(Instant, T)>, ms: u64) -> Option<&T> {
@@ -26,6 +27,13 @@ const CHANNELS: [&str; 6] = [
 ];
 impl Telemetry {
     pub fn snapshot(&self, s: &mut Value) {
+        if let Some((at, value)) = &self.native_telemetry {
+            let mut value = value.clone();
+            if at.elapsed() >= Duration::from_millis(250) && value["phase"] == "active" {
+                value["phase"] = json!("stale");
+            }
+            s["nativeTelemetry"] = value;
+        }
         s["sound"] = json!(recent(&self.sound, 500));
         s["outputRefreshRateHz"] = json!(recent(&self.output, 3000));
         s["virtualReportRateHz"] = json!(recent(&self.virtual_rate, 3000));
@@ -109,6 +117,14 @@ impl Telemetry {
         });
         s["message"] = if waiting {
             json!("正在等待所选的 XInput 手柄，请确认同型号手柄只连接了一台。")
+        } else if forza && s["nativeTelemetryFormat"].is_string() {
+            let format = s["nativeTelemetryFormat"].as_str().unwrap_or("fh5");
+            let port = s["nativeTelemetryPort"].as_u64().unwrap_or(5300);
+            json!(if self.forza {
+                format!("正在接收 {format} 遥测 · 127.0.0.1:{port}；仅本机来源。")
+            } else {
+                format!("等待 {format} 驾驶数据 · 127.0.0.1:{port}，当前未使用遥测输出。")
+            })
         } else if forza {
             json!(if self.forza {
                 "正在接收地平线 5 遥测，扳机反馈根据滑移估算。"
@@ -302,6 +318,28 @@ impl Telemetry {
                     self.reset_levels(s);
                 }
             }
+            "FORZA_STATUS" => {
+                let mut fields = args.split_whitespace();
+                if let (Some(phase), Some(accepted), Some(rejected), None) = (
+                    fields.next(),
+                    fields.next().and_then(|n| n.parse::<u64>().ok()),
+                    fields.next().and_then(|n| n.parse::<u64>().ok()),
+                    fields.next(),
+                ) && matches!(
+                    phase,
+                    "waiting" | "active" | "stale" | "race-off" | "invalid"
+                ) && p["audioResponse"] == "forza"
+                {
+                    let active = phase == "active";
+                    if self.forza && !active {
+                        self.reset_levels(s);
+                    }
+                    self.forza = active;
+                    let value = json!({"phase":phase,"accepted":accepted,"rejected":rejected,"localOnly":true,"processAuthenticated":false});
+                    s["nativeTelemetry"] = value.clone();
+                    self.native_telemetry = Some((now, value));
+                }
+            }
             "DIALOGUE_UNAVAILABLE" => s["dialogueUnavailable"] = json!(true),
             "READY" | "XBOX_MIX_READY" => s["running"] = json!(true),
             _ => return,
@@ -312,7 +350,7 @@ impl Telemetry {
 pub fn describe(error: &str) -> &str {
     match error {
         "" => "输出进程异常退出，未确认清理。",
-        "FORZA_PORT_BUSY" => "无法绑定本机 UDP 5300，请检查端口是否被占用。",
+        "FORZA_PORT_BUSY" => "无法绑定所选本机 UDP 端口，请检查是否被占用。",
         "XBOX_MIX_DISCONNECTED" => "原生和音频混合输出已断开，请重新连接手柄。",
         "FLYDIGI_DIRECT_TELEMETRY" => "指定本机UDP端口或遥测数据流不可用；已停止且不会回退音频。",
         "FLYDIGI_DIRECT_APEX_RING" => {
@@ -404,6 +442,29 @@ mod tests {
             "等待地平线 5 比赛数据 · 127.0.0.1:5300，当前无输出。"
         );
         assert!(s["diagnostics"].is_null());
+    }
+    #[test]
+    fn north_typed_telemetry_reports_format_port_and_real_packet_state() {
+        let profile = json!({"audioResponse":"forza"});
+        let flags = (false, false, false);
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        s["nativeTelemetryFormat"] = json!("fm-sled");
+        s["nativeTelemetryPort"] = json!(5310);
+        t.accept("READY", &mut s, &profile, flags);
+        t.accept("FORZA_STATUS active 3 1", &mut s, &profile, flags);
+        assert_eq!(s["state"], "running");
+        assert!(s["message"].as_str().unwrap().contains("fm-sled"));
+        assert_eq!(s["nativeTelemetry"]["accepted"], 3);
+        assert_eq!(s["nativeTelemetry"]["rejected"], 1);
+        t.accept("STUDIO 1 32 0 0 0 0 21 36 2 2", &mut s, &profile, flags);
+        t.accept("FORZA_STATUS stale 3 2", &mut s, &profile, flags);
+        assert_eq!(s["state"], "waiting");
+        assert_eq!(s["triggerLeft"], 0);
+        assert_eq!(s["nativeTelemetry"]["phase"], "stale");
+        assert!(s["message"].as_str().unwrap().contains("127.0.0.1:5310"));
+        t.accept("FORZA_STATUS active bad 0", &mut s, &profile, flags);
+        assert_eq!(s["nativeTelemetry"]["phase"], "stale");
     }
     #[test]
     fn dialogue_and_blend_messages_use_effective_flags() {

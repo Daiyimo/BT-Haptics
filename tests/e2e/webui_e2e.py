@@ -707,7 +707,7 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
               and page.locator('#audioGainWarning').is_hidden()
               and '遥测' in page.locator('#waveform').get_attribute('aria-label')
               and page.locator('#raceDashboard').is_hidden() and page.locator('#waveform').is_hidden()
-              and '有效 4 包' in page.locator('#flydigiTelemetryLiveNote').inner_text()
+              and '有效包 4' in page.locator('#flydigiTelemetryLiveNote').inner_text()
               and '5300' not in page.locator('#flydigiTelemetryLiveNote').inner_text())
         page.locator('#sessionButton').click()
         wait_until(page,"async () => {const {state}=await import('/state.js');return state.session.state==='stopped';}")
@@ -1301,6 +1301,17 @@ def check_706d_ui(page, base, check, out, native):
     wait_until(page, "document.querySelector('#raceSpeed').textContent === '—'")
     check('stale telemetry clears pedals and gear', page.locator('#raceGear').inner_text() == '—'
           and page.locator('#raceThrottle').evaluate('el => el.value') == 0)
+    session.update(engine='Rust · Forza 遥测', state='running', nativeTelemetryFormat='fm-sled',
+                   nativeTelemetryPort=5310, nativeTelemetry=dict(phase='active', accepted=3, rejected=1))
+    wait_until(page, "document.querySelector('#flydigiTelemetryLiveNote').textContent.includes('FM-SLED')")
+    check('North typed sled telemetry displays actual port and counts without fictional dashboard',
+          '5310' in page.locator('#flydigiTelemetryLiveNote').inner_text()
+          and '有效包 3' in page.locator('#flydigiTelemetryLiveNote').inner_text()
+          and dash.is_hidden())
+    session.update(state='waiting', nativeTelemetry=dict(phase='stale', accepted=3, rejected=2))
+    wait_until(page, "document.querySelector('#flydigiTelemetryLiveNote').textContent.includes('遥测已过期')")
+    check('North stale telemetry retains observed counts and expires the active label',
+          '拒绝 2' in page.locator('#flydigiTelemetryLiveNote').inner_text() and dash.is_hidden())
     del data['status']
     panel.wait_for(state='hidden', timeout=5000)
     check('diagnostics disappear when status has no output data', panel.is_hidden())

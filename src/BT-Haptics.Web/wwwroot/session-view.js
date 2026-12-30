@@ -92,6 +92,12 @@ export function dsGameTarget() {
   return state.mode==="dualsense" && s?.deviceId===state.selectedId && s?.revision===state.loadRevision ? s.id : null;
 }
 export function dsGameBlocked() { return state.mode==="dualsense" && state.dsGameSelection?.deviceId===state.selectedId && state.dsGameSelection?.revision===state.loadRevision && state.dsGameSelection.id===""; }
+export function resolvedDsGameId(previous,deviceId,revision,sources,match){
+  const same=previous?.deviceId===deviceId&&previous?.revision===revision;
+  if(same){if(previous.id==="manual"||previous.id==="")return previous.id;
+    if(previous.id)return sources.some(x=>x.id===previous.id)?previous.id:"";}
+  return match||"manual";
+}
 export async function refreshDsGameProcesses() {
   if (state.mode!=="dualsense"||activeSession()||!$("setupDsGame"))return;
   const seq=++dsGameRequest,deviceId=state.selectedId,revision=state.loadRevision;
@@ -106,10 +112,10 @@ export async function refreshDsGameProcesses() {
     for(const p of sources)select.add(new Option(p.name+" · PID "+p.pid,p.id));
     const suggested=previous?.deviceId===deviceId&&previous?.revision===revision&&!previous.user ? suggestedProcess(gameMixes.find(g=>g.id===state.profile?.gamePreset),sources) : !previous||previous.deviceId!==deviceId||previous.revision!==revision ? suggestedProcess(gameMixes.find(g=>g.id===state.profile?.gamePreset),sources) : "";
     let match=suggested;
-    if(!match && !old && !(previous?.deviceId===deviceId&&previous?.revision===revision&&previous?.user)){
+    if(!match && !old && !(previous?.deviceId===deviceId&&previous?.revision===revision&&(previous?.user||previous?.id===""))){
       const candidate=await catalogMatch(sources);if(!current())return;match=candidate?.id||"";
     }
-    const id=old==="manual" ? "manual" : old&&sources.some(x=>x.id===old) ? old : old ? "" : match||"manual";
+    const id=resolvedDsGameId(previous,deviceId,revision,sources,match);
     state.dsGameSelection={deviceId,revision,id,user:previous?.deviceId===deviceId&&previous?.revision===revision&&previous?.user===true};
     state.dsGameProcesses=sources;
     select.value=id;
@@ -220,6 +226,13 @@ export async function refreshRearEndpoints() {
   } finally { if (serial === rearRequest) { state.rearLoading=false; renderSession(state.session); } }
 }
 
+export function telemetryStatus(session={}) {
+  const north=!!session?.nativeTelemetryFormat || ["Rust · FH5 遥测","Rust · Forza 遥测"].includes(session?.engine);
+  const t=north?session?.nativeTelemetry:session?.flydigiTelemetry;
+  const phase={waiting:"等待首个合法包",active:"收到游戏遥测",stale:"遥测已过期", "race-off":"非驾驶状态",invalid:"无效遥测包"}[t?.phase]||"等待遥测状态";
+  const counts=Number.isSafeInteger(t?.accepted)&&Number.isSafeInteger(t?.rejected)?`有效包 ${t.accepted} · 拒绝 ${t.rejected}`:"尚无包计数";
+  return {north,phase,counts,format: north?(session?.nativeTelemetryFormat||"fh5").toUpperCase():"Forza",port:north?(session?.nativeTelemetryPort||5300):null};
+}
 function renderSetupPlayback() {
   renderApexProvider(usesApexRing() || activeSession() && state.session.audioSourceScope === "apex-ring");
   if ($("setupRearRow")) $("setupRearRow").hidden = true;
@@ -273,9 +286,9 @@ function renderSetupPlayback() {
     if(editableDevice()?.brand!=="flydigi"&&!$("setupTelemetryFormat").value){$("setupTelemetryFormat").value="fh5";$("setupTelemetryPort").value="5300";}
     $("setupProcessRow").hidden=true;$("setupPlaybackRow").hidden=!running;$("setupTelemetryRow").hidden=running;$("setupSoundSettings").hidden=true;
     for(const key of ["setupTelemetryFormat","setupTelemetryPort","setupTelemetrySender"]) $(key).disabled=running||state.busy;
-    const t=telemetryTarget(),status=state.session.flydigiTelemetry;
-    if(running)$("setupPlayback").value="本机 UDP · "+(status?.phase||"waiting");
-    $("setupPlaybackHint").textContent=running?`本机来源未认证游戏进程；有效包 ${status?.accepted||0} · 拒绝 ${status?.rejected||0}`:t?`游戏 Data Out 目标 127.0.0.1:${t.telemetryPort}；仅锁定本机会话来源，未认证游戏进程。`:"请选择明确游戏格式及端口；FH6 不使用 5200–5300。";
+    const t=telemetryTarget(),status=telemetryStatus(state.session);
+    if(running)$("setupPlayback").value="本机 UDP · "+status.format+" · "+status.phase;
+    $("setupPlaybackHint").textContent=running?`本机来源未认证游戏进程；${status.port?"127.0.0.1:"+status.port+" · ":""}${status.counts}`:t?`游戏 Data Out 目标 127.0.0.1:${t.telemetryPort}；仅锁定本机会话来源，未认证游戏进程。`:"请选择明确游戏格式及端口；FH6 不使用 5200–5300。";
     return;
   }
   if (usesApexRing() || (running && state.session.flydigiRequestedSource === "apex-ring")) {
@@ -485,7 +498,7 @@ export function renderSession(session) {
   const chip = $("sessionChip");
   const label = chip.querySelector("span:last-child");
   const dot = chip.querySelector(".status-dot");
-  const legacyRace=session.engine==="Rust · FH5 遥测";
+  const legacyRace=telemetryStatus(session).north;
   const typedRace=session.flydigiRequestedSource==="telemetry"||session.flydigiEffectiveSource==="telemetry";
   const racing=legacyRace||typedRace;
   const labels = {
@@ -508,11 +521,10 @@ export function renderSession(session) {
   $("waveform").hidden=typedRace;
   $("waveAxis").hidden=typedRace;
   const typedTelemetry=$("flydigiTelemetryLiveNote");
-  typedTelemetry.hidden=!typedRace;
-  if(typedRace){
-    const t=session.flydigiTelemetry||{};
-    const phase={waiting:"等待首个合法包",active:"收到游戏遥测",stale:"遥测已过期（停止使用，等待确认归零）","race-off":"非驾驶状态（停止使用，等待确认归零）"}[t.phase]||"等待遥测";
-    typedTelemetry.textContent=phase+" · 有效 "+(t.accepted||0)+" 包 · 拒绝 "+(t.rejected||0)+" 包。仅本机来源，不认证游戏进程；双握把输出见右侧。";
+  typedTelemetry.hidden=!(sessionActive&&(typedRace||legacyRace));
+  if(typedRace||legacyRace){
+    const status=telemetryStatus(session);
+    typedTelemetry.textContent=status.format+" · "+(status.port?"127.0.0.1:"+status.port+" · ":"")+status.phase+" · "+status.counts+"。仅本机来源，不认证游戏进程；实际输出见右侧。";
   }
   $("liveDualSense").hidden = !virtual;
   $("dsLiveState").textContent = dsReady ? "桥接已就绪" : label.textContent;

@@ -11,7 +11,7 @@ export function liveMixIssue() {
     return "请在左侧选择正在输出的手柄，再切换方案。";
   if (!state.session.running || !state.session.sessionId || !["running","waiting"].includes(state.session.state))
     return "请等待音频触觉就绪后再切换方案。";
-  if (state.session.engine === "Rust · FH5 遥测")
+  if (["Rust · FH5 遥测", "Rust · Forza 遥测"].includes(state.session.engine))
     return "赛车遥测使用独立数据源，请先停止遥测。";
   if (state.session.engine === "Rust · XInput")
     return "连续模式仅输出握把，请停止后切换到节奏脉冲或自适应游戏触觉。";

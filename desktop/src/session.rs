@@ -140,7 +140,7 @@ fn label(device: &Value, p: &Value) -> &'static str {
     }
     match field(p, "audioResponse") {
         "adaptive" => "Rust · 自适应游戏触觉",
-        "forza" => "Rust · FH5 遥测",
+        "forza" => "Rust · Forza 遥测",
         "rhythm" if device["shoulders"] == true => "Rust · 六通道节奏",
         "rhythm" => "Rust · 四通道节奏",
         _ => "Rust · XInput",

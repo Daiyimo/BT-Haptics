@@ -26,3 +26,32 @@ test("native explicit rear and group sources never authorize a default system mi
     state.dsGameSelection.id="";assert.equal(dsGameBlocked(),true);
   } finally {Object.assign(state,before);globalThis.document=doc;}
 });
+
+import {refreshDsGameProcesses, telemetryStatus} from "../../src/BT-Haptics.Web/wwwroot/session-view.js";
+import {setApiToken} from "../../src/BT-Haptics.Web/wwwroot/api.js";
+test("two actual DS selector refreshes keep an expired user or suggested target blocked until explicit manual choice",async()=>{
+  const before={...state},doc=globalThis.document,fetch=globalThis.fetch,option=globalThis.Option;
+  const select={value:"",replaceChildren(){},add(){}};let list=[];
+  try{
+    globalThis.document={getElementById:id=>id==="setupDsGame"?select:null};
+    globalThis.Option=class{};
+    globalThis.fetch=async(path)=>{assert.equal(path,"/api/audio/processes");return new Response(JSON.stringify(list),{status:200,headers:{"content-type":"application/json"}});};
+    setApiToken("synthetic-test");
+    Object.assign(state,{mode:"dualsense",selectedId:"test",loadRevision:99,session:null,busy:false,profile:{}});
+    for(const user of [true,false]){
+      state.dsGameSelection={deviceId:"test",revision:99,id:"1:2",user};list=[];
+      await refreshDsGameProcesses();assert.equal(dsGameBlocked(),true);
+      list=[{id:"2:3",name:"ambiguous.exe"},{id:"3:4",name:"ambiguous.exe"}];
+      await refreshDsGameProcesses();assert.equal(dsGameTarget(),"");assert.equal(dsGameBlocked(),true);
+      state.dsGameSelection={deviceId:"test",revision:99,id:"manual",user:true};
+      await refreshDsGameProcesses();assert.equal(dsGameTarget(),"manual");assert.equal(dsGameBlocked(),false);
+    }
+  }finally{Object.assign(state,before);globalThis.document=doc;globalThis.fetch=fetch;globalThis.Option=option;setApiToken("");}
+});
+test("native FM telemetry shows only genuine reported counts and port; missing data is not zero",()=>{
+  const base={engine:"Rust · Forza 遥测",nativeTelemetryFormat:"fm-sled",nativeTelemetryPort:5310};
+  assert.match(telemetryStatus(base).counts,/尚无/);
+  const status=telemetryStatus({...base,nativeTelemetry:{phase:"active",accepted:3,rejected:1}});
+  assert.equal(status.port,5310);assert.equal(status.format,"FM-SLED");assert.match(status.phase,/收到/);assert.match(status.counts,/3.*1/);
+  assert.match(telemetryStatus({...base,nativeTelemetry:{phase:"stale",accepted:3,rejected:2}}).phase,/过期/);
+});

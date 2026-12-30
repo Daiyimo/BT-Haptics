@@ -670,7 +670,11 @@ pub(super) fn run_forza_source(
         if active && !race.fresh_at(Instant::now()) {
             motors.silence()?;
             motors.poll_releases()?;
+            race.expire();
             active = false;
+            let (phase, accepted, rejected) = race.status();
+            super::report::control("FORZA 0".into())?;
+            super::report::control(format!("FORZA_STATUS {phase} {accepted} {rejected}"))?;
             continue;
         }
         if active {
@@ -686,6 +690,8 @@ pub(super) fn run_forza_source(
             motors.poll_releases()?;
         }
         if now.duration_since(report) >= Duration::from_millis(30) {
+            let (phase, accepted, rejected) = race.status();
+            telemetry!("FORZA_STATUS {phase} {accepted} {rejected}");
             if let Some([speed, gear, throttle, brake]) = race.dashboard() {
                 telemetry!("FH5 {speed} {gear} {throttle} {brake}");
                 diagnostics.emit();

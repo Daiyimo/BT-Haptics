@@ -54,6 +54,9 @@ pub(super) struct Race {
     last_tick: Option<u32>,
     shift: Option<Instant>,
     impacts: [Option<(Instant, f32)>; 2],
+    phase: &'static str,
+    accepted: u64,
+    rejected: u64,
 }
 impl Default for Race {
     fn default() -> Self {
@@ -71,6 +74,9 @@ impl Race {
             last_tick: None,
             shift: None,
             impacts: [None; 2],
+            phase: "waiting",
+            accepted: 0,
+            rejected: 0,
         }
     }
     pub fn fresh_at(&self, now: Instant) -> bool {
@@ -81,6 +87,14 @@ impl Race {
     }
     pub fn active(&self) -> bool {
         self.last.is_some()
+    }
+
+    pub fn status(&self) -> (&'static str, u64, u64) {
+        (self.phase, self.accepted, self.rejected)
+    }
+    pub fn expire(&mut self) {
+        self.stop();
+        self.phase = "stale";
     }
 
     // Dashboard only. The haptic path continues to use the original floats.
@@ -109,12 +123,18 @@ impl Race {
             Ok(Packet::RaceOff { tick }) => {
                 if self.last_tick.is_none_or(|last| forward(last, tick)) {
                     self.last_tick = Some(tick);
+                    self.accepted = self.accepted.saturating_add(1);
+                } else {
+                    self.rejected = self.rejected.saturating_add(1);
                 }
                 self.stop();
+                self.phase = "race-off";
                 return;
             }
             Err(_) => {
                 self.stop();
+                self.phase = "invalid";
+                self.rejected = self.rejected.saturating_add(1);
                 return;
             }
         };
@@ -123,6 +143,7 @@ impl Race {
             .last_tick
             .is_some_and(|last| !forward(last, current.tick))
         {
+            self.rejected = self.rejected.saturating_add(1);
             return;
         }
         if let Some((prev, _)) = self.last
@@ -142,6 +163,8 @@ impl Race {
         }
         self.last_tick = Some(current.tick);
         self.last = Some((current, now));
+        self.accepted = self.accepted.saturating_add(1);
+        self.phase = "active";
     }
 
     fn sender_allowed(&self, addr: SocketAddr) -> bool {
@@ -151,6 +174,7 @@ impl Race {
     }
     pub fn clear(&mut self, socket: &UdpSocket, buffer: &mut [u8], now: Instant) -> io::Result<()> {
         self.stop();
+        self.phase = "waiting";
         self.last_poll = Some(now);
         // Drain queued data at epoch boundaries; retain the pinned source's tick
         // watermark, never select a sender from an old startup backlog.
@@ -193,11 +217,12 @@ impl Race {
             .is_some_and(|at| now.saturating_duration_since(at) >= EXPIRY)
         {
             self.clear(socket, buffer, now)?;
+            self.phase = "stale";
             return Ok([0.; 6]);
         }
         self.last_poll = Some(now);
         if self.last.is_some() && !self.fresh_at(now) {
-            self.stop();
+            self.expire();
         }
         let mut count = 0;
         let mut off = false;
@@ -206,11 +231,13 @@ impl Race {
                 Ok((n, addr)) => {
                     count += 1;
                     if !self.sender_allowed(addr) {
+                        self.rejected = self.rejected.saturating_add(1);
                         continue;
                     }
                     let parsed = decode(self.format, &buffer[..n]);
                     if self.sender.is_none() {
                         if !matches!(parsed, Ok(Packet::Driving(_))) {
+                            self.rejected = self.rejected.saturating_add(1);
                             continue;
                         }
                         self.sender = Some(addr);
@@ -237,6 +264,7 @@ impl Race {
         }
         if off {
             self.stop();
+            self.phase = "race-off";
         }
         Ok(self.levels(now))
     }
@@ -402,6 +430,7 @@ fn typed_north_telemetry_formats_and_sender_epochs_do_not_replay() {
     r.poll(&rx, &mut buf, now + Duration::from_millis(1))
         .unwrap();
     assert!(r.active());
+    assert_eq!(r.status(), ("active", 1, 1));
     tx.send_to(&tests::sample_for_audit(11, 3), dest).unwrap();
     assert_eq!(
         r.poll(&rx, &mut buf, now + Duration::from_millis(501))
@@ -409,8 +438,10 @@ fn typed_north_telemetry_formats_and_sender_epochs_do_not_replay() {
         [0.; 6]
     );
     assert!(!r.active());
+    assert_eq!(r.status(), ("stale", 1, 1));
     tx.send_to(&tests::sample_for_audit(11, 3), dest).unwrap();
     r.poll(&rx, &mut buf, now + Duration::from_millis(502))
         .unwrap();
     assert!(!r.active());
+    assert_eq!(r.status(), ("stale", 1, 2));
 }
