@@ -69,10 +69,298 @@ impl Band {
     }
 
     pub(crate) fn push(&mut self, sample: f32, decay: f32) {
+        let filtered = self.filter(sample);
+        self.power += decay * (filtered * filtered - self.power);
+    }
+
+    pub(crate) fn filter(&mut self, sample: f32) -> f32 {
         let filtered = self.b0 * sample + self.delay[0];
         self.delay[0] = self.delay[1] - self.a1 * filtered;
         self.delay[1] = -self.b0 * sample - self.a2 * filtered;
-        self.power += decay * (filtered * filtered - self.power);
+        filtered
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GripStyle {
+    Clear,
+    Rich,
+}
+
+pub(crate) fn soft_knee_level(value: u16, cap: u8) -> u8 {
+    if cap == 0 {
+        return 0;
+    }
+    const X: [u32; 8] = [
+        0,
+        16 * 257,
+        32 * 257,
+        64 * 257,
+        96 * 257,
+        128 * 257,
+        192 * 257,
+        255 * 257,
+    ];
+    const Y: [u32; 8] = [0, 16, 28, 44, 54, 59, 62, 64];
+    let cap = u32::from(cap.min(64));
+    let x = u32::from(value);
+    if x >= X[7] {
+        return cap as u8;
+    }
+    let mut i = 0;
+    while i + 1 < X.len() && x > X[i + 1] {
+        i += 1;
+    }
+    let dx = X[i + 1] - X[i];
+    let dy = Y[i + 1] - Y[i];
+    let numerator = (Y[i] * dx + dy * (x - X[i])) * cap;
+    let denominator = dx * 64;
+    ((numerator + denominator / 2) / denominator).min(cap) as u8
+}
+
+/// Flydigi direct-HID two-grip layering DSP. The seven biquad bands are the
+/// same math as GripDsp; this path additionally keeps a per-side fast power
+/// envelope (6ms/28ms), 5ms low/mid-high energy, and slow 350ms/650ms baseline.
+/// It is deliberately only used by the Flydigi direct continuous route.
+pub(crate) struct FlydigiLayers {
+    rate: u32,
+    bands: [[Band; BAND_COUNT]; 2],
+    fast: [[f32; BAND_COUNT]; 2],
+    baseline: [[f32; 2]; 2],
+    e_low: [f32; 2],
+    e_mid: [f32; 2],
+    env: [f32; 2],
+    peaks: [[f32; 10]; 2],
+    peak_slot: usize,
+    input_power: f32,
+    silence: [u32; 2],
+    silence_limit: u32,
+    bin_samples: u32,
+    bin_count: u32,
+    fast_attack: f32,
+    fast_release: f32,
+    slow_attack: f32,
+    slow_release: f32,
+}
+
+impl FlydigiLayers {
+    pub(crate) fn new(sample_rate: u32) -> Self {
+        let rate = sample_rate.max(1) as f32;
+        let k = |ms: f32| 1.0 - (-1.0 / (ms * 0.001 * rate)).exp();
+        Self {
+            rate: sample_rate.max(1),
+            bands: [FREQUENCIES.map(|f| Band::new(f, rate)); 2],
+            fast: [[0.0; BAND_COUNT]; 2],
+            baseline: [[0.0; 2]; 2],
+            e_low: [0.0; 2],
+            e_mid: [0.0; 2],
+            env: [0.0; 2],
+            peaks: [[0.0; 10]; 2],
+            peak_slot: 0,
+            input_power: 0.0,
+            silence: [0; 2],
+            silence_limit: ((u64::from(sample_rate) * 50).div_ceil(1000)).max(1) as u32,
+            bin_samples: ((u64::from(sample_rate) * 5).div_ceil(1000)).max(1) as u32,
+            bin_count: 0,
+            fast_attack: k(6.0),
+            fast_release: k(28.0),
+            // Baseline updates happen once per 5ms energy bin, not per sample.
+            slow_attack: 1.0 - (-5.0f32 / 350.0).exp(),
+            slow_release: 1.0 - (-5.0f32 / 650.0).exp(),
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new(self.rate);
+    }
+
+    fn clear_side(&mut self, side: usize) {
+        for band in &mut self.bands[side] {
+            band.delay = [0.0; 2];
+            band.power = 0.0;
+        }
+        self.fast[side] = [0.0; BAND_COUNT];
+        self.baseline[side] = [0.0; 2];
+        self.e_low[side] = 0.0;
+        self.e_mid[side] = 0.0;
+        self.env[side] = 0.0;
+        self.peaks[side] = [0.0; 10];
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        raw: [f32; 2],
+        processed: [f32; 2],
+        input_gain: f32,
+        tuning: [GripChannel; 2],
+    ) {
+        let gain = if input_gain.is_finite() {
+            input_gain.max(0.0)
+        } else {
+            0.0
+        };
+        let samples = processed.map(|v| {
+            if v.is_finite() {
+                (v * gain).clamp(-4.0, 4.0)
+            } else {
+                0.0
+            }
+        });
+        let power = (samples[0] * samples[0] + samples[1] * samples[1]) / 2.0;
+        self.input_power += self.fast_attack * (power - self.input_power);
+        for side in 0..2 {
+            let raw_sample = if raw[side].is_finite() {
+                raw[side]
+            } else {
+                0.0
+            };
+            if gain == 0.0 || tuning[side].gain <= 0.0 {
+                if self.silence[side] != self.silence_limit {
+                    self.clear_side(side);
+                }
+                self.silence[side] = self.silence_limit;
+                continue;
+            }
+            if raw_sample.abs() <= 1e-6 {
+                if self.silence[side] < self.silence_limit {
+                    self.silence[side] += 1;
+                    if self.silence[side] == self.silence_limit {
+                        self.clear_side(side);
+                    }
+                }
+            } else {
+                self.silence[side] = 0;
+            }
+            if self.silence[side] >= self.silence_limit {
+                continue;
+            }
+            for i in 0..BAND_COUNT {
+                let filtered = self.bands[side][i].filter(samples[side]);
+                let power = filtered * filtered;
+                let coeff = if power > self.fast[side][i] {
+                    self.fast_attack
+                } else {
+                    self.fast_release
+                };
+                self.fast[side][i] += coeff * (power - self.fast[side][i]);
+            }
+        }
+        if self.silence == [self.silence_limit; 2] {
+            self.input_power = 0.0;
+        }
+        self.bin_count += 1;
+        if self.bin_count >= self.bin_samples {
+            self.bin_count = 0;
+            self.compute_5ms(tuning);
+        }
+    }
+
+    fn compute_5ms(&mut self, tuning: [GripChannel; 2]) {
+        for side in 0..2 {
+            let profile = tuning[side];
+            let weights = profile.bands;
+            let weighted = |range: std::ops::Range<usize>| -> f32 {
+                range
+                    .map(|i| self.fast[side][i] * weights[i] * weights[i])
+                    .sum::<f32>()
+                    .max(0.0)
+                    .sqrt()
+                    * profile.sensitivity
+            };
+            let e_low = weighted(0..2);
+            let e_mid = weighted(2..BAND_COUNT);
+            let env = weighted(0..BAND_COUNT);
+            self.e_low[side] = e_low;
+            self.e_mid[side] = e_mid;
+            self.env[side] = env;
+            let gate = profile.threshold * 0.30;
+            let floor = (0.004f32).max(profile.threshold * 0.18);
+            let mut a = [0.0f32; 2];
+            for (group, energy) in [e_low, e_mid].into_iter().enumerate() {
+                let baseline = self.baseline[side][group];
+                let innovation = (energy - 1.10 * baseline - floor).max(0.0);
+                let drive = (2.8 * innovation / (baseline + 0.08) + 0.8 * innovation).max(0.0);
+                // The initial prototype hard-clipped every strong innovation
+                // to the same event amplitude. An asymptotic knee preserves
+                // distinctions while still giving short onsets room over bed.
+                let attack = (drive / (0.65 + drive)).clamp(0.0, 1.0);
+                a[group] = if env <= gate { 0.0 } else { attack };
+                let coeff = if energy > baseline {
+                    self.slow_attack
+                } else {
+                    self.slow_release
+                };
+                self.baseline[side][group] += coeff * (energy - baseline);
+            }
+            self.peaks[side][self.peak_slot] = a[0].max(a[1]);
+        }
+        self.peak_slot = (self.peak_slot + 1) % self.peaks[0].len();
+    }
+
+    // Consume the pending accent once after a genuine write or a same-value
+    // confirmed output opportunity. The ongoing bed remains current.
+    pub(crate) fn consume_peaks(&mut self) {
+        self.peaks = [[0.0; 10]; 2];
+    }
+
+    pub(crate) fn level(&self) -> u8 {
+        percent(self.input_power.max(0.0).sqrt())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn output(&self, tuning: [GripChannel; 2], cap: u8, style: GripStyle) -> [u8; 2] {
+        self.output_with_age(tuning, cap, style, std::time::Duration::ZERO)
+    }
+
+    pub(crate) fn output_with_age(
+        &self,
+        tuning: [GripChannel; 2],
+        cap: u8,
+        style: GripStyle,
+        since_capture: std::time::Duration,
+    ) -> [u8; 2] {
+        let cap = cap.min(64);
+        if since_capture >= std::time::Duration::from_millis(50) {
+            return [0; 2];
+        }
+        std::array::from_fn(|side| {
+            let profile = tuning[side];
+            let weights = profile.bands;
+            let all_zero = weights.iter().all(|w| *w <= 0.0);
+            if profile.gain <= 0.0 || all_zero || self.silence[side] >= self.silence_limit {
+                return 0;
+            }
+            let gcap = f32::from(soft_knee_level(
+                (profile.gain * f32::from(u16::MAX))
+                    .round()
+                    .clamp(0.0, 65535.0) as u16,
+                cap,
+            ));
+            let peak = (0..self.peaks[side].len())
+                .filter(|age| {
+                    let samples =
+                        *age as u64 * u64::from(self.bin_samples) + u64::from(self.bin_count);
+                    since_capture.as_secs_f64() + samples as f64 / f64::from(self.rate) < 0.05
+                })
+                .map(|age| self.peaks[side][(self.peak_slot + 9 - age) % 10])
+                .fold(0.0f32, f32::max)
+                .clamp(0.0, 1.0);
+            let (bed_limit, bed_weight) = match style {
+                GripStyle::Clear => (0.20, 0.28),
+                GripStyle::Rich => (0.30, 0.40),
+            };
+            let low = (self.e_low[side] - profile.threshold * 0.30).max(0.0);
+            let bed = if self.env[side] <= profile.threshold * 0.30 {
+                0.0
+            } else {
+                (bed_weight * gcap * low / (low + 0.12)).min(bed_limit * gcap)
+            };
+            let level = (gcap * peak + bed * (1.0 - 0.6 * peak))
+                .round()
+                .clamp(0.0, gcap)
+                .clamp(0.0, f32::from(cap));
+            level as u8
+        })
     }
 }
 
@@ -260,6 +548,268 @@ mod tests {
         }
         assert!(clean.apply([1., 1.], &s)[0] > 0.7);
         assert_eq!(clean.apply([f32::NAN, f32::INFINITY], &s), [0., 0.]);
+    }
+
+    #[test]
+    fn flydigi_layers_quantized_dynamic_comparison_and_zero_paths() {
+        let tuning = [GripChannel {
+            gain: 0.5,
+            sensitivity: 1.0,
+            threshold: 0.05,
+            bands: [0.65, 0.90, 0.55, 0.10, 0.0, 0.0, 0.0],
+        }; 2];
+        for rate in [44_100u32, 48_000, 96_000] {
+            let mut old = GripDsp::new(rate);
+            let mut new = FlydigiLayers::new(rate);
+            let mut old_levels = Vec::new();
+            let mut new_levels = Vec::new();
+            let mut phase = 0u32;
+            let window = rate / 20;
+            for n in 0..rate * 2 {
+                let t = n as f32 / rate as f32;
+                phase = phase.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = ((phase >> 8) as f32 / 16_777_216.0 - 0.5) * 0.04;
+                let mut l = 0.10 * (TAU * 40.0 * t).sin()
+                    + 0.10 * (TAU * 100.0 * t).sin()
+                    + 0.06 * (TAU * 250.0 * t).sin()
+                    + 0.03 * (TAU * 1600.0 * t).sin()
+                    + noise;
+                let mut r = 0.08 * (TAU * 40.0 * t).sin()
+                    + 0.08 * (TAU * 250.0 * t).sin()
+                    + 0.04 * (TAU * 630.0 * t).sin()
+                    - noise;
+                for (start, amp) in [(0.60f32, 0.35f32), (1.15, 0.28), (1.60, 0.22)] {
+                    if t >= start && t < start + 0.06 {
+                        l += amp * (TAU * 40.0 * t).sin();
+                        r += amp * 0.8 * (TAU * 250.0 * t).sin();
+                    }
+                }
+                let frame = [l, r];
+                old.push(frame, 1.0);
+                new.push(frame, frame, 1.0, tuning);
+                if (n + 1) % window == 0 {
+                    let old_out = old.output(tuning);
+                    old_levels.push((
+                        soft_knee_level(old_out[0], 64),
+                        soft_knee_level(old_out[1], 64),
+                    ));
+                    let new_out = new.output(tuning, 64, GripStyle::Clear);
+                    new.consume_peaks();
+                    assert!(new_out[0] <= 64 && new_out[1] <= 64);
+                    new_levels.push((new_out[0], new_out[1]));
+                }
+            }
+            let bg = |levels: &[(u8, u8)]| {
+                let mut values: Vec<u8> = levels
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !matches!(*i, 12..=14 | 23..=25 | 32..=34))
+                    .map(|(_, (l, r))| (*l).max(*r))
+                    .collect();
+                values.sort_unstable();
+                values[values.len() / 2]
+            };
+            let peak =
+                |levels: &[(u8, u8)]| levels.iter().map(|(l, r)| (*l).max(*r)).max().unwrap_or(0);
+            let old_bg = bg(&old_levels);
+            let new_bg = bg(&new_levels);
+            let old_peak = peak(&old_levels);
+            let new_peak = peak(&new_levels);
+            eprintln!(
+                "layers rate={rate} old_bg={old_bg} old_peak={old_peak} new_bg={new_bg} new_peak={new_peak}"
+            );
+            assert!(new_bg < old_bg, "new background should be lower");
+            assert!(new_peak >= 30, "event should remain distinct");
+            assert!(new_peak <= 64);
+            assert!(new_bg == 0 || new_peak >= new_bg.saturating_mul(2));
+        }
+        let mut layers = FlydigiLayers::new(48_000);
+        let zero_tuning = [GripChannel {
+            gain: 0.0,
+            sensitivity: 1.0,
+            threshold: 0.05,
+            bands: [0.65, 0.9, 0.55, 0.1, 0.0, 0.0, 0.0],
+        }; 2];
+        for n in 0..48_000 {
+            let x = (TAU * 100.0 * n as f32 / 48_000.0).sin() * 0.5;
+            layers.push([x, 0.0], [x, 0.0], 1.0, zero_tuning);
+        }
+        assert_eq!(layers.output(zero_tuning, 64, GripStyle::Clear), [0, 0]);
+        let eq_zero = [GripChannel {
+            gain: 0.5,
+            sensitivity: 1.0,
+            threshold: 0.05,
+            bands: [0.0; 7],
+        }; 2];
+        for n in 0..48_000 {
+            let x = (TAU * 100.0 * n as f32 / 48_000.0).sin() * 0.5;
+            layers.push([x, 0.0], [x, 0.0], 1.0, eq_zero);
+        }
+        assert_eq!(layers.output(eq_zero, 64, GripStyle::Clear), [0, 0]);
+        assert_eq!(layers.output(tuning, 0, GripStyle::Clear), [0, 0]);
+    }
+
+    #[test]
+    fn layered_mixed_background_transients_stereo_and_gain_matrix() {
+        // Arbitrary synthetic non-linguistic bands, modulated background
+        // and short pulses. Not an existing song, recording, or melody.
+        for rate in [44_100u32, 48_000, 96_000] {
+            for scene in 0..2 {
+                for db in [0.0f32, -6.0] {
+                    let gain = 10.0f32.powf(db / 20.0);
+                    let profile = [GripChannel::default(); 2];
+                    let mut old = GripDsp::new(rate);
+                    let mut clear = FlydigiLayers::new(rate);
+                    let mut rich = FlydigiLayers::new(rate);
+                    let hits = [[1.35f32, 2.15, 3.05], [1.7f32, 2.6, 3.45]];
+                    let mut old_bg = [Vec::new(), Vec::new()];
+                    let mut new_bg = [Vec::new(), Vec::new()];
+                    let mut rich_bg = [Vec::new(), Vec::new()];
+                    let mut old_events = [[0u8; 3]; 2];
+                    let mut new_events = [[0u8; 3]; 2];
+                    let mut above40 = [0u32; 2];
+                    let mut cap_hits = [0u32; 2];
+                    let mut n_samples = 0u32;
+                    let mut rng = 9182u32;
+                    let window = rate / 20;
+                    for n in 0..rate * 4 {
+                        let t = n as f32 / rate as f32;
+                        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                        let noise = ((rng >> 8) as f32 / 16_777_216.0 - 0.5) * 0.055;
+                        let frame = std::array::from_fn(|side| {
+                            let phase = side as f32 * 0.77;
+                            let tone = |f: f32, a: f32| a * (TAU * f * t + phase).sin();
+                            let base = if scene == 0 {
+                                tone(44.0, 0.18)
+                                    + tone(103.0, 0.15)
+                                    + tone(267.0, 0.09)
+                                    + (0.55 + 0.45 * (TAU * 3.1 * t).sin())
+                                        * (tone(630.0, 0.10) + tone(1550.0, 0.07))
+                            } else {
+                                tone(67.0, 0.24)
+                                    + tone(116.0, 0.12)
+                                    + tone(265.0, 0.14)
+                                    + (0.70 + 0.30 * (TAU * 5.4 * t).sin())
+                                        * (tone(510.0, 0.13) + tone(1380.0, 0.10))
+                            };
+                            let pulse = hits[side]
+                                .into_iter()
+                                .find_map(|start| {
+                                    let dt = t - start;
+                                    (0.0..0.075).contains(&dt).then(|| {
+                                        let env = (1.0 - dt / 0.075).max(0.0);
+                                        env * (0.52
+                                            * (TAU * (47.0 + 30.0 * side as f32) * dt).sin()
+                                            + 0.30 * (TAU * 281.0 * dt).sin())
+                                    })
+                                })
+                                .unwrap_or(0.0);
+                            (base + pulse + noise * (if side == 0 { 1.0 } else { -1.0 }))
+                                .clamp(-1.0, 1.0)
+                        });
+                        old.push(frame, gain);
+                        clear.push(frame, frame, gain, profile);
+                        rich.push(frame, frame, gain, profile);
+                        if (n + 1) % window != 0 {
+                            continue;
+                        }
+                        let end = (n + 1) as f32 / rate as f32;
+                        let o = old.output(profile).map(|v| soft_knee_level(v, 64));
+                        let c = clear.output(profile, 64, GripStyle::Clear);
+                        let r = rich.output(profile, 64, GripStyle::Rich);
+                        clear.consume_peaks();
+                        rich.consume_peaks();
+                        assert!(c.into_iter().chain(r).all(|v| v <= 64));
+                        if end < 1.05 {
+                            continue;
+                        }
+                        n_samples += 1;
+                        for side in 0..2 {
+                            above40[side] += u32::from(c[side] >= 40);
+                            cap_hits[side] += u32::from(c[side] == 64);
+                            if let Some(hit) = hits[side]
+                                .iter()
+                                .position(|start| end >= *start && end <= *start + 0.16)
+                            {
+                                old_events[side][hit] = old_events[side][hit].max(o[side]);
+                                new_events[side][hit] = new_events[side][hit].max(c[side]);
+                            } else if !hits[side]
+                                .iter()
+                                .any(|start| end >= *start - 0.05 && end <= *start + 0.25)
+                            {
+                                old_bg[side].push(o[side]);
+                                new_bg[side].push(c[side]);
+                                rich_bg[side].push(r[side]);
+                            }
+                        }
+                    }
+                    for side in 0..2 {
+                        let median = |v: &mut Vec<u8>| {
+                            v.sort_unstable();
+                            v[v.len() / 2]
+                        };
+                        let old_background = median(&mut old_bg[side]);
+                        let background = median(&mut new_bg[side]);
+                        let rich_background = median(&mut rich_bg[side]);
+                        old_events[side].sort_unstable();
+                        new_events[side].sort_unstable();
+                        let op = old_events[side][1];
+                        let np = new_events[side][1];
+                        eprintln!(
+                            "MIX scene={scene} rate={rate} dB={db} side={side} old={old_background}/{op} clear={background}/{np} rich_bed={rich_background} above40={}/{} cap={}",
+                            above40[side], n_samples, cap_hits[side]
+                        );
+                        assert!(background < old_background && rich_background >= background);
+                        assert!(
+                            np >= if db == 0.0 { 26 } else { 16 },
+                            "majority of fixed short events should survive"
+                        );
+                        assert!(f32::from(np) >= 2.2 * f32::from(background.max(1)));
+                        assert_eq!(cap_hits[side], 0);
+                        assert!(
+                            above40[side] * 2 < n_samples,
+                            "sustained high amplitude must not dominate"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn layered_peak_consumption_age_silence_and_exact_reset_do_not_cross_sides() {
+        let rate = 44_100u32;
+        let profile = [GripChannel::default(); 2];
+        let mut dsp = FlydigiLayers::new(rate);
+        for n in 0..rate / 20 {
+            let left = 0.65 * (TAU * 78.0 * n as f32 / rate as f32).sin();
+            dsp.push([left, 0.0], [left, 0.0], 1.0, profile);
+        }
+        let first = dsp.output(profile, 64, GripStyle::Clear);
+        assert!(first[0] > 30);
+        assert_eq!(first[1], 0);
+        assert_eq!(
+            dsp.output_with_age(
+                profile,
+                64,
+                GripStyle::Clear,
+                std::time::Duration::from_millis(50)
+            ),
+            [0, 0]
+        );
+        dsp.consume_peaks();
+        let bed = dsp.output(profile, 64, GripStyle::Clear);
+        assert!(bed[0] < first[0]);
+        assert_eq!(bed[1], 0);
+        for _ in 0..rate.div_ceil(20) {
+            // A suppression-filter tail cannot make the raw silent side active.
+            dsp.push([0.0, 0.0], [0.4, 0.0], 1.0, profile);
+        }
+        assert_eq!(dsp.output(profile, 64, GripStyle::Clear), [0, 0]);
+        assert_eq!(dsp.level(), 0);
+        dsp.reset();
+        assert_eq!(dsp.rate, rate);
+        assert_eq!(dsp.output(profile, 64, GripStyle::Clear), [0, 0]);
     }
 
     #[test]

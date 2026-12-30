@@ -101,6 +101,7 @@ pub struct SoundOptions {
     pub harmonic: bool,
     pub auto_gain: bool,
     pub adapter: bool,
+    pub flydigi_rich: bool,
 }
 
 impl Settings {
@@ -149,6 +150,7 @@ impl Settings {
                 harmonic: value(SOUND_FLAGS) & 128 != 0,
                 auto_gain: value(SOUND_FLAGS) & 256 != 0,
                 adapter: value(SOUND_FLAGS) & 512 != 0,
+                flydigi_rich: value(SOUND_FLAGS) & (1 << 14) != 0,
             },
             mix: EffectMix(value(MIX) as u32),
             rack: crate::effect_rack::Rack::decode(&bytes[CURVE_BASE..CURVE_BASE + CURVE_STRIDE]),

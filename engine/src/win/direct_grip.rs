@@ -14,6 +14,7 @@
 //! never reconnects another path.
 
 use super::direct_vendor::{DeviceInfo, DirectHidOwner, GripLevel, MAX_SESSION_LEVEL, ProbeError};
+use crate::dsp::soft_knee_level;
 use std::time::{Duration, Instant};
 
 const MAX_RATE_HZ: u32 = 20;
@@ -131,43 +132,6 @@ impl GripSessionConfig {
     }
 }
 
-/// Quantize the full 16-bit GripDsp output only after a monotone soft knee.
-/// The eight knots are the old 8-bit high-byte points scaled by 257, with
-/// outputs chosen so low amplitudes keep their old resolution and the top
-/// approaches the 64/255 cap gradually. `cap` scales the curve proportionally.
-pub(super) fn soft_knee_level(value: u16, cap: u8) -> u8 {
-    if cap == 0 {
-        return 0;
-    }
-    const X: [u32; 8] = [
-        0,
-        16 * 257,
-        32 * 257,
-        64 * 257,
-        96 * 257,
-        128 * 257,
-        192 * 257,
-        255 * 257,
-    ];
-    const Y: [u32; 8] = [0, 16, 28, 44, 54, 59, 62, 64];
-    let cap = u32::from(cap.min(MAX_SESSION_LEVEL));
-    let x = u32::from(value);
-    if x >= X[7] {
-        return cap as u8;
-    }
-    let mut i = 0;
-    while i + 1 < X.len() && x > X[i + 1] {
-        i += 1;
-    }
-    let dx = X[i + 1] - X[i];
-    let dy = Y[i + 1] - Y[i];
-    // One rounding after interpolation and cap scaling. Never quantize
-    // to the 64-step curve and then quantize a second time for lower caps.
-    let numerator = (Y[i] * dx + dy * (x - X[i])) * cap;
-    let denominator = dx * 64;
-    ((numerator + denominator / 2) / denominator).min(cap) as u8
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SessionState {
     Running,
@@ -182,6 +146,8 @@ pub(super) struct DirectGripSession<O: OutputTransport> {
     state: SessionState,
     info: DeviceInfo,
     desired: Option<GripLevel>,
+    quantized_active: bool,
+    quantized_waiting_zero: bool,
     last_write_at: Option<Instant>,
     last_validation_at: Instant,
     last_confirmed_output: GripLevel,
@@ -244,6 +210,8 @@ impl<O: OutputTransport> DirectGripSession<O> {
             state: SessionState::Running,
             info,
             desired: None,
+            quantized_active: false,
+            quantized_waiting_zero: false,
             last_write_at: None,
             last_validation_at: now,
             last_confirmed_output: GripLevel::ZERO,
@@ -335,6 +303,8 @@ impl<O: OutputTransport> DirectGripSession<O> {
             self.tick(now);
             return;
         }
+        self.quantized_active = false;
+        self.quantized_waiting_zero = false;
         self.last_audio_at = Some(now);
         let max = self.config.effective_max_level();
         self.desired = Some(GripLevel::new(
@@ -342,6 +312,51 @@ impl<O: OutputTransport> DirectGripSession<O> {
             soft_knee_level(right, max),
         ));
         self.tick(now);
+    }
+
+    /// Invalidate old DSP/format/style data. A nonzero previous output is
+    /// cleared at the normal protected output opportunity before rearming.
+    /// No fresh-audio clock is advanced and no new physical owner is opened.
+    pub(super) fn invalidate_quantized(&mut self, now: Instant) {
+        if self.state != SessionState::Running {
+            return;
+        }
+        self.quantized_active = true;
+        self.quantized_waiting_zero = self.possible_dirty || !self.last_confirmed_output.is_zero();
+        self.desired = self.quantized_waiting_zero.then_some(GripLevel::ZERO);
+        self.tick(now);
+    }
+
+    /// The new layered DSP owns its ten-bin peak history; this session owns
+    /// the single write slot, final cap, owner/lease/zero and completion-paced
+    /// 50ms gate. True means consume/discard the software peak exactly once
+    /// (including when the desired value is already confirmed).
+    pub(super) fn on_quantized(&mut self, now: Instant, left: u8, right: u8, fresh: bool) -> bool {
+        if self.state != SessionState::Running {
+            return false;
+        }
+        if !self.gate.allows_grip() {
+            self.stop(now);
+            return false;
+        }
+        self.quantized_active = true;
+        if fresh {
+            self.last_audio_at = Some(now);
+        }
+        let barrier = self.quantized_waiting_zero;
+        if barrier {
+            self.desired = Some(GripLevel::ZERO);
+        } else if fresh || self.desired.is_some() {
+            // A pending one-shot is recomputed against its actual age even
+            // when no new audio arrived; no new slot is created by a gap.
+            let cap = self.config.effective_max_level();
+            self.desired = Some(GripLevel::new(left.min(cap), right.min(cap)));
+        }
+        // One already-pending fresh window may be completed; no newest
+        // sample means no replacement, no replay, and no lease renewal.
+        let pending = self.desired.is_some();
+        self.tick(now);
+        barrier || pending && self.desired.is_none()
     }
 
     /// Periodic worker tick. Stable audio keeps the watchdog alive through
@@ -382,6 +397,16 @@ impl<O: OutputTransport> DirectGripSession<O> {
             }
             self.last_validation_at = now;
         }
+        if self.quantized_active
+            && self
+                .last_audio_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(50))
+        {
+            // Missing packets must never resurrect a stale peak or bed. A
+            // dirty output is cleared through the same completion-paced slot.
+            self.desired = (self.possible_dirty || !self.last_confirmed_output.is_zero())
+                .then_some(GripLevel::ZERO);
+        }
         let Some(desired) = self.desired else {
             return;
         };
@@ -394,6 +419,9 @@ impl<O: OutputTransport> DirectGripSession<O> {
         }
         if desired == self.last_confirmed_output {
             self.desired = None;
+            if desired.is_zero() {
+                self.quantized_waiting_zero = false;
+            }
             return;
         }
         if let Err(failure) = self.owner.revalidate() {
@@ -421,6 +449,9 @@ impl<O: OutputTransport> DirectGripSession<O> {
                     self.possible_dirty = true;
                 }
                 self.desired = None;
+                if desired.is_zero() {
+                    self.quantized_waiting_zero = false;
+                }
             }
             Err(failure) => self.fault_and_zero(failure),
         }
@@ -435,6 +466,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
             return;
         }
         self.desired = None;
+        self.quantized_waiting_zero = false;
         self.neutralize(now);
         if self.state == SessionState::Running {
             self.state = SessionState::Stopped;
@@ -443,6 +475,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
 
     // Silence or stop: clear only if this owner may have driven motors.
     fn neutralize(&mut self, now: Instant) {
+        self.quantized_waiting_zero = false;
         if !self.possible_dirty && self.last_confirmed_output.is_zero() {
             return;
         }
@@ -473,6 +506,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
 
     fn fault_and_zero(&mut self, failure: ProbeError) {
         self.desired = None;
+        self.quantized_waiting_zero = false;
         self.fault = Some(failure);
         let needs_zero = self.possible_dirty || !self.last_confirmed_output.is_zero();
         self.state = SessionState::Faulted;
@@ -1028,6 +1062,56 @@ mod tests {
         assert_eq!(session.owner().writes.len(), 2);
         drop(session);
         assert_eq!(emergency.get(), 1);
+    }
+
+    #[test]
+    fn quantized_window_consumes_once_on_write_or_duplicate_and_expired_input_clears() {
+        let now = Instant::now();
+        let (mut session, _) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+        assert!(session.on_quantized(now, 250, 0, true));
+        assert_eq!(session.owner().writes, vec![GripLevel::new(64, 0)]);
+        assert!(!session.on_quantized(now + Duration::from_millis(20), 0, 23, true));
+        assert!(session.on_quantized(now + Duration::from_millis(55), 0, 17, false));
+        assert_eq!(
+            session.owner().writes,
+            vec![GripLevel::new(64, 0), GripLevel::new(0, 17)]
+        );
+        // No fresh packets cannot create or replay a new slot. After the
+        // 50ms input budget, a pending nonzero is replaced by paced zero.
+        session.on_quantized(now + Duration::from_millis(70), 0, 99, false);
+        session.on_quantized(now + Duration::from_millis(105), 0, 99, false);
+        assert_eq!(session.owner().writes.last(), Some(&GripLevel::ZERO));
+        assert_eq!(session.owner().writes.len(), 3);
+        assert!(session.on_quantized(now + Duration::from_millis(155), 0, 0, true));
+        assert_eq!(
+            session.owner().writes.len(),
+            3,
+            "confirmed duplicate consumes without a write"
+        );
+        session.on_quantized(now + Duration::from_millis(156), 40, 0, true);
+        assert_eq!(session.owner().writes.last(), Some(&GripLevel::new(40, 0)));
+        session.stop(now + Duration::from_millis(157));
+        assert_eq!(session.owner().writes.last(), Some(&GripLevel::ZERO));
+        assert_eq!(session.state(), SessionState::Stopped);
+    }
+
+    #[test]
+    fn quantized_config_barrier_drops_prechange_peak_and_rearms_only_after_zero() {
+        let now = Instant::now();
+        let (mut session, _) = start(FakeOwner::new(), gate(), GripSessionConfig::default(), now);
+        assert!(session.on_quantized(now, 48, 0, true));
+        session.invalidate_quantized(now + Duration::from_millis(10));
+        assert!(session.on_quantized(now + Duration::from_millis(25), 60, 11, true));
+        assert_eq!(session.owner().writes, [GripLevel::new(48, 0)]);
+        assert!(session.on_quantized(now + Duration::from_millis(50), 60, 11, true));
+        assert_eq!(
+            session.owner().writes,
+            [GripLevel::new(48, 0), GripLevel::ZERO]
+        );
+        assert!(!session.on_quantized(now + Duration::from_millis(60), 3, 9, true));
+        assert!(session.on_quantized(now + Duration::from_millis(100), 2, 10, true));
+        assert_eq!(session.owner().writes.last(), Some(&GripLevel::new(2, 10)));
+        assert!(!session.owner().writes.contains(&GripLevel::new(60, 11)));
     }
 
     #[test]

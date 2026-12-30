@@ -15,7 +15,7 @@ use super::direct_grip::{
     SessionState,
 };
 use super::ipc::{Handle, Session};
-use crate::dsp::{GripDsp, Suppression};
+use crate::dsp::{FlydigiLayers, GripStyle, Suppression};
 use std::{
     sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
@@ -205,8 +205,10 @@ pub(super) fn run(
             }
         ))?;
         super::report::control("READY".into())?;
-        let mut dsp = GripDsp::new(capture.rate());
+        let mut layers = FlydigiLayers::new(capture.rate());
         let mut filter = Suppression::new(capture.rate());
+        let mut last_settings: Option<crate::protocol::Settings> = None;
+        let mut last_capture = None;
         let mut endpoint_check = Instant::now() + super::ENDPOINT_CHECK_PERIOD;
         let mut report_at = Instant::now();
         let mut rate_started = Instant::now();
@@ -236,9 +238,27 @@ pub(super) fn run(
                     _ => return Err("FLYDIGI_DIRECT_ENDPOINT".into()),
                 }
             }
+            if last_settings.as_ref() != Some(&settings) {
+                layers.reset();
+                filter = Suppression::new(capture.rate());
+                grip.invalidate_quantized(now);
+                last_settings = Some(settings);
+            }
+            if last_capture
+                .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(50))
+            {
+                layers.reset();
+                filter = Suppression::new(capture.rate());
+                grip.invalidate_quantized(now);
+                last_capture = None;
+            }
+            let before_settings = settings;
             let input_gain = settings.playback_gain(generation, false);
             let drained = capture
-                .drain(|frame| dsp.push(filter.apply(frame, &settings), input_gain))
+                .drain(|frame| {
+                    let processed = filter.apply(frame, &before_settings);
+                    layers.push(frame, processed, input_gain, before_settings.grip);
+                })
                 .map_err(|_| "FLYDIGI_DIRECT_CAPTURE")?;
             if session.wait_for_stop(0)? {
                 break;
@@ -263,8 +283,38 @@ pub(super) fn run(
                 break;
             }
             grip.host_heartbeat(now);
-            let output = dsp.output(settings.grip);
-            grip.on_audio(now, output[0], output[1], drained);
+            // Use the same after-drain settings that passed the output gate,
+            // rather than a third independently-changing snapshot.
+            let after_settings = settings;
+            let fresh = if after_settings == before_settings {
+                if drained {
+                    last_capture = Some(now);
+                }
+                drained
+            } else {
+                layers.reset();
+                filter = Suppression::new(capture.rate());
+                grip.invalidate_quantized(now);
+                last_settings = Some(after_settings);
+                last_capture = None;
+                false
+            };
+            let style = if after_settings.sound.flydigi_rich {
+                GripStyle::Rich
+            } else {
+                GripStyle::Clear
+            };
+            let levels = layers.output_with_age(
+                after_settings.grip,
+                super::direct_vendor::MAX_SESSION_LEVEL,
+                style,
+                last_capture.map_or(Duration::from_millis(50), |at| {
+                    now.saturating_duration_since(at)
+                }),
+            );
+            if grip.on_quantized(now, levels[0], levels[1], fresh) {
+                layers.consume_peaks();
+            }
             if grip.state() != SessionState::Running {
                 break;
             }
@@ -274,7 +324,7 @@ pub(super) fn run(
                 let pct = |v: u8| (u32::from(v) * 100 + 127) / 255;
                 super::report::level(format!(
                     "STUDIO 1 {} 0 0 {} {} 0 0 0 0",
-                    dsp.level(),
+                    layers.level(),
                     pct(confirmed.left),
                     pct(confirmed.right)
                 ));
