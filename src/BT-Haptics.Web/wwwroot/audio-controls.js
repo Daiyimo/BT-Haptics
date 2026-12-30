@@ -191,6 +191,8 @@ export function updateAudioResponseControls() {
     : response === "rhythm"
     ? "开启音效优先可减弱居中的歌声，保留鼓点。轻击过弱时可关闭。冲刺后仍有余震时，可开启扳机「按住才输出」。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回原生模式时恢复原来的开关。";
+  if (controls.caps.directGripEligible) $("audioResponseHint").textContent =
+    "有线直连 HID 双握把，主动启动复核固件；25% 兼容硬上限，机械扳机、DS 仍锁定。";
   refreshOutputIssue(device);
   const gripButton = $("gripCompatible");
   const savedPure = sourceModeOf({ sourceMode: state.savedSourceModes?.[device?.id] }) === "pure";

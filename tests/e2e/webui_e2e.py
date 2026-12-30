@@ -414,6 +414,98 @@ def check_browser_rumble(browser, base, token, check, issues):
     copied.close()
     page.close()
 
+def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
+    """Positive start/stop UI fixture; every API including start is fake."""
+    page = new_page(browser, token)
+    attach(page, issues)
+    page.add_init_script("navigator.getGamepads = () => []")
+    hardware = apex5_hardware_capabilities(receiver=False, group='IG_02')
+    device = dict(id='apex-direct-fixture', settingsKey='apex-direct-fixture', pid='2501',
+                  modelCode='APEX5', name='APEX 5 直连 fixture', brand='flydigi', provider='flydigi',
+                  vendorId='37D7', containerId='01'*16, art='flydigi/apex5-generic', transport='usb',
+                  access='readonly', input=False, inputObserved=False, verified=False, candidate=True,
+                  outputVerified=False, sessionAttached=False, direct=False, nativeButtons=False,
+                  nativeRhythm=False, shoulders=False, channelCount=2, gripContinuous=True,
+                  mappedPhysicalBindingVerified=True, mappedInput=hardware['mappedInput'],
+                  hardwareCapabilities=hardware, status='有线握把候选', details='有线握把候选',
+                  directGripCandidate=True,
+                  directGrip=dict(version=1, route='wiredHidGripV1', candidate=True, transport='wired',
+                                  collection='FFA0:0001', reportInputId=4, reportOutputId=3,
+                                  reportBytes=32, maxLevel=64, requiresRuntimeInfo=True, continuousVerified=False),
+                  flydigiDiagnostics=dict(usbEnumerationComplete=True, usbParentCount=1,
+                                          wiredUsbPresent=True, wirelessReceiverPresent=False, transport='usb'))
+    profile = dict(sourceMode='custom', audioResponse='continuous', shoulder=False, shoulderGain=65,
+                   shoulderThreshold=2, grip=True, audioGrip=True, gripGain=50, gripThreshold=5,
+                   trigger=False, triggerPress=False, shoulderPress=False, adaptiveTriggers=False,
+                   adapterInput=False, triggerGain=65, triggerThreshold=20, base=9, kick=30,
+                   start=12, frequency=20, sensitivity=100, channels=[None]*6, effects={},
+                   dialogue=False, bgm=False, gripBgm=False, shoulderBgm=False)
+    stopped = dict(state='stopped', running=False, workerActive=False, sessionId=None, engine=None, message='')
+    status = dict(version='fixture', build='fixture', port=0, profileDirectory='fixture', logDirectory='fixture',
+                  session=stopped.copy(), activeDevice=None, inputRates=[], drivers=dict(),
+                  keepAwake=dict(responding=False,message='fixture'), configurationWarning='')
+    writes = []
+    scan = dict(devices=[device], issue=None)
+    def handle(route):
+        req=route.request
+        path=urllib.parse.urlsplit(req.url).path
+        if req.method=='GET' and is_device_scan(req.url):
+            return route.fulfill(json=scan, headers={'ETag':'"fixture"'})
+        if req.method=='GET' and path=='/api/status': return route.fulfill(json=status)
+        if req.method=='GET' and path=='/api/options':
+            return route.fulfill(json=dict(startAtLogin=False,keepAwake=True), headers={'ETag':'"fixture"'})
+        if req.method=='GET' and path=='/api/devices/apex-direct-fixture/profile':
+            return route.fulfill(json=profile, headers={'ETag':'"fixture"'})
+        if req.method=='GET' and path=='/api/devices/apex-direct-fixture/presets':
+            return route.fulfill(json=[], headers={'ETag':'"fixture"'})
+        if req.method=='GET' and path=='/api/devices/apex-direct-fixture/dualsense':
+            return route.fulfill(json=dict(gains=[65]*4,enabled=[True]*4,triggerVibration=False), headers={'ETag':'"fixture"'})
+        if req.method=='GET' and path=='/api/audio/default-playback':
+            return route.fulfill(json=dict(name='fixture playback'))
+        if req.method=='GET' and path=='/api/audio/processes':
+            return route.fulfill(json=[])
+        if req.method=='GET' and path=='/api/test/input/2501':
+            return route.fulfill(json=mapped_input_fixture(device['id'], group='IG_02'))
+        if req.method=='POST' and path=='/api/session/start':
+            writes.append((path,req.post_data_json,req.headers.get('if-match')))
+            status['session']=dict(state='running',running=True,workerActive=True,
+                sessionId='550e8400-e29b-41d4-a716-446655440000',engine='Rust · 飞智 APEX 5 双握把',
+                message='模拟运行',padBound=True,directGripRuntime='ready',directGripOwnerVerified=True,
+                directGripContinuousVerified=False,directGripMaxLevel=64)
+            status['activeDevice']=device
+            return route.fulfill(json={})
+        if req.method=='POST' and path=='/api/session/stop':
+            writes.append((path,req.post_data_json,req.headers.get('if-match')))
+            status['session']=stopped.copy(); status['activeDevice']=None
+            return route.fulfill(json={})
+        if req.method!='GET': writes.append(('blocked:'+path,req.method,None))
+        return route.fulfill(status=404,json=dict(error='Offline fixture blocked'))
+    try:
+        page.route('**/api/**',handle)
+        page.goto(base+'/release/#workspace')
+        wait_until(page,"async () => {const {state}=await import('/state.js'); return state.selectedId === 'apex-direct-fixture' && !!state.profile && !state.loading;}")
+        wait_until(page,"!document.querySelector('#sessionButton').disabled")
+        check('APEX5 typed wired candidate enables real audio start button, no automatic request',
+              page.locator('#sessionButton').is_enabled() and not writes)
+        check('APEX5 direct route offers grip controls, not DS or old native motor',
+              page.locator('#basicGain').is_visible() and page.locator('#basicGain').is_enabled()
+              and page.locator('[data-mode="dualsense"]').is_disabled()
+              and page.locator('#setupMotorTest').is_hidden())
+        page.screenshot(path=str(out/'apex5-direct-grip-ready.png'))
+        page.locator('#sessionButton').click()
+        wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.directGripOwnerVerified === true;}")
+        check('APEX5 real start handler sends only explicit selected device and versioned profile',
+              writes==[('/api/session/start',dict(pid='2501',mode='audio',deviceId='apex-direct-fixture'),'"fixture"')],
+              repr(writes))
+        page.locator('#sessionButton').click()
+        wait_until(page,"async () => {const {state}=await import('/state.js'); return state.session.state === 'stopped';}")
+        check('APEX5 explicit stop targets current session, no hidden writes',
+              len(writes)==2 and writes[1][0]=='/api/session/stop' and
+              writes[1][1].get('sessionId')=='550e8400-e29b-41d4-a716-446655440000',repr(writes))
+    finally:
+        page.close()
+
+
 def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_art=False,
                           group='IG_00', receiver=True):
     """Offline APEX 5 mapped-input fixture; every API call is intercepted."""
@@ -1560,6 +1652,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
             check_browser_rumble(browser, base, token, check, issues)
             check_apex5_mapped_ui(
                 browser, base, token, check, issues, out, local_apex5_art, 'IG_02', False)
+            check_apex5_direct_grip_ui(browser, base, token, check, issues, out)
             context = browser.new_context(viewport={'width': 1440, 'height': 1000})
             page = context.new_page()
             attach(page, issues)

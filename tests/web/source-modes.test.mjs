@@ -27,7 +27,7 @@ import { useGameMix } from "../../src/BT-Haptics.Web/wwwroot/game-library.js";
 import { resetProfile } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 import { setApiToken } from "../../src/BT-Haptics.Web/wwwroot/token.js";
-import { s6 as s6Capabilities, f4 as f4Capabilities, r4 as r4Capabilities, g4 as g4Capabilities, deviceFor } from "./hardware-capabilities-fixtures.mjs";
+import { s6 as s6Capabilities, f4 as f4Capabilities, r4 as r4Capabilities, g4 as g4Capabilities, deviceFor, apexDirect } from "./hardware-capabilities-fixtures.mjs";
 
 const bridge = (policy, shoulders, triggerKind = "force") => ({
   version: 1, policy, eligible: true, reason: null, shoulders, triggerKind
@@ -674,4 +674,21 @@ test("restoring defaults asks before leaving pure mode", async () => {
     setApiToken("");
     Object.assign(state, saved);
   }
+});
+
+test("Flydigi direct grip candidate is custom/deep grip-only while legacy, pure and full stay blocked", () => {
+  const direct = apexDirect();
+  const profile = {
+    sourceMode: "custom", audioResponse: "continuous", grip: true, audioGrip: true,
+    shoulder: false, trigger: false, adaptiveTriggers: false, adapterInput: false
+  };
+  assert.equal(sourceModeStartBlocker(profile, direct), "");
+  assert.equal(sourceModeStartBlocker({ ...profile, sourceMode: "deep" }, direct), "");
+  assert.equal(applySourceMode(profile, "deep", direct).ok, true);
+  assert.match(sourceModeStartBlocker(profile, { ...direct, directGrip: undefined }), /直接 HID 候选/);
+  assert.match(sourceModeStartBlocker({ ...profile, sourceMode: "pure" }, direct), /纯净模式/);
+  assert.match(sourceModeStartBlocker({ ...profile, sourceMode: "full" }, direct), /仅支持自定义\/深感|全感/);
+  assert.match(sourceModeStartBlocker(profile, { ...direct, directGripCandidate: false }), /直接 HID 候选/);
+  assert.match(sourceModeStartBlocker({ ...profile, shoulder: true }, direct), /双握把|肩键/);
+  assert.match(sourceModeStartBlocker({ ...profile, adapterInput: true }, direct), /适配器/);
 });

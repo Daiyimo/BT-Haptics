@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hardwareCapabilities, mappedInput } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
-import { s6, g4, r4, apex, apexMapped, mappedDescriptor, audio, deviceFor } from "./hardware-capabilities-fixtures.mjs";
+import { hardwareCapabilities, mappedInput, audioRoute } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
+import { s6, g4, r4, apex, apexMapped, mappedDescriptor, audio, deviceFor, apexDirect } from "./hardware-capabilities-fixtures.mjs";
 
 function unknown() {
   const d = apex();
@@ -432,6 +432,38 @@ test("mapped IG_0x evidence is strict, independent of slot binding and never aut
     mutate(forged);
     assert.equal(mappedInput(forged), null);
     assert.equal(hardwareCapabilities(forged).trusted, false);
+    assert.equal(hardwareCapabilities(forged).outputEligible, false);
+  }
+});
+
+test("direct wired APEX5 typed candidate has exactly two eligible grip positions, not verified DS", () => {
+  const device = apexDirect();
+  const view = hardwareCapabilities(device);
+  assert.equal(view.trusted, true);
+  assert.equal(view.directGripEligible, true);
+  assert.equal(view.outputEligible, true, "typed start candidate: server and worker must revalidate");
+  assert.equal(view.hardwareVerified, false);
+  assert.deepEqual(view.counts, { physical: 4, available: 2, maxChannels: 2 });
+  assert.match(view.meta, /物理4 \/ 可启动2（持续待验）/);
+  assert.match(view.summary, /短脉冲候选；持续音频待验收；25% 兼容硬上限/);
+  assert.equal(view.native.dualSense, false);
+  assert.equal(view.triggers.mechanicalResistance, "documentedIntent");
+  assert.deepEqual(audioRoute(device, {grip:true,audioGrip:true,shoulder:true,trigger:true}).channels,
+    [false,false,true,true,false,false]);
+  assert.deepEqual(audioRoute(device, {grip:true,audioGrip:false}).channels, Array(6).fill(false));
+  for (const mutate of [
+    d => delete d.directGrip,
+    d => { d.directGrip.reportInputId = 3; },
+    d => { d.directGrip.maxLevel = 255; },
+    d => { d.directGrip.continuousVerified = true; },
+    d => { d.containerId = "0".repeat(32); },
+    d => { d.flydigiDiagnostics.usbParentCount = 2; },
+    d => { d.flydigiDiagnostics.wirelessReceiverPresent = true; },
+    d => { d.sessionAttached = true; d.hardwareCapabilities.evidence.sessionAttached = true; },
+    d => { d.transport = "receiver"; },
+    d => { d.provider = "beitong"; }
+  ]) {
+    const forged=structuredClone(device); mutate(forged);
     assert.equal(hardwareCapabilities(forged).outputEligible, false);
   }
 });

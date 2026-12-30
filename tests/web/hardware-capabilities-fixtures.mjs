@@ -171,3 +171,15 @@ export function deviceFor(dto, overrides = {}) {
   }
   return { ...base, ...overrides };
 }
+
+// The exact public scanner envelope for the independent wired-HID start path.
+export function apexDirect() {
+  const dto = apex();
+  dto.evidence = { ...dto.evidence, inputObserved: false, receiver: "absent", transport: "usb" };
+  return deviceFor(dto, { transport: "usb", gripContinuous: true, directGripCandidate: true,
+    directGrip: { version: 1, route: "wiredHidGripV1", candidate: true, transport: "wired",
+      collection: "FFA0:0001", reportInputId: 4, reportOutputId: 3, reportBytes: 32,
+      maxLevel: 64, requiresRuntimeInfo: true, continuousVerified: false },
+    flydigiDiagnostics: { usbEnumerationComplete: true, usbParentCount: 1,
+      wiredUsbPresent: true, wirelessReceiverPresent: false, transport: "usb" } });
+}

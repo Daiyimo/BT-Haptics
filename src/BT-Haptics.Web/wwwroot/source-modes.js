@@ -119,6 +119,18 @@ function hasPhysicalInput(device) {
   return controls.caps.trusted ? controls.caps.evidence.inputObserved === true : device?.input === true;
 }
 
+function isFlydigiDirect(device) {
+  return capabilityControls(device).caps.directGripEligible === true;
+}
+
+function flydigiGripOnly(profile) {
+  return profile?.audioResponse === "continuous" &&
+    profile?.grip === true && profile?.audioGrip === true &&
+    profile?.shoulder === false && profile?.trigger === false &&
+    profile?.adaptiveTriggers !== true && profile?.adapterInput !== true &&
+    profile?.shoulderPress !== true && profile?.triggerPress !== true;
+}
+
 function hasShoulder(profile, device) {
   return audioRoute(device, profile).channels[0] && profile?.shoulder === true;
 }
@@ -199,6 +211,11 @@ export function validateSourceProfile(profile, device) {
   if (mode === "custom") {
     if (device?.gripContinuous === true && profile.adapterInput === true)
       return "飞智 APEX 5 仅使用本机 WASAPI 音频，不支持外部适配器输入；请关闭「允许本机游戏适配器」。";
+    if (device?.gripContinuous === true && isFlydigiDirect(device)) {
+      return flydigiGripOnly(profile)
+        ? ""
+        : "飞智 APEX 5 直连握把仅允许双握把连续音频（握把开启、音频握把开启，关闭肩键/扳机/适配器输入）；不会自动修改配置。";
+    }
     if (device?.gripContinuous === true && !hasPhysicalInput(device))
       return "飞智 APEX 5 候选、待验证：尚未通过唯一物理容器与 XInput 精确身份校验，未启用输出。";
     return "";
@@ -211,7 +228,7 @@ export function validateSourceProfile(profile, device) {
       : "纯净模式需要唯一匹配的物理 XInput 输入；当前未检测到。";
   }
   if (mode === "deep" && device?.gripContinuous === true) {
-    if (!hasPhysicalInput(device))
+    if (!isFlydigiDirect(device) && !hasPhysicalInput(device))
       return "飞智 APEX 5 深感需要唯一在线且身份匹配的 XInput 手柄；请检查连接或断开同型号的其他手柄。";
     if (profile.audioResponse !== "continuous")
       return "飞智 APEX 5 深感只支持连续双握把音频；请重新应用深感，或切回自定义。";
@@ -324,12 +341,13 @@ export function applySourceMode(profile, requested, device) {
     return { ok: true, issue: "", profile: next, changes: changedFields(before, next) };
   }
   if (mode === "deep" && device?.gripContinuous === true) {
-    if (!hasPhysicalInput(device))
+    if (!isFlydigiDirect(device) && !hasPhysicalInput(device))
       return {
         ok: false, profile: null, changes: [],
         issue: "飞智 APEX 5 深感需要唯一在线且身份匹配的 XInput 手柄；当前未检测到。"
       };
-    // Flydigi APEX 5 has only two grip actuators. Deep mode is therefore a
+    // APEX 5 exposes two supported grip motors; its mechanical trigger
+    // feedback is a separate, currently locked capability. Deep mode is a
     // continuous two-grip audio mode: it never enables a closed grip output
     // and it never advertises shoulder/trigger/native rhythm channels.
     next = { ...profile, sourceMode: mode, audioResponse: "continuous", previousChannels: null,
@@ -512,11 +530,15 @@ export function preserveActiveSourceMode(next, current, device) {
 // Pure mode never starts an application worker. This helper is shared by the
 // page renderer and the start handler so the button and network action agree.
 export function sourceModeStartBlocker(profile, device) {
-  if ((device?.brand === "flydigi" || device?.provider === "flydigi") && sourceModeOf(profile) !== "pure")
-    return "飞智 APEX 5 物理容器与 XInput 槽位尚未绑定验证；此版本仅只读诊断，禁止应用马达输出。";
   if (!profile) return "配置尚未加载。";
   if (sourceModeOf(profile) === "pure")
     return "纯净模式仅使用游戏物理 XInput 直通；请在游戏内开启震动，本应用不会启动音频或输出工作线程，也不会主动向马达发送测试指令。全局「手柄防休眠」心跳与只读状态/电量查询独立于本模式，且不会被纯净模式自动关闭。";
+  if (device?.brand === "flydigi" || device?.provider === "flydigi") {
+    if (!isFlydigiDirect(device))
+      return "飞智 APEX 5 有线直接 HID 候选未通过严格扫描：仅保留只读诊断，禁止应用马达输出。";
+    if (!["custom", "deep"].includes(sourceModeOf(profile)))
+      return "飞智 APEX 5 仅支持自定义/深感双握把连续音频；全感、纯通、适配器输入及其他来源模式不会启动输出。";
+  }
   const issue = validateSourceProfile(profile, device);
   if (issue) return issue;
   if (!hasAudioOutput(profile, device))
