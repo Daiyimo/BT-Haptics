@@ -1197,12 +1197,25 @@ def check_706d_ui(page, base, check, out, native):
           and page.locator('.test-native-art image').get_attribute('href') == '/pad/5149'
           and page.locator('.test-native-art use').get_attribute('visibility') == 'hidden')
     view_key = page.locator('.test-native-art [data-test-button="8"]')
-    check('View moves below the display', view_key.evaluate(
-        'n=>n.transform.baseVal.consolidate().matrix.f > 250'))
+    # Shared SVG uses a common base coordinate system. Assert actual overlay
+    # centers in the viewBox, not an implementation-specific translate delta.
+    view_center = """n => {
+        const rect = n.firstElementChild;
+        const point = n.ownerSVGElement.createSVGPoint();
+        point.x = rect.x.baseVal.value + rect.width.baseVal.value / 2;
+        point.y = rect.y.baseVal.value + rect.height.baseVal.value / 2;
+        const matrix = n.transform.baseVal.consolidate()?.matrix;
+        const p = matrix ? point.matrixTransform(matrix) : point;
+        return [p.x, p.y];
+    }"""
+    screen_center = view_key.evaluate(view_center)
+    check('View moves below the display',
+          abs(screen_center[0] - 352) < 0.01 and abs(screen_center[1] - 465.75) < 0.01,
+          str(screen_center))
     page.locator('#deviceList .device-row').first.click()
     wait_until(page, "document.querySelector('.test-native-art image').getAttribute('href') === '/kunpeng706d.png'")
     check('switching back restores 706D coordinates and direction pad',
-          view_key.get_attribute('transform') is None
+          view_key.evaluate(view_center) == [368.5, 197.5]
           and page.locator('.test-native-art use').get_attribute('visibility') == 'visible')
 
     page.evaluate("""() => {
