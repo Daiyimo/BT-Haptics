@@ -48,7 +48,7 @@ unsafe extern "system" {
     fn QueryPerformanceFrequency(out: *mut i64) -> i32;
 }
 
-fn qpc_now() -> Result<u64, ApexError> {
+pub(crate) fn qpc_now() -> Result<u64, ApexError> {
     let mut value = 0i64;
     if unsafe { QueryPerformanceCounter(&mut value) } == 0 || value < 0 {
         return Err(ApexError::io("QueryPerformanceCounter"));
@@ -56,7 +56,7 @@ fn qpc_now() -> Result<u64, ApexError> {
     Ok(value as u64)
 }
 
-fn qpc_frequency() -> Result<u64, ApexError> {
+pub(crate) fn qpc_frequency() -> Result<u64, ApexError> {
     let mut value = 0i64;
     if unsafe { QueryPerformanceFrequency(&mut value) } == 0 || value <= 0 {
         return Err(ApexError::io("QueryPerformanceFrequency"));
@@ -81,7 +81,7 @@ impl fmt::Display for ApexError {
 }
 impl std::error::Error for ApexError {}
 
-fn creation_time(process: HANDLE) -> Result<u64, ApexError> {
+pub(crate) fn creation_time(process: HANDLE) -> Result<u64, ApexError> {
     let mut created = FILETIME::default();
     unsafe {
         GetProcessTimes(
@@ -96,7 +96,7 @@ fn creation_time(process: HANDLE) -> Result<u64, ApexError> {
     Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
-fn token_sid(process: HANDLE) -> Result<Vec<u8>, ApexError> {
+pub(crate) fn token_sid(process: HANDLE) -> Result<Vec<u8>, ApexError> {
     let mut token = HANDLE::default();
     unsafe {
         OpenProcessToken(process, TOKEN_QUERY, &mut token)

@@ -6,6 +6,8 @@ macro_rules! telemetry {
     ($($arg:tt)*) => { crate::win::report::level(format!($($arg)*)) };
 }
 mod adapter;
+mod apex_provider_core;
+mod apex_provider_host;
 mod apex_ring;
 mod audio;
 mod bridge;
@@ -58,6 +60,11 @@ fn product(text: &str) -> Result<u16> {
 
 fn dispatch() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [cmd, game] = args.as_slice()
+        && cmd == "--apex-provider-host"
+    {
+        return apex_provider_host::run(game);
+    }
     if args
         .first()
         .is_some_and(|arg| arg == "--flydigi-ds-mock-v1")
