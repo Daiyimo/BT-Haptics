@@ -6,9 +6,9 @@ use windows::Win32::{
     Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
     Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient, IMMDevice,
-        IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eMultimedia,
-        eRender,
+        AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient,
+        IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+        eMultimedia, eRender,
     },
     System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -137,6 +137,14 @@ impl Format {
             .map_or(0., |bytes| self.encoding.decode(bytes))
     }
 
+    fn rear(self, frame: &[u8]) -> [f32; 2] {
+        if self.channels != 4 {
+            [0.; 2]
+        } else {
+            [self.sample(frame, 2), self.sample(frame, 3)]
+        }
+    }
+
     fn stereo(self, frame: &[u8]) -> [f32; 2] {
         let left = self.sample(frame, 0);
         [
@@ -148,6 +156,63 @@ impl Format {
             },
         ]
     }
+}
+
+pub struct RearEndpoint {
+    pub id: String,
+    pub mask: u32,
+    pub rate: u32,
+    pub name: String,
+}
+
+fn rear_mask(raw: &TaskMemory<WAVEFORMATEX>) -> Option<u32> {
+    if raw.0.is_null() {
+        return None;
+    }
+    let base = unsafe { raw.0.read_unaligned() };
+    (base.wFormatTag == 0xfffe && base.cbSize >= 22).then(|| unsafe {
+        raw.0
+            .cast::<WAVEFORMATEXTENSIBLE>()
+            .read_unaligned()
+            .dwChannelMask
+    })
+}
+
+fn valid_rear_mask(mask: Option<u32>) -> Option<u32> {
+    mask.filter(|m| matches!(*m, 0x33 | 0x603))
+}
+
+pub fn list_rear_endpoints() -> Result<Vec<RearEndpoint>> {
+    let enumerator = device_enumerator()?;
+    let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
+    let mut result = Vec::new();
+    for index in 0..unsafe { devices.GetCount()? } {
+        let device = unsafe { devices.Item(index)? };
+        let id = take_string(unsafe { device.GetId()? })?;
+        let name = endpoint_name(&device).unwrap_or_default();
+        let Ok(client) = (unsafe { device.Activate::<IAudioClient>(CLSCTX_ALL, None) }) else {
+            continue;
+        };
+        let Ok(raw) = (unsafe { client.GetMixFormat() }) else {
+            continue;
+        };
+        let raw = TaskMemory(raw);
+        let Ok(format) = Format::parse(&raw) else {
+            continue;
+        };
+        let Some(mask) = valid_rear_mask(rear_mask(&raw)) else {
+            continue;
+        };
+        if format.channels == 4 {
+            result.push(RearEndpoint {
+                id,
+                mask,
+                rate: format.rate,
+                name,
+            });
+        }
+    }
+    Ok(result)
 }
 
 pub struct Capture {
@@ -196,6 +261,31 @@ pub fn default_endpoint_name() -> Result<Option<String>> {
     }
 }
 
+fn active_rear_device(id: &str, mask: u32) -> Result<(IMMDevice, Format)> {
+    if id.trim().is_empty() || !matches!(mask, 0x33 | 0x603) {
+        return Err(
+            "Rear capture requires an explicit active four-channel endpoint and mask".into(),
+        );
+    }
+    let enumerator = device_enumerator()?;
+    let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
+    for index in 0..unsafe { devices.GetCount()? } {
+        let device = unsafe { devices.Item(index)? };
+        if take_string(unsafe { device.GetId()? })? != id {
+            continue;
+        }
+        let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
+        let raw = TaskMemory(unsafe { client.GetMixFormat()? });
+        let format = Format::parse(&raw)?;
+        let actual_mask = valid_rear_mask(rear_mask(&raw));
+        if format.channels != 4 || actual_mask != Some(mask) {
+            return Err("Rear endpoint is no longer the requested four-channel mask".into());
+        }
+        return Ok((device, format));
+    }
+    Err("Requested active rear render endpoint was not found".into())
+}
+
 impl Capture {
     pub fn start() -> Result<Self> {
         let device = default_device()?;
@@ -204,13 +294,39 @@ impl Capture {
         Self::open_endpoint(&device, true).or_else(|_| Self::open_endpoint(&device, false))
     }
 
+    pub fn start_rear(id: &str, mask: u32) -> Result<Self> {
+        let (device, _) = active_rear_device(id, mask)?;
+        let mut capture = Self::open_endpoint_checked(&device, false, Some(mask))?;
+        capture.id = format!("rear-pcm:{}", capture.id);
+        capture.name = format!("{} · Rear PCM", capture.name);
+        Ok(capture)
+    }
+
+    pub fn validate_rear(id: &str, mask: u32) -> Result<u32> {
+        let (_, format) = active_rear_device(id, mask)?;
+        Ok(format.rate)
+    }
+
     fn open_endpoint(device: &IMMDevice, events: bool) -> Result<Self> {
+        Self::open_endpoint_checked(device, events, None)
+    }
+
+    fn open_endpoint_checked(
+        device: &IMMDevice,
+        events: bool,
+        expected_rear: Option<u32>,
+    ) -> Result<Self> {
         let id = take_string(unsafe { device.GetId()? })?;
         let name = endpoint_name(device).unwrap_or_else(|_| "Windows 默认播放设备".into());
         unsafe {
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let raw = TaskMemory(client.GetMixFormat()?);
             let format = Format::parse(&raw)?;
+            if let Some(mask) = expected_rear
+                && (format.channels != 4 || valid_rear_mask(rear_mask(&raw)) != Some(mask))
+            {
+                return Err("Rear endpoint format changed during startup".into());
+            }
             let mut flags = AUDCLNT_STREAMFLAGS_LOOPBACK;
             let ready_event = if events {
                 flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
@@ -254,6 +370,13 @@ impl Capture {
 
     pub fn drain(&self, mut process_frame: impl FnMut([f32; 2])) -> Result<bool> {
         self.drain_raw(|frame| process_frame(frame.map_or([0.0; 2], |b| self.format.stereo(b))))
+    }
+
+    pub fn drain_rear(&self, mut process_frame: impl FnMut([f32; 2])) -> Result<bool> {
+        if self.format.channels != 4 {
+            return Err("Rear capture requires an exact four-channel format".into());
+        }
+        self.drain_raw(|frame| process_frame(frame.map_or([0.0; 2], |b| self.format.rear(b))))
     }
 
     fn drain_raw(&self, mut process_frame: impl FnMut(Option<&[u8]>)) -> Result<bool> {
@@ -330,6 +453,45 @@ mod tests {
             assert_eq!(f.stereo(&[1; 9]), [0.; 2]);
         }
         assert_eq!(Encoding::F32.decode(&f32::NAN.to_le_bytes()), 0.);
+    }
+
+    #[test]
+    fn rear_only_accepts_quad_masks_and_excludes_front() {
+        for mask in [
+            None,
+            Some(0),
+            Some(3),
+            Some(0x3f),
+            Some(0x63),
+            Some(0x603 | 0x4),
+        ] {
+            assert_eq!(valid_rear_mask(mask), None);
+        }
+        assert_eq!(valid_rear_mask(Some(0x33)), Some(0x33));
+        assert_eq!(valid_rear_mask(Some(0x603)), Some(0x603));
+        let f = Format {
+            rate: 48000,
+            channels: 4,
+            stride: 8,
+            sample_size: 2,
+            encoding: Encoding::I16,
+        };
+        let bytes: Vec<u8> = [30000i16, -30000i16, 8192i16, -16384i16]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        assert_eq!(f.rear(&bytes), [0.25, -0.5]);
+        assert_ne!(f.stereo(&bytes), f.rear(&bytes));
+        assert_eq!(f.rear(&bytes[..7]), [0.; 2]);
+        assert_eq!(
+            Format {
+                channels: 2,
+                stride: 4,
+                ..f
+            }
+            .rear(&bytes[..4]),
+            [0.; 2]
+        );
     }
 
     #[test]

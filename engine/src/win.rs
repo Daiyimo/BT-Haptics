@@ -95,10 +95,46 @@ fn dispatch() -> Result<()> {
                     lease_name,
                     token,
                     parent_birth,
+                    flydigi_direct::FlydigiSource::System,
                 )
             }
             _ => Err(
                 "Usage: bt-haptics-engine --flydigi-direct-grip-v1 NAME PARENT_PID PRODUCT_ID PATH CONTAINER LEASE_NAME TOKEN_HEX PARENT_BIRTH"
+                    .into(),
+            ),
+        };
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--flydigi-direct-grip-v2")
+    {
+        return match args.as_slice() {
+            [_, name, parent, product, path, container, lease_name, token, parent_birth, source, rest @ ..] => {
+                let source = match (source.as_str(), rest) {
+                    ("system", []) => flydigi_direct::FlydigiSource::System,
+                    ("process", [id]) if !id.is_empty() => {
+                        flydigi_direct::FlydigiSource::Process((*id).to_owned())
+                    }
+                    ("rear", [id, mask]) if !id.is_empty() => {
+                        let mask = u32::from_str_radix(mask.trim_start_matches("0x"), 16)?;
+                        flydigi_direct::FlydigiSource::Rear((*id).to_owned(), mask)
+                    }
+                    _ => return Err("Invalid Flydigi source arguments".into()),
+                };
+                flydigi_direct::run(
+                    name,
+                    parent.parse()?,
+                    self::product(product)?,
+                    path,
+                    container,
+                    lease_name,
+                    u64::from_str_radix(token, 16)?,
+                    parent_birth.parse()?,
+                    source,
+                )
+            }
+            _ => Err(
+                "Usage: bt-haptics-engine --flydigi-direct-grip-v2 NAME PARENT_PID PRODUCT_ID PATH CONTAINER LEASE_NAME TOKEN_HEX PARENT_BIRTH system|process TARGET|rear ENDPOINT MASK"
                     .into(),
             ),
         };
@@ -169,6 +205,19 @@ fn dispatch() -> Result<()> {
         let _com = Com::initialize()?;
         for (id, pid, name) in audio::list_processes()? {
             println!("{id}\t{pid}\t{}", field(&name));
+        }
+        return Ok(());
+    }
+    if args.as_slice() == ["--audio-rear-endpoints"] {
+        let _com = Com::initialize()?;
+        for endpoint in audio::list_rear_endpoints()? {
+            println!(
+                "{}\t0x{:08x}\t{}\t{}",
+                field(&endpoint.id),
+                endpoint.mask,
+                endpoint.rate,
+                field(&endpoint.name)
+            );
         }
         return Ok(());
     }

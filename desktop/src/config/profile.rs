@@ -56,7 +56,8 @@ record!(Profile {
     focus_effects: bool = true,
     blend_enabled: bool = false,
     adaptive_share: i32 = 50,
-    flydigi_grip_style: String = "clear".into()
+    flydigi_grip_style: String = "clear".into(),
+    flydigi_input_source: String = "system".into()
 });
 record!(Switches {
     shoulder: bool = false,
@@ -316,6 +317,7 @@ impl Profile {
         self.grip_continuous = d.grip_continuous;
         if !d.grip_continuous {
             self.flydigi_grip_style = "clear".into();
+            self.flydigi_input_source = "system".into();
         }
         if d.grip_continuous {
             // APEX 5 evidence only covers the two XInput grip motors driven by
@@ -521,6 +523,19 @@ impl Profile {
             matches!(self.flydigi_grip_style.as_str(), "clear" | "rich"),
             super::invalid_data("未知的飞智握把风格。")
         );
+        ensure!(
+            matches!(
+                self.flydigi_input_source.as_str(),
+                "system" | "process" | "rear"
+            ),
+            super::invalid_data("未知的飞智输入来源。")
+        );
+        if self.flydigi_input_source == "rear" {
+            ensure!(
+                matches!(self.source_mode.as_str(), "custom" | "pure"),
+                super::invalid_data("飞智四声道后置 PCM 仅支持自定义来源。")
+            );
+        }
         ensure!(
             matches!(
                 self.source_mode.as_str(),

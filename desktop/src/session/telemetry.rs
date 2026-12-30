@@ -314,6 +314,9 @@ pub fn describe(error: &str) -> &str {
         "" => "输出进程异常退出，未确认清理。",
         "FORZA_PORT_BUSY" => "无法绑定本机 UDP 5300，请检查端口是否被占用。",
         "XBOX_MIX_DISCONNECTED" => "原生和音频混合输出已断开，请重新连接手柄。",
+        "FLYDIGI_DIRECT_REAR" => "指定后置 PCM 端点不可用或格式变化；没有回退到系统音频。",
+        "FLYDIGI_DIRECT_PROCESS" => "指定进程混音不可用；没有回退到系统音频。",
+        "FLYDIGI_DIRECT_ENDPOINT" => "系统播放端点已改变；会话已停止。",
         "AUDIO_PROCESS_EXITED" => "所选游戏进程已退出，请刷新音源。",
         "AUDIO_PROCESS_ACTIVATION_TIMEOUT" => "打开游戏进程音频超时，请重新选择。",
         "Windows playback could not be restored"

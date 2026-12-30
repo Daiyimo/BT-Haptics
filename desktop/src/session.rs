@@ -170,6 +170,44 @@ fn flydigi_worker_args(
     ]
 }
 
+// Mutually exclusive, exact source arguments. Never turn a missing target into system playback.
+fn flydigi_source_args(profile: &Value, request: &Value) -> Result<Vec<String>> {
+    let source = profile["flydigiInputSource"].as_str().unwrap_or("system");
+    let process = field(request, "audioProcessId");
+    let rear = field(request, "rearEndpointId");
+    let mask = request["rearChannelMask"].as_u64();
+    let no_process = request["audioProcessId"].is_null();
+    let no_rear = request["rearEndpointId"].is_null() && request["rearChannelMask"].is_null();
+    let valid_process = process.len() <= 32
+        && process.split_once(':').is_some_and(|(a, b)| {
+            a.bytes().all(|c| c.is_ascii_digit())
+                && b.bytes().all(|c| c.is_ascii_digit())
+                && a.parse::<u32>().unwrap_or(0) > 0
+                && b.parse::<u64>().unwrap_or(0) > 0
+        });
+    let valid_rear =
+        !rear.is_empty() && rear.len() <= 256 && rear.bytes().all(|b| b.is_ascii_graphic());
+    match source {
+        "system" if no_process && no_rear => Ok(vec!["system".into()]),
+        "process" if valid_process && no_rear => Ok(vec!["process".into(), process.into()]),
+        "rear"
+            if no_process
+                && valid_rear
+                && matches!(mask, Some(0x33 | 0x603))
+                && config::source_mode(profile) == "custom" =>
+        {
+            Ok(vec![
+                "rear".into(),
+                rear.into(),
+                format!("{:x}", mask.unwrap()),
+            ])
+        }
+        _ => Err(config::invalid(
+            "飞智触觉来源与选定目标不匹配。请明确选择来源；不会回退到系统声音。",
+        )),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DsRoute {
     pub policy: Option<crate::capability::Policy>,
@@ -549,6 +587,11 @@ impl Session {
         let mut mix = None;
         let mut mix_audio = None;
         let mut direct_lease = None;
+        ensure!(
+            mode == Mode::Audio && device["brand"] == "flydigi"
+                || (request["rearEndpointId"].is_null() && request["rearChannelMask"].is_null()),
+            config::invalid("此设备或模式不支持后置 PCM 来源。")
+        );
         let (mut command, link, gains) = if mode == Mode::Audio {
             config::validate(&profile)?;
             let response = field(&profile, "audioResponse");
@@ -596,10 +639,8 @@ impl Session {
                         value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
                     })
                     .context("飞智 APEX 5 缺少稳定的物理容器标识，已拒绝启动。")?;
-                ensure!(
-                    request["audioProcessId"].is_null(),
-                    config::conflict("飞智 APEX 5 双握把会话不支持游戏进程原生音频源。")
-                );
+                let source_args = flydigi_source_args(&profile, request)?;
+                status["flydigiRequestedSource"] = json!(&source_args[0]);
                 let lease_name = format!("{}{}", crate::flydigi_lease::PREFIX, id.simple());
                 let mut token = id.as_u128() as u64;
                 if token == 0 {
@@ -607,7 +648,7 @@ impl Session {
                 }
                 let parent_birth = platform::start_time()?;
                 direct_lease = Some(FlydigiLease::new(&lease_name, token, parent_birth)?);
-                cmd.args(flydigi_worker_args(
+                let mut args = flydigi_worker_args(
                     &name,
                     &host,
                     pid,
@@ -616,7 +657,10 @@ impl Session {
                     &lease_name,
                     &format!("{token:016x}"),
                     &parent_birth.to_string(),
-                ));
+                );
+                args[0] = "--flydigi-direct-grip-v2".into();
+                args.extend(source_args);
+                cmd.args(args);
             } else {
                 cmd.args(["--studio-calibration", &name, &host, pid, path]);
             }
@@ -876,6 +920,13 @@ impl Session {
                     // A different DSP style starts a new envelope generation;
                     // direct API/preset saves must obey the same stop guard.
                     let style = |p: &Value| p["flydigiGripStyle"] == "rich";
+                    fn source(p: &Value) -> &str {
+                        p["flydigiInputSource"].as_str().unwrap_or("system")
+                    }
+                    ensure!(
+                        source(&r.profile) == source(&body),
+                        config::conflict("请先停止当前会话再切换飞智音频来源。")
+                    );
                     ensure!(
                         style(&r.profile) == style(&body),
                         config::conflict("请先停止飞智音频会话再切换握把层次风格。")
@@ -1059,6 +1110,8 @@ impl Run {
                 self.pulse = Instant::now();
                 self.status["padBound"] = json!(true);
                 self.status["directGripRuntime"] = json!("ready");
+                self.status["flydigiEffectiveSource"] =
+                    self.status["flydigiRequestedSource"].clone();
                 self.status["directGripOwnerVerified"] = json!(true);
                 self.status["directGripContinuousVerified"] = json!(false);
                 self.status["directGripMaxLevel"] = json!(64);
@@ -2278,6 +2331,54 @@ mod tests {
         assert_eq!(session.status()["workerActive"], false);
         assert_eq!(session.status()["state"], "stopped");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn flydigi_source_targets_are_explicit_exclusive_and_never_fallback() {
+        let system = json!({});
+        let process = json!({"flydigiInputSource":"process","sourceMode":"deep"});
+        let rear = json!({"flydigiInputSource":"rear","sourceMode":"custom"});
+        assert_eq!(
+            flydigi_source_args(&system, &json!({})).unwrap(),
+            ["system"]
+        );
+        assert_eq!(
+            flydigi_source_args(&process, &json!({"audioProcessId":"12:34"})).unwrap(),
+            ["process", "12:34"]
+        );
+        assert_eq!(
+            flydigi_source_args(
+                &rear,
+                &json!({"rearEndpointId":"{endpoint}","rearChannelMask":0x603})
+            )
+            .unwrap(),
+            ["rear", "{endpoint}", "603"]
+        );
+        for bad in [
+            json!({}),
+            json!({"audioProcessId":"12:0"}),
+            json!({"audioProcessId":"12:+34"}),
+            json!({"audioProcessId":"12:34","rearEndpointId":"x","rearChannelMask":0x33}),
+        ] {
+            assert!(flydigi_source_args(&process, &bad).is_err());
+        }
+        for bad in [
+            json!({}),
+            json!({"rearEndpointId":"x","rearChannelMask":0x3f}),
+            json!({"rearEndpointId":"x
+X","rearChannelMask":0x33}),
+            json!({"rearEndpointId":"x","rearChannelMask":0x33,"audioProcessId":"12:34"}),
+        ] {
+            assert!(flydigi_source_args(&rear, &bad).is_err());
+        }
+        assert!(flydigi_source_args(&system, &json!({"audioProcessId":"12:34"})).is_err());
+        assert!(
+            flydigi_source_args(
+                &json!({"flydigiInputSource":"rear","sourceMode":"deep"}),
+                &json!({"rearEndpointId":"x","rearChannelMask":0x33})
+            )
+            .is_err()
+        );
     }
 
     #[test]

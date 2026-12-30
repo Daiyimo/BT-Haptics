@@ -26,6 +26,12 @@ use windows::Win32::System::Memory::{
 };
 use windows::core::PCWSTR;
 
+pub(super) enum FlydigiSource {
+    System,
+    Process(String),
+    Rear(String, u32),
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetTickCount() -> u32;
@@ -120,6 +126,7 @@ pub(super) fn run(
     lease_name: &str,
     token: u64,
     parent_birth: u64,
+    source: FlydigiSource,
 ) -> super::Result<()> {
     if product != 0x2501
         || !crate::flydigi_lease::valid_pair(name, lease_name, token)
@@ -139,8 +146,26 @@ pub(super) fn run(
         return Err("FLYDIGI_DIRECT_LEASE".into());
     }
     let _com = super::audio::Com::initialize()?;
-    let Some(capture) = super::open_capture(&session, None, None)? else {
-        return Ok(());
+    let process_target = match &source {
+        FlydigiSource::Process(id) => {
+            Some(super::audio::ProcessTarget::open(id).map_err(|_| "AUDIO_PROCESS_EXITED")?)
+        }
+        _ => None,
+    };
+    let capture = match &source {
+        FlydigiSource::System => {
+            let Some(capture) = super::open_capture(&session, None, None)? else {
+                return Ok(());
+            };
+            capture
+        }
+        FlydigiSource::Process(_) => {
+            let target = process_target.as_ref().ok_or("AUDIO_PROCESS_EXITED")?;
+            super::audio::Capture::start_process(target).map_err(|_| "FLYDIGI_DIRECT_PROCESS")?
+        }
+        FlydigiSource::Rear(id, mask) => {
+            super::audio::Capture::start_rear(id, *mask).map_err(|_| "FLYDIGI_DIRECT_REAR")?
+        }
     };
     if session.wait_for_stop(0)? {
         return Ok(());
@@ -153,6 +178,12 @@ pub(super) fn run(
     let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
         return Err("FLYDIGI_DIRECT_LEASE".into());
     };
+    if process_target
+        .as_ref()
+        .is_some_and(|target| target.exited())
+    {
+        return Err("AUDIO_PROCESS_EXITED".into());
+    }
     let initial_gate = gate(
         &settings,
         true,
@@ -189,6 +220,12 @@ pub(super) fn run(
         grip.update_gate(now, observed_gate);
         if grip.state() != SessionState::Running {
             return Ok(());
+        }
+        if process_target
+            .as_ref()
+            .is_some_and(|target| target.exited())
+        {
+            return Err("AUDIO_PROCESS_EXITED".into());
         }
         grip.host_heartbeat(now);
         let generation = 1i32;
@@ -232,12 +269,32 @@ pub(super) fn run(
             if grip.state() != SessionState::Running {
                 break;
             }
+            if process_target
+                .as_ref()
+                .is_some_and(|target| target.exited())
+            {
+                return Err("AUDIO_PROCESS_EXITED".into());
+            }
             grip.host_heartbeat(now);
             if now >= endpoint_check {
                 endpoint_check = now + super::ENDPOINT_CHECK_PERIOD;
-                match super::audio::Capture::default_endpoint_id() {
-                    Ok(id) if id == capture.id => (),
-                    _ => return Err("FLYDIGI_DIRECT_ENDPOINT".into()),
+                match &source {
+                    FlydigiSource::System => match super::audio::Capture::default_endpoint_id() {
+                        Ok(id) if id == capture.id => (),
+                        _ => return Err("FLYDIGI_DIRECT_ENDPOINT".into()),
+                    },
+                    FlydigiSource::Process(_) => {
+                        if process_target.as_ref().is_none_or(|target| target.exited()) {
+                            return Err("AUDIO_PROCESS_EXITED".into());
+                        }
+                    }
+                    FlydigiSource::Rear(id, mask) => {
+                        if super::audio::Capture::validate_rear(id, *mask)
+                            .map_or(true, |rate| rate != capture.rate())
+                        {
+                            return Err("FLYDIGI_DIRECT_REAR".into());
+                        }
+                    }
                 }
             }
             if last_settings != settings {
@@ -266,25 +323,22 @@ pub(super) fn run(
             let input_gain = settings.playback_gain(generation, false);
             let mut front_error = None;
             let mut processed_frames = 0usize;
-            let drained = capture
-                .drain(|frame| {
-                    if front_error.is_some() {
-                        return;
-                    }
-                    match front.push(frame, &before_settings, |raw, processed, muted| {
-                        layers.push_protected(
-                            raw,
-                            processed,
-                            input_gain,
-                            before_settings.grip,
-                            muted,
-                        );
-                    }) {
-                        Ok(n) => processed_frames += n,
-                        Err(e) => front_error = Some(e),
-                    }
-                })
-                .map_err(|_| "FLYDIGI_DIRECT_CAPTURE")?;
+            let mut process_frame = |frame| {
+                if front_error.is_some() {
+                    return;
+                }
+                match front.push(frame, &before_settings, |raw, processed, muted| {
+                    layers.push_protected(raw, processed, input_gain, before_settings.grip, muted);
+                }) {
+                    Ok(n) => processed_frames += n,
+                    Err(e) => front_error = Some(e),
+                }
+            };
+            let drained = match &source {
+                FlydigiSource::Rear(_, _) => capture.drain_rear(&mut process_frame),
+                _ => capture.drain(&mut process_frame),
+            }
+            .map_err(|_| "FLYDIGI_DIRECT_CAPTURE")?;
             if let Some(err) = front_error {
                 return Err(err.into());
             }

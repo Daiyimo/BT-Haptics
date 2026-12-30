@@ -140,6 +140,30 @@ pub fn list(action: &str) -> Result<Value> {
                 v["pid"].as_u64(),
             )
         });
+    } else if action == "rear-endpoints" {
+        for line in execute(engine(), &["--audio-rear-endpoints"], vec![], 2)?.lines() {
+            let fields: Vec<_> = line.splitn(4, '\t').collect();
+            ensure!(
+                fields.len() == 4
+                    && !fields[0].is_empty()
+                    && fields[0].len() <= 256
+                    && fields[0].bytes().all(|b| b.is_ascii_graphic()),
+                "后置 PCM 端点格式无效。"
+            );
+            let mask = u32::from_str_radix(fields[1].trim_start_matches("0x"), 16)?;
+            let rate = fields[2].parse::<u32>()?;
+            ensure!(
+                matches!(mask, 0x33 | 0x603) && (8_000..=384_000).contains(&rate),
+                "后置 PCM 格式不受支持。"
+            );
+            ensure!(
+                !data.iter().any(|v: &Value| v["id"] == fields[0]),
+                "后置 PCM 端点重复。"
+            );
+            data.push(
+                json!({"id":fields[0],"mask":mask,"rateHz":rate,"channels":4,"name":fields[3]}),
+            );
+        }
     } else {
         let output = execute(engine(), &["--list-render-formats"], vec![], 2)?;
         let mut lines = output.lines();

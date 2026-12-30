@@ -25,6 +25,10 @@ struct StartRequest {
     #[serde(default)]
     audio_process_id: Option<String>,
     #[serde(default)]
+    rear_endpoint_id: Option<String>,
+    #[serde(default)]
+    rear_channel_mask: Option<u32>,
+    #[serde(default)]
     isolate_physical: bool,
 }
 
@@ -430,7 +434,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             "GET",
             [
                 "audio",
-                action @ ("default-playback" | "render-formats" | "processes"),
+                action @ ("default-playback" | "render-formats" | "processes" | "rear-endpoints"),
             ],
         ) => {
             let _audio_list = app.begin_audio_list()?;
@@ -443,6 +447,11 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let mode = request.mode.as_deref().unwrap_or_default();
             if !matches!(mode, "audio" | "dualsense")
                 || (request.isolate_physical && mode != "dualsense")
+                || (mode != "audio"
+                    && (request.audio_process_id.is_some()
+                        || request.rear_endpoint_id.is_some()
+                        || request.rear_channel_mask.is_some()))
+                || (request.rear_endpoint_id.is_some() != request.rear_channel_mask.is_some())
                 || (mode == "dualsense" && !app.opt.native)
                 || request.pid.as_deref().unwrap_or_default().trim().is_empty()
                 || request
@@ -665,6 +674,8 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "mode": request.mode,
                 "deviceId": request.device_id,
                 "audioProcessId": request.audio_process_id,
+                "rearEndpointId": request.rear_endpoint_id,
+                "rearChannelMask": request.rear_channel_mask,
                 "isolatePhysical": request.isolate_physical,
             });
             app.session
