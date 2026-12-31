@@ -388,6 +388,46 @@
           "__main__.ContractTest.test_ordinary_and_daily_share_size_budget_only_separate_lab_is_exempt"
         ]
       }
+    },
+    {
+      "id": "WIRELESS-START-01",
+      "requirement": "严格保留post-flush真实3秒/2048位移门槛，先源与接收器准备、后活动提示。初始/活动后/零值后分别核验INFO/UID与新鲜输入；每次新步骤前检查原进程、租约和设置授权，撤权不继续、无自动重试。只记录阶段/计数、不暴露原始UID/输入/实例；旧READY和阶段不能复活STOP，无非零NO_OUTPUT不是USB归零确认。",
+      "mustPass": {
+        "engineReceiverRuntime": [
+          "win::direct_vendor::receiver_grip::startup_tests::real_startup_orchestration_keeps_order_single_zero_and_no_future_operations_on_revocation",
+          "win::direct_vendor::receiver_grip::startup_tests::startup_failure_labels_exact_info_uid_and_mapped_phase_never_attempts_following_operation",
+          "win::direct_vendor::receiver_grip::startup_tests::actual_window_evidence_distinguishes_no_report_fixed_push_and_threshold"
+        ],
+        "engineReceiverLab": [
+          "win::direct_vendor::receiver_grip::startup_tests::real_startup_orchestration_keeps_order_single_zero_and_no_future_operations_on_revocation",
+          "win::direct_vendor::receiver_grip::startup_tests::startup_failure_labels_exact_info_uid_and_mapped_phase_never_attempts_following_operation",
+          "win::direct_vendor::receiver_grip::startup_tests::actual_window_evidence_distinguishes_no_report_fixed_push_and_threshold"
+        ],
+        "desktop": [
+          "session::receiver_startup::tests::actual_motion_window_uses_cross_process_clock_and_never_publishes_ready",
+          "session::receiver_startup::tests::identical_io_timeout_has_stage_specific_messages_and_no_false_output_claim"
+        ],
+        "desktopReceiverProcess": [
+          "session::tests::receiver_startup_progress_cannot_publish_ready_or_resume_after_stop"
+        ],
+        "web": [
+          "receiver gesture prompt is active solely in the real post-flush three-second window"
+        ],
+        "browserReceiverProcess": [
+          "receiver startup preparation shows no premature movement prompt or output",
+          "receiver startup shows the actual three-second gesture window with remaining time",
+          "receiver startup hides the movement instruction at the exact cutoff",
+          "receiver startup displays UID revalidation without reporting Ready",
+          "receiver startup terminal no-output fault stays visible without claiming a clear receipt"
+        ],
+        "browserReceiverLab": [
+          "receiver startup preparation shows no premature movement prompt or output",
+          "receiver startup shows the actual three-second gesture window with remaining time",
+          "receiver startup hides the movement instruction at the exact cutoff",
+          "receiver startup displays UID revalidation without reporting Ready",
+          "receiver startup terminal no-output fault stays visible without claiming a clear receipt"
+        ]
+      }
     }
   ],
   "manual": [

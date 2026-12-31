@@ -223,6 +223,60 @@ def ordinary_views(browser, base, token, check, issues, out, photo):
     ctx.close()
 
 
+def receiver_startup_views(browser, page, check, device):
+    """Exercise the real packaged Web UI with inert simulated status phases only."""
+    calls_before = list(browser.calls)
+    browser.status["activeDevice"] = device
+    scenario = dict(state="starting", running=False, workerActive=True,
+                    sessionId="44444444-4444-4444-8444-444444444444",
+                    engine="Flydigi direct grip", receiverProcess=browser.variant=="daily",
+                    receiverValidation=browser.variant=="lab", directGripMaxLevel=26,
+                    directGripClear="pending", audioSourceScope="process", receiverRemainingSeconds=None,
+                    gripLeft=0, gripRight=0)
+    def phase(name, message, remaining=None, terminal=False, expected=None):
+        # The service never receives a start/stop or audio/physical request:
+        # only the intercepted status response is changed.
+        state = dict(scenario, receiverStartupPhase=name, receiverStartupRemainingMs=remaining,
+                     message=message)
+        if terminal:
+            state.update(state="error", running=False, workerActive=False, sessionId=None,
+                         directGripClear="no-output")
+        browser.status["session"] = state
+        if terminal:
+            browser.status["activeDevice"] = None
+        text = expected or message
+        ui.wait_until(page, """async()=>{const {state}=await import('/state.js');
+          const s=state.session; return s?.state===%s && s.receiverStartupPhase===%s
+            && document.querySelector('#liveMessage').textContent===%s
+            && document.querySelector('#setupPlaybackHint').textContent===%s}"""
+            % tuple(json.dumps(v,ensure_ascii=False) for v in
+                    (state["state"], name, text, text)))
+        visible = page.locator("#setupPlaybackHint").is_visible()
+        rendered = page.evaluate("""async()=>{const {state}=await import('/state.js');
+          return {running:state.session.running,active:state.session.workerActive,
+                  clear:state.session.directGripClear,chip:document.querySelector('#sessionChip').className}}""")
+        return visible and rendered["running"] is False and rendered["clear"]==state["directGripClear"] and (
+                not rendered["active"] and "error" in rendered["chip"] if terminal else
+                rendered["active"] and "starting" in rendered["chip"]) and browser.calls==calls_before
+
+    prepare = phase("source-prepare", "正在准备指定音源，还不需要移动摇杆。")
+    mapped_prepare = phase("motion-prepare", "正在准备当前左摇杆活动确认，请稍候。")
+    check("receiver startup preparation shows no premature movement prompt or output", prepare and mapped_prepare)
+    check("receiver startup shows the actual three-second gesture window with remaining time",
+          phase("motion-window", "现在反复转动左摇杆，不要固定在一个方向。", 2510,
+                expected="现在反复转动左摇杆，不要固定在一个方向（剩余 2.5 秒）。"))
+    check("receiver startup hides the movement instruction at the exact cutoff",
+          phase("motion-window", "现在反复转动左摇杆，不要固定在一个方向。", 0,
+                expected="本次左摇杆确认窗口已结束，正在等待核验结果。"))
+    check("receiver startup displays UID revalidation without reporting Ready",
+          phase("uid-after-motion", "正在核验同一实体手柄（UID）。"))
+    error = "启动时接收器 UID 读取/写入超时，未确认实体手柄；不会自动重试。"
+    check("receiver startup terminal no-output fault stays visible without claiming a clear receipt",
+          phase("uid-after-motion", error, terminal=True) and
+          error in page.locator("#setupPlaybackHint").inner_text() and
+          "归零指令成功" not in page.locator("#liveMessage").inner_text())
+
+
 def candidate_views(browser, base, token, check, issues):
     d = receiver_fixture(browser.variant)
     browser.scan["devices"] = [d]
@@ -266,6 +320,7 @@ def candidate_views(browser, base, token, check, issues):
               bool(observed) and stops == [{"sessionId": observed}] and
               len([body for path,body in browser.calls if path=="/api/session/start"]) == 1 and
               browser.status["session"]["state"] == "stopped" and not browser.status["session"]["workerActive"])
+    receiver_startup_views(browser, page, check, d)
     page.context.close()
 
 
