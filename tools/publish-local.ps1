@@ -98,6 +98,19 @@ try {
     if ($LASTEXITCODE) { throw 'Launcher size / OEM byte policy failed.' }
     & $Python -B tools/public_release.py audit $exe (Join-Path $output 'audit') "$ProjectRoot/engine/target/release/bt-haptics-engine.exe" $tool $dll
     if ($LASTEXITCODE) { throw 'Native x64 payload and source-asset audit failed.' }
+    foreach ($candidate in @(
+        @{target=$ReceiverLabTarget;feature='lab-receiver-grip';hash=$labHash;name='receiver-lab-engine-build-info.json'},
+        @{target=$ReceiverRuntimeTarget;feature='receiver-runtime';hash=$runtimeHash;name='receiver-runtime-engine-build-info.json'})) {
+        $manifest=Join-Path $candidate.target 'receiver-engine-build-info.json'
+        $built=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+        if ($built.schema -ne 1 -or $built.commit -cne $initial.Commit -or $built.dirty -ne $false -or
+            $built.version -cne $Version -or $built.feature -cne $candidate.feature -or $built.sha256 -ne $candidate.hash -or
+            $built.executable -cne 'release/bt-haptics-engine.exe' -or
+            (Get-FileHash -LiteralPath (Join-Path $candidate.target $built.executable)).Hash -ne $built.sha256) {
+            throw 'Separate engine source/version/feature/byte provenance no longer matches.'
+        }
+        Copy-Item -LiteralPath $manifest -Destination (Join-Path $output ('audit/'+$candidate.name))
+    }
 
     function Confirm-LocalOrigin([string]$file) {
         if (Get-Item -LiteralPath $file -Stream Zone.Identifier -ErrorAction SilentlyContinue) {
@@ -163,7 +176,9 @@ try {
     }
     [ordered]@{version=$Version; variant='full-local'; executable='player/BT-Haptics.exe'; commit=$commit
         dirty=$dirty; sha256=$hash; bytes=(Get-Item -LiteralPath $exe).Length
-        inventory='audit/bundle-inventory.json'; receiverLabEngineSha256=$labHash; receiverRuntimeEngineSha256=$runtimeHash; browserContract='browser-contract/report.json'; manualHardware='not verified by software gates'
+        inventory='audit/bundle-inventory.json'; receiverLabEngineSha256=$labHash; receiverRuntimeEngineSha256=$runtimeHash
+        receiverLabEngineBuildInfo='audit/receiver-lab-engine-build-info.json'; receiverRuntimeEngineBuildInfo='audit/receiver-runtime-engine-build-info.json'
+        browserContract='browser-contract/report.json'; manualHardware='not verified by software gates'
     } | ConvertTo-Json | Set-Content (Join-Path $output 'BUILD-INFO.json') -Encoding utf8
     Get-FileHash -LiteralPath $exe
 } finally { Pop-Location }

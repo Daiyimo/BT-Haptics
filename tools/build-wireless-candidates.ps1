@@ -29,6 +29,23 @@ try {
     $knownDll='6BBB42AD59D633EC48744DBF373DCBFAB323C9A338921BC0CA3D6C92332FB8B3'
     if ((Get-FileHash -LiteralPath $dll).Hash -ne $knownDll) { throw 'Expected audited source-built VIIPER ASB14.' }
     if ((Get-FileHash -LiteralPath $RuntimeEngine).Hash -eq (Get-FileHash -LiteralPath $LabEngine).Hash) { throw 'Wireless engine variants unexpectedly identical.' }
+    function Confirm-EngineBuild([string]$file,[string]$feature) {
+        $target=Split-Path -Parent (Split-Path -Parent $file)
+        $manifest=Join-Path $target 'receiver-engine-build-info.json'
+        if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "Missing actual source-build manifest: $manifest" }
+        $info=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+        if ($info.schema -ne 1 -or $info.commit -cne $head -or $info.dirty -ne $false -or
+            $info.version -cne $ProductVersion -or $info.feature -cne $feature -or
+            $info.executable -cne 'release/bt-haptics-engine.exe' -or
+            (Join-Path $target 'release/bt-haptics-engine.exe') -ine $file -or
+            $info.sha256 -ne (Get-FileHash -LiteralPath $file).Hash -or
+            $info.bytes -ne (Get-Item -LiteralPath $file).Length) {
+            throw 'Wireless engine actual source/feature/version/path/hash manifest does not match this checkout.'
+        }
+        return $manifest
+    }
+    $dailyManifest=Confirm-EngineBuild $RuntimeEngine 'receiver-runtime'
+    $labManifest=Confirm-EngineBuild $LabEngine 'lab-receiver-grip'
     # These two flags are strictly software-only or malformed/no-consent.
     & $Python -X utf8 -B tools/acceptance_contract.py daily-engine $RuntimeEngine
     if ($LASTEXITCODE) { throw 'Daily engine boundary failed.' }
@@ -55,11 +72,14 @@ try {
         $engineFeatures=if ($variant -eq 'daily') {'receiver-runtime'} else {'lab-receiver-grip'}
         $desktopFeatures=if ($variant -eq 'daily') {'full,wireless-receiver-process'} else {'full,wireless-receiver-lab'}
         $inventory=Get-Content -LiteralPath (Join-Path $dest 'audit/bundle-inventory.json') -Raw|ConvertFrom-Json
+        $manifest=if ($variant -eq 'daily') {$dailyManifest} else {$labManifest}
+        if ((Confirm-EngineBuild $engine $engineFeatures) -cne $manifest) { throw 'Engine source manifest changed.' }
+        Copy-Item -LiteralPath $manifest -Destination (Join-Path $dest 'audit/engine-build-info.json')
         [ordered]@{version=$ProductVersion;variant=$variant;scope='local candidate, not ordinary release';
             executable='player/BT-Haptics.exe';commit=$head;dirty=$false;engineSha256=$hash;
             sha256=(Get-FileHash -LiteralPath $exe).Hash;bytes=(Get-Item -LiteralPath $exe).Length;
             engineFeatures=@($engineFeatures);desktopFeatures=$desktopFeatures.Split(',');embedded=$inventory;
-            inventory='audit/bundle-inventory.json';browserContract='browser-contract/report.json';
+            inventory='audit/bundle-inventory.json';engineBuildInfo='audit/engine-build-info.json';browserContract='browser-contract/report.json';
             physicalAcceptance='not performed for this candidate; requires fresh user authorization'
         } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dest 'BUILD-INFO.json') -Encoding utf8
         Get-Content -LiteralPath (Join-Path $dest 'BUILD-INFO.json')

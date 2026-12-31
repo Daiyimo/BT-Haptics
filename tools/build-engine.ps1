@@ -12,8 +12,19 @@ try {
     $ordinary = [IO.Path]::GetFullPath((Join-Path $PWD.Path 'target'))
     if (($ReceiverLab -or $ReceiverRuntime) -and $target.TrimEnd('\','/') -ieq $ordinary) { throw 'Wireless candidate requires its own target directory.' }
     $extra = @()
-    if ($ReceiverLab) { $extra += @('--features','lab-receiver-grip') }
-    if ($ReceiverRuntime) { $extra += @('--features','receiver-runtime') }
+    $feature = $null
+    if ($ReceiverLab) { $feature='lab-receiver-grip' }
+    if ($ReceiverRuntime) { $feature='receiver-runtime' }
+    if ($feature) {
+        $extra += @('--features',$feature)
+        # A candidate manifest describes an actual clean source build, never
+        # infers source identity from an externally supplied image or marker.
+        $sourceCommit=git rev-parse --verify HEAD
+        if ($LASTEXITCODE) { throw 'Cannot identify wireless candidate source.' }
+        $sourceDirty=[bool](git status --porcelain)
+        if ($LASTEXITCODE -or $sourceDirty) { throw 'Wireless candidate link requires clean committed source.' }
+        $version=(Select-String -LiteralPath Cargo.toml -Pattern '^version = "([^"]+)"$').Matches.Groups[1].Value
+    }
     $metadata = & cargo metadata --locked --format-version 1
     if ($LASTEXITCODE) { throw 'Cannot locate locked engine dependencies.' }
     $packages = ($metadata | ConvertFrom-Json).packages
@@ -31,6 +42,17 @@ try {
         if ($path -and ($binary.Contains($path) -or $binary.Contains($path.Replace('\','/')))) {
             throw 'A local profile or checkout path remains in the release engine.'
         }
+    }
+    if ($feature) {
+        $endCommit=git rev-parse --verify HEAD
+        if ($LASTEXITCODE -or $endCommit -ne $sourceCommit) { throw 'Wireless engine source changed during build.' }
+        $endDirty=[bool](git status --porcelain)
+        if ($LASTEXITCODE -or $endDirty) { throw 'Wireless engine source changed during build.' }
+        $file=Join-Path $target 'release/bt-haptics-engine.exe'
+        [ordered]@{schema=1;commit=$sourceCommit;dirty=$false;version=$version;feature=$feature;
+            executable='release/bt-haptics-engine.exe';sha256=(Get-FileHash -LiteralPath $file).Hash;
+            bytes=(Get-Item -LiteralPath $file).Length
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $target 'receiver-engine-build-info.json') -Encoding utf8
     }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $previous
