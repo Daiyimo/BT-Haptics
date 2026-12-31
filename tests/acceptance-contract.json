@@ -152,7 +152,7 @@
     },
     {
       "id": "WIRELESS-01",
-      "requirement": "飞智无线短脉冲实感仅为历史同型固件证据，不自动开放普通版；独立实验须绑定唯一新鲜真实实体、同一连接代次和明确音源，限双握把低幅30秒，撤销、异常、换配对后不可复用。本次 USB 提交与清零不能冒充物理执行。 健康有序 stdout 不撤销真实宿主租约，致命 stderr 必须撤销并由原模拟唯一 owner 终止归零；实际跨进程软件夹具同源链接、独立普通发行明确禁止。 空队列后新包下轮处理，真实积压/超龄/错误释放则拒绝；仅已成功创建的虚拟进程环回可用三包丢弃资格和严格QPC零位连续性，物理/系统/后置/北通旧策略不放宽；真实链接合成30秒动态模型不得饿死、过期重放或超时不归零。 RC24已确认一次接收器30秒实物触感且完全停止，证据仅限同一已测连接/固件与产物，不授权普通启动；合成安静PCM窗保持会话但清零，恢复必须为新鲜动态PCM、后段不饿死，硬截止原owner再零，拒绝以单个非零/软件回包替代真实触感。",
+      "requirement": "飞智无线短脉冲实感仅为历史同型固件证据，不自动开放普通版；独立实验须绑定唯一新鲜真实实体、同一连接代次和明确音源，限双握把低幅30秒，撤销、异常、换配对后不可复用。本次 USB 提交与清零不能冒充物理执行。 健康有序 stdout 不撤销真实宿主租约，致命 stderr 必须撤销并由原模拟唯一 owner 终止归零；实际跨进程软件夹具同源链接、独立普通发行明确禁止。 空队列后新包下轮处理，真实积压/超龄/错误释放则拒绝；仅已成功创建的虚拟进程环回可用三包丢弃资格和严格QPC零位连续性，物理/系统/后置/北通旧策略不放宽；真实链接合成30秒动态模型不得饿死、过期重放或超时不归零。 RC24已确认一次接收器30秒实物触感且完全停止，证据仅限同一已测连接/固件与产物，不授权普通启动；合成安静PCM窗保持会话但清零，恢复必须为新鲜动态PCM、后段不饿死，硬截止原owner再零，拒绝以单个非零/软件回包替代真实触感。 RC25独立日用候选只允许明确用户点击、唯一接收器与PID出生时间/设备连接代次/当前ETag的一次性进程授权，双握把26/255、最长900s；普通与实验不得接受日用，日用不得运行物理实验/元数据诊断/测试fixture。通过真实链接fake双reader、15分钟纯软件动态、停止及晚期失权，不继承RC24物理验收。",
       "mustPass": {
         "engine": [
           "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
@@ -174,7 +174,8 @@
           "win::direct_grip::tests::stable_audio_is_not_turned_off_by_last_sent_age_but_stale_audio_is",
           "win::direct_grip::tests::quantized_window_consumes_once_on_write_or_duplicate_and_expired_input_clears",
           "win::direct_grip::tests::soft_knee_is_monotone_full_range_and_preserves_low_level_differences",
-          "dsp::tests::layered_peak_consumption_age_silence_and_exact_reset_do_not_cross_sides"
+          "dsp::tests::layered_peak_consumption_age_silence_and_exact_reset_do_not_cross_sides",
+          "flydigi_lease::tests::receiver_process_lease_names_are_disjoint_and_bound_to_exact_pair"
         ],
         "engineReceiverLab": [
           "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
@@ -209,12 +210,23 @@
           "win::direct_grip::tests::quantized_window_consumes_once_on_write_or_duplicate_and_expired_input_clears",
           "win::direct_grip::tests::soft_knee_is_monotone_full_range_and_preserves_low_level_differences",
           "dsp::tests::layered_peak_consumption_age_silence_and_exact_reset_do_not_cross_sides",
-          "win::flydigi_direct::receiver_output::tests::receiver_zero_position_process_pcm_silence_then_late_dynamic_and_deadline"
+          "win::flydigi_direct::receiver_output::tests::receiver_zero_position_process_pcm_silence_then_late_dynamic_and_deadline",
+          "flydigi_lease::tests::receiver_process_lease_names_are_disjoint_and_bound_to_exact_pair",
+          "win::flydigi_direct::source_age_tests::receiver_process_lease_named_mapping_rejects_legacy_and_cross_namespace",
+          "win::flydigi_direct::source_age_tests::receiver_process_policy_requires_exact_process_and_grip_only_settings",
+          "win::ipc::tests::receiver_explicit_stop_requires_real_event_and_live_parent",
+          "win::flydigi_direct::source_age_tests::receiver_daily_explicit_stop_classification_never_masks_real_faults",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_ready_origin_never_delays_no_producer_timeout_or_renews",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_owner_virtual_full_fifteen_minutes_preserves_pacing_cap_and_terminal_zero",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_owner_after_thirty_seconds_lost_authority_stops_without_rearm",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_owner_real_thread_zeros_while_producer_frozen_950ms",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_explicit_stop_finishes_only_after_original_zero_and_never_masks_uncertainty"
         ],
         "desktop": [
           "hardware::flydigi::tests::wireless_receiver_presence_is_independent_of_verified_mapped_input",
           "http::tests::receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning",
-          "hardware::flydigi::tests::receiver_validation_scanner_separates_transport_uniqueness_and_pulse_history"
+          "hardware::flydigi::tests::receiver_validation_scanner_separates_transport_uniqueness_and_pulse_history",
+          "http::tests::receiver_daily_api_never_scans_with_forged_scope_or_unissued_grant"
         ],
         "desktopReceiverLab": [
           "session::receiver::tests::receiver_validation_consent_expires_binds_source_paths_and_connection_generation",
@@ -222,22 +234,92 @@
           "http::tests::receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning",
           "session::tests::receiver_validation_ready_and_cleanup_are_not_physical_acceptance",
           "hardware::flydigi::tests::receiver_validation_scanner_separates_transport_uniqueness_and_pulse_history",
-          "session::tests::receiver_validation_host_monitor_subprocess_distinguishes_diagnostic_and_fault"
+          "session::tests::receiver_validation_host_monitor_subprocess_distinguishes_diagnostic_and_fault",
+          "http::tests::receiver_daily_api_never_scans_with_forged_scope_or_unissued_grant"
         ],
         "web": [
           "receiver input activity explains the transport gate, never arms motors",
           "mapped IG_0x evidence is strict, independent of slot binding and never authorizes output",
           "receiver historical pulses never unlock ordinary output or wired or force controls",
-          "receiver validation requires fresh confirmation and never starts after navigation cancellation or target change"
+          "receiver validation requires fresh confirmation and never starts after navigation cancellation or target change",
+          "receiver daily candidate enables only two startable grips, not wired or lab or verified force",
+          "receiver daily grant is requested only on current explicit start and revoked on changed selection"
         ],
         "browser": [
           "production player exposes no wireless validation prepare route",
           "production player exposes no wireless validation start route",
           "unavailable wireless validation routes leave the session stopped",
-          "production player exposes no wireless validation cancel route"
+          "production player exposes no wireless validation cancel route",
+          "production player exposes no daily wireless prepare route",
+          "production player exposes no daily wireless cancel route",
+          "production player rejects daily output route without authority"
         ],
         "receiverHostIntegration": [
           "session::tests::receiver_validation_host_monitor_real_engine_fixture"
+        ],
+        "engineReceiverRuntime": [
+          "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
+          "win::flydigi_direct::source_age_tests::receiver_validation_deadline_is_terminal_at_boundary",
+          "win::direct_vendor::receiver_grip::hardware::receiver_watchdog_zero_priority_is_independent_of_metadata_and_terminal_stop",
+          "win::direct_vendor::receiver_grip::hardware::receiver_output_failure_closes_arbiter_before_releasing_transaction",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_real_thread_zeros_while_producer_frozen_950ms",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_hard_deadline_and_host_device_loss_are_terminal",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_latest_slot_never_renews_stale_pcm_or_replays_revoked_settings",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_uncertain_cancel_never_overlaps_zero_or_reopens",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_final_permit_rechecks_absolute_deadline_endpoint_and_host",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_settings_contention_holds_zero_with_fresh_pcm_only_recovery",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_high_rate_publication_does_not_starve_paced_latest_output",
+          "win::ipc::tests::receiver_settings_busy_and_abandoned_are_distinct_and_shared_across_readers",
+          "win::flydigi_direct::source_age_tests::direct_lease_named_mapping_reports_revocation_expiry_and_identity_without_rearming",
+          "win::audio::checked_drain::synthetic::tests::checked_process_drain_empty_boundary_defers_new_packet_not_false_backlog",
+          "win::audio::checked_drain::synthetic::tests::checked_process_drain_true_packet_budget_backlog_and_batch_limit_still_fail_closed",
+          "win::audio::checked_drain::synthetic::tests::checked_process_drain_flags_qpc_and_position_rejection_reasons_preserve_watermark",
+          "win::audio::checked_drain::synthetic::tests::checked_process_drain_records_hresult_operation_and_releases_on_clock_error",
+          "win::audio::checked_drain::synthetic::tests::checked_process_zero_position_thirty_seconds_with_bounded_qpc_jitter_and_exact_age",
+          "win::audio::checked_drain::synthetic::tests::checked_process_zero_mode_switch_releases_packet_and_drops_batch_terminally",
+          "win::audio::capture_timeline::tests::process_zero_position_requires_three_discarded_qualification_packets_and_mode_change_is_terminal",
+          "win::audio::capture_timeline::tests::process_zero_position_qpc_missing_overlap_epoch_drift_and_replay_requalify",
+          "win::audio::capture_timeline::tests::process_zero_position_flags_expiry_future_watermark_and_variable_packet_duration",
+          "win::audio::capture_timeline::tests::process_native_position_mode_stays_exact_and_physical_default_never_uses_qpc_fallback",
+          "win::audio::tests::checked_timeline_policy_cannot_relax_system_rear_and_legacy_process_remains_strict",
+          "win::flydigi_direct::receiver_output::tests::receiver_checked_process_pcm_dynamic_ten_seconds_without_replay",
+          "win::flydigi_direct::receiver_output::tests::receiver_zero_position_checked_process_pcm_dynamic_until_thirty_second_deadline",
+          "win::direct_grip::tests::stop_prioritizes_zero_and_is_idempotent_without_duplicate_writes",
+          "win::direct_grip::tests::identity_change_before_write_only_zeroes_if_dirty_and_never_reopens",
+          "win::direct_grip::tests::stable_audio_is_not_turned_off_by_last_sent_age_but_stale_audio_is",
+          "win::direct_grip::tests::quantized_window_consumes_once_on_write_or_duplicate_and_expired_input_clears",
+          "win::direct_grip::tests::soft_knee_is_monotone_full_range_and_preserves_low_level_differences",
+          "dsp::tests::layered_peak_consumption_age_silence_and_exact_reset_do_not_cross_sides",
+          "win::flydigi_direct::receiver_output::tests::receiver_zero_position_process_pcm_silence_then_late_dynamic_and_deadline",
+          "flydigi_lease::tests::receiver_process_lease_names_are_disjoint_and_bound_to_exact_pair",
+          "win::flydigi_direct::source_age_tests::receiver_process_lease_named_mapping_rejects_legacy_and_cross_namespace",
+          "win::flydigi_direct::source_age_tests::receiver_process_policy_requires_exact_process_and_grip_only_settings",
+          "win::ipc::tests::receiver_explicit_stop_requires_real_event_and_live_parent",
+          "win::flydigi_direct::source_age_tests::receiver_daily_explicit_stop_classification_never_masks_real_faults",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_ready_origin_never_delays_no_producer_timeout_or_renews",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_owner_virtual_full_fifteen_minutes_preserves_pacing_cap_and_terminal_zero",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_owner_after_thirty_seconds_lost_authority_stops_without_rearm",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_owner_real_thread_zeros_while_producer_frozen_950ms",
+          "win::flydigi_direct::receiver_output::tests::receiver_daily_explicit_stop_finishes_only_after_original_zero_and_never_masks_uncertainty"
+        ],
+        "desktopReceiverProcess": [
+          "http::tests::receiver_daily_api_never_scans_with_forged_scope_or_unissued_grant",
+          "session::receiver::process::tests::receiver_daily_grant_is_one_use_and_binds_profile_process_arrival",
+          "session::receiver::process::tests::receiver_daily_profile_and_cli_reject_other_modes_and_keep_cap",
+          "hardware::flydigi::tests::receiver_daily_dto_requires_real_scanner_proof_and_nonzero_arrival",
+          "session::tests::receiver_daily_host_deadline_and_wrong_marker_reject_rearming"
+        ],
+        "receiverDailyHostIntegration": [
+          "session::tests::receiver_daily_host_monitor_real_engine_fixture"
+        ],
+        "browserReceiverProcess": [
+          "daily candidate rejects experiment and missing/forged daily authority without activation",
+          "daily candidate shows explicit process-only two-grip controls and fifteen-minute cap",
+          "daily candidate running view displays countdown and no force or DS output"
+        ],
+        "browserReceiverLab": [
+          "lab candidate rejects daily wireless authority and missing experiment grant",
+          "lab candidate exposes experiment controls but no daily start"
         ]
       }
     }

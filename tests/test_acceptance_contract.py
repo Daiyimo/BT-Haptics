@@ -49,6 +49,7 @@ class ContractTest(unittest.TestCase):
             p.write_bytes(b"fixture")
             cases = sorted({t for c in gate.CONTRACT["contracts"] for t in c["mustPass"].get("browser", [])})
             report = {"exe_sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "summary": "PASS", "issues": [],
+                      "variant":"ordinary","isolated_no_device":True,
                       "checks": [{"name": n, "pass": True} for n in cases]}
             r.write_text(json.dumps(report))
             with contextlib.redirect_stdout(io.StringIO()):
@@ -69,6 +70,7 @@ class ContractTest(unittest.TestCase):
         continuous = [str(exe.resolve()), "--flydigi-receiver-grip-v1", "--software-self-test"]
         host = [str(exe.resolve()), gate.HOST_FIXTURE_CMD]
         diagnostic = [str(exe.resolve()), gate.PROCESS_DIAGNOSTIC_CMD]
+        daily = [str(exe.resolve()), gate.DAILY_CMD]
         for code, err in ((0, "wireless grip validation is disabled in production"), (1, "invalid path"),
                           (1, "configuration error")):
             with patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess(pulse, code, "", err)) as run:
@@ -92,9 +94,28 @@ class ContractTest(unittest.TestCase):
                           subprocess.CompletedProcess(diagnostic, 1, "", "invalid arguments")]):
             with self.assertRaisesRegex(ValueError, gate.PROCESS_DIAGNOSTIC_CMD):
                 gate.production_engine(exe)
-        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal, host_refusal, diag_refusal]) as run:
+        daily_refusal = subprocess.CompletedProcess(daily, 1, "", gate.DAILY_REFUSAL)
+        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal, host_refusal, diag_refusal,
+                          subprocess.CompletedProcess(daily, 1, "", "Usage:")]):
+            with self.assertRaisesRegex(ValueError, gate.DAILY_CMD):
+                gate.production_engine(exe)
+        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal, host_refusal,
+                          diag_refusal, daily_refusal]) as run:
             gate.production_engine(exe)
-            self.assertEqual([call.args[0] for call in run.call_args_list], [pulse, continuous, host, diagnostic])
+            self.assertEqual([call.args[0] for call in run.call_args_list], [pulse, continuous, host, diagnostic, daily])
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "daily.exe"
+            exe.write_bytes(gate.DAILY_MARKER)
+            with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal, host_refusal, diag_refusal,
+                              subprocess.CompletedProcess([], 1, "", "Usage: " + gate.DAILY_CMD)]):
+                gate.daily_engine(exe)
+            with self.assertRaisesRegex(ValueError, "ordinary engine advertises"):
+                gate.production_engine(exe)
+            exe.write_bytes(gate.DAILY_MARKER + gate.RECEIVER_VALIDATION_MARKER)
+            with self.assertRaisesRegex(ValueError, "exclusive runtime marker"):
+                gate.daily_engine(exe)
+            with self.assertRaisesRegex(ValueError, "advertises daily output"):
+                gate.lab_engine(exe)
 
     def test_lab_runtime_must_explicitly_report_software_only(self):
         import subprocess
@@ -105,24 +126,32 @@ class ContractTest(unittest.TestCase):
         zero = "receiver_zero_position_process_pcm_selftest=passed hardware=false fresh_batches=2997 processed_frames=1321677 nonzero_changes=592 distinct=89 span_ms=29960 max_gap_ms=80\n"
         silence = "receiver_zero_position_silence_process_pcm_selftest=passed hardware=false fresh_batches=2997 processed_frames=1321677 nonzero_changes=553 distinct=83 span_ms=29960 max_gap_ms=80\n"
         quiet = "receiver_zero_position_silence_evidence hardware=false quiet_batches=200 late_changes=175 quiet_zero=1 final_zero=1\n"
-        good = subprocess.CompletedProcess([], 0, dynamic + zero + silence + quiet + "receiver_continuous_selftest=passed hardware=false\n", "")
+        daily = "receiver_daily_virtual_fifteen_minute_selftest=passed hardware=false nonzero_writes=12750 max_level=26 hard_deadline_secs=900 terminal_zero=1\n"
+        refusal = subprocess.CompletedProcess([], 1, "", gate.DAILY_REFUSAL)
+        good = subprocess.CompletedProcess([], 0, dynamic + zero + silence + quiet + daily + "receiver_continuous_selftest=passed hardware=false\n", "")
         no_consent = subprocess.CompletedProcess([], 1, "", "Usage:")
         no_identity = subprocess.CompletedProcess([], 1, "", "FLYDIGI_PROCESS_CAPTURE_IDENTITY")
         with patch.object(gate, "RECEIVER_VALIDATION_MARKER", b"def test_lab_runtime"):
-            with patch.object(gate.subprocess, "run", side_effect=[pulse, invalid]):
+            with patch.object(gate.subprocess, "run", side_effect=[refusal, pulse, invalid]):
                 with self.assertRaisesRegex(ValueError, "software-only runtime did not pass"):
                     gate.lab_engine(exe)
-            with patch.object(gate.subprocess, "run", side_effect=[pulse, good, no_consent, no_identity]) as run:
+            with patch.object(gate.subprocess, "run", side_effect=[refusal, pulse, good, no_consent, no_identity]) as run:
                 gate.lab_engine(exe)
                 self.assertEqual([c.args[0][1:] for c in run.call_args_list],
-                                 [["--flydigi-receiver-grip-probe-v1", "--software-self-test"],
+                                 [[gate.DAILY_CMD], ["--flydigi-receiver-grip-probe-v1", "--software-self-test"],
                                   ["--flydigi-receiver-grip-v1", "--software-self-test"],
                                   [gate.PROCESS_DIAGNOSTIC_CMD],
                                   [gate.PROCESS_DIAGNOSTIC_CMD, "invalid", "--confirm-process-metadata-only"]])
-            with patch.object(gate.subprocess, "run", side_effect=[pulse, good, no_consent,
+            with patch.object(gate.subprocess, "run", side_effect=[refusal, pulse, good, no_consent,
                               subprocess.CompletedProcess([], 0, "", "")]):
                 with self.assertRaisesRegex(ValueError, "did not reject"):
                     gate.lab_engine(exe)
+            for wrong in (daily.replace("max_level=26", "max_level=64"), daily.replace("terminal_zero=1", "terminal_zero=0"),
+                          daily.replace("hard_deadline_secs=900", "hard_deadline_secs=1800"), daily.replace("nonzero_writes=12750", "nonzero_writes=1")):
+                invalid_daily = subprocess.CompletedProcess([], 0, good.stdout.replace(daily, wrong), "")
+                with patch.object(gate.subprocess, "run", side_effect=[refusal, pulse, invalid_daily]):
+                    with self.assertRaisesRegex(ValueError, "daily model lacks"):
+                        gate.lab_engine(exe)
         baseline = dynamic + zero + silence + quiet
         gate.verify_dynamic_evidence(baseline)
         for wrong in (dynamic, zero, dynamic + zero, baseline.replace(zero, zero.replace("hardware=false", "hardware=true")),
@@ -151,6 +180,11 @@ class ContractTest(unittest.TestCase):
                     gate.verify_host_evidence(wrong)
             with self.assertRaisesRegex(ValueError, "missing/ignored"):
                 gate.verify_host_evidence(ok.replace("... ok", "... ignored") + normal + failure)
+            daily_ok = f"test {gate.DAILY_HOST_TEST} ... ok\n"
+            daily_reports = normal.replace("mode=normal", "mode=daily-normal") + failure.replace("mode=failure", "mode=daily-failure")
+            gate.verify_host_evidence(daily_ok + daily_reports, True)
+            with self.assertRaisesRegex(ValueError, "terminal revocation"):
+                gate.verify_host_evidence(daily_ok + normal + failure, True)
 
     def test_ordinary_http_gate_sends_no_target_and_rejects_exposed_route(self):
         from urllib.error import HTTPError

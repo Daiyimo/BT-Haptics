@@ -9,7 +9,7 @@ function Build-WindowsChecks {
     if ($LASTEXITCODE) { throw 'Could not build Windows checks.' }
     return "$folder/win_check.exe"
 }
-function Build-RustProgram([string]$Project, [string]$Target, [string[]]$Extra = @()) {
+function Build-RustProgram([string]$Project, [string]$Target, [string[]]$Extra = @(), [string]$TargetDir) {
     $manifest = "$ProjectRoot/$Project/Cargo.toml"
     $prior = $env:CARGO_ENCODED_RUSTFLAGS
     try {
@@ -22,7 +22,8 @@ function Build-RustProgram([string]$Project, [string]$Target, [string[]]$Extra =
             $flags += "--remap-path-prefix=$path=$($pkg.name)-$($pkg.version)"
         }
         $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
-        & cargo build --locked --release --manifest-path $manifest --target-dir "$ProjectRoot/$Project/target" @Extra
+        if (!$TargetDir) { $TargetDir="$ProjectRoot/$Project/target" }
+        & cargo build --locked --release --manifest-path $manifest --target-dir $TargetDir @Extra
         if ($LASTEXITCODE) { throw "Rust build failed for $Project." }
     } finally { $env:CARGO_ENCODED_RUSTFLAGS = $prior }
     New-Item -ItemType Directory -Path $Target -Force | Out-Null
@@ -54,6 +55,33 @@ function Build-Desktop([string]$Destination,[string]$BridgeDir,[string]$Art,[swi
         if ($features.Count) { $extra+=@('--features',($features -join ',')) }
         Build-RustProgram desktop $Destination $extra
         Copy-Item -LiteralPath "$ProjectRoot/desktop/target/release/BT-Haptics.exe" -Destination $Destination -Force
+    } finally {
+        foreach ($key in $before.Keys) { [Environment]::SetEnvironmentVariable($key,$before[$key]) }
+    }
+}
+
+# Candidate-only builds; never call Build-Desktop with permissive feature
+# unions, and never overwrite the ordinary desktop target.
+function Build-WirelessDesktop([string]$Destination,[string]$BridgeDir,[string]$Engine,[string]$Variant,[string]$TargetDir) {
+    $features = switch ($Variant) {
+        'daily' { 'full,wireless-receiver-process' }
+        'lab' { 'full,wireless-receiver-lab' }
+        default { throw 'Unknown wireless candidate variant' }
+    }
+    $ordinary=[IO.Path]::GetFullPath("$ProjectRoot/desktop/target")
+    $target=[IO.Path]::GetFullPath($TargetDir)
+    if ($target.TrimEnd('\','/') -ieq $ordinary) { throw 'Wireless desktop requires a separate target.' }
+    $before=@{}
+    foreach ($key in 'BT_EMBED_ENGINE','BT_EMBED_PAD','BT_EMBED_VIIPER','BT_LOCAL_ART') {
+        $before[$key]=[Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key,$null)
+    }
+    try {
+        $env:BT_EMBED_ENGINE=(Resolve-Path -LiteralPath $Engine).ProviderPath
+        $env:BT_EMBED_PAD=(Resolve-Path -LiteralPath (Join-Path $BridgeDir 'KunpengBridge.Preview.exe')).ProviderPath
+        $env:BT_EMBED_VIIPER=(Resolve-Path -LiteralPath (Join-Path $BridgeDir 'libVIIPER.dll')).ProviderPath
+        Build-RustProgram desktop $Destination @('--bin','BT-Haptics','--features',$features) $target
+        Copy-Item -LiteralPath "$target/release/BT-Haptics.exe" -Destination $Destination
     } finally {
         foreach ($key in $before.Keys) { [Environment]::SetEnvironmentVariable($key,$before[$key]) }
     }

@@ -7,6 +7,7 @@ param(
     [string]$Python = 'python',
     [string]$OutputRoot,
     [string]$ReceiverLabTarget,
+    [string]$ReceiverRuntimeTarget,
     [switch]$DesktopCandidate,
     [switch]$InstallRoot
 )
@@ -62,6 +63,14 @@ try {
     $labHash=(Get-FileHash -LiteralPath $labEngine).Hash
     & $Python -X utf8 -B tools/acceptance_contract.py lab-engine $labEngine
     if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $labEngine).Hash -ne $labHash) { throw 'Independent lab engine/host IPC software contract failed.' }
+    if (!$ReceiverRuntimeTarget) { $ReceiverRuntimeTarget=Join-Path $ProjectRoot 'engine/target/receiver-runtime' }
+    $ReceiverRuntimeTarget=[IO.Path]::GetFullPath($ReceiverRuntimeTarget)
+    if ($ReceiverRuntimeTarget.TrimEnd('\','/') -ieq $ReceiverLabTarget.TrimEnd('\','/')) { throw 'Daily and lab engine targets must be separate.' }
+    & ./tools/build-engine.ps1 -ReceiverRuntime -TargetDir $ReceiverRuntimeTarget
+    $runtimeEngine=Join-Path $ReceiverRuntimeTarget 'release/bt-haptics-engine.exe'
+    $runtimeHash=(Get-FileHash -LiteralPath $runtimeEngine).Hash
+    & $Python -X utf8 -B tools/acceptance_contract.py daily-engine $runtimeEngine
+    if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $runtimeEngine).Hash -ne $runtimeHash) { throw 'Independent daily candidate engine contract failed.' }
     & $Python -X utf8 -B tests/e2e/game_detection_static.py
     if ($LASTEXITCODE) { throw 'Offline game-page regression failed; install the documented Playwright runtime.' }
     $photo = Join-Path $ProjectRoot 'local-art/apex5.png'
@@ -109,6 +118,10 @@ try {
         if ($LASTEXITCODE) { throw "Actual launcher verification failed: $file. No permissions were changed." }
     }
     Assert-Launchable $exe
+    & $Python -X utf8 -B tests/e2e/bundled_contract_isolated.py --player $exe --variant ordinary --out (Join-Path $output 'browser-contract')
+    if ($LASTEXITCODE) { throw 'Isolated actual ordinary EXE browser contract failed.' }
+    & $Python -X utf8 -B tools/acceptance_contract.py browser (Join-Path $output 'browser-contract/report.json') $exe
+    if ($LASTEXITCODE) { throw 'Missing ordinary packaged browser anchors.' }
     $current = Get-SourceState
     if ($current.Commit -ne $initial.Commit -or $current.Dirty -ne $initial.Dirty) {
         throw 'Source state changed during the build; candidate not accepted.'
@@ -150,7 +163,7 @@ try {
     }
     [ordered]@{version=$Version; variant='full-local'; executable='player/BT-Haptics.exe'; commit=$commit
         dirty=$dirty; sha256=$hash; bytes=(Get-Item -LiteralPath $exe).Length
-        inventory='audit/bundle-inventory.json'; receiverLabEngineSha256=$labHash; manualHardware='not verified by software gates'
+        inventory='audit/bundle-inventory.json'; receiverLabEngineSha256=$labHash; receiverRuntimeEngineSha256=$runtimeHash; browserContract='browser-contract/report.json'; manualHardware='not verified by software gates'
     } | ConvertTo-Json | Set-Content (Join-Path $output 'BUILD-INFO.json') -Encoding utf8
     Get-FileHash -LiteralPath $exe
 } finally { Pop-Location }

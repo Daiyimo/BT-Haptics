@@ -11,13 +11,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "tests/acceptance-contract.json").read_text("utf-8"))
-SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "desktopReceiverLab", "receiverHostIntegration", "web", "browser"}
+SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "desktopReceiverLab", "receiverHostIntegration",
+          "engineReceiverRuntime", "desktopReceiverProcess", "receiverDailyHostIntegration", "web", "browser",
+          "browserReceiverProcess", "browserReceiverLab"}
 OEM_HASH = "923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320"
 OEM_LENGTH = 146667
 RECEIVER_VALIDATION_MARKER = b'FLYDIGI_RECEIVER_VALIDATION_READY'
 HOST_FIXTURE_CMD = '--self-test-wireless-host-monitor-v1'
 HOST_FIXTURE_TEST = 'session::tests::receiver_validation_host_monitor_real_engine_fixture'
 PROCESS_DIAGNOSTIC_CMD = '--flydigi-process-capture-diagnostic-v1'
+DAILY_CMD = '--flydigi-receiver-process-grip-v1'
+DAILY_MARKER = b'FLYDIGI_RECEIVER_PROCESS_RUNTIME_BUILD_V1'
+DAILY_REFUSAL = 'wireless daily process output is disabled in this build'
+DAILY_HOST_TEST = 'session::tests::receiver_daily_host_monitor_real_engine_fixture'
 
 
 def require(condition, message):
@@ -43,7 +49,8 @@ def verify(suite, actual):
     missing = [f"{row['id']}: {name}" for row in CONTRACT["contracts"]
                for name in row["mustPass"].get(suite, []) if name not in actual]
     require(not missing, f"{suite}: missing/ignored/renamed contract tests: {missing}")
-    print(f"PASS {suite} acceptance anchors ({len(actual)} distinct passing checks)")
+    n = sum(len(row["mustPass"].get(suite, [])) for row in CONTRACT["contracts"])
+    print(f"PASS {suite} acceptance anchors ({n} required; {len(actual)} distinct passing checks)")
 
 
 def parse_passes(suite, output):
@@ -91,15 +98,25 @@ def rust_suites(env):
     output = run(["cargo", "test", "--locked", "--manifest-path", "desktop/Cargo.toml",
                   "--features", "full,wireless-receiver-lab"], env)
     verify("desktopReceiverLab", parse_passes("desktopReceiverLab", output))
+    # Actual daily candidate shares the safety tests but cannot run a lab
+    # physical CLI. Keep the separately compiled feature in source coverage.
+    output = run(["cargo", "test", "--locked", "--manifest-path", "desktop/Cargo.toml",
+                  "--features", "full,wireless-receiver-process"], env)
+    verify("desktopReceiverProcess", parse_passes("desktopReceiverProcess", output))
+    verify("desktop", parse_passes("desktop", output))
+    output = run(["cargo", "test", "--locked", "--manifest-path", "engine/Cargo.toml",
+                  "--features", "receiver-runtime"], env)
+    verify("engineReceiverRuntime", parse_passes("engineReceiverRuntime", output))
+    verify("engine", parse_passes("engine", output))
     # Test doubles only; never invoke the physical receiver-probe CLI.
     output = run(["cargo", "test", "--locked", "--manifest-path", "engine/Cargo.toml",
                   "--features", "lab-receiver-grip"], env)
     verify("engineReceiverLab", parse_passes("engineReceiverLab", output))
 
 
-def image_policy(player):
+def image_policy(player, ordinary=True):
     data = player.read_bytes()
-    require(0 < len(data) <= CONTRACT["fullPlayerMaxBytes"],
+    require(0 < len(data) and (not ordinary or len(data) <= CONTRACT["fullPlayerMaxBytes"]),
             f"{player.name}: {len(data)} exceeds full launcher budget {CONTRACT['fullPlayerMaxBytes']}")
     # Public code may contain the known hash but not the actual OEM pixels.
     pos = 0
@@ -107,27 +124,51 @@ def image_policy(player):
         require(hashlib.sha256(data[pos:pos + OEM_LENGTH]).hexdigest() != OEM_HASH,
                 "private APEX 5 OEM photo embedded in launcher")
         pos += 8
-    print(f"PASS player budget/OEM boundary: {len(data)} bytes")
+    if ordinary:
+        print(f"PASS player budget/OEM boundary: {len(data)} bytes")
+    else:
+        print(f"PASS nonrelease candidate OEM boundary: {len(data)} bytes; ordinary budget {CONTRACT['fullPlayerMaxBytes']}")
 
 
-def production_engine(engine):
-    # Even an accidentally included lab binary can only hit its mock path here.
-    # No physical HID paths, identities, pulse flags, or confirmations are supplied.
-    require(RECEIVER_VALIDATION_MARKER not in engine.read_bytes(),
-            "ordinary engine advertises experimental wireless readiness")
+def explicit_refusal(engine, cmd, refusal, args=()):
+    # No real device, process identity, consent or physical target.
+    p = subprocess.run([str(engine.resolve(strict=True)), cmd, *args],
+                       timeout=10, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    require(p.returncode != 0 and refusal in p.stderr.lower(),
+            f"release engine did not explicitly reject the wireless lab capability: {cmd}")
+    print(f"PASS engine refuses {cmd} before any physical access")
+
+
+def reject_lab_routes(engine):
     for cmd, refusal in (
         ("--flydigi-receiver-grip-probe-v1", "wireless grip validation is disabled in production"),
         ("--flydigi-receiver-grip-v1", "wireless continuous validation is disabled in production"),
         (HOST_FIXTURE_CMD, "wireless host ipc software fixture is disabled in production"),
         (PROCESS_DIAGNOSTIC_CMD, "flydigi process capture diagnostic is disabled in production"),
     ):
-        args = [] if cmd in (HOST_FIXTURE_CMD, PROCESS_DIAGNOSTIC_CMD) else ["--software-self-test"]
-        p = subprocess.run([str(engine.resolve(strict=True)), cmd, *args],
-                           timeout=10, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        require(p.returncode != 0 and refusal in p.stderr.lower(),
-                f"release engine did not explicitly reject the wireless lab capability: {cmd}")
-        print(f"PASS production engine rejects {cmd} before any physical access")
+        args = () if cmd in (HOST_FIXTURE_CMD, PROCESS_DIAGNOSTIC_CMD) else ("--software-self-test",)
+        explicit_refusal(engine, cmd, refusal, args)
 
+
+def production_engine(engine):
+    data = engine.read_bytes()
+    require(RECEIVER_VALIDATION_MARKER not in data and DAILY_MARKER not in data,
+            "ordinary engine advertises experimental wireless readiness")
+    reject_lab_routes(engine)
+    explicit_refusal(engine, DAILY_CMD, DAILY_REFUSAL)
+
+
+def daily_engine(engine):
+    data = engine.read_bytes()
+    require(DAILY_MARKER in data and RECEIVER_VALIDATION_MARKER not in data,
+            "daily engine missing its exclusive runtime marker or contains validation marker")
+    reject_lab_routes(engine)
+    # Parsing an EMPTY invocation must not build any lease or open hardware.
+    p = subprocess.run([str(engine.resolve(strict=True)), DAILY_CMD], timeout=5,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    require(p.returncode != 0 and "Usage: " + DAILY_CMD in p.stderr,
+            "daily engine did not reject invocation lacking consent and exact target")
+    print("PASS dedicated daily engine marker and missing-consent rejection (no hardware)")
 
 def verify_dynamic_evidence(output):
     # Same real linked scheduler/drain/DSP with deterministic, synthetic
@@ -153,8 +194,10 @@ def verify_dynamic_evidence(output):
 def lab_engine(engine):
     # Link/runtime acceptance of the separate experimental image. Never pass
     # the selection/lease/confirmation flags of either physical route.
-    require(RECEIVER_VALIDATION_MARKER in engine.read_bytes(),
-            "separate validation engine lacks its readiness marker")
+    data = engine.read_bytes()
+    require(RECEIVER_VALIDATION_MARKER in data and DAILY_MARKER not in data,
+            "separate validation engine lacks its readiness marker or advertises daily output")
+    explicit_refusal(engine, DAILY_CMD, DAILY_REFUSAL)
     for cmd, marker in (
         ("--flydigi-receiver-grip-probe-v1", "receiver_lab_selftest=passed hardware=false"),
         ("--flydigi-receiver-grip-v1", "receiver_continuous_selftest=passed hardware=false"),
@@ -165,9 +208,15 @@ def lab_engine(engine):
                 f"separate lab software-only runtime did not pass: {cmd}")
         if cmd == "--flydigi-receiver-grip-v1":
             verify_dynamic_evidence(p.stdout)
+            daily = re.findall(r"^receiver_daily_virtual_fifteen_minute_selftest=passed hardware=false "
+                               r"nonzero_writes=(\d+) max_level=(\d+) hard_deadline_secs=900 terminal_zero=1$",
+                               p.stdout, re.M)
+            require(len(daily) == 1 and int(daily[0][0]) >= 10000 and int(daily[0][1]) == 26,
+                    "linked software daily model lacks bounded 900s paced dynamic evidence or terminal zero")
             for line in p.stdout.splitlines():
                 if line.startswith(("receiver_dynamic_process_pcm_selftest=", "receiver_zero_position_process_pcm_selftest=",
-                                    "receiver_zero_position_silence_process_pcm_selftest=", "receiver_zero_position_silence_evidence ")):
+                                    "receiver_zero_position_silence_process_pcm_selftest=", "receiver_zero_position_silence_evidence ",
+                                    "receiver_daily_virtual_fifteen_minute_selftest=")):
                     print(line)
         print(f"PASS lab runtime {cmd} (software, hardware=false)")
     # Only rejected invocations: neither contains any valid PID:BIRTH. Do
@@ -181,21 +230,23 @@ def lab_engine(engine):
     print("PASS lab process metadata diagnostic rejects absent confirmation and malformed target (no capture)")
 
 
-def verify_host_evidence(output):
-    verify("receiverHostIntegration", parse_passes("receiverHostIntegration", output))
+def verify_host_evidence(output, daily=False):
+    suite = "receiverDailyHostIntegration" if daily else "receiverHostIntegration"
+    verify(suite, parse_passes(suite, output))
     # Required evidence is emitted by the actual separately linked engine
     # and read back through the desktop's real stdout/stderr monitor. No
     # fixture-only assertion or a synthetic READY string is enough.
-    pattern = (r"FLYDIGI_RECEIVER_HOST_IPC_TEST mode=(normal|failure) hardware=false "
+    prefix = "daily-" if daily else ""
+    pattern = (r"FLYDIGI_RECEIVER_HOST_IPC_TEST mode=(" + prefix + r"normal|" + prefix + r"failure) hardware=false "
                r"synthetic_nonzero=(\d+) synthetic_zero=(\d+) lease_revoked=(yes|no)")
     results = re.findall(pattern, output)
-    require(len(results) == 2 and {r[0] for r in results} == {"normal", "failure"}
-            and all(int(n) > 0 and int(z) > 0 and (revoked == "yes") == (mode == "failure")
+    require(len(results) == 2 and {r[0] for r in results} == {prefix + "normal", prefix + "failure"}
+            and all(int(n) > 0 and int(z) == 1 and (revoked == "yes") == (mode == prefix + "failure")
                     for mode, n, z, revoked in results),
             "real host IPC fixture lacks nonzero/zero and terminal revocation evidence")
 
 
-def lab_host(engine):
+def lab_host(engine, daily=False):
     engine = engine.resolve(strict=True)
     before = hashlib.sha256(engine.read_bytes()).hexdigest()
     require(RECEIVER_VALIDATION_MARKER in engine.read_bytes(),
@@ -205,25 +256,30 @@ def lab_host(engine):
     with tempfile.TemporaryDirectory(prefix="receiver-host-fixtures-", dir=work) as tmp:
         # --ignored is explicit and --exact selects only this synthetic
         # fixture; never run the complete ignored set (real hardware tests).
+        feature = "full,wireless-receiver-process" if daily else "full,wireless-receiver-lab"
+        fixture = DAILY_HOST_TEST if daily else HOST_FIXTURE_TEST
         output = run(["cargo", "test", "--locked", "--manifest-path", "desktop/Cargo.toml",
-                      "--features", "full,wireless-receiver-lab", HOST_FIXTURE_TEST,
+                      "--features", feature, fixture,
                       "--", "--exact", "--ignored", "--show-output"],
                      {"BT_RECEIVER_HOST_FIXTURE_ENGINE": str(engine),
                       "TEMP": tmp, "TMP": tmp, "TMPDIR": tmp}, timeout=180)
-    verify_host_evidence(output)
+    verify_host_evidence(output, daily)
     require(hashlib.sha256(engine.read_bytes()).hexdigest() == before,
             "separate lab engine changed during real-host software integration")
     print(f"PASS real host IPC software integration: lab engine SHA256 {before}")
 
 
-def verify_browser(report, player):
+def verify_browser(report, player, variant="ordinary"):
     result = json.loads(report.read_text("utf8"))
     require(result.get("summary") == "PASS" and result.get("issues") == [], "E2E failed or missing")
     require(result.get("exe_sha256") == hashlib.sha256(player.read_bytes()).hexdigest(),
             "browser report is for a different launcher")
     checks = result["checks"]
     require(checks and all(c.get("pass") is True for c in checks), "incomplete browser checks")
-    verify("browser", {c["name"] for c in checks})
+    require(result.get("variant") == variant and result.get("isolated_no_device") is True,
+            "packaged E2E must be the matched isolated non-device variant")
+    suite = {"ordinary": "browser", "daily": "browserReceiverProcess", "lab": "browserReceiverLab"}[variant]
+    verify(suite, {c["name"] for c in checks})
 
 
 def main():
@@ -232,12 +288,19 @@ def main():
     subs.add_parser("source")
     lab = subs.add_parser("lab-engine")
     lab.add_argument("engine", type=Path)
+    daily = subs.add_parser("daily-engine")
+    daily.add_argument("engine", type=Path)
     browser = subs.add_parser("browser")
     browser.add_argument("report", type=Path)
     browser.add_argument("player", type=Path)
+    browser.add_argument("--variant", choices=("ordinary", "daily", "lab"), default="ordinary")
     pkg = subs.add_parser("player")
     pkg.add_argument("player", type=Path)
     pkg.add_argument("engine", type=Path)
+    candidate = subs.add_parser("candidate-player")
+    candidate.add_argument("player", type=Path)
+    candidate.add_argument("engine", type=Path)
+    candidate.add_argument("--variant", required=True, choices=("daily","lab"))
     args = cli.parse_args()
     validate_contract(CONTRACT)
     if args.phase == "source":
@@ -245,8 +308,16 @@ def main():
     elif args.phase == "lab-engine":
         lab_engine(args.engine)
         lab_host(args.engine)
+        lab_host(args.engine, daily=True)
+    elif args.phase == "daily-engine":
+        daily_engine(args.engine)
     elif args.phase == "browser":
-        verify_browser(args.report, args.player)
+        verify_browser(args.report, args.player, args.variant)
+    elif args.phase == "candidate-player":
+        image_policy(args.player, ordinary=False)
+        data = args.engine.read_bytes()
+        expected, forbidden = (DAILY_MARKER, RECEIVER_VALIDATION_MARKER) if args.variant == "daily" else (RECEIVER_VALIDATION_MARKER, DAILY_MARKER)
+        require(expected in data and forbidden not in data, "candidate engine variant does not match selected packaging")
     else:
         image_policy(args.player)
         production_engine(args.engine)

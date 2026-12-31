@@ -115,7 +115,7 @@ def verify_production_routes(opener, base, token):
     print("PASS isolated session stayed stopped")
 
 
-def smoke(exe, production_routes=False):
+def smoke(exe, production_routes=False, inspection=None):
     require_idle()
     # Distinct ordinary user Temp profile, not a Low staging directory or player data.
     with tempfile.TemporaryDirectory(prefix="bth-ordinary-start-") as tmp:
@@ -142,9 +142,13 @@ def smoke(exe, production_routes=False):
                             if (response.status == 200 and b"<title>BT-Haptics" in body
                                     and (data / "api-token.txt").is_file() and proc.poll() is None):
                                 print("PASS isolated ordinary user-data startup: GET /release/ 200; no device APIs")
-                                if production_routes:
+                                if production_routes or inspection:
                                     verified = (data / "api-token.txt").read_text("utf8").strip()
-                                    verify_production_routes(opener, f"http://127.0.0.1:{port}", verified)
+                                    base = f"http://127.0.0.1:{port}"
+                                    if production_routes:
+                                        verify_production_routes(opener, base, verified)
+                                    if inspection:
+                                        inspection(opener, base, verified)
                                 return
                     except (OSError, urllib.error.URLError):
                         time.sleep(0.12)

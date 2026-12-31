@@ -37,6 +37,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --features "full,wireless-receiver-lab" -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets --features receiver-runtime -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --features "full,wireless-receiver-process" -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           . ./tools/cargo.ps1
           $check = Build-WindowsChecks
           $zone = & $check zone ([uri]$check).AbsoluteUri
@@ -60,6 +64,10 @@ jobs:
           $labTarget = "$env:RUNNER_TEMP/engine-receiver-lab"
           ./tools/build-engine.ps1 -ReceiverLab -TargetDir $labTarget
           python -B tools/acceptance_contract.py lab-engine "$labTarget/release/bt-haptics-engine.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dailyTarget = "$env:RUNNER_TEMP/engine-receiver-runtime"
+          ./tools/build-engine.ps1 -ReceiverRuntime -TargetDir $dailyTarget
+          python -B tools/acceptance_contract.py daily-engine "$dailyTarget/release/bt-haptics-engine.exe"
       - name: Source packaging tests
         run: python tests/test_source_pack.py
       - name: Rebuild and test ASB14 from the vendored sources
@@ -90,6 +98,7 @@ jobs:
       - name: Bundled UI, simulated 706D and software bridge lifecycle
         env:
           PYTHONUTF8: '1'
+          BT_HAPTICS_E2E_DEMO: '1'
         run: |
           python -m pip install playwright==1.60.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -101,7 +110,24 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tests/e2e/webui_e2e.py --bundled --no-local-apex5-art --candidate artifacts/ci-player --out artifacts/ci-e2e
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tools/acceptance_contract.py browser artifacts/ci-e2e/report.json artifacts/ci-player/BT-Haptics.exe
+          # Bind the historical named contracts to the actual release bytes
+          # through an additional strict no-device browser path.
+          python -X utf8 -B tests/e2e/bundled_contract_isolated.py --player artifacts/ci-player/BT-Haptics.exe --variant ordinary --out artifacts/ci-browser-contract
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tools/acceptance_contract.py browser artifacts/ci-browser-contract/report.json artifacts/ci-player/BT-Haptics.exe
+      - name: Build and verify both separate nonrelease wireless candidates
+        run: |
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/viiper/out/libVIIPER.dll" -Destination artifacts/test-link/libVIIPER.dll
+          ./tools/build-wireless-candidates.ps1 -RuntimeEngine "$env:RUNNER_TEMP/engine-receiver-runtime/release/bt-haptics-engine.exe" -LabEngine "$env:RUNNER_TEMP/engine-receiver-lab/release/bt-haptics-engine.exe" -BridgeDir artifacts/test-link -OutputRoot "$env:RUNNER_TEMP/wireless-candidates" -DailyDesktopTarget "$env:RUNNER_TEMP/desktop-receiver-runtime" -LabDesktopTarget "$env:RUNNER_TEMP/desktop-receiver-lab"
+      - name: Upload software-only wireless candidate test evidence (no launchers)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wireless-candidate-evidence
+          path: |
+            ${{ runner.temp }}/wireless-candidates/**/BUILD-INFO.json
+            ${{ runner.temp }}/wireless-candidates/**/audit/bundle-inventory.json
+            ${{ runner.temp }}/wireless-candidates/**/browser-contract/report.json
+          if-no-files-found: error
       - name: Upload tested release files
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
