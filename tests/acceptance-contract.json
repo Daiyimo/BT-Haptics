@@ -160,7 +160,9 @@
         ],
         "engineReceiverLab": [
           "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
-          "win::flydigi_direct::source_age_tests::receiver_validation_deadline_is_terminal_at_boundary"
+          "win::flydigi_direct::source_age_tests::receiver_validation_deadline_is_terminal_at_boundary",
+          "win::direct_vendor::receiver_grip::hardware::receiver_watchdog_zero_priority_is_independent_of_metadata_and_terminal_stop",
+          "win::direct_vendor::receiver_grip::hardware::receiver_output_failure_closes_arbiter_before_releasing_transaction"
         ],
         "desktop": [
           "hardware::flydigi::tests::wireless_receiver_presence_is_independent_of_verified_mapped_input",

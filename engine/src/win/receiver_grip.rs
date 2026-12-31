@@ -1098,6 +1098,18 @@ mod hardware {
                 self.poisoned.store(true, Ordering::Release)
             }
         }
+        // Call while the output still owns tx. If an overlapped motor write
+        // could remain pending, the cloned watchdog IO must not issue another
+        // query in the gap before the outer session observes the error.
+        // Even confirmed output failures are terminal for future background
+        // exchanges; only the already-owned zero path may proceed afterward.
+        fn output_result<T>(&self, result: ProbeResult<T>) -> ProbeResult<T> {
+            if let Err(ref e) = result {
+                self.poison_if_needed(e);
+                self.stop.store(true, Ordering::Release);
+            }
+            result
+        }
     }
     struct ZeroPriority<'a>(&'a VendorArbiter);
     impl<'a> ZeroPriority<'a> {
@@ -1155,6 +1167,35 @@ mod hardware {
         drop(held);
         drop(intent);
         assert!(arb.background_paused(), "terminal stop can never unpause");
+    }
+    #[cfg(test)]
+    #[test]
+    fn receiver_output_failure_closes_arbiter_before_releasing_transaction() {
+        for (code, poisoned) in [
+            ("FLYDIGI_GRIP_IO_CANCEL_UNCONFIRMED", true),
+            ("FLYDIGI_GRIP_IO_POISONED", true),
+            ("FLYDIGI_GRIP_IO_TIMEOUT", false),
+            ("FLYDIGI_GRIP_IO_SHORT_WRITE", false),
+        ] {
+            let a = VendorArbiter::new();
+            let tx = a.tx.lock().unwrap();
+            assert!(!a.background_paused());
+            a.output_result::<()>(Ok(())).unwrap();
+            assert!(!a.background_paused());
+            assert!(
+                a.output_result::<()>(Err(error(code, "synthetic output failure")))
+                    .is_err()
+            );
+            // State is already visible before the output guard releases.
+            assert!(a.background_paused());
+            assert_eq!(a.poisoned.load(Ordering::Acquire), poisoned);
+            drop(tx);
+            assert!(a.background_paused(), "no watchdog query may resume");
+            // The original-handle zero path can obtain tx, but checks the
+            // poisoned bit and refuses an overlapping write if uncertain.
+            let _zero = bounded_zero_lock(&a).unwrap();
+            assert_eq!(a.poisoned.load(Ordering::Acquire), poisoned);
+        }
     }
     fn state_sample(input: &Arc<Mutex<MonitorSample>>) -> ProbeResult<MonitorSample> {
         input.lock().map(|m| m.clone()).map_err(|_| {
@@ -1453,8 +1494,8 @@ mod hardware {
                     "watchdog I/O cancellation uncertain; no overlapping zero; physical stop unverified",
                 ));
             }
-            validate_handle(&self.owner.vendor)?;
-            self.owner.transmit(GripLevel::ZERO)?;
+            arb.output_result(validate_handle(&self.owner.vendor))?;
+            arb.output_result(self.owner.transmit(GripLevel::ZERO))?;
             self.owner.dirty = false;
             Ok(())
         }
@@ -1596,7 +1637,7 @@ mod hardware {
             self.final_device_health()?;
             self.owner.dirty = true;
             self.owner.zero_attempted = false;
-            self.owner.transmit(level)?;
+            arb.output_result(self.owner.transmit(level))?;
             Ok(Instant::now().max(now))
         }
         fn emergency_zero(&mut self) -> ProbeResult<()> {
