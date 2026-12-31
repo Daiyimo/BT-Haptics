@@ -15,9 +15,10 @@ bt-haptics-engine --flydigi-raw-observation-probe-v1 `
 - 复用 `DirectHidOwner` 的精确独占原 handle、同一跨进程锁、三层 PnP/容器/wired bus 守卫、严格 INFO `0x01` 与 type 128 / 固件 7.0.4.5 校验；不重开、不重绑、不切换设备。
 - 0x10 查询为 `03 5A A5 10 02 12`；0x11 修改为 `03 5A A5 11 07 FF raw FF FF FF checksum`，只允许 raw flag 0/1，其他 flags 始终 `0xFF`，checksum 为字节 3..9 之和。
 - 严格解析 32B `04 5A A5 10` 回复：五个 flag 只能为 0/1；20B holder tag 必须为可打印 ASCII、NUL 填充且无隐藏后缀；不猜测 ACK 成功字节。
-- 初态 `controller_data` 必须为 on、`third_party` off、holder 为空，否则 fail closed。raw 已经 on 时绝不修改；raw off 时只开启 raw，随后在同 owner 用 0x10 读回，确认除 raw 外 flags 不变；失败立即恢复自己修改的 raw 原值并再次 0x10 验证。
+- 同一 owner 有 raw 命令归属栅栏：0x10 仅在真实 WriteFile 提交前标记 Pending，只有该次查询在绝对500ms内收到完整、严格解析的匹配回复才确认。身份/OVERLAPPED 准备后、紧邻 WriteFile 重验剩余期限及取消标志；等待不超过剩余预算，迟到回复不授予权限。若已提交但缺回复、畸形、取消、短写或I/O未知，永久撤销该 owner 的后续0x10/0x11，不能用刷新队列或重新发同型查询消除未知归属。仅恢复阶段允许正常取消后继续原有权限的有界核验。非raw命令路径不变。
+- 初态 `controller_data` 必须为 on、`third_party` off、holder 为空，否则 fail closed。raw 已经 on 时绝不修改；raw off 时，在再次核验身份后重查原五 flags/holder，要求全部与初态一致，再用单次新鲜确认（实际 0x11 提交时不足 500ms）只开启 raw。只有完整写并收到匹配的 raw=on、其他 flags 不变的回复才开始观察；否则终止、不冒认自己已拥有 raw 变化。
 - 成功启用后固定 6 秒绝对观察窗口（READY 后单调时钟）；身份复验后、每次读取前及完成后重验期限，达到期限不开始新读或统计迟到帧。Windows I/O 取消、身份复验和随后恢复仍可能耗时，elapsed_ms 如实记录观测循环实际耗时，不能据此宣称硬实时 6 秒退出。仅接受 `04 5A A5 EF` 并复用 `flydigi_ds` 严格解码；报告只含有效帧数、新鲜率、基本按键出现、LT/RT 是否分别变化、独立变化样本数、中性样本数和各轴活动帧数，不保存/输出用户详细原始输入。
-- 只有原 handle 的当前传输状态再次核验、非 raw flags 不变且 holder 为空，才允许最多一次恢复写；已与原状态完全一致时仅确认读回、免写。已见其他 holder/非 raw flags 变化、读回不明或设备丢失时保守停止，绝不追抢或自动重绑。原 raw 已开启则不改 flags，观察结束也仅查询原状态。取消不会取消必要的同句柄有界最终核验；恢复未知明确报告 `restore_uncertain`，无法确定原状态就不宣称成功。报告区分 `restore_attempted`、`restore_write_attempted`、`restore_write_ok`、`restore_readback_ok` 和 `final_state_verified`；未尝试写与写失败不是一回事。第三方权限开启、holder 非空或 controller_data 关闭时绝不尝试启用。
+- 只有已确认本次开启成功且之后原 handle 的当前传输状态再核验、非 raw flags 不变且 holder 为空，才允许最多一次恢复写；回到原状态则免写。0x11 从未提交、完整传输写、已提交而应用未知是不同结论。已提交后失败或完整开启写却未证实 raw=on，皆不重查、不清、不复投，报告 `restore_uncertain`，因为即时原态不能证明失败命令以后不生效。原 raw 已开启则不改 flags，观察结束只在未失归属时查询原状态。报告 `raw_changed` 意为 set 已提交、可能改变（不证明应用）；区分 `set_write_submitted`、`set_write_uncertain`、`set_write_ok`，以及 `restore_attempted`、`restore_write_attempted`、`restore_write_submitted`、`restore_write_uncertain`、`restore_write_ok`、`restore_readback_ok`、`final_state_verified`。已见其他 holder/非 raw flags 变化、读回不明或设备丢失时保守停止，绝不追抢或自动重绑。第三方权限开启、holder 非空或 controller_data 关闭时不启用。
 - 仅存在 typed 0x10/0x11 方法；没有 0x12 震动、0x51 机械、0x1C takeover、USB/driver/NVM 或任意 packet 入口。公开 Linux 研究不代表 Windows 当前实机已通过；真机所有 flag/回包仍需授权验证。
 
 ## 机械 0x51 纯离线编码
@@ -47,3 +48,5 @@ bt-haptics-engine --flydigi-raw-observation-probe-v1 `
 协议研究文档的许可详见固定版本 [REUSE.toml](https://github.com/mkaliaha/openflydigi/blob/94cb58e984a0718632a04d5b818b7b251edb47ca/REUSE.toml)：PROTOCOL.md、docs/research/ 属 CC0-1.0；motion.py/effects.py 具 MIT 文件头。实现使用公开协议事实并独立编写 Rust，没有复制厂商二进制或专有素材。
 
 RC28 后 raw-only 安全修订覆盖 Bounded CLI 与 RawSession 同一恢复核验：合成故障注入验证 500ms 查询到期不发送/不采用迟到回复，实际观察 5999ms 样本接受、6000ms 等于截止和 6005ms 迟到样本拒绝，长身份核验后不再读；已知其他 flag/holder 改变、畸形查询及设备消失均不清 raw。原 raw 已开、开启未真正应用时不发送恢复写。**软件回归不等同真实设备验证，独立 lab-raw-probe 候选仍需单独构建、查证来源及用户许可；普通/daily/receiver-lab 不增加此特性。**
+
+后续命令栅栏回归还覆盖真实 WriteFile 前软件 guard（499ms 尚余1ms，500/501ms及不足1ms不提交）、一个已提交0x10的迟到/畸形/短写/未确认取消导致同owner永久禁止重发、0x11失败迟到应用、完整写但无确认效果、启用前完整flags变化、单次新鲜授权及RawSession析构无复投。协议没有 nonce 或原子 compare-and-set；软件只允许一个明确未决查询，不假称能识别固件未声明的重复回包，也不能保证设备在USB事务之间不改变状态。任何不确定结果均不能作为真机功能验证；保持原设备状态并请用户按正常官方流程恢复，不自动执行修复写。
