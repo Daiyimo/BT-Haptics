@@ -46,6 +46,16 @@
 - 终止先撤销新帧许可、停只读后台，然后唯一原句柄尽力安全归零一次，无需等待 COM/元数据扫描或 producer；如果 Windows I/O 取消不确定，交易锁释放前标记 stop/poison，不叠加不确定的零交易。如果零提交或有限等待接收 owner 终态（2s）不确定，只报告 CLEAR_UNCONFIRMED 并要求断开/关机；正常 CLEAR_OK 仅是 Windows 同句柄 USB 写完，另有 physical_rf_verified=no 诊断。实际无线 RF、Windows 调度、系统挂起或进程被强杀无法由程序保证硬实时物理归零。
 - 软件回归覆盖：真实 Windows 自建互斥锁区分 WAIT_TIMEOUT 与 WAIT_ABANDONED；10ms 新 PCM 发布/5ms 调度/50ms 完成间隔、读事务短忙与最终槽被替换均有反例，证明旧槽不重放且新槽可继续；真实独立线程 fake transport 在已提交非零后 producer 持 mailbox 锁冻结950ms，原 owner 不等其恢复即单次归零并结束；同一调度器虚拟绝对时钟跨30s截止、host/lease/process 与身份/端点过期、单槽覆盖、旧PCM/设置重放、独立授权拒绝、取消不确认和不重复归零。实验 Release 软件自检也执行上述调度器测试；这些是**软件**验收，不是实机电机或 RF 持续反馈证据。此前网易云第一次连续实机实验未产生震动，首 PCM、超时及实际效果仍需新的明确授权才能再次真机验收。普通发行保持连续无线控制禁止，不改变有线/北通、扳机或DS链路。
 
+## RC22 首启租约故障：正常启动诊断误进入错误流
+
+2026-12-31 用户独立授权的网易云进程音频无线实验在 READY 前退出。实际日志：137.8588ms 初始零帧匹配、165.2898ms FLYDIGI_RECEIVER_WATCHDOG_STARTED、165.5127ms AUDIO_ENDPOINT、165.6679ms AUDIO_WAKE、165.7852ms FLYDIGI_GRIP_NO_OUTPUT、165.8578ms RECEIVER_STOP physical_rf_verified=no、170.0614ms FLYDIGI_DIRECT_LEASE。本次没有非零输出。不同于 RC21 首帧后约1秒的证明过期，此故障是宿主/工作进程 IPC 启动契约错误：正常的看门狗启动标记原使用 eprintln!，Desktop monitor 将子进程 stderr 的任意非 cleanup 行记录为首个错误，并在同轮 Run::tick 依据 error 非空终止真实 host lease（STATE_INVALID）；工作进程看到撤销后按设计 fail-closed。这不说明无线硬件、UID 或音频数据失效。
+
+修复仅把健康 STARTED 标记通过既有有序 stdout control 上报；真正的 WATCHDOG_STOP、MONITOR_STOP、归零失败等错误仍走 stderr，保持宿主终态撤销。lease 的原有1s时效、token/父进程出生时间、状态和 endpoint generation 均不放宽，不重新激活或重试；可明确区分 REVOKED/STALE/SCHEMA/TOKEN/PARENT_BIRTH/NAME 等原因，不再把所有启动失败混为一谈。
+
+为避免再次只靠纯 fake host 验收，实验构建另提供严格软件入口 --self-test-wireless-host-monitor-v1（要求真实测试宿主自身创建的精确命名映射，且没有任何 HID/音频捕获/物理设备参数；普通发行明确拒绝）。Desktop 的真实子进程 monitor、32位原子租约、settings 互斥锁、父进程出生时间、实际 stdout/stderr 流和 AUDIO_ENDPOINT→playback generation 发布都参加验收；子进程复用同一健康标记 emitter、两份独立实际 IPC reader、HostAuthority、Scheduler 和原 Rust DSP，合成样本仅驱动内存 fake transport。正常模式必须观察 generation 1 和真实 host tick 更新及 fake 非零→零后成功退出；故障模式仅注入明确 fatal stderr，必须由真正宿主撤销 lease，经实际只读映射验证 INVALID，同 fake owner 清零后非零退出。软件 fixture 报告 hardware=false，不能当作真实无线振动/停止或射频确认。此前所有实机许可已耗尽，此轮不再进行任何硬件测试，持续输出效果仍未验证。
+
+独立验收：实验 Release 引擎 SHA-256 50FEC47A6E4A804A104DDC2FB482667C56A496D5185A0A2F9F9D73823B1F4AC3 由真实 Desktop monitor 启动，正常路径约618.9ms（generation=1、真实 heartbeat、fake 非零8次/零1次、lease 未撤销、stopped）；故障路径约570.49ms（真实 stderr、实际 INVALID、fake 非零8次/零1次、error），两者均 hardware=false。旧版 STARTED 的文本不符合 Desktop cleanup 规则，故 record_error 会设置首个错误，monitor 同轮 tick 就撤销 lease；真正 stderr 的跨进程测试验证了这条故障通路，修正后的同一 STARTED emitter 则在正常实际IPC测试中通过。未运行旧版物理硬件入口。
+
 ## 可重复无硬件验收
 
     cargo test --locked --manifest-path engine/Cargo.toml receiver_grip::tests
