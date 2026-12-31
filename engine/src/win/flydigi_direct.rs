@@ -11,11 +11,21 @@
 //! another path.
 
 use super::apex_ring::ApexRing;
+#[cfg(feature = "lab-receiver-grip")]
+use super::direct_grip::OutputTransport;
 use super::direct_grip::{
-    DirectGripOwnerFactory, DirectGripSession, GripOwnerFactory, GripSessionConfig, GripTarget,
-    SessionGate, SessionState,
+    DirectGripOwnerFactory, DirectGripSession, GripSessionConfig, GripTarget, SessionGate,
+    SessionState,
 };
+use super::direct_vendor::{DirectHidOwner, GripLevel};
 use super::flydigi_front::FlydigiFront;
+#[cfg(feature = "lab-receiver-grip")]
+#[path = "receiver_output.rs"]
+mod receiver_output;
+#[cfg(feature = "lab-receiver-grip")]
+pub(super) fn receiver_output_software_self_test() {
+    receiver_output::tests::software_self_test();
+}
 use super::ipc::{Handle, Session};
 use crate::dsp::{FlydigiLayers, GripStyle};
 use std::{
@@ -221,6 +231,139 @@ fn final_authority(
     !session.wait_for_stop(0).unwrap_or(true)
 }
 
+fn validate_active_endpoint(
+    source: &FlydigiSource,
+    active: &ActiveCapture,
+    process_target: Option<&super::audio::ProcessTarget>,
+) -> super::Result<()> {
+    match source {
+        FlydigiSource::System => match super::audio::Capture::default_endpoint_id() {
+            Ok(id) if id == active.id() => (),
+            _ => return Err("FLYDIGI_DIRECT_ENDPOINT".into()),
+        },
+        FlydigiSource::Process(_) => {
+            if process_target.as_ref().is_none_or(|target| target.exited()) {
+                return Err("AUDIO_PROCESS_EXITED".into());
+            }
+        }
+        FlydigiSource::Rear(id, mask) => {
+            if super::audio::Capture::validate_rear(id, *mask)
+                .map_or(true, |rate| rate != active.rate())
+            {
+                return Err("FLYDIGI_DIRECT_REAR".into());
+            }
+        }
+        FlydigiSource::Telemetry(..) => {
+            return Err("Telemetry cannot enter PCM loop".into());
+        }
+        FlydigiSource::ApexRing(_, _, _) => {
+            if let ActiveCapture::Ring(ring) = active {
+                ring.check_identity()
+                    .map_err(|_| "FLYDIGI_DIRECT_APEX_RING")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// Keep the unchanged single wired session inline (336 bytes), no extra heap.
+#[allow(clippy::large_enum_variant)]
+enum GripDriver {
+    Wired(DirectGripSession<DirectHidOwner>),
+    #[cfg(feature = "lab-receiver-grip")]
+    Receiver(receiver_output::Driver),
+}
+impl GripDriver {
+    fn state(&self) -> SessionState {
+        match self {
+            Self::Wired(s) => s.state(),
+            #[cfg(feature = "lab-receiver-grip")]
+            Self::Receiver(s) => s.state(),
+        }
+    }
+    fn update_gate(&mut self, now: Instant, gate: SessionGate) {
+        match self {
+            Self::Wired(s) => s.update_gate(now, gate),
+            #[cfg(feature = "lab-receiver-grip")]
+            Self::Receiver(s) => {
+                if !gate.allows_grip() {
+                    s.revoke()
+                }
+            }
+        }
+    }
+    fn host_heartbeat(&mut self, now: Instant) {
+        match self {
+            Self::Wired(s) => s.host_heartbeat(now),
+            #[cfg(feature = "lab-receiver-grip")]
+            Self::Receiver(_) => (),
+        }
+    }
+    fn invalidate_quantized(&mut self, now: Instant) {
+        match self {
+            Self::Wired(s) => s.invalidate_quantized(now),
+            #[cfg(feature = "lab-receiver-grip")]
+            Self::Receiver(s) => s.invalidate(),
+        }
+    }
+    fn tick_authorized(&mut self, now: Instant, authorize: &mut dyn FnMut() -> bool) {
+        match self {
+            Self::Wired(s) => s.tick_authorized(now, authorize),
+            #[cfg(feature = "lab-receiver-grip")]
+            Self::Receiver(_) => (),
+        }
+    }
+    fn on_quantized_authorized(
+        &mut self,
+        now: Instant,
+        left: u8,
+        right: u8,
+        fresh: bool,
+        authorize: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        match self {
+            Self::Wired(s) => s.on_quantized_authorized(now, left, right, fresh, authorize),
+            #[cfg(feature = "lab-receiver-grip")]
+            Self::Receiver(_) => false, // Receiver only uses timestamped PCM permits.
+        }
+    }
+    fn last_confirmed_output(&self) -> GripLevel {
+        match self {
+            Self::Wired(s) => s.last_confirmed_output(),
+            #[cfg(feature = "lab-receiver-grip")]
+            Self::Receiver(s) => s.last_confirmed_output(),
+        }
+    }
+    fn take_successful_writes(&mut self) -> u64 {
+        match self {
+            Self::Wired(s) => s.take_successful_writes(),
+            #[cfg(feature = "lab-receiver-grip")]
+            Self::Receiver(s) => s.take_successful_writes(),
+        }
+    }
+    fn finish(self, result: super::Result<()>) -> super::Result<()> {
+        match self {
+            Self::Wired(mut grip) => {
+                grip.stop(Instant::now());
+                if grip.zero_uncertain() {
+                    let _ = super::report::control("FLYDIGI_GRIP_CLEAR_UNCONFIRMED".into());
+                    return Err("FLYDIGI_GRIP_CLEAR_UNCONFIRMED: zero write could not be confirmed; disconnect or power off the original controller".into());
+                }
+                if grip.zero_write_success() {
+                    super::report::control("FLYDIGI_GRIP_CLEAR_OK".into())?;
+                } else {
+                    super::report::control("FLYDIGI_GRIP_NO_OUTPUT".into())?;
+                }
+                if let Some(fault) = grip.fault() {
+                    return Err(fault.clone().into());
+                }
+                result
+            }
+            #[cfg(feature = "lab-receiver-grip")]
+            Self::Receiver(mut s) => s.finish(result),
+        }
+    }
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     name: &str,
@@ -233,7 +376,7 @@ pub(super) fn run(
     parent_birth: u64,
     source: FlydigiSource,
 ) -> super::Result<()> {
-    run_with_factory(
+    run_common(
         name,
         parent,
         product,
@@ -243,7 +386,15 @@ pub(super) fn run(
         token,
         parent_birth,
         source,
-        &mut DirectGripOwnerFactory,
+        |target, gate, config| {
+            Ok(GripDriver::Wired(DirectGripSession::start_with_factory(
+                &mut DirectGripOwnerFactory,
+                target,
+                gate,
+                config,
+                Instant::now(),
+            )?))
+        },
         GripSessionConfig::default(),
         None,
     )
@@ -266,12 +417,15 @@ pub(super) fn run_receiver(
     if !matches!(&source, FlydigiSource::System | FlydigiSource::Process(_)) {
         return Err("Wireless validation permits only explicit system or process audio".into());
     }
-    let mut factory = super::direct_vendor::receiver_grip::ReceiverFactory::new(mapped);
+    let process = match &source {
+        FlydigiSource::Process(id) => Some(id.clone()),
+        _ => None,
+    };
     let config = GripSessionConfig {
         max_level: super::direct_vendor::LOW_LEVEL,
         ..Default::default()
     };
-    run_with_factory(
+    run_common(
         name,
         parent,
         product,
@@ -281,14 +435,29 @@ pub(super) fn run_receiver(
         token,
         parent_birth,
         source,
-        &mut factory,
+        |target, gate, config| {
+            Ok(GripDriver::Receiver(receiver_output::Driver::start(
+                receiver_output::Start {
+                    name,
+                    parent,
+                    lease_name,
+                    token,
+                    parent_birth,
+                    mapped,
+                    process: process.as_deref(),
+                },
+                target,
+                gate,
+                config,
+            )?))
+        },
         config,
         Some(Duration::from_secs(30)),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_with_factory<F: GripOwnerFactory>(
+fn run_common(
     name: &str,
     parent: u32,
     product: u16,
@@ -298,7 +467,7 @@ fn run_with_factory<F: GripOwnerFactory>(
     token: u64,
     parent_birth: u64,
     source: FlydigiSource,
-    factory: &mut F,
+    start: impl FnOnce(GripTarget, SessionGate, GripSessionConfig) -> super::Result<GripDriver>,
     config: GripSessionConfig,
     validation_limit: Option<Duration>,
 ) -> super::Result<()> {
@@ -384,15 +553,13 @@ fn run_with_factory<F: GripOwnerFactory>(
         u64::from(snapshot.endpoint_generation),
         true,
     );
-    let mut grip = DirectGripSession::start_with_factory(
-        factory,
+    let mut grip = start(
         GripTarget {
             path: path.to_owned(),
             container_hex: container.to_owned(),
         },
         initial_gate,
         config,
-        Instant::now(),
     )?;
     let run_result = (|| -> super::Result<()> {
         // INFO verification also takes time; do not publish READY or send
@@ -452,6 +619,8 @@ fn run_with_factory<F: GripOwnerFactory>(
             super::report::control("READY".into())?;
         }
         let mut validation_deadline = None;
+        #[cfg(feature = "lab-receiver-grip")]
+        let mut endpoint_verified_at = Instant::now();
         if let ActiveCapture::Telemetry(receiver) = &mut active {
             let mut last = settings;
             let mut report_at = Instant::now();
@@ -588,13 +757,25 @@ fn run_with_factory<F: GripOwnerFactory>(
             if grip.state() != SessionState::Running {
                 return Ok(());
             }
+            #[cfg(feature = "lab-receiver-grip")]
+            {
+                validate_active_endpoint(&source, &active, process_target.as_ref())?;
+                endpoint_verified_at = Instant::now();
+            }
             super::report::control(format!(
                 "FLYDIGI_RECEIVER_PCM_INITIALIZED ms={}",
                 init_started.elapsed().as_millis()
             ))?;
+            let deadline = Instant::now() + limit;
+            validation_deadline = Some(deadline);
+            #[cfg(feature = "lab-receiver-grip")]
+            if let GripDriver::Receiver(owner) = &grip
+                && !owner.ready(deadline)
+            {
+                return Err("FLYDIGI_RECEIVER_OUTPUT_READY_REVOKED".into());
+            }
             #[cfg(feature = "lab-receiver-grip")]
             super::report::control("FLYDIGI_RECEIVER_VALIDATION_READY".into())?;
-            validation_deadline = Some(Instant::now() + limit);
             super::report::control("READY".into())?;
         }
         let source_budget = active.source_budget();
@@ -603,7 +784,14 @@ fn run_with_factory<F: GripOwnerFactory>(
         // newer packet may refresh capture but never extend an older peak.
         let mut pending_source_at: Option<Instant> = None;
         let mut last_source_at: Option<Instant> = None;
-        let mut endpoint_check = Instant::now() + super::ENDPOINT_CHECK_PERIOD;
+        // Receiver freshness proof must renew *before* its existing 1s
+        // endpoint TTL; only the PCM thread performs potentially slow COM.
+        let endpoint_period = if validation_limit.is_some() {
+            Duration::from_millis(750)
+        } else {
+            super::ENDPOINT_CHECK_PERIOD
+        };
+        let mut endpoint_check = Instant::now() + endpoint_period;
         let mut report_at = Instant::now();
         let mut rate_started = Instant::now();
         let mut first_capture = validation_limit.is_some();
@@ -640,32 +828,15 @@ fn run_with_factory<F: GripOwnerFactory>(
             }
             grip.host_heartbeat(now);
             if now >= endpoint_check {
-                endpoint_check = now + super::ENDPOINT_CHECK_PERIOD;
-                match &source {
-                    FlydigiSource::System => match super::audio::Capture::default_endpoint_id() {
-                        Ok(id) if id == active.id() => (),
-                        _ => return Err("FLYDIGI_DIRECT_ENDPOINT".into()),
-                    },
-                    FlydigiSource::Process(_) => {
-                        if process_target.as_ref().is_none_or(|target| target.exited()) {
-                            return Err("AUDIO_PROCESS_EXITED".into());
-                        }
-                    }
-                    FlydigiSource::Rear(id, mask) => {
-                        if super::audio::Capture::validate_rear(id, *mask)
-                            .map_or(true, |rate| rate != active.rate())
-                        {
-                            return Err("FLYDIGI_DIRECT_REAR".into());
-                        }
-                    }
-                    FlydigiSource::Telemetry(..) => {
-                        return Err("Telemetry cannot enter PCM loop".into());
-                    }
-                    FlydigiSource::ApexRing(_, _, _) => {
-                        if let ActiveCapture::Ring(ring) = &active {
-                            ring.check_identity()
-                                .map_err(|_| "FLYDIGI_DIRECT_APEX_RING")?;
-                        }
+                validate_active_endpoint(&source, &active, process_target.as_ref())?;
+                // Preserve wired's original check cadence; the receiver's
+                // explicit proof is timestamped only after a successful check.
+                endpoint_check = now + endpoint_period;
+                #[cfg(feature = "lab-receiver-grip")]
+                {
+                    endpoint_verified_at = Instant::now();
+                    if validation_limit.is_some() {
+                        endpoint_check = endpoint_verified_at + endpoint_period;
                     }
                 }
             }
@@ -695,6 +866,13 @@ fn run_with_factory<F: GripOwnerFactory>(
             }
             if grip.state() != SessionState::Running {
                 break;
+            }
+            #[cfg(feature = "lab-receiver-grip")]
+            if let GripDriver::Receiver(owner) = &mut grip
+                && owner.take_consumed()
+            {
+                layers.consume_peaks();
+                pending_source_at = None;
             }
             let capture_started = Instant::now();
             let ring_frames;
@@ -883,7 +1061,25 @@ fn run_with_factory<F: GripOwnerFactory>(
                         || source_at
                             .is_some_and(|at| source_fresh(at, Instant::now(), source_budget)))
             };
-            if grip.on_quantized_authorized(now, levels[0], levels[1], fresh, &mut authorize) {
+            let consumed = match &mut grip {
+                GripDriver::Wired(owner) => {
+                    owner.on_quantized_authorized(now, levels[0], levels[1], fresh, &mut authorize)
+                }
+                #[cfg(feature = "lab-receiver-grip")]
+                GripDriver::Receiver(owner) => {
+                    owner.publish(receiver_output::Permit {
+                        levels,
+                        pcm_at: last_capture,
+                        produced_at: now,
+                        source_at,
+                        endpoint_at: endpoint_verified_at,
+                        generation: expected_generation,
+                        settings: expected_settings,
+                    });
+                    false // A mailbox publish is not a physical output or DSP consume.
+                }
+            };
+            if consumed {
                 layers.consume_peaks();
                 pending_source_at = None;
             }
@@ -921,22 +1117,9 @@ fn run_with_factory<F: GripOwnerFactory>(
         }
         Ok(())
     })();
-    // One cleanup exit for stop, errors, lease loss and failed telemetry.
-    // A dirty output whose zero write cannot be confirmed is never success.
-    grip.stop(Instant::now());
-    if grip.zero_uncertain() {
-        let _ = super::report::control("FLYDIGI_GRIP_CLEAR_UNCONFIRMED".into());
-        return Err("FLYDIGI_GRIP_CLEAR_UNCONFIRMED: zero write could not be confirmed; disconnect or power off the original controller".into());
-    }
-    if grip.zero_write_success() {
-        super::report::control("FLYDIGI_GRIP_CLEAR_OK".into())?;
-    } else {
-        super::report::control("FLYDIGI_GRIP_NO_OUTPUT".into())?;
-    }
-    if let Some(fault) = grip.fault() {
-        return Err(fault.clone().into());
-    }
-    run_result
+    // The receiver worker must finish/zero even if this PCM thread is
+    // suspended. Only the unique owner reports its real cleanup result.
+    grip.finish(run_result)
 }
 
 #[cfg(test)]

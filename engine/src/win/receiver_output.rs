@@ -1,0 +1,1011 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Daiyimo
+//! Wireless validation only: the output thread owns the original exclusive
+//! receiver handle/session. The WASAPI thread only replaces one timestamped
+//! PCM permit. No COM operation, DSP, or producer lock is allowed to hold up
+//! this owner. Windows scheduling/USB/RF are not hard real-time guarantees.
+
+use super::*;
+use crate::protocol::Settings;
+use crate::win::direct_vendor::GripLevel;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, AtomicU64},
+        mpsc::{self, Receiver},
+    },
+    thread::{self, JoinHandle},
+};
+
+const TICK: Duration = Duration::from_millis(5);
+const PRODUCER_TTL: Duration = WASAPI_MAX_SOURCE_AGE;
+const PCM_GAP: Duration = Duration::from_millis(50);
+const PRE_READY_LIMIT: Duration = Duration::from_secs(5);
+const FINISH_LIMIT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy)]
+pub(super) struct Permit {
+    pub(super) levels: [u8; 2],
+    pub(super) pcm_at: Option<Instant>,
+    pub(super) produced_at: Instant,
+    pub(super) source_at: Option<Instant>,
+    pub(super) endpoint_at: Instant,
+    pub(super) settings: Settings,
+    pub(super) generation: u32,
+}
+impl Permit {
+    fn producer_valid(self, now: Instant) -> bool {
+        source_fresh(self.produced_at, now, PRODUCER_TTL)
+            && source_fresh(self.endpoint_at, now, super::super::ENDPOINT_CHECK_PERIOD)
+    }
+    fn source_valid(self, now: Instant) -> bool {
+        self.producer_valid(now)
+            && self.source_at.is_some_and(|at| {
+                at <= self.produced_at
+                    && self
+                        .pcm_at
+                        .is_some_and(|pcm| at <= pcm && pcm <= self.produced_at)
+                    && source_fresh(at, now, WASAPI_MAX_SOURCE_AGE)
+            })
+    }
+}
+#[derive(Clone, Copy, Default)]
+struct Mailbox {
+    ready: Option<Instant>, // absolute 30s deadline; never extended
+    seq: u64,
+    barrier: u64,
+    permit: Option<Permit>,
+}
+struct Shared {
+    mailbox: Mutex<Mailbox>,
+    stop: AtomicBool,
+    state: AtomicU8,
+    sent: AtomicU32,
+    terminal_reported: AtomicBool,
+    writes: AtomicU64,
+    consumed: AtomicU64,
+}
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            mailbox: Mutex::new(Mailbox::default()),
+            stop: AtomicBool::new(false),
+            state: AtomicU8::new(0),
+            sent: AtomicU32::new(0),
+            terminal_reported: AtomicBool::new(false),
+            writes: AtomicU64::new(0),
+            consumed: AtomicU64::new(0),
+        }
+    }
+}
+impl Shared {
+    fn snapshot(&self) -> Option<Mailbox> {
+        // If the producer is suspended while publishing, the old permit's
+        // TTL still expires. Never wait for its lock, even for final stop.
+        self.mailbox.try_lock().ok().map(|m| *m)
+    }
+    fn current(&self, seq: u64, barrier: u64, deadline: Instant, now: Instant) -> bool {
+        !self.stop.load(Ordering::Acquire)
+            && now < deadline
+            && self.snapshot().is_some_and(|m| {
+                m.seq == seq
+                    && m.barrier == barrier
+                    && m.ready == Some(deadline)
+                    && m.permit.is_some_and(|p| p.source_valid(now))
+            })
+            && !self.stop.load(Ordering::Acquire)
+    }
+    fn ready(&self, deadline: Instant) -> bool {
+        let Ok(mut m) = self.mailbox.lock() else {
+            return false;
+        };
+        if self.stop.load(Ordering::Acquire) || m.ready.is_some() {
+            return false;
+        }
+        m.ready = Some(deadline);
+        true
+    }
+    fn offer(&self, permit: Permit) -> bool {
+        let Ok(mut m) = self.mailbox.lock() else {
+            return false;
+        };
+        if self.stop.load(Ordering::Acquire) || m.ready.is_none() {
+            return false;
+        }
+        m.seq = m.seq.saturating_add(1);
+        m.permit = Some(permit);
+        true
+    }
+    fn barrier(&self) {
+        if let Ok(mut m) = self.mailbox.lock() {
+            m.barrier = m.barrier.saturating_add(1);
+            m.permit = None;
+        }
+    }
+    fn report_terminal(&self, marker: &str, error: Option<&str>) {
+        if self.terminal_reported.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = super::super::report::control(marker.into());
+        let _ =
+            super::super::report::control("FLYDIGI_RECEIVER_STOP physical_rf_verified=no".into());
+        if let Some(e) = error {
+            let _ = super::super::report::control(format!(
+                "FLYDIGI_RECEIVER_OUTPUT_END {}",
+                super::super::field(e)
+            ));
+        }
+    }
+    fn publish_metrics<O: OutputTransport>(&self, grip: &mut DirectGripSession<O>) {
+        let level = grip.last_confirmed_output();
+        self.sent.store(
+            u32::from(level.left) | (u32::from(level.right) << 8),
+            Ordering::Release,
+        );
+        self.writes
+            .fetch_add(grip.take_successful_writes(), Ordering::Relaxed);
+    }
+}
+
+trait Authority {
+    /// Every tick uses live host/settings/endpoint generation and process
+    /// lifetime, independent of the capture thread. No COM in this owner.
+    fn inspect(&mut self) -> super::super::Result<(Settings, u32)>;
+    fn permits(&mut self, settings: Settings, generation: u32) -> bool;
+}
+struct HostAuthority {
+    session: Session,
+    lease: LeaseView,
+    lease_name: String,
+    token: u64,
+    parent_birth: u64,
+    process: Option<super::super::audio::ProcessTarget>,
+}
+impl Authority for HostAuthority {
+    fn inspect(&mut self) -> super::super::Result<(Settings, u32)> {
+        if self.session.wait_for_stop(0)? {
+            return Err("FLYDIGI_RECEIVER_HOST_STOP".into());
+        }
+        if self.process.as_ref().is_some_and(|p| p.exited()) {
+            return Err("AUDIO_PROCESS_EXITED".into());
+        }
+        let Some(snapshot) =
+            lease_valid(&self.lease, &self.lease_name, self.token, self.parent_birth)
+        else {
+            return Err("FLYDIGI_DIRECT_LEASE".into());
+        };
+        let Some(settings) = self.session.fresh_settings()? else {
+            return Err("FLYDIGI_RECEIVER_SETTINGS_UNAVAILABLE".into());
+        };
+        Ok((settings, snapshot.endpoint_generation))
+    }
+    fn permits(&mut self, settings: Settings, generation: u32) -> bool {
+        self.inspect()
+            .is_ok_and(|(actual, current)| actual == settings && current == generation)
+            && !self.session.wait_for_stop(0).unwrap_or(true)
+    }
+}
+
+/// Deterministic owner-side state; this exact tick runs on the real output
+/// thread and in synthetic-clock tests. An expired producer/host/endpoint is
+/// terminal. Normal live-producer silence clears once and may later get *new*
+/// PCM on the original owner; neither terminal faults nor stale packets rearm.
+struct Scheduler {
+    opened: Instant,
+    initial_gen: u32,
+    latest: Mailbox,
+    seen_seq: u64,
+    seen_barrier: u64,
+    last_fresh: Option<Instant>,
+    last_seen_pcm: Option<Instant>,
+    last_publish: Option<Instant>,
+    deadline: Option<Instant>,
+}
+impl Scheduler {
+    fn new(now: Instant, generation: u32) -> Self {
+        Self {
+            opened: now,
+            initial_gen: generation,
+            latest: Mailbox::default(),
+            seen_seq: 0,
+            seen_barrier: 0,
+            last_fresh: None,
+            last_seen_pcm: None,
+            last_publish: None,
+            deadline: None,
+        }
+    }
+    fn tick<O: OutputTransport, A: Authority>(
+        &mut self,
+        shared: &Shared,
+        grip: &mut DirectGripSession<O>,
+        authority: &mut A,
+        now: Instant,
+        clock: &mut dyn FnMut() -> Instant,
+    ) -> super::super::Result<bool> {
+        if grip.state() != SessionState::Running || shared.stop.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        if let Some(snapshot) = shared.snapshot() {
+            self.latest = snapshot;
+        }
+        if self.deadline.is_none() {
+            self.deadline = self.latest.ready;
+        }
+        if self.deadline.is_some_and(|end| now >= end) {
+            return Ok(false);
+        }
+        if self.deadline.is_none() && now.saturating_duration_since(self.opened) >= PRE_READY_LIMIT
+        {
+            return Err("FLYDIGI_RECEIVER_PRODUCER_PRE_READY_TIMEOUT".into());
+        }
+        let (settings, generation) = authority.inspect()?;
+        if generation != self.initial_gen {
+            return Err("FLYDIGI_DIRECT_ENDPOINT".into());
+        }
+        let current_gate = gate(&settings, true, u64::from(generation), true);
+        grip.update_gate(now, current_gate);
+        if grip.state() != SessionState::Running {
+            return Ok(false);
+        }
+        grip.host_heartbeat(now);
+        if self.seen_barrier != self.latest.barrier {
+            self.seen_barrier = self.latest.barrier;
+            self.last_fresh = None;
+            grip.invalidate_quantized(now);
+        }
+        let Some(deadline) = self.deadline else {
+            grip.tick_authorized(now, &mut || false);
+            return Ok(grip.state() == SessionState::Running);
+        };
+        let Some(permit) = self.latest.permit else {
+            let ready_at = deadline - Duration::from_secs(30);
+            if now.saturating_duration_since(self.last_publish.unwrap_or(ready_at)) >= PRODUCER_TTL
+            {
+                return Err("FLYDIGI_RECEIVER_PCM_PRODUCER_STALE".into());
+            }
+            grip.tick_authorized(now, &mut || false);
+            return Ok(grip.state() == SessionState::Running);
+        };
+        if !source_fresh(permit.produced_at, now, PRODUCER_TTL) {
+            return Err("FLYDIGI_RECEIVER_PCM_PRODUCER_STALE".into());
+        }
+        if !source_fresh(permit.endpoint_at, now, super::super::ENDPOINT_CHECK_PERIOD) {
+            return Err("FLYDIGI_RECEIVER_ENDPOINT_STALE".into());
+        }
+        self.last_publish = Some(permit.produced_at);
+        if permit.generation != generation {
+            return Err("FLYDIGI_DIRECT_ENDPOINT".into());
+        }
+        let is_new = self.seen_seq != self.latest.seq;
+        self.seen_seq = self.latest.seq;
+        let new_observation = is_new
+            && permit.pcm_at.is_some_and(|at| {
+                at <= permit.produced_at && self.last_seen_pcm.is_none_or(|old| old < at)
+            });
+        if new_observation {
+            self.last_seen_pcm = permit.pcm_at;
+        }
+        // Even a rejected observation cannot be replayed with a renewed
+        // producer timestamp after settings change or an expired packet.
+        if permit.settings != settings {
+            self.last_fresh = None;
+            grip.invalidate_quantized(now);
+            return Ok(grip.state() == SessionState::Running);
+        }
+        let new_pcm = new_observation
+            && permit.source_valid(now)
+            && permit
+                .pcm_at
+                .is_some_and(|at| source_fresh(at, now, PCM_GAP));
+        if new_pcm {
+            self.last_fresh = permit.pcm_at;
+        }
+        if !permit.source_valid(now)
+            || self
+                .last_fresh
+                .is_none_or(|at| !source_fresh(at, now, PCM_GAP))
+        {
+            self.last_fresh = None;
+            grip.invalidate_quantized(now);
+            shared
+                .consumed
+                .fetch_max(self.latest.seq, Ordering::Release);
+            return Ok(grip.state() == SessionState::Running);
+        }
+        let seq = self.latest.seq;
+        let barrier = self.latest.barrier;
+        let mut final_permit = || {
+            shared.current(seq, barrier, deadline, clock())
+                && authority.permits(permit.settings, permit.generation)
+                && shared.current(seq, barrier, deadline, clock())
+                && self
+                    .last_fresh
+                    .is_some_and(|at| source_fresh(at, clock(), PCM_GAP))
+        };
+        if grip.on_quantized_authorized(
+            now,
+            permit.levels[0],
+            permit.levels[1],
+            new_pcm,
+            &mut final_permit,
+        ) {
+            shared.consumed.fetch_max(seq, Ordering::Release);
+        }
+        Ok(grip.state() == SessionState::Running)
+    }
+}
+struct Finished {
+    error: Option<String>,
+}
+fn finish<O: OutputTransport>(
+    shared: &Shared,
+    grip: &mut DirectGripSession<O>,
+    result: super::super::Result<()>,
+    report: bool,
+) -> Finished {
+    // Revoke *before* zero; producer cannot publish or auto-resume once the
+    // unique original owner enters the final transfer/cancellation path.
+    shared.stop.store(true, Ordering::Release);
+    grip.stop(Instant::now());
+    shared.publish_metrics(grip);
+    let (marker, error) = if grip.zero_uncertain() {
+        ("FLYDIGI_GRIP_CLEAR_UNCONFIRMED",
+         Some("FLYDIGI_GRIP_CLEAR_UNCONFIRMED: original-handle zero USB submission uncertain; disconnect or power off the original controller; physical RF stop unverified".to_owned()))
+    } else {
+        (
+            if grip.zero_write_success() {
+                "FLYDIGI_GRIP_CLEAR_OK"
+            } else {
+                "FLYDIGI_GRIP_NO_OUTPUT"
+            },
+            grip.fault()
+                .map(ToString::to_string)
+                .or_else(|| result.err().map(|e| e.to_string())),
+        )
+    };
+    if report {
+        shared.report_terminal(marker, error.as_deref());
+    }
+    shared
+        .state
+        .store(if error.is_some() { 2 } else { 1 }, Ordering::Release);
+    Finished { error }
+}
+fn owner_loop<O: OutputTransport, A: Authority>(
+    shared: &Shared,
+    grip: &mut DirectGripSession<O>,
+    authority: &mut A,
+    generation: u32,
+    report: bool,
+) -> Finished {
+    let mut scheduler = Scheduler::new(Instant::now(), generation);
+    let result = loop {
+        match scheduler.tick(shared, grip, authority, Instant::now(), &mut Instant::now) {
+            Ok(true) => {
+                shared.publish_metrics(grip);
+                thread::park_timeout(TICK);
+            }
+            Ok(false) => break Ok(()),
+            Err(error) => break Err(error),
+        }
+    };
+    finish(shared, grip, result, report)
+}
+
+pub(super) struct Start<'a> {
+    pub(super) name: &'a str,
+    pub(super) parent: u32,
+    pub(super) lease_name: &'a str,
+    pub(super) token: u64,
+    pub(super) parent_birth: u64,
+    pub(super) mapped: &'a str,
+    pub(super) process: Option<&'a str>,
+}
+pub(super) struct Driver {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+    done: Receiver<Finished>,
+    // Producer observes software peak consumption separately from USB writes.
+    consumed: u64,
+    completion: Option<Finished>,
+}
+impl Driver {
+    pub(super) fn start(
+        start: Start<'_>,
+        target: GripTarget,
+        initial_gate: SessionGate,
+        config: GripSessionConfig,
+    ) -> super::super::Result<Self> {
+        let (name, lease_name, mapped, process) = (
+            start.name.to_owned(),
+            start.lease_name.to_owned(),
+            start.mapped.to_owned(),
+            start.process.map(str::to_owned),
+        );
+        let (parent, token, parent_birth) = (start.parent, start.token, start.parent_birth);
+        let shared = Arc::new(Shared::default());
+        let state = Arc::clone(&shared);
+        let (opened, open_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let (finished, done) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("flydigi-receiver-output".into())
+            .spawn(move || {
+                let launch = || -> super::super::Result<_> {
+                    // Re-open only same host named views and exact process identity;
+                    // original vendor File/ProbeLock are created *here* once.
+                    let mut authority = HostAuthority {
+                        session: Session::open_for_direct(&name, parent, parent_birth)?,
+                        lease: LeaseView::open(&lease_name)?,
+                        lease_name,
+                        token,
+                        parent_birth,
+                        process: process
+                            .as_deref()
+                            .map(super::super::audio::ProcessTarget::open)
+                            .transpose()?,
+                    };
+                    let (settings, generation) = authority.inspect()?;
+                    if generation != initial_gate.endpoint_generation as u32
+                        || state.stop.load(Ordering::Acquire)
+                    {
+                        return Err("FLYDIGI_RECEIVER_OUTPUT_START_REVOKED".into());
+                    }
+                    let owner_gate = gate(&settings, true, u64::from(generation), true);
+                    let mut factory =
+                        super::super::direct_vendor::receiver_grip::ReceiverFactory::new(&mapped);
+                    let grip = DirectGripSession::start_with_factory(
+                        &mut factory,
+                        target,
+                        owner_gate,
+                        config,
+                        Instant::now(),
+                    )?;
+                    Ok((grip, authority, generation))
+                };
+                match launch() {
+                    Ok((mut grip, mut authority, generation)) => {
+                        if opened.send(Ok(())).is_err() {
+                            state.stop.store(true, Ordering::Release);
+                        }
+                        let end = owner_loop(&state, &mut grip, &mut authority, generation, true);
+                        let _ = finished.send(end);
+                    }
+                    Err(error) => {
+                        state.stop.store(true, Ordering::Release);
+                        state.state.store(2, Ordering::Release);
+                        let message = error.to_string();
+                        let _ = opened.send(Err(message.clone()));
+                        let _ = finished.send(Finished {
+                            error: Some(message),
+                        });
+                    }
+                }
+            })?;
+        let mut driver = Self {
+            shared,
+            thread: Some(worker),
+            done,
+            consumed: 0,
+            completion: None,
+        };
+        match open_rx.recv_timeout(PRE_READY_LIMIT + Duration::from_secs(2)) {
+            Ok(Ok(())) => Ok(driver),
+            Ok(Err(e)) => {
+                driver.stop();
+                Err(e.into())
+            }
+            Err(_) => {
+                driver.stop();
+                Err("FLYDIGI_RECEIVER_OUTPUT_START_TIMEOUT: no nonzero allowed".into())
+            }
+        }
+    }
+    pub(super) fn ready(&self, deadline: Instant) -> bool {
+        self.shared.ready(deadline)
+    }
+    pub(super) fn state(&self) -> SessionState {
+        match self.shared.state.load(Ordering::Acquire) {
+            0 if !self.shared.stop.load(Ordering::Acquire) => SessionState::Running,
+            2 => SessionState::Faulted,
+            _ => SessionState::Stopped,
+        }
+    }
+    pub(super) fn invalidate(&self) {
+        self.shared.barrier();
+    }
+    pub(super) fn publish(&mut self, permit: Permit) {
+        let _ = self.shared.offer(permit);
+    }
+    pub(super) fn take_consumed(&mut self) -> bool {
+        let count = self.shared.consumed.load(Ordering::Acquire);
+        let changed = count != self.consumed;
+        self.consumed = count;
+        changed
+    }
+    pub(super) fn last_confirmed_output(&self) -> GripLevel {
+        let v = self.shared.sent.load(Ordering::Acquire);
+        GripLevel::new(v as u8, (v >> 8) as u8)
+    }
+    pub(super) fn take_successful_writes(&self) -> u64 {
+        self.shared.writes.swap(0, Ordering::Relaxed)
+    }
+    pub(super) fn revoke(&self) {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(worker) = &self.thread {
+            worker.thread().unpark();
+        }
+    }
+    pub(super) fn stop(&mut self) {
+        self.revoke();
+        if self.completion.is_none() {
+            self.completion = Some(match self.done.recv_timeout(FINISH_LIMIT) {
+                Ok(end) => end,
+                Err(_) => {
+                    let error="FLYDIGI_RECEIVER_OUTPUT_JOIN_TIMEOUT: owner terminal transfer unconfirmed; disconnect or power off controller; physical RF stop unverified".to_owned();
+                    self.shared
+                        .report_terminal("FLYDIGI_GRIP_CLEAR_UNCONFIRMED", Some(&error));
+                    Finished { error: Some(error) }
+                }
+            });
+        }
+        if let Some(t) = self.thread.take()
+            && t.is_finished()
+        {
+            let _ = t.join();
+        }
+    }
+    pub(super) fn finish(&mut self, result: super::super::Result<()>) -> super::super::Result<()> {
+        self.stop();
+        if let Some(Finished { error: Some(error) }) = &self.completion {
+            return Err(error.clone().into());
+        }
+        result
+    }
+}
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub(super) mod tests {
+    use super::*;
+    use crate::win::direct_vendor::{DeviceInfo, LOW_LEVEL, ProbeError, session_error};
+
+    struct Host {
+        settings: Settings,
+        generation: u32,
+        alive: bool,
+        lease_valid: bool,
+        final_valid: bool,
+        process_alive: bool,
+    }
+    impl Default for Host {
+        fn default() -> Self {
+            Self {
+                settings: Settings {
+                    grip_enabled: true,
+                    ..Default::default()
+                },
+                generation: 1,
+                alive: true,
+                lease_valid: true,
+                final_valid: true,
+                process_alive: true,
+            }
+        }
+    }
+    impl Authority for Host {
+        fn inspect(&mut self) -> super::super::super::Result<(Settings, u32)> {
+            if !self.alive {
+                return Err("fake parent exited".into());
+            }
+            if !self.lease_valid {
+                return Err("fake host lease expired".into());
+            }
+            if !self.process_alive {
+                return Err("fake process exited".into());
+            }
+            Ok((self.settings, self.generation))
+        }
+        fn permits(&mut self, settings: Settings, generation: u32) -> bool {
+            self.final_valid && self.inspect().is_ok_and(|v| v == (settings, generation))
+        }
+    }
+
+    #[derive(Default)]
+    struct Radio {
+        writes: Vec<(GripLevel, Instant, thread::ThreadId)>,
+        expire_at: Option<Instant>,
+        uncertain: bool,
+        zero_attempts: u32,
+        terminal: bool,
+        // A vendor read-only query may defer a write; no backlog.
+        busy: bool,
+        notice: Option<mpsc::Sender<GripLevel>>,
+    }
+    struct Fake(Arc<Mutex<Radio>>);
+    impl OutputTransport for Fake {
+        fn verify_info(&mut self) -> Result<DeviceInfo, ProbeError> {
+            Ok(DeviceInfo {
+                device_type: 128,
+                model: "synthetic owner",
+                firmware: [7, 0, 4, 5],
+            })
+        }
+        fn revalidate(&mut self) -> Result<(), ProbeError> {
+            Ok(())
+        }
+        fn health(&mut self, now: Instant) -> Result<(), ProbeError> {
+            let radio = self.0.lock().unwrap();
+            if radio.expire_at.is_some_and(|at| now >= at) {
+                return Err(session_error(
+                    "FLYDIGI_RECEIVER_UID_STALE",
+                    "synthetic proof expired",
+                ));
+            }
+            Ok(())
+        }
+        fn terminal_stop(&mut self) {
+            self.0.lock().unwrap().terminal = true;
+        }
+        fn write_grip(&mut self, level: GripLevel, now: Instant) -> Result<Instant, ProbeError> {
+            let mut radio = self.0.lock().unwrap();
+            if level.is_zero() {
+                radio.zero_attempts += 1;
+                if radio.uncertain {
+                    return Err(session_error(
+                        "FLYDIGI_RECEIVER_ZERO",
+                        "unconfirmed cancellation; overlapping zero not attempted",
+                    ));
+                }
+            } else {
+                assert!(!radio.terminal, "terminal owner wrote nonzero");
+            }
+            radio.writes.push((level, now, thread::current().id()));
+            if let Some(tx) = &radio.notice {
+                let _ = tx.send(level);
+            }
+            if !level.is_zero() && radio.uncertain {
+                return Err(session_error(
+                    "FLYDIGI_HID_CANCEL_UNCONFIRMED",
+                    "synthetic motor completion uncertain",
+                ));
+            }
+            Ok(now)
+        }
+        fn write_grip_authorized(
+            &mut self,
+            level: GripLevel,
+            now: Instant,
+            auth: &mut dyn FnMut() -> bool,
+        ) -> Result<Instant, ProbeError> {
+            if !level.is_zero() {
+                if self.0.lock().unwrap().busy {
+                    return Err(session_error(
+                        "FLYDIGI_GRIP_WRITE_DEFERRED",
+                        "synthetic read-only query",
+                    ));
+                }
+                self.health(now)?;
+                if !auth() {
+                    return Err(session_error(
+                        "FLYDIGI_GRIP_AUTHORIZATION_REVOKED",
+                        "synthetic final authority denied",
+                    ));
+                }
+            }
+            self.write_grip(level, now)
+        }
+        fn emergency_zero(&mut self) -> Result<(), ProbeError> {
+            self.write_grip(GripLevel::ZERO, Instant::now()).map(|_| ())
+        }
+    }
+    fn session(radio: Arc<Mutex<Radio>>, host: &Host, now: Instant) -> DirectGripSession<Fake> {
+        DirectGripSession::start_with_owner(
+            Fake(radio),
+            gate(&host.settings, true, u64::from(host.generation), true),
+            GripSessionConfig {
+                max_level: LOW_LEVEL,
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap()
+    }
+    fn permit(host: &Host, now: Instant, levels: [u8; 2]) -> Permit {
+        Permit {
+            levels,
+            pcm_at: Some(now),
+            produced_at: now,
+            source_at: Some(now),
+            endpoint_at: now,
+            settings: host.settings,
+            generation: host.generation,
+        }
+    }
+    fn tick(
+        s: &mut Scheduler,
+        shared: &Shared,
+        grip: &mut DirectGripSession<Fake>,
+        host: &mut Host,
+        now: Instant,
+    ) -> super::super::super::Result<bool> {
+        s.tick(shared, grip, host, now, &mut || now)
+    }
+    fn levels(radio: &Arc<Mutex<Radio>>) -> Vec<GripLevel> {
+        radio.lock().unwrap().writes.iter().map(|x| x.0).collect()
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_output_owner_real_thread_zeros_while_producer_frozen_950ms() {
+        let shared = Arc::new(Shared::default());
+        let radio = Arc::new(Mutex::new(Radio::default()));
+        let (writes, rx) = mpsc::channel();
+        radio.lock().unwrap().notice = Some(writes);
+        let now = Instant::now();
+        let host = Host::default();
+        assert!(shared.ready(now + Duration::from_secs(30)));
+        assert!(shared.offer(permit(&host, now, [26, 3])));
+        let (worker_shared, worker_radio) = (Arc::clone(&shared), Arc::clone(&radio));
+        let (done, completed) = mpsc::sync_channel(1);
+        let owner = thread::spawn(move || {
+            let mut host = host;
+            let mut grip = session(worker_radio, &host, Instant::now());
+            let end = owner_loop(&worker_shared, &mut grip, &mut host, 1, false);
+            done.send(end).unwrap();
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            GripLevel::new(26, 3)
+        );
+        // Worst case: capture/DSP producer is suspended while holding its
+        // publication lock. The unique output owner must still clear and
+        // terminate independently. Keep the producer frozen for 950ms.
+        let guard = shared.mailbox.lock().unwrap();
+        let began = Instant::now();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(500)).unwrap(),
+            GripLevel::ZERO
+        );
+        let end = completed.recv_timeout(Duration::from_millis(500)).unwrap();
+        assert!(end.error.unwrap().contains("STALE"));
+        assert!(began.elapsed() < Duration::from_millis(950));
+        thread::sleep(Duration::from_millis(950).saturating_sub(began.elapsed()));
+        drop(guard);
+        owner.join().unwrap();
+        let host = Host::default();
+        assert!(!shared.offer(permit(&host, Instant::now(), [26, 26])));
+        assert!(!shared.ready(Instant::now() + Duration::from_secs(30)));
+        let r = radio.lock().unwrap();
+        assert_eq!(r.writes.len(), 2);
+        assert_eq!(r.writes[0].2, r.writes[1].2);
+        assert_ne!(r.writes[0].2, thread::current().id());
+        assert_eq!(r.zero_attempts, 1);
+        assert!(r.terminal);
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_output_owner_hard_deadline_and_host_device_loss_are_terminal() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for reason in 0..6 {
+            let shared = Shared::default();
+            let radio = Arc::new(Mutex::new(Radio::default()));
+            let mut host = Host::default();
+            let now = at(29_900);
+            let mut grip = session(Arc::clone(&radio), &host, now);
+            let mut s = Scheduler::new(now, 1);
+            assert!(shared.ready(at(30_000)));
+            assert!(shared.offer(permit(&host, now, [9, 26])));
+            assert!(tick(&mut s, &shared, &mut grip, &mut host, now).unwrap());
+            assert_eq!(levels(&radio), [GripLevel::new(9, 26)]);
+            let boundary = if reason == 0 { at(30_000) } else { at(29_950) };
+            assert!(shared.offer(permit(&host, boundary, [26, 26])));
+            match reason {
+                0 => (), // producer and host stay fresh; hard deadline wins.
+                1 => host.alive = false,
+                2 => host.lease_valid = false,
+                3 => host.process_alive = false,
+                4 => host.generation = 2,
+                5 => radio.lock().unwrap().expire_at = Some(boundary),
+                _ => unreachable!(),
+            }
+            let result = tick(&mut s, &shared, &mut grip, &mut host, boundary);
+            assert!(
+                !matches!(result, Ok(true)),
+                "reason {reason} was not terminal"
+            );
+            let end = finish(&shared, &mut grip, result.map(|_| ()), false);
+            if reason == 0 {
+                assert!(end.error.is_none());
+            } else {
+                assert!(end.error.is_some());
+            }
+            assert_eq!(levels(&radio), [GripLevel::new(9, 26), GripLevel::ZERO]);
+            assert_eq!(radio.lock().unwrap().zero_attempts, 1);
+            assert!(!shared.offer(permit(&Host::default(), at(60_000), [26, 26])));
+            assert!(!tick(&mut s, &shared, &mut grip, &mut host, at(60_000)).unwrap());
+        }
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_output_owner_latest_slot_never_renews_stale_pcm_or_replays_revoked_settings() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let shared = Shared::default();
+        let radio = Arc::new(Mutex::new(Radio::default()));
+        let mut host = Host::default();
+        let mut grip = session(Arc::clone(&radio), &host, t);
+        let mut s = Scheduler::new(t, 1);
+        assert!(shared.ready(t + Duration::from_secs(30)));
+        radio.lock().unwrap().busy = true;
+        assert!(shared.offer(permit(&host, t, [26, 1])));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
+        assert!(levels(&radio).is_empty());
+        assert_eq!(shared.consumed.load(Ordering::Acquire), 0);
+        // Latest only: the old pending value is not replayed after a query.
+        assert!(shared.offer(permit(&host, at(10), [2, 26])));
+        assert!(shared.offer(permit(&host, at(20), [255, 7])));
+        radio.lock().unwrap().busy = false;
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(20)).unwrap());
+        assert_eq!(levels(&radio), [GripLevel::new(LOW_LEVEL, 7)]);
+        assert!(shared.consumed.load(Ordering::Acquire) > 0);
+        let mut stale = permit(&host, at(70), [26, 26]);
+        stale.source_at = Some(t);
+        stale.pcm_at = Some(at(20));
+        assert!(shared.offer(stale));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(70)).unwrap());
+        assert_eq!(
+            levels(&radio),
+            [GripLevel::new(LOW_LEVEL, 7), GripLevel::ZERO]
+        );
+        // Renewed producer timestamp alone cannot revive the old PCM.
+        stale.produced_at = at(90);
+        stale.endpoint_at = at(90);
+        assert!(shared.offer(stale));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(90)).unwrap());
+        assert_eq!(levels(&radio).len(), 2);
+        // A new settings generation is denied independently of producer.
+        let rejected = permit(&host, at(120), [26, 26]);
+        host.settings.grip[0].gain = 0.07;
+        assert!(shared.offer(rejected));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(120)).unwrap());
+        host.settings = rejected.settings;
+        let mut replay = rejected;
+        replay.produced_at = at(130);
+        replay.endpoint_at = at(130);
+        assert!(shared.offer(replay));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(130)).unwrap());
+        assert_eq!(levels(&radio).len(), 2);
+        // Unrelated mailbox barrier/idle heartbeat never create a motor
+        // packet. A *genuinely* new PCM may resume a live silent session.
+        shared.barrier();
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(135)).unwrap());
+        // A producer can be healthy for far longer than the 100ms
+        // freeze threshold without any valid PCM: silence is not a fault.
+        for ms in (140..=1090).step_by(10) {
+            let mut idle = permit(&host, at(ms), [26, 26]);
+            idle.pcm_at = None;
+            idle.source_at = None;
+            idle.endpoint_at = if ms < 750 { t } else { at(750) };
+            assert!(shared.offer(idle));
+            assert!(tick(&mut s, &shared, &mut grip, &mut host, at(ms)).unwrap());
+            assert_eq!(levels(&radio).len(), 2);
+        }
+        assert_eq!(radio.lock().unwrap().zero_attempts, 1);
+        let mut resumed = permit(&host, at(1100), [3, 9]);
+        resumed.endpoint_at = at(750);
+        assert!(shared.offer(resumed));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(1100)).unwrap());
+        assert_eq!(levels(&radio)[2], GripLevel::new(3, 9));
+        shared.stop.store(true, Ordering::Release);
+        let result = tick(&mut s, &shared, &mut grip, &mut host, at(1110));
+        assert!(!result.unwrap());
+        assert!(finish(&shared, &mut grip, Ok(()), false).error.is_none());
+        assert_eq!(radio.lock().unwrap().zero_attempts, 2);
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_output_owner_uncertain_cancel_never_overlaps_zero_or_reopens() {
+        let t = Instant::now();
+        let shared = Shared::default();
+        let radio = Arc::new(Mutex::new(Radio {
+            uncertain: true,
+            ..Default::default()
+        }));
+        let mut host = Host::default();
+        let mut grip = session(Arc::clone(&radio), &host, t);
+        let mut s = Scheduler::new(t, 1);
+        assert!(shared.ready(t + Duration::from_secs(30)));
+        assert!(shared.offer(permit(&host, t, [26, 0])));
+        assert!(!tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
+        let end = finish(&shared, &mut grip, Ok(()), false);
+        assert!(end.error.unwrap().contains("CLEAR_UNCONFIRMED"));
+        assert!(grip.zero_uncertain());
+        assert_eq!(levels(&radio), [GripLevel::new(26, 0)]);
+        assert_eq!(radio.lock().unwrap().zero_attempts, 1);
+        assert!(!shared.offer(permit(&host, t + Duration::from_millis(100), [0, 26])));
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_output_owner_final_permit_rechecks_absolute_deadline_endpoint_and_host() {
+        let t = Instant::now();
+        let shared = Shared::default();
+        let radio = Arc::new(Mutex::new(Radio::default()));
+        let mut host = Host::default();
+        let mut grip = session(Arc::clone(&radio), &host, t);
+        let mut s = Scheduler::new(t, 1);
+        let deadline = t + Duration::from_secs(30);
+        assert!(shared.ready(deadline));
+        let now = deadline - Duration::from_millis(5);
+        assert!(shared.offer(permit(&host, now, [26, 26])));
+        // A clock jump across the boundary during final auth never sends.
+        assert!(
+            s.tick(&shared, &mut grip, &mut host, now, &mut || deadline)
+                .unwrap()
+        );
+        assert!(levels(&radio).is_empty());
+        assert!(!tick(&mut s, &shared, &mut grip, &mut host, deadline).unwrap());
+        let end = finish(&shared, &mut grip, Ok(()), false);
+        assert!(end.error.is_none());
+        assert!(levels(&radio).is_empty());
+        assert_eq!(radio.lock().unwrap().zero_attempts, 0);
+        // Endpoint proof remains absolute; producer heartbeats cannot renew it.
+        let shared = Shared::default();
+        let mut grip = session(Arc::clone(&radio), &host, t);
+        let mut s = Scheduler::new(t, 1);
+        assert!(shared.ready(deadline));
+        let mut p = permit(&host, t + Duration::from_secs(1), [26, 26]);
+        p.endpoint_at = t;
+        assert!(shared.offer(p));
+        let result = tick(
+            &mut s,
+            &shared,
+            &mut grip,
+            &mut host,
+            t + Duration::from_secs(1),
+        );
+        assert!(
+            finish(&shared, &mut grip, result.map(|_| ()), false)
+                .error
+                .unwrap()
+                .contains("ENDPOINT_STALE")
+        );
+        assert!(levels(&radio).is_empty());
+        // Final host reads can revoke after a scheduler tick's earlier
+        // successful inspect. No same-slot replay after revocation.
+        let shared = Shared::default();
+        let mut grip = session(Arc::clone(&radio), &host, t);
+        let mut s = Scheduler::new(t, 1);
+        assert!(shared.ready(deadline));
+        assert!(shared.offer(permit(&host, t, [26, 26])));
+        host.final_valid = false;
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
+        assert!(levels(&radio).is_empty());
+        host.final_valid = true;
+        assert!(
+            tick(
+                &mut s,
+                &shared,
+                &mut grip,
+                &mut host,
+                t + Duration::from_millis(5)
+            )
+            .unwrap()
+        );
+        assert!(levels(&radio).is_empty());
+        assert!(finish(&shared, &mut grip, Ok(()), false).error.is_none());
+    }
+    // Compiled only into the explicitly gated lab executable. This invokes
+    // exactly the same synthetic scheduler/transport tests as cargo test,
+    // including a real concurrent freeze. It never opens a Windows device.
+    pub(in crate::win::flydigi_direct) fn software_self_test() {
+        receiver_output_owner_real_thread_zeros_while_producer_frozen_950ms();
+        receiver_output_owner_hard_deadline_and_host_device_loss_are_terminal();
+        receiver_output_owner_latest_slot_never_renews_stale_pcm_or_replays_revoked_settings();
+        receiver_output_owner_uncertain_cancel_never_overlaps_zero_or_reopens();
+        receiver_output_owner_final_permit_rechecks_absolute_deadline_endpoint_and_host();
+    }
+}

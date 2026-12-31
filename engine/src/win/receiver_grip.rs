@@ -1487,7 +1487,7 @@ mod hardware {
             let arb = Arc::clone(&watch.arb);
             let _priority = ZeroPriority::enter(&arb);
             self.owner.gap();
-            let _transaction = bounded_zero_lock(&arb)?;
+            let _transaction = arb.output_result(bounded_zero_lock(&arb))?;
             if arb.poisoned.load(Ordering::Acquire) {
                 return Err(error(
                     "FLYDIGI_RECEIVER_ZERO",
@@ -2026,6 +2026,7 @@ fn offline_continuous_self_test() -> ProbeResult<()> {
 #[cfg(feature = "lab-receiver-grip")]
 pub(in crate::win) fn continuous_software_self_test() -> super::super::Result<()> {
     offline_continuous_self_test()?;
+    super::super::flydigi_direct::receiver_output_software_self_test();
     println!("receiver_continuous_selftest=passed hardware=false");
     Ok(())
 }
