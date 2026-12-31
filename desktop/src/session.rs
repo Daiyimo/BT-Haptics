@@ -4189,6 +4189,244 @@ X","rearChannelMask":0x33}),
         }
     }
 
+    // Exercise the actual monitor's two pipe readers, real lease map and
+    // endpoint settings publication. The mock producer never opens a HID
+    // device, WASAPI, or an application profile directory.
+    #[cfg(feature = "wireless-receiver-lab")]
+    fn receiver_monitor_fixture(engine: Option<&Path>, scenario: &str, revoked: bool) {
+        let root = sandbox();
+        let id = Uuid::new_v4();
+        let name = format!("APEX5Studio_{}", id.simple());
+        let lease_name = format!("{}{}", crate::flydigi_lease::PREFIX, id.simple());
+        let token = id.as_u128() as u64;
+        assert_ne!(token, 0);
+        let birth = platform::start_time().unwrap();
+        let (session, shared) = fake_session(&id.to_string());
+        {
+            let mut r = shared.lock().unwrap();
+            r.mode = Mode::Audio;
+            r.start_kind = StartKind::ReceiverValidation;
+            r.device = flydigi_device();
+            r.device["receiverGrip"] = json!({"identityCandidate":true});
+            r.device["directGripCandidate"] = json!(false);
+            r.device["channelCount"] = json!(0);
+            r.profile = config::defaults(&r.device)["profile"].clone();
+            r.profile["flydigiInputSource"] = json!("process");
+            r.profile["audioSourceExplicit"] = json!(false);
+            r.profile["sourceMode"] = json!("custom");
+            r.gains = json!({});
+            r.flags = config::audio_flags(&r.device, &r.profile).unwrap();
+            r.link = Some(Link::audio(&name).unwrap());
+            r.direct_lease = Some(FlydigiLease::new(&lease_name, token, birth).unwrap());
+            r.status = idle();
+            r.status["state"] = json!("starting");
+            r.status["workerActive"] = json!(true);
+            r.status["sessionId"] = json!(id.to_string());
+            r.status["receiverValidation"] = json!(true);
+            r.status["directGripClear"] = json!("pending");
+            r.status["directGripOwnerVerified"] = json!(false);
+            r.status["directGripContinuousVerified"] = json!(false);
+            r.status["directGripMaxLevel"] = json!(26);
+            r.status["audioSourceScope"] = json!("process");
+            r.status["flydigiRequestedSource"] = json!("process");
+            publish(&r).unwrap();
+        }
+        let mut command = if let Some(engine) = engine {
+            let mut cmd = hidden(engine);
+            cmd.args([
+                "--self-test-wireless-host-monitor-v1",
+                &name,
+                &std::process::id().to_string(),
+                &lease_name,
+                &format!("{token:016x}"),
+                &birth.to_string(),
+                scenario,
+            ]);
+            cmd
+        } else {
+            let mut cmd = hidden(&std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "session::tests::receiver_validation_host_monitor_fixture_child",
+                "--ignored",
+                "--nocapture",
+            ]);
+            cmd.env("BT_PRIVATE_RECEIVER_MONITOR_FIXTURE", scenario);
+            cmd
+        };
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let watch = shared.clone();
+        let log_root = root.clone();
+        let handle = thread::spawn(move || monitor(child, watch, log_root, id));
+        let mut ready_active = false;
+        let mut invalid_while_running = false;
+        let mut wrong_generation = false;
+        let mut published = false;
+        let mut normal_lease_lost = false;
+        while !handle.is_finished() {
+            {
+                let r = shared.lock().unwrap();
+                if let Some(lease) = &r.direct_lease {
+                    use crate::flydigi_lease as schema;
+                    let state = lease.map.get(schema::STATE_OFFSET) as u32;
+                    wrong_generation |= lease.map.get(schema::ENDPOINT_GENERATION_OFFSET) != 1;
+                    let live = r.status["running"] == true;
+                    ready_active |= live && state == schema::STATE_ACTIVE;
+                    invalid_while_running |= live && state == schema::STATE_INVALID;
+                    normal_lease_lost |= !revoked && state == schema::STATE_INVALID;
+                    if let Some(link) = &r.link {
+                        published |= live
+                            && link.map.get(abi::PLAYBACK_GENERATION) == 1
+                            && r.status["playbackGainPending"] == false;
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        handle.join().unwrap();
+        let status = session.status();
+        let log = fs::read_to_string(root.join("logs").join(format!("session-{id}.log"))).unwrap();
+        let error = shared.lock().unwrap().error.clone();
+        assert!(!wrong_generation, "{scenario}: lease epoch mutated\n{log}");
+        assert!(
+            ready_active && published,
+            "{scenario}: no READY with live lease and published endpoint settings\n{log}"
+        );
+        assert!(
+            !session.active(),
+            "{scenario}: monitor leaked session ownership"
+        );
+        assert_eq!(status["directGripContinuousVerified"], false);
+        assert_eq!(status["directGripClear"], "no-output", "{scenario}\n{log}");
+        if revoked {
+            assert!(
+                invalid_while_running || (engine.is_some() && log.contains("lease_revoked=yes")),
+                "{scenario}: no live lease revocation before child exit\n{log}"
+            );
+            assert_eq!(status["state"], "error", "{scenario}\n{log}");
+            assert!(
+                error.contains("FLYDIGI_RECEIVER_HOST_IPC_SYNTHETIC_FATAL"),
+                "{scenario}: {error}\n{log}"
+            );
+        } else {
+            assert!(
+                !normal_lease_lost,
+                "normal stdout revoked the lease before process exit\n{log}"
+            );
+            assert_eq!(status["state"], "stopped", "{scenario}\n{log}");
+            assert!(
+                error.is_empty(),
+                "normal report was classified as stderr: {error}\n{log}"
+            );
+        }
+        if engine.is_some() {
+            assert!(
+                log.contains("FLYDIGI_RECEIVER_HOST_IPC_TEST")
+                    && log.contains("hardware=false")
+                    && log.contains(if revoked {
+                        "lease_revoked=yes"
+                    } else {
+                        "lease_revoked=no"
+                    }),
+                "{scenario}: missing independent engine fixture result\n{log}"
+            );
+            let summary = log
+                .lines()
+                .find(|line| line.contains("FLYDIGI_RECEIVER_HOST_IPC_TEST"))
+                .unwrap();
+            let count = |name: &str| {
+                summary
+                    .split_ascii_whitespace()
+                    .find_map(|s| s.strip_prefix(name)?.parse::<u32>().ok())
+                    .unwrap_or_default()
+            };
+            assert!(
+                count("synthetic_nonzero=") > 0 && count("synthetic_zero=") > 0,
+                "{scenario}: no actual mock DSP write/zero evidence\n{log}"
+            );
+            println!("{summary}");
+        }
+        assert!(
+            log.contains("FLYDIGI_RECEIVER_WATCHDOG_STARTED")
+                && log.contains("AUDIO_ENDPOINT 1")
+                && log.contains("AUDIO_WAKE event")
+                && log.contains("FLYDIGI_RECEIVER_VALIDATION_READY"),
+            "{scenario}: fixture did not exercise the startup report sequence\n{log}"
+        );
+        // The uniquely allocated temp directory is not a user profile or repo.
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "wireless-receiver-lab")]
+    #[ignore = "test binary subprocess entry only; never opens real devices"]
+    fn receiver_validation_host_monitor_fixture_child() {
+        // Only launched by the parent monitor test, with explicit scenario.
+        let Ok(scenario) = env::var("BT_PRIVATE_RECEIVER_MONITOR_FIXTURE") else {
+            return;
+        };
+        assert!(matches!(scenario.as_str(), "normal" | "failure"));
+        println!();
+        // Match the independent engine fixture's protocol; its real report
+        // channel is exercised separately by the Release integration test.
+        let marker =
+            "FLYDIGI_RECEIVER_WATCHDOG_STARTED input_ttl_ms=250 uid_ttl_ms=500 pnp_ttl_ms=250";
+        println!("{marker}");
+        println!("AUDIO_ENDPOINT 1\tsynthetic-process:test.exe\tSynthetic");
+        println!("AUDIO_WAKE event");
+        println!("FLYDIGI_RECEIVER_VALIDATION_READY");
+        println!("READY");
+        thread::sleep(Duration::from_millis(250));
+        if scenario != "normal" {
+            eprintln!("FLYDIGI_RECEIVER_WATCHDOG_STOP: FLYDIGI_RECEIVER_HOST_IPC_SYNTHETIC_FATAL");
+            thread::sleep(Duration::from_millis(500));
+        }
+        println!("FLYDIGI_GRIP_NO_OUTPUT");
+        if scenario != "normal" {
+            std::process::exit(1);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "wireless-receiver-lab")]
+    fn receiver_validation_host_monitor_subprocess_distinguishes_diagnostic_and_fault() {
+        receiver_monitor_fixture(None, "normal", false);
+        receiver_monitor_fixture(None, "failure", true);
+    }
+
+    // Stronger integration: launched against the freshly built lab engine,
+    // not a fake console line generator. That separate executable uses the
+    // real report pump, scheduler, IPC readers and a mock transport only.
+    #[test]
+    #[cfg(feature = "wireless-receiver-lab")]
+    #[ignore = "explicit lab Release engine path required; mock transport only"]
+    fn receiver_validation_host_monitor_real_engine_fixture() {
+        let engine = PathBuf::from(
+            env::var_os("BT_RECEIVER_HOST_FIXTURE_ENGINE")
+                .expect("provide the freshly built lab-only test engine"),
+        );
+        assert!(engine.is_absolute() && engine.is_file());
+        assert!(
+            engine
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("bt-haptics-engine.exe"))
+        );
+        let data = fs::read(&engine).unwrap();
+        let marker = b"--self-test-wireless-host-monitor-v1";
+        assert!(
+            data.windows(marker.len()).any(|w| w == marker),
+            "not the explicitly compiled receiver lab fixture"
+        );
+        receiver_monitor_fixture(Some(&engine), "normal", false);
+        receiver_monitor_fixture(Some(&engine), "failure", true);
+    }
+
     #[test]
     fn direct_grip_stop_evidence_is_not_inferred_from_process_exit() {
         for (marker, expected) in [
