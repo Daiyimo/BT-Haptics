@@ -41,8 +41,6 @@ try {
     if ($initial.Dirty) { throw 'Source worktree is dirty. Commit or create an isolated clean candidate before packaging.' }
     & ./tools/build-engine.ps1
     # A failed contract must stop publication before any existing root launcher is touched.
-    & $Python -X utf8 -B tests/test_acceptance_contract.py
-    if ($LASTEXITCODE) { throw 'Acceptance-gate self-test failed.' }
     & $Python -X utf8 -B tools/acceptance_contract.py source
     if ($LASTEXITCODE) { throw 'Source contracts failed.' }
     # A separate, freshly linked lab engine must pass the actual Desktop

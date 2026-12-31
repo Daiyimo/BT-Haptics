@@ -32,6 +32,10 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(gate.parse_passes("web", tap), {"individual case", "file.test.mjs"})
         cargo = "test path::actual ... ok\ntest path::ignored ... ignored, needs hardware\n"
         self.assertEqual(gate.parse_passes("engine", cargo), {"path::actual"})
+        cases = ("test_actual (__main__.ContractTest.test_actual) ... ok\n"
+                 "test_missing (__main__.ContractTest.test_missing) ... skipped 'Windows only'\n"
+                 "test_alias (__main__.ContractTest.test_actual) ... ok\n")
+        self.assertEqual(gate.parse_passes("packaging", cases), {"__main__.ContractTest.test_actual"})
 
     def test_case_stream_is_separate_from_concurrent_diagnostics(self):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -137,7 +141,8 @@ class ContractTest(unittest.TestCase):
         quiet = "receiver_zero_position_silence_evidence hardware=false quiet_batches=200 late_changes=175 quiet_zero=1 final_zero=1\n"
         daily = "receiver_daily_virtual_fifteen_minute_selftest=passed hardware=false nonzero_writes=12750 max_level=26 hard_deadline_secs=900 terminal_zero=1\n"
         refusal = subprocess.CompletedProcess([], 1, "", gate.DAILY_REFUSAL)
-        good = subprocess.CompletedProcess([], 0, dynamic + zero + silence + quiet + daily + "receiver_continuous_selftest=passed hardware=false\n", "")
+        terminal = "receiver_terminal_stop_race_selftest=passed hardware=false zero_priority=true fault_preserved=true\n"
+        good = subprocess.CompletedProcess([], 0, dynamic + zero + silence + quiet + daily + terminal + "receiver_continuous_selftest=passed hardware=false\n", "")
         no_consent = subprocess.CompletedProcess([], 1, "", "Usage:")
         no_identity = subprocess.CompletedProcess([], 1, "", "FLYDIGI_PROCESS_CAPTURE_IDENTITY")
         with patch.object(gate, "RECEIVER_VALIDATION_MARKER", b"def test_lab_runtime"):
@@ -160,6 +165,13 @@ class ContractTest(unittest.TestCase):
                 invalid_daily = subprocess.CompletedProcess([], 0, good.stdout.replace(daily, wrong), "")
                 with patch.object(gate.subprocess, "run", side_effect=[refusal, pulse, invalid_daily]):
                     with self.assertRaisesRegex(ValueError, "daily model lacks"):
+                        gate.lab_engine(exe)
+            for wrong in ("", terminal.replace("zero_priority=true", "zero_priority=false"),
+                          terminal.replace("fault_preserved=true", "fault_preserved=false"),
+                          terminal.replace("hardware=false", "hardware=true"), terminal + terminal):
+                invalid_terminal = subprocess.CompletedProcess([], 0, good.stdout.replace(terminal, wrong), "")
+                with patch.object(gate.subprocess, "run", side_effect=[refusal, pulse, invalid_terminal]):
+                    with self.assertRaisesRegex(ValueError, "stop race lacks"):
                         gate.lab_engine(exe)
         baseline = dynamic + zero + silence + quiet
         gate.verify_dynamic_evidence(baseline)
@@ -303,4 +315,6 @@ Reject 'missing' 'Missing PadLink'
 
 
 if __name__ == "__main__":
-    unittest.main()
+    # Keep only the actual passed unittest lines on stdout. The source gate
+    # checks the exact packaging regression name, not a skipped test or count.
+    unittest.main(testRunner=unittest.TextTestRunner(stream=sys.stdout, verbosity=2, buffer=True))

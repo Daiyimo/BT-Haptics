@@ -322,6 +322,41 @@
           "lab candidate exposes experiment controls but no daily start"
         ]
       }
+    },
+    {
+      "id": "WIRELESS-STOP-02",
+      "requirement": "显式停止与UID/PnP/输入观察器的晚到故障独立记账；原owner先归零，不等待观测器才清零；有界收集终态，已知故障优先于未确认或STOP。不能误把退出0、成功USB写入、迟到清零或管道尾部故障当成正常停止；正常停止不误报，真实物理停止仍无RF回执。",
+      "mustPass": {
+        "engineReceiverRuntime": [
+          "win::direct_vendor::receiver_grip::hardware::receiver_terminal_observers_preserve_inflight_faults_and_bound_unsettled_workers",
+          "win::direct_vendor::receiver_grip::hardware::receiver_terminal_cutoff_distinguishes_real_expiry_from_stop_idle_and_retains_observed_faults",
+          "win::direct_vendor::receiver_grip::hardware::receiver_terminal_known_fault_outweighs_other_observer_lock_contention",
+          "win::direct_vendor::receiver_grip::hardware::receiver_terminal_observer_panic_is_unconfirmed_not_clean_stop",
+          "win::flydigi_direct::receiver_output::tests::receiver_terminal_stop_concurrent_observer_fault_cannot_be_normalized_and_zero_remains_unique",
+          "win::flydigi_direct::receiver_output::tests::receiver_late_producer_stop_cannot_reclassify_prior_owner_fault"
+        ],
+        "engineReceiverLab": [
+          "win::direct_vendor::receiver_grip::hardware::receiver_terminal_observers_preserve_inflight_faults_and_bound_unsettled_workers",
+          "win::direct_vendor::receiver_grip::hardware::receiver_terminal_cutoff_distinguishes_real_expiry_from_stop_idle_and_retains_observed_faults",
+          "win::direct_vendor::receiver_grip::hardware::receiver_terminal_known_fault_outweighs_other_observer_lock_contention",
+          "win::direct_vendor::receiver_grip::hardware::receiver_terminal_observer_panic_is_unconfirmed_not_clean_stop",
+          "win::flydigi_direct::receiver_output::tests::receiver_terminal_stop_concurrent_observer_fault_cannot_be_normalized_and_zero_remains_unique",
+          "win::flydigi_direct::receiver_output::tests::receiver_late_producer_stop_cannot_reclassify_prior_owner_fault"
+        ],
+        "desktopReceiverProcess": [
+          "session::tests::receiver_daily_stop_drains_late_watchdog_fault_before_terminal_success",
+          "session::tests::receiver_daily_stop_clear_uncertain_and_normal_stop_are_independent"
+        ]
+      }
+    },
+    {
+      "id": "BUILD-PADLINK-02",
+      "requirement": "无线候选必须从冻结源码重新构建PadLink；不执行、不嵌入外来桥接EXE。PadLink清单绑定版本、特性、提交或明确未知、SHA和大小；旧清单、缺失、失配或替换二进制须阻断，最终PE内嵌证据另行核对。",
+      "mustPass": {
+        "packaging": [
+          "__main__.ContractTest.test_padlink_manifest_is_actual_source_build_and_rejects_foreign_or_changed_bytes"
+        ]
+      }
     }
   ],
   "manual": [

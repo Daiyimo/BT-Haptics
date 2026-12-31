@@ -56,8 +56,6 @@ jobs:
           & ./tools/test-bridge-output.ps1 -Preview "$PWD/artifacts/test-link/KunpengBridge.Preview.exe" -Engine "$PWD/engine/target/release/bt-haptics-engine.exe"
       - name: Historical contracts (Rust + Web; deleted or skipped anchors fail)
         run: |
-          python -X utf8 -B tests/test_acceptance_contract.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -X utf8 -B tools/acceptance_contract.py source
       - name: Link and test the separate wireless validation engine and real host IPC (fake only)
         run: |

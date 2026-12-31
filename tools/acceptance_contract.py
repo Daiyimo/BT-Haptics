@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -13,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "tests/acceptance-contract.json").read_text("utf-8"))
 SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "desktopReceiverLab", "receiverHostIntegration",
           "engineReceiverRuntime", "desktopReceiverProcess", "receiverDailyHostIntegration", "web", "browser",
-          "browserReceiverProcess", "browserReceiverLab"}
+          "browserReceiverProcess", "browserReceiverLab", "packaging"}
 OEM_HASH = "923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320"
 OEM_LENGTH = 146667
 RECEIVER_VALIDATION_MARKER = b'FLYDIGI_RECEIVER_VALIDATION_READY'
@@ -57,6 +58,8 @@ def parse_passes(suite, output):
     if suite == "web":
         return {m[1] for m in re.finditer(r"^ok \d+ - (.+?)\s*$", output, re.M)
                 if not re.search(r"\s#\s*(SKIP|TODO)\b", m[1], re.I)}
+    if suite == "packaging":
+        return {m[2] for m in re.finditer(r"^(test_\w+) \((__main__\.ContractTest\.\1)\) \.\.\. ok\s*$", output, re.M)}
     return {m[1] for m in re.finditer(r"^test (\S+) \.\.\. ok\s*$", output, re.M)}
 
 
@@ -76,6 +79,8 @@ def run(command, env=None, timeout=None):
 
 
 def source():
+    output = run([sys.executable, "-X", "utf8", "-B", "tests/test_acceptance_contract.py"])
+    verify("packaging", parse_passes("packaging", output))
     # Unit tests use isolated disposable fixtures. Do not use this staging directory
     # for the ordinary-profile launcher gate, which must exercise the real final path.
     work = ROOT / "artifacts"
@@ -218,10 +223,13 @@ def lab_engine(engine):
                                p.stdout, re.M)
             require(len(daily) == 1 and int(daily[0][0]) >= 10000 and int(daily[0][1]) == 26,
                     "linked software daily model lacks bounded 900s paced dynamic evidence or terminal zero")
+            terminal = "receiver_terminal_stop_race_selftest=passed hardware=false zero_priority=true fault_preserved=true"
+            require(p.stdout.splitlines().count(terminal) == 1,
+                    "linked software stop race lacks zero priority and preserved terminal fault evidence")
             for line in p.stdout.splitlines():
                 if line.startswith(("receiver_dynamic_process_pcm_selftest=", "receiver_zero_position_process_pcm_selftest=",
                                     "receiver_zero_position_silence_process_pcm_selftest=", "receiver_zero_position_silence_evidence ",
-                                    "receiver_daily_virtual_fifteen_minute_selftest=")):
+                                    "receiver_daily_virtual_fifteen_minute_selftest=", "receiver_terminal_stop_race_selftest=")):
                     print(line)
         print(f"PASS lab runtime {cmd} (software, hardware=false)")
     # Only rejected invocations: neither contains any valid PID:BIRTH. Do
