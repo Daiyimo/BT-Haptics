@@ -10,12 +10,13 @@
 
 pub const SIZE: usize = 128;
 pub const MAGIC: u32 = 0x4644_534d; // "FDSM"
-pub const VERSION: u32 = 1;
-pub const PREFIX: &str = r"Local\BTHaptics.FlydigiDsMock.v1.";
+pub const VERSION: u32 = 2;
+pub const PREFIX: &str = r"Local\BTHaptics.FlydigiDsMock.v2.";
 pub const STATE_DISCONNECTED: u32 = 0;
 pub const STATE_ACTIVE: u32 = 1;
 // Explicit nonterminal loss of freshness in the private mock snapshot.
-// Older readers conservatively treat this new state as disconnected.
+// V2 also carries the cumulative generation in every active slot, since
+// the single-slot map may overwrite this explicit marker before a read.
 pub const STATE_STALE: u32 = 2;
 pub const STALE_MS: u32 = 120;
 pub const HOST_LEASE_MS: u32 = 1000;
@@ -32,6 +33,8 @@ pub const PARENT_PID_OFFSET: usize = 32;
 pub const PARENT_BIRTH_OFFSET: usize = 40;
 pub const FRAME_OFFSET: usize = 48;
 pub const FRAME_LEN: usize = 32;
+// Previously reserved bytes, covered by the same atomic seqlock commit.
+pub const REVOCATION_GENERATION_OFFSET: usize = 80;
 
 pub const SCRIPT_STALE_START_MS: u64 = 1500;
 pub const SCRIPT_RESUME_MS: u64 = 1900;
@@ -50,6 +53,7 @@ pub struct Snapshot {
     pub parent_pid: u32,
     pub parent_birth: u64,
     pub frame: [u8; FRAME_LEN],
+    pub revocation_generation: u64,
 }
 
 impl Snapshot {
@@ -70,6 +74,8 @@ impl Snapshot {
         bytes[PARENT_BIRTH_OFFSET..PARENT_BIRTH_OFFSET + 8]
             .copy_from_slice(&self.parent_birth.to_le_bytes());
         bytes[FRAME_OFFSET..FRAME_OFFSET + FRAME_LEN].copy_from_slice(&self.frame);
+        bytes[REVOCATION_GENERATION_OFFSET..REVOCATION_GENERATION_OFFSET + 8]
+            .copy_from_slice(&self.revocation_generation.to_le_bytes());
         bytes
     }
     pub fn decode(bytes: &[u8; SIZE]) -> Option<Self> {
@@ -96,6 +102,7 @@ impl Snapshot {
             parent_pid: u32_at(PARENT_PID_OFFSET)?,
             parent_birth: u64_at(PARENT_BIRTH_OFFSET)?,
             frame,
+            revocation_generation: u64_at(REVOCATION_GENERATION_OFFSET)?,
         })
     }
 
@@ -207,6 +214,7 @@ mod tests {
         for bad in [
             format!("{}{}", PREFIX, "a".repeat(31)),
             format!("Local\\Other.{}", "a".repeat(32)),
+            format!(r"Local\BTHaptics.FlydigiDsMock.v1.{}", "a".repeat(32)),
         ] {
             assert!(!valid_name(&bad));
         }
@@ -217,7 +225,10 @@ mod tests {
         bytes[SEQ_OFFSET..SEQ_OFFSET + 4].copy_from_slice(&4u32.to_le_bytes());
         bytes[TOKEN_OFFSET..TOKEN_OFFSET + 8].copy_from_slice(&7u64.to_le_bytes());
         bytes[PARENT_BIRTH_OFFSET..PARENT_BIRTH_OFFSET + 8].copy_from_slice(&9u64.to_le_bytes());
+        bytes[REVOCATION_GENERATION_OFFSET..REVOCATION_GENERATION_OFFSET + 8]
+            .copy_from_slice(&0x1122334455667788u64.to_le_bytes());
         let snapshot = Snapshot::decode(&bytes).unwrap();
+        assert_eq!(snapshot.revocation_generation, 0x1122334455667788);
         assert_eq!(snapshot.token, 7);
         assert_eq!(snapshot.parent_birth, 9);
         assert!(Snapshot::even_sequence(2));
@@ -232,6 +243,9 @@ mod tests {
         snapshot.host_tick = u32::MAX - 10;
         snapshot.arrival_tick = u32::MAX - 10;
         assert!(snapshot.valid_for(5, 7, 0, 9));
+        snapshot.version = 1;
+        assert!(!snapshot.valid_for(5, 7, 0, 9));
+        snapshot.version = VERSION;
         assert!(!snapshot.valid_for(5, 8, 0, 9));
         assert!(!snapshot.valid_for(5, 7, 1, 9));
         snapshot.magic = 0;

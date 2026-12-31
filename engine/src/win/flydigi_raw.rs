@@ -455,7 +455,18 @@ impl<T: RawTransport> RawSession<T> {
     fn poll_with_clock(
         &mut self,
         wait: Duration,
+        now: impl FnMut() -> Instant,
+    ) -> std::result::Result<RawPoll, ProbeError> {
+        self.poll_prepared(wait, now, None::<fn(&mut T)>)
+    }
+
+    // Only the synthetic fixture supplies a prepare hook. The ordinary
+    // reusable owner reads exactly as before, without generating input.
+    fn poll_prepared(
+        &mut self,
+        wait: Duration,
         mut now: impl FnMut() -> Instant,
+        prepare: Option<impl FnOnce(&mut T)>,
     ) -> std::result::Result<RawPoll, ProbeError> {
         if self.terminal {
             return Err(error("FLYDIGI_RAW_TERMINAL", "raw session is terminal"));
@@ -509,7 +520,7 @@ impl<T: RawTransport> RawSession<T> {
             return Ok(RawPoll::Stale);
         }
         let owner_remaining = self.next_identity_check - before_read;
-        let read_wait = wait.min(RAW_OBSERVE_READ_SLICE).min(owner_remaining);
+        let mut read_wait = wait.min(RAW_OBSERVE_READ_SLICE).min(owner_remaining);
         // Duration::ZERO denotes a nonblocking attempt, not a fictional
         // zero-length host clock interval. Never give it more than the
         // existing bounded read slice or the remaining identity interval.
@@ -518,6 +529,19 @@ impl<T: RawTransport> RawSession<T> {
         } else {
             read_wait
         };
+        if let Some(prepare) = prepare {
+            // Synthetic arrival is generated only after confirmed owner and
+            // queue purge. Its generation time also consumes the read budget;
+            // a scheduler stall after prepare cannot restamp an old fixture.
+            prepare(&mut self.transport);
+            let prepared_at = now();
+            self.check_live_at(prepared_at)?;
+            let spent = prepared_at.saturating_duration_since(before_read);
+            if spent >= read_limit {
+                return Ok(RawPoll::Stale);
+            }
+            read_wait = read_wait.min(read_limit - spent);
+        }
         let result = self.transport.read_report(read_wait);
         let arrived = now();
         // Cancel may be raised inside identity validation or the read itself.
@@ -609,6 +633,7 @@ impl RawTransport for SyntheticRawTransport {
     }
     fn flush_queue(&mut self) -> std::result::Result<(), ProbeError> {
         self.response = None;
+        self.pending = None;
         Ok(())
     }
     fn write_query(&mut self, _: Instant) -> std::result::Result<(), ProbeError> {
@@ -640,12 +665,27 @@ impl RawTransport for SyntheticRawTransport {
     }
 }
 impl RawSession<SyntheticRawTransport> {
-    pub(super) fn inject_synthetic(
+    pub(super) fn poll_synthetic(
         &mut self,
-        frame: [u8; 32],
+        fixture: impl FnOnce() -> Option<[u8; 32]>,
     ) -> std::result::Result<RawPoll, ProbeError> {
-        self.transport.pending = Some(frame);
-        self.poll(Duration::ZERO)
+        self.poll_synthetic_with_clock(Instant::now, fixture)
+    }
+
+    fn poll_synthetic_with_clock(
+        &mut self,
+        now: impl FnMut() -> Instant,
+        fixture: impl FnOnce() -> Option<[u8; 32]>,
+    ) -> std::result::Result<RawPoll, ProbeError> {
+        let result = self.poll_prepared(
+            Duration::ZERO,
+            now,
+            Some(|transport: &mut SyntheticRawTransport| transport.pending = fixture()),
+        );
+        // A cancelled or over-budget prepare must not leave a sample queued
+        // for the next owner observation.
+        self.transport.pending = None;
+        result
     }
     pub(super) fn synthetic_restored(&self) -> bool {
         !self.transport.raw
@@ -1895,6 +1935,91 @@ mod tests {
         assert!(result.is_err() && session.restore_uncertain() && session.terminal);
         assert_eq!(session.transport.writes, writes);
         assert_eq!(session.transport.reads, reads);
+    }
+
+    #[test]
+    fn synthetic_queue_flush_drops_prevalidation_fixture_and_prepares_only_after_owner() {
+        use std::cell::Cell;
+        let old = ds_frame(0, 0, 37, 0, 0);
+        let fresh = ds_frame(0, 0, 211, 0, 0);
+        let mut session = RawSession::start(SyntheticRawTransport::new()).unwrap();
+        let at = session.clock_floor + Duration::from_millis(1);
+        session.next_identity_check = at;
+        session.transport.pending = Some(old);
+        assert_eq!(
+            session.poll_with_clock(Duration::ZERO, || at).unwrap(),
+            RawPoll::NoFrame
+        );
+        assert_eq!(session.seq, 0);
+        assert!(session.last_frame.is_none() && session.transport.pending.is_none());
+
+        // The observation generated after the second successful identity
+        // proof is distinguishable from the older, purged fixture.
+        let at = at + Duration::from_millis(250);
+        session.transport.pending = Some(old);
+        let sample = session
+            .poll_synthetic_with_clock(|| at, || Some(fresh))
+            .unwrap();
+        assert!(
+            matches!(sample, RawPoll::Frame { seq:1, wire, arrived, .. } if wire == fresh && arrived == at)
+        );
+        assert!(session.transport.pending.is_none());
+
+        // If the proof/flush already consumed the owner interval, don't
+        // invoke a fixture closure (nor retain a previous pending frame).
+        let at = at + Duration::from_millis(250);
+        session.transport.pending = Some(old);
+        let late = at + Duration::from_millis(250);
+        let mut times = [at, at, at, late, late].into_iter();
+        let prepared = Cell::new(false);
+        assert_eq!(
+            session
+                .poll_synthetic_with_clock(
+                    || times.next().unwrap(),
+                    || {
+                        prepared.set(true);
+                        Some(fresh)
+                    }
+                )
+                .unwrap(),
+            RawPoll::Stale
+        );
+        assert!(!prepared.get() && session.transport.pending.is_none());
+        assert_eq!(session.seq, 1);
+
+        // A callback itself crossing the deadline leaves no queued report.
+        let at = late + Duration::from_millis(1);
+        session.next_identity_check = at + Duration::from_millis(10);
+        let mut times = [at, at, at + Duration::from_millis(10)].into_iter();
+        assert_eq!(
+            session
+                .poll_synthetic_with_clock(|| times.next().unwrap(), || Some(fresh))
+                .unwrap(),
+            RawPoll::Stale
+        );
+        assert!(session.transport.pending.is_none());
+        assert_eq!(session.seq, 1);
+
+        // Even within a still-valid owner interval, a descheduled fixture
+        // cannot be given a new arrival after its original read budget.
+        let at = at + Duration::from_millis(11);
+        session.next_identity_check = at + Duration::from_millis(250);
+        let mut times = [at, at, at + RAW_OBSERVE_READ_SLICE].into_iter();
+        assert_eq!(
+            session
+                .poll_synthetic_with_clock(|| times.next().unwrap(), || Some(fresh))
+                .unwrap(),
+            RawPoll::Stale
+        );
+        assert!(session.transport.pending.is_none());
+        assert_eq!(session.seq, 1);
+        session.stop().unwrap();
+        assert!(session.synthetic_restored());
+        assert!(
+            session
+                .poll_synthetic(|| panic!("terminal prepare invoked"))
+                .is_err()
+        );
     }
 
     #[test]

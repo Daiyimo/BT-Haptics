@@ -125,6 +125,7 @@ struct SnapshotPublisher {
     revoked_at: Option<Instant>,
     last_commit: u32,
     last_arrival_tick: Option<u32>,
+    revocation_generation: u64,
     stale: bool,
     terminal: bool,
     terminal_sent: bool,
@@ -139,6 +140,7 @@ impl SnapshotPublisher {
             revoked_at: None,
             last_commit: 0,
             last_arrival_tick: None,
+            revocation_generation: 0,
             stale: false,
             terminal: false,
             terminal_sent: false,
@@ -170,22 +172,38 @@ impl SnapshotPublisher {
             parent_pid: self.owner.parent_pid,
             parent_birth: self.owner.parent_birth,
             frame,
+            revocation_generation: self.revocation_generation,
         }
     }
 
-    fn revoke_freshness(&mut self, clock: HostClock) -> Option<ipc::Snapshot> {
+    fn revoke_freshness(
+        &mut self,
+        clock: HostClock,
+    ) -> std::result::Result<Option<ipc::Snapshot>, &'static str> {
         // One explicit stale marker per gap. Preserve the previous arrival
         // rather than making a heartbeat or neutral report look like input.
         self.revoked_at = Some(clock.at);
         if self.stale {
-            return None;
+            return Ok(None);
         }
+        // Do not allow the single-slot consumer to miss a revocation when
+        // an ACTIVE packet overwrites the explicit STALE marker.
+        let Some(generation) = self.revocation_generation.checked_add(1) else {
+            return self.reject("Flydigi mock revocation generation exhausted");
+        };
+        self.revocation_generation = generation;
         self.stale = true;
         let seq = self.last_commit + 2;
         let origin = self
             .last_arrival_tick
             .unwrap_or_else(|| clock.tick.wrapping_sub(ipc::STALE_MS));
-        Some(self.snapshot(seq, ipc::STATE_STALE, clock, origin, [0; 32]))
+        Ok(Some(self.snapshot(
+            seq,
+            ipc::STATE_STALE,
+            clock,
+            origin,
+            [0; 32],
+        )))
     }
 
     fn disconnect(&mut self, clock: HostClock) -> Option<ipc::Snapshot> {
@@ -234,7 +252,7 @@ impl SnapshotPublisher {
         self.last_clock = Some(clock);
         let (decoded, wire, raw_seq, arrived) = match sample {
             RawPoll::NoFrame => return Ok(None),
-            RawPoll::Stale => return Ok(self.revoke_freshness(clock)),
+            RawPoll::Stale => return self.revoke_freshness(clock),
             RawPoll::Frame {
                 decoded,
                 wire,
@@ -276,7 +294,7 @@ impl SnapshotPublisher {
         };
         let arrival_tick = clock.tick.wrapping_sub(age_ms);
         if ipc::Snapshot::conservative_age_ms(clock.tick, arrival_tick) >= ipc::STALE_MS {
-            return Ok(self.revoke_freshness(clock));
+            return self.revoke_freshness(clock);
         }
         if self.last_commit != 0 && !ipc::Snapshot::newer_sequence(seq, self.last_commit) {
             return self.reject("Flydigi mock publication sequence regressed");
@@ -340,11 +358,18 @@ pub(super) fn run(name: &str, parent: u32, parent_birth: u64, token: u64) -> sup
             // The synthetic script injects actual typed RawPoll observations;
             // the gap polls the same owner with no pending frame. No input
             // renewal is inferred from the loop/heartbeat clock.
-            let sample = match ipc::script_stage(elapsed) {
-                Some(stage) => raw.inject_synthetic(ipc::script_frame(stage))?,
-                None => raw.poll(Duration::ZERO)?,
-            };
-            if !parent_alive(&parent_handle) {
+            let sample = raw.poll_synthetic(|| {
+                if !parent_alive(&parent_handle) {
+                    return None;
+                }
+                let at = start.elapsed().as_millis() as u64;
+                ipc::script_stage(at)
+                    .filter(|&stage| stage < 7)
+                    .map(ipc::script_frame)
+            })?;
+            if !parent_alive(&parent_handle)
+                || start.elapsed().as_millis() as u64 >= ipc::SCRIPT_DISCONNECT_MS
+            {
                 return Ok(());
             }
             if let Some(snapshot) = publisher.accept(owner, sample, HostClock::sample())? {
@@ -471,6 +496,56 @@ mod tests {
         assert!(
             p.accept(owner(), frame(5, at(103), 2), clock(base, 103))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn raw_publisher_persists_revocation_across_active_slots_and_never_wraps_generation() {
+        let base = Instant::now();
+        let at = |ms| base + Duration::from_millis(ms);
+        let mut p = SnapshotPublisher::new(owner());
+        assert_eq!(
+            p.accept(owner(), frame(1, at(1), 2), clock(base, 1))
+                .unwrap()
+                .unwrap()
+                .revocation_generation,
+            0
+        );
+        for generation in 1..=3u64 {
+            let t = generation * 10;
+            let marker = p
+                .accept(owner(), RawPoll::Stale, clock(base, t))
+                .unwrap()
+                .unwrap();
+            assert_eq!(marker.revocation_generation, generation);
+            assert_eq!(marker.state, ipc::STATE_STALE);
+            assert!(
+                p.accept(owner(), RawPoll::Stale, clock(base, t + 1))
+                    .unwrap()
+                    .is_none()
+            );
+            let newer = p
+                .accept(
+                    owner(),
+                    frame(generation + 1, at(t + 2), 3),
+                    clock(base, t + 2),
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(newer.revocation_generation, generation);
+            assert_eq!(newer.state, ipc::STATE_ACTIVE);
+            assert_eq!(ipc::Snapshot::decode(&newer.encode()), Some(newer));
+        }
+        p.revocation_generation = u64::MAX;
+        assert!(p.accept(owner(), RawPoll::Stale, clock(base, 40)).is_err());
+        assert!(
+            p.accept(owner(), frame(5, at(41), 2), clock(base, 41))
+                .is_err()
+        );
+        let end = p.disconnect(clock(base, 42)).unwrap();
+        assert_eq!(
+            (end.state, end.revocation_generation),
+            (ipc::STATE_DISCONNECTED, u64::MAX)
         );
     }
 
