@@ -242,7 +242,7 @@ function gamepadHarness({ localApex5Art = false } = {}) {
   return {
     clock, requests, dispatch, runFrame, poll, el, mkeyNodes, pads, state, motorCalls,
     rumbleButtons, nativeButtons, modeButtons, click: node => node.click(),
-    svg: el("testController").children[0]
+    svg: el("testController").children.filter(n => n.tagName === "SVG")[0]
   };
 }
 
@@ -955,7 +955,7 @@ test("DualSense compatibility ignores a Flydigi native observation target", asyn
   dsPad.axes = [.8, -.5, .4, .6];
   paint();
 
-  const ds = h.el("testController").children[1];
+  const ds = h.el("testController").children.filter(n => n.tagName === "SVG")[1];
   assert.equal(ds.buttons[0].classList.contains("pressed"), true);
   assert.equal(ds.sticks[0].classList.contains("moved"), true);
   assert.notEqual(ds.sticks[0].getAttribute("transform"), "translate(0 0)");

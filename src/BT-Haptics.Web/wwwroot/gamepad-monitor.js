@@ -442,7 +442,6 @@ export function bindGamepadMonitor() {
       const sh = P.shoulders;
       return `<svg class="test-native-art test-beitong-art test-preview-art" viewBox="${L.viewBox}" role="img" aria-label="${P.label}">
         <image href="${P.src}" x="${P.x}" y="${P.y}" width="${P.width}" height="${P.height}"/>
-        <text class="model-art-notice" text-anchor="middle" x="450" y="320" visibility="hidden"></text>
         <use href="#kp70-dpad" x="${P.x}" y="${P.y}" visibility="visible"/>
         <g class="test-native-overlay">
           ${stick(10,at(10)[0],at(10)[1],L.leftStick.r)}${stick(11,at(11)[0],at(11)[1],L.rightStick.r)}
@@ -521,6 +520,7 @@ export function bindGamepadMonitor() {
     }
     return M.nativeArt(nativeTarget, localApex5Available());
   }
+  let testArtNotice = null;
   function applyNativeArtwork() {
     const art = nativeArtworkForCurrent();
     nativeDiagramKind = art.kind;
@@ -551,8 +551,16 @@ export function bindGamepadMonitor() {
       else image.removeAttribute?.("preserveAspectRatio");
     }
     const unavailable = !art.src || failed;
-    const notice = svg.querySelector(".model-art-notice");
-    if (notice) { notice.textContent = unavailable ? (failed ? "型号图片加载失败，不显示手柄图。" : art.label) : ""; notice.setAttribute("visibility", unavailable ? "visible" : "hidden"); }
+    if (!testArtNotice) {
+      testArtNotice = document.createElement("p");
+      testArtNotice.id = "testModelArtIssue";
+      testArtNotice.className = "model-art-notice";
+      testArtNotice.setAttribute("role", "status");
+      el("testController").prepend(testArtNotice);
+    }
+    const issueText = unavailable && mode === "native" ? (failed ? "型号图片加载失败，不显示手柄图。" : art.label) : "";
+    if (testArtNotice.textContent !== issueText) testArtNotice.textContent = issueText;
+    testArtNotice.hidden = !issueText;
     svg.classList.toggle("test-no-art", unavailable);
     use?.setAttribute("visibility", (!unavailable && art.useDpad) ? "visible" : "hidden");
     use?.toggleAttribute?.("hidden", unavailable || !art.useDpad);
@@ -760,7 +768,7 @@ export function bindGamepadMonitor() {
     el("testDeviceName").textContent = previewMode
       ? "北通鲲鹏70 6D · 未连接预览／默认示意"
       : neutralObservation
-      ? (pad ? "未绑定浏览器输入 · " + pad.id : "未识别浏览器输入 · 中性示意图")
+      ? (pad ? "未绑定浏览器输入 · " + pad.id : "未识别浏览器输入 · 不显示手柄图")
       : apex5BrowserObservation
       ? `${nativeTarget.name} · 浏览器 XInput 观察（显式选择，非物理绑定）`
       : local ? (mappedMode

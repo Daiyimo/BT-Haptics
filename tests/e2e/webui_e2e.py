@@ -892,7 +892,7 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
               and page.locator('.device-icon img').first.get_attribute('src') is None
               and page.locator('#testController .test-native-art image').get_attribute('href') is None
               and '图片缺失' in page.locator('#liveProduct .model-art-notice').text_content()
-              and page.locator('#testController .test-native-art .model-art-notice').is_visible()
+              and page.locator('#testModelArtIssue').is_visible()
               and page.locator('#testController .test-native-overlay').first.is_hidden())
     if local_apex5_art:
         wait_until(page, "document.querySelector('#deviceImage')?.naturalWidth > 0 "
@@ -991,6 +991,16 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
     page.locator('[data-nav][data-route=gamepad-test]:visible').first.click()
     wait_until(page, "!document.querySelector('#gamepad-test').hidden")
     page.locator('#testController').screenshot(path=str(out / 'apex5-native-test.png'))
+    if local_apex5_art:
+        # Inject an error into the isolated image; switching models must clear it.
+        broken = page.evaluate("""() => {
+            const svg=document.querySelector('#testController .test-native-art');
+            svg.querySelector('image').dispatchEvent(new Event('error'));
+            return !svg.querySelector('image').hasAttribute('href') &&
+              svg.querySelector('.test-native-overlay').hasAttribute('hidden') &&
+              document.getElementById('testModelArtIssue').textContent.includes('加载失败');
+        }""")
+        check('An image load failure leaves a readable diagnostic and no stale physical overlays', broken)
     saved_devices = list(scan['devices'])
     ambiguous = {**saved_devices[0], 'brand':'beitong','provider':'beitong','pid':'5125','id':'conflicted-fixture',
                  'modelCode':'PID-5125','name':'北通手柄（型号待确认）','modelIdentityUncertain':True,
@@ -999,7 +1009,7 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
     page.evaluate("async () => { const { refreshDevices } = await import('/workspace.js'); await refreshDevices(null, true); }")
     wait_until(page, """document.querySelector('#liveProduct .model-art-notice')?.textContent.includes('PID 5125') &&
         document.querySelector('.device-icon .model-art-notice')?.textContent === '识别异常' &&
-        document.querySelector('#testController .test-native-art .model-art-notice')?.textContent.includes('PID 5125')""")
+        document.querySelector('#testModelArtIssue')?.textContent.includes('PID 5125')""")
     check('Ambiguous shared PID explicitly diagnosed at home/sidebar/test with no src or overlay',
           page.locator('#deviceImage').get_attribute('src') is None and
           page.locator('.device-icon img').first.get_attribute('src') is None and
