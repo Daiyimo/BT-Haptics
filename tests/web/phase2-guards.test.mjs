@@ -148,6 +148,45 @@ test("a disconnected snapshot can still stop its real session but cannot start o
   }
 });
 
+test("daily stop sends only the observed session ID and does not retry a stale stop against its replacement", async () => {
+  const h = setup();
+  try {
+    const old = "11111111-1111-4111-8111-111111111111";
+    const replacement = "22222222-2222-4222-8222-222222222222";
+    const daily = id => ({ state: "running", running: true, workerActive: true,
+      sessionId: id, receiverProcess: true, receiverRemainingSeconds: 899, engine: "Flydigi direct grip" });
+    const originalMock = globalThis.fetch;
+    state.session = daily(old);
+    const stoppedIds = [];
+    globalThis.fetch = async (url, init = {}) => {
+      if (url !== "/api/session/stop") return originalMock(url, init);
+      assert.equal(init.method, "POST");
+      const { sessionId } = JSON.parse(init.body);
+      stoppedIds.push(sessionId);
+      if (sessionId === old) {
+        // The host has already replaced the observed session; concurrent
+        // polling may learn the replacement before the stale response arrives.
+        state.session = daily(replacement);
+        return { ok: false, status: 409,
+          headers: { get: () => "application/json" },
+          json: async () => ({ error: "会话已切换，请刷新后重试。" }) };
+      }
+      assert.equal(sessionId, replacement);
+      return originalMock(url, init);
+    };
+    await toggleSession();
+    assert.deepEqual(stoppedIds, [old], "a stale STOP is not authorization to stop the replacement");
+    assert.equal(state.session.sessionId, replacement);
+    assert.equal(state.session.state, "running");
+    // Only a second explicit gesture may stop the newly observed session.
+    await toggleSession();
+    assert.deepEqual(stoppedIds, [old, replacement]);
+    assert.equal(state.session.state, "stopped");
+  } finally {
+    h.restore();
+  }
+});
+
 test("profile and preset handlers fail closed while only a disconnected draft exists", async () => {
   const h = setup();
   try {

@@ -49,12 +49,25 @@ class ContractTest(unittest.TestCase):
         with patch.object(gate, "CONTRACT", fixture), self.assertRaisesRegex(ValueError, "feedback::cleanup"):
             gate.verify("padlink", actual)
 
-    def test_budget(self):
+    def test_ordinary_and_daily_share_size_budget_only_separate_lab_is_exempt(self):
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / "fixture.bin"
+            p, daily, lab = (Path(tmp) / name for name in ("fixture.bin", "daily.bin", "lab.bin"))
             p.write_bytes(b"x" * 8)
-            with patch.dict(gate.CONTRACT, fullPlayerMaxBytes=7), self.assertRaisesRegex(ValueError, "budget"):
+            daily.write_bytes(gate.DAILY_MARKER)
+            lab.write_bytes(gate.RECEIVER_VALIDATION_MARKER)
+            with patch.dict(gate.CONTRACT, fullPlayerMaxBytes=7):
+                with self.assertRaisesRegex(ValueError, "budget"):
+                    gate.image_policy(p)
+                with self.assertRaisesRegex(ValueError, "budget"):
+                    gate.candidate_image_policy(p, daily, "daily")
+                gate.candidate_image_policy(p, lab, "lab")
+                with self.assertRaisesRegex(ValueError, "variant"):
+                    gate.candidate_image_policy(p, daily, "lab")
+                p.write_bytes(b"x" * 7)
                 gate.image_policy(p)
+                gate.candidate_image_policy(p, daily, "daily")
+                with self.assertRaisesRegex(ValueError, "variant"):
+                    gate.candidate_image_policy(p, lab, "daily")
 
     def test_packaged_browser_evidence_is_bound_to_file_and_complete(self):
         with tempfile.TemporaryDirectory() as tmp:

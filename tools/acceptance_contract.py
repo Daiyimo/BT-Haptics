@@ -124,9 +124,9 @@ def rust_suites(env):
     verify("engineReceiverLab", parse_passes("engineReceiverLab", output))
 
 
-def image_policy(player, ordinary=True):
+def image_policy(player, bounded=True):
     data = player.read_bytes()
-    require(0 < len(data) and (not ordinary or len(data) <= CONTRACT["fullPlayerMaxBytes"]),
+    require(0 < len(data) and (not bounded or len(data) <= CONTRACT["fullPlayerMaxBytes"]),
             f"{player.name}: {len(data)} exceeds full launcher budget {CONTRACT['fullPlayerMaxBytes']}")
     # Public code may contain the known hash but not the actual OEM pixels.
     pos = 0
@@ -134,10 +134,21 @@ def image_policy(player, ordinary=True):
         require(hashlib.sha256(data[pos:pos + OEM_LENGTH]).hexdigest() != OEM_HASH,
                 "private APEX 5 OEM photo embedded in launcher")
         pos += 8
-    if ordinary:
+    if bounded:
         print(f"PASS player budget/OEM boundary: {len(data)} bytes")
     else:
-        print(f"PASS nonrelease candidate OEM boundary: {len(data)} bytes; ordinary budget {CONTRACT['fullPlayerMaxBytes']}")
+        print(f"PASS separate experimental candidate OEM boundary: {len(data)} bytes; ordinary/daily budget {CONTRACT['fullPlayerMaxBytes']}")
+
+
+def candidate_image_policy(player, engine, variant):
+    require(variant in ("daily", "lab"), "unknown candidate variant")
+    # A daily-use candidate has the same size budget as the ordinary player;
+    # only the separate experimental image may exceed it, with OEM checks.
+    image_policy(player, bounded=(variant == "daily"))
+    data = engine.read_bytes()
+    expected, forbidden = ((DAILY_MARKER, RECEIVER_VALIDATION_MARKER) if variant == "daily"
+                           else (RECEIVER_VALIDATION_MARKER, DAILY_MARKER))
+    require(expected in data and forbidden not in data, "candidate engine variant does not match selected packaging")
 
 
 def explicit_refusal(engine, cmd, refusal, args=()):
@@ -330,10 +341,7 @@ def main():
     elif args.phase == "browser":
         verify_browser(args.report, args.player, args.variant)
     elif args.phase == "candidate-player":
-        image_policy(args.player, ordinary=False)
-        data = args.engine.read_bytes()
-        expected, forbidden = (DAILY_MARKER, RECEIVER_VALIDATION_MARKER) if args.variant == "daily" else (RECEIVER_VALIDATION_MARKER, DAILY_MARKER)
-        require(expected in data and forbidden not in data, "candidate engine variant does not match selected packaging")
+        candidate_image_policy(args.player, args.engine, args.variant)
     else:
         image_policy(args.player)
         production_engine(args.engine)

@@ -357,6 +357,37 @@
           "__main__.ContractTest.test_padlink_manifest_is_actual_source_build_and_rejects_foreign_or_changed_bytes"
         ]
       }
+    },
+    {
+      "id": "STOP-ID-01",
+      "requirement": "显式停止必须提交观察到的当前会话UUID；缺失/非法ID返回400，旧ID返回409且不触及后来会话的STOP事件、租约、运行状态。只能在另一次明确操作时停止新观察会话，不能自动重试停止替代会话；真实物理停止及USB归零证据与模拟分开。",
+      "mustPass": {
+        "desktop": [
+          "session::tests::http_stop_requires_current_session_id_and_never_stops_replacement"
+        ],
+        "web": [
+          "daily stop sends only the observed session ID and does not retry a stale stop against its replacement"
+        ],
+        "browserReceiverProcess": [
+          "daily candidate Stop sends exactly the current simulated session ID and leaves the session stopped",
+          "actual isolated idle player rejects missing malformed and stale Stop IDs"
+        ],
+        "browser": [
+          "actual isolated idle player rejects missing malformed and stale Stop IDs"
+        ],
+        "browserReceiverLab": [
+          "actual isolated idle player rejects missing malformed and stale Stop IDs"
+        ]
+      }
+    },
+    {
+      "id": "BUILD-SIZE-02",
+      "requirement": "普通和无线日用候选必须同时满足12MiB完整播放器体积预算；只有独立实验构建可单列解释超限，仍必须核对独立引擎特性和OEM资源政策。",
+      "mustPass": {
+        "packaging": [
+          "__main__.ContractTest.test_ordinary_and_daily_share_size_budget_only_separate_lab_is_exempt"
+        ]
+      }
     }
   ],
   "manual": [
@@ -364,6 +395,7 @@
     "同一素材、系统音量、0 dB 与独立声道分别盲听/触感；主观手感不能由数字波形代签。",
     "指定游戏版本和来源；只在有原生 DS、实物灯光、力反馈扳机或真实授权分轨证据时宣称支持。",
     "设备型号、连接方式、固件、候选 SHA、样本/时刻、停止/恢复、通过/失败/未验证；不能以设备列表、可见 UI 或 mock 替代。",
-    "RC24无线单次30秒真实触感/完全停止只绑定已测APEX5接收器、固件及实验播放器/引擎SHA，后续源/二进制不得继承实物通过；自动CI仅合成音频与模拟输出，长期或异常场景仍须重新授权与实物验收。"
+    "RC24无线单次30秒真实触感/完全停止只绑定已测APEX5接收器、固件及实验播放器/引擎SHA，后续源/二进制不得继承实物通过；自动CI仅合成音频与模拟输出，长期或异常场景仍须重新授权与实物验收。",
+    "RC26日用候选117秒的实物音乐/停止用户感知证据只绑定实际播放器、引擎SHA与接收器；空Stop请求400后结束隔离宿主不代签正常Stop、原句柄归零回执或暂停/恢复。正常Stop必须携带已核对的本次sessionId，观察实际HTTP结果和终止证据，另行授权实体检查。"
   ]
 }

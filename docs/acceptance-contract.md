@@ -6,7 +6,7 @@
 
 - Windows 源码回归：先运行 `./tools/build-engine.ps1`，再 `python -X utf8 -B tools/acceptance_contract.py source`。Rust engine / desktop / padlink 和 Node 全套按构建特性分别只运行一次并校验关键用例；普通 desktop default/full/lab 均须保留生产合同，独立 full+wireless-receiver-lab 与 lab-receiver-grip 校验各自的受控制验证边界。单元测试的数据只进临时夹，不等价于安装位置通过。门禁自测随 source 一次执行，亦可单独运行 `python -B tests/test_acceptance_contract.py`；PadLink 来源负测试必须有具名通过记录，跳过/删掉不算通过。
 - 游戏识别独立页：`python -X utf8 tests/e2e/game_detection_static.py`。仅使用浏览器本地拦截及合成进程/ICO，不需要游戏、手柄或网络。三处设备图与有线/接收器回归使用同一套 UI 用例：`python tests/e2e/device_contract_static.py`；有获准本机图片可附加 `--local-photo local-art/apex5.png`，先测缺图再测原图，绝不把图片带入发布包。与 CI 一致使用 Python 3.12、Playwright 1.60.0 及对应 Chromium headless shell；可通过 `BT_CHROME` 指定已有浏览器路径。
-- 单文件完整版：既有 PE 审计必须在成品中发现与源构建逐字节相同的 engine、PadLink、libVIIPER **各一次**；已知厂家 APEX5 原 PNG 的逐字节嵌入会被拒绝（不代表自动判定所有变体或素材授权，来源仍需审核）。RC17 为 12,041,728，RC18 为 12,082,176，RC19 为 12,104,192 字节；上限 12 MiB（12,582,912 字节）。超预算必须明确解释，不靠删功能。完整发行还需 BUILD-INFO、SHA256SUMS 与当前干净提交对上。
+- 单文件完整版：既有 PE 审计必须在成品中发现与源构建逐字节相同的 engine、PadLink、libVIIPER **各一次**；已知厂家 APEX5 原 PNG 的逐字节嵌入会被拒绝（不代表自动判定所有变体或素材授权，来源仍需审核）。RC17 为 12,041,728，RC18 为 12,082,176，RC19 为 12,104,192 字节；普通及独立日用候选共同上限 12 MiB（12,582,912 字节），仅独立实验版可单列解释超限。超预算必须明确解释，不靠删功能。完整发行还需 BUILD-INFO、SHA256SUMS 与当前干净提交对上。
 - GitHub Actions 的 `verify` 在无设备 Windows runner 执行源码、游戏识别页、发行包真实 Chromium E2E 和验收用例对账；必须绑定该次实际 EXE 的 SHA-256，任一失败都不会进入现有 tag 草稿发布步骤。公共 runner 明确要求无本地 OEM 图，已安装空间站的用户可用 `--local-apex5-art` 明确要求正确原图；不传时只接受逐字节验证过的图或 404。通过 CI 不等于已在 GitHub 启用“禁止合并”：维护者可将 `verify` 设为分支保护的必需状态检查。
 - 本地打包仍用 `tools/publish-local.ps1 -ViiperDll ... -Python ...`，先跑软件合同、游戏页与实物包审计，再在普通临时数据目录内访问本地启动页，并用空载荷确认普通版不存在准备、启动、取消这三个独立无线验证 API（404、会话仍停，绝不指定设备或源）。使用新的输出目录与干净签入版本；不覆盖旧的成功记录。默认不动根 EXE；只有主动传 `-InstallRoot` 才在同目录暂存并复验目标。不会去父目录寻找可绕过限制的位置，不改 ACL、完整性标签或系统安全区。
 - 诊断已有根 EXE（无浏览器、保活关闭、无手柄接口）：`python tools/verify_local_launcher.py .\BT-Haptics.exe --same-as <已审计候选EXE> --startup`。Zone 0 与“字节相同”都不能排除 Low 文件标签造成的“拒绝访问 (os error 5)”。URLMON 路径映射非 0 本身只是警告；明确的 Zone.Identifier、低完整性或无法安全核实则停止，不自动解除。已运行的实例不会被停止或唤起。检查必须在**最终路径**和非 Low 临时数据上成功；不能拿特殊 Low 数据目录的启动成功当作普通用户可用。发现 Low 时停下报告具体文件，不自动修权限。
@@ -29,3 +29,9 @@
 - tools/publish-local.ps1 自动编译并核实普通及两个分离引擎；tools/build-wireless-candidates.ps1 从同源干净提交及固定哈希的 VIIPER DLL 分别链接两候选、逐变体真实浏览器与PE审计，产物只进明确指定非发行目录。独立engine实际链接时生成源码commit、版本、特性、干净状态、目标相对路径、大小及SHA的构建清单；候选脚本必须核对当前clean HEAD和待嵌入文件的原始清单，不可将任意外部/旧引擎误标为当前源码。PadLink 必须通过同一冻结源码重新编译后嵌入；BridgeDir 仅提供已固定哈希的 VIIPER DLL，旁边任何外来 PadLink EXE 或自报清单均不采用。真实 PadLink 构建清单记录 commit、干净状态、版本、default 特性、相对文件名、大小及 SHA-256，链接前后和最终嵌入 PE 审计同时核对。CI 特意传入外来惰性 EXE 验证不会误用；解包无 Git 源码的本地重建只能记录未知 commit/dirty。CI验证三套但只将普通成品用于GitHub Releases，候选上传的是验收报告/清单，不是候选播放器。任何具名合同缺失、跳过或验证不符失败；报告必须分开列出真实执行的source/host/browser锚数及人工实体验收，不能把合同总数写成实际执行数。
 
 RC26 终态安全：独立原owner先执行有界清零而非等待观察器，故障采集再在有界观察窗口保留已知故障，未完成观察不能报告正常停止。普通显式STOP与真实故障、USB写零结果、物理停止回执必须独立。在独立引擎源码 runtime/lab 两变体强制六项并发及终态观察测试，实际链接的 lab 纯软件自测必须有唯一 `receiver_terminal_stop_race_selftest=passed hardware=false zero_priority=true fault_preserved=true`。日用 Desktop 强制真实共享lease/STOP与双管道（含子进程已成功退出后的晚到尾部）两项软件夹具，覆盖14个正常、取消、故障、未确认及矛盾报告向量；与另行真实独立lab引擎的四个软件宿主IPC模式区分，均不触碰实体设备。前述197具名合同不删，新增14个并发锚及1个来源负测试具名锚。
+
+
+RC26后续实物证据约117秒属于独立日用候选的特定SHA；用户确认震动和最终完全停止，但测试工具的空Stop请求400，未获得正常Stop/原owner归零日志，暂停恢复亦未单独确认。为避免测试工具重犯，STOP-ID-01强制真实HTTP处理器对缺失/非法ID、已结束的旧ID分别400/409，不能改变下一会话的状态、租约或STOP事件；匹配正确当前ID才触发合成worker退场。Web真实handler模拟旧ID冲突后不得自动停止替代会话，另一次明确点击才可停止新观察ID。三变体实际隔离空闲API拒绝无效ID，日用成品浏览器的停止点击完全拦截并检查当前模拟ID。测试实际执行数与219个定义的具名锚必须分别记录，所有实体证据以候选SHA及范围单列。
+
+
+BUILD-SIZE-02：日用候选的实际打包门禁与普通版共用12MiB上限；独立实验版保留单列体积。源门禁用惰性文件强制验证普通/日用超限失败、实验可单列但仍拒绝错误引擎类型。RC26被冻结的日用播放器为12,454,912字节，未启用额外预算；实验为12,771,328字节，不进入正式发行。

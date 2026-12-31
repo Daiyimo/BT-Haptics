@@ -4,7 +4,7 @@
 
 The launcher uses an isolated ordinary Temp data directory with keepAwake=false.
 The only real APIs invoked are GET /api/session and explicitly malformed/empty
-receiver requests whose guards precede scanning, capture and output.
+receiver and idle-stop requests whose guards precede scanning, capture and output.
 """
 import argparse
 import hashlib
@@ -97,6 +97,16 @@ class MockBrowser:
                     sessionId="11111111-1111-4111-8111-111111111111", receiverProcess=True, receiverMaxSeconds=900,
                     receiverRemainingSeconds=899, engine="Flydigi direct grip", directGripMaxLevel=26)
                 self.status["activeDevice"] = self.scan["devices"][0]
+            elif self.variant == "daily" and req.method == "POST" and p == "/api/session/stop":
+                session = self.status["session"]
+                if not isinstance(req.post_data_json, dict) or not req.post_data_json.get("sessionId"):
+                    return route.fulfill(status=400, json={"error": "missing session ID"})
+                if req.post_data_json != {"sessionId": session["sessionId"]} or not session["workerActive"]:
+                    return route.fulfill(status=409, json={"error": "stale session ID"})
+                session.update(state="stopped", running=False, workerActive=False,
+                               sessionId=None, receiverRemainingSeconds=0, directGripClear="no-output")
+                self.status["activeDevice"] = None
+                obj = session
             elif self.variant == "daily" and req.method == "POST" and p == "/api/session/receiver-process/cancel":
                 obj = {"cancelled": True}
             # UI may save the synthetic profile before explicit start.
@@ -247,6 +257,15 @@ def candidate_views(browser, base, token, check, issues):
               starts[0]["outputRoute"]=="receiverProcessV1" and starts[0]["receiverConfirmation"]==browser.grant["confirmation"]
               and page.locator("#playbackGain").is_disabled() and not caps["native"]["dualSense"] and not caps["triggers"]["gamePulseEnabled"]
               and "14:59" in page.locator("#sessionChip").inner_text())
+        observed = browser.status["session"]["sessionId"]
+        page.locator("#sessionButton").click()
+        ui.wait_until(page, """async()=>{const {state}=await import('/state.js');
+          return state.session?.state==='stopped'&&!state.session.workerActive&&!state.session.sessionId}""")
+        stops = [body for path, body in browser.calls if path=="/api/session/stop"]
+        check("daily candidate Stop sends exactly the current simulated session ID and leaves the session stopped",
+              bool(observed) and stops == [{"sessionId": observed}] and
+              len([body for path,body in browser.calls if path=="/api/session/start"]) == 1 and
+              browser.status["session"]["state"] == "stopped" and not browser.status["session"]["workerActive"])
     page.context.close()
 
 
@@ -270,7 +289,11 @@ def actual_routes(opener, base, token, variant, check):
     lab = [post("/api/session/receiver-validation/"+p) for p in ("prepare","start","cancel")]
     daily = [post("/api/session/receiver-process/"+p) for p in ("prepare","cancel")]
     fake_start = post("/api/session/start", {"outputRoute":"receiverProcessV1"})
+    invalid_stop = [post("/api/session/stop", payload) for payload in
+                    ({}, {"sessionId": "not-a-uuid"}, {"sessionId": "33333333-3333-4333-8333-333333333333"})]
     stopped = get_state()=="stopped"
+    check("actual isolated idle player rejects missing malformed and stale Stop IDs",
+          invalid_stop == [400,400,409] and stopped, str(invalid_stop))
     if variant=="ordinary":
         for phase, status in zip(("prepare","start","cancel"),lab):
             check(f"production player exposes no wireless validation {phase} route", status==404)

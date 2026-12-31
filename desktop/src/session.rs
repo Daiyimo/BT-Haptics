@@ -2730,6 +2730,157 @@ mod tests {
         (session, shared)
     }
 
+    // Exercise the real HTTP handler, current Session::stop, and named STOP
+    // event/lease. The worker is synthetic and does not open a controller,
+    // capture audio, launch an engine, or claim a physical zero receipt.
+    #[test]
+    fn http_stop_requires_current_session_id_and_never_stops_replacement() {
+        use crate::flydigi_lease as schema;
+        use axum::{body::Body, extract::State, http::Request};
+        let root = sandbox();
+        let mut fixture = test_app(&root);
+        fixture.secret = "test-stop-token".into();
+        let app = Arc::new(fixture);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let request = |method: &str, body: Value| {
+            let path = if method == "GET" {
+                "/api/session"
+            } else {
+                "/api/session/stop"
+            };
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("host", "localhost")
+                .header("x-bt-haptics-token", "test-stop-token")
+                .header("x-bt-haptics-request", "1")
+                .header("content-type", "application/json")
+                .body(if method == "GET" {
+                    Body::empty()
+                } else {
+                    Body::from(body.to_string())
+                })
+                .unwrap();
+            rt.block_on(async {
+                let response = crate::http::serve(State(app.clone()), req).await;
+                let status = response.status().as_u16();
+                let bytes = axum::body::to_bytes(response.into_body(), 65536)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            })
+        };
+        let install = |id: Uuid| {
+            let (session, shared) = fake_session(&id.to_string());
+            {
+                let mut r = shared.lock().unwrap();
+                r.mode = Mode::Audio;
+                r.device = flydigi_device();
+                r.device["directGripCandidate"] = json!(true);
+                r.status["workerActive"] = json!(true);
+                r.status["directGripClear"] = json!("pending");
+                #[cfg(feature = "wireless-receiver-lab")]
+                {
+                    r.start_kind = StartKind::ReceiverValidation;
+                }
+                #[cfg(all(
+                    feature = "wireless-receiver-process",
+                    not(feature = "wireless-receiver-lab")
+                ))]
+                {
+                    r.start_kind = StartKind::ReceiverProcess;
+                    r.device["directGripCandidate"] = json!(false);
+                }
+                let daily = r.start_kind.receiver_process();
+                let prefix = if daily {
+                    schema::RECEIVER_PROCESS_LEASE_PREFIX
+                } else {
+                    schema::PREFIX
+                };
+                r.link =
+                    Some(Link::audio(&format!("BTHaptics_StopFixture_{}", id.simple())).unwrap());
+                r.direct_lease = Some(
+                    FlydigiLease::new_for_route(&format!("{prefix}{}", id.simple()), 1, 1, daily)
+                        .unwrap(),
+                );
+            }
+            *app.session.write().unwrap() = session;
+            shared
+        };
+        let stop = |id: Uuid, shared: Arc<Mutex<Run>>| {
+            let fixture_root = root.clone();
+            let worker = thread::spawn(move || {
+                let began = Instant::now();
+                loop {
+                    {
+                        let mut r = shared.lock().unwrap();
+                        if r.link.as_ref().unwrap().stop.as_ref().unwrap().fired() {
+                            assert_eq!(
+                                r.direct_lease
+                                    .as_ref()
+                                    .unwrap()
+                                    .map
+                                    .get(schema::STATE_OFFSET),
+                                schema::STATE_INVALID as i32
+                            );
+                            assert!(r.stop_at.is_some());
+                            r.line("FLYDIGI_GRIP_NO_OUTPUT");
+                            r.finish(true, &fixture_root);
+                            return;
+                        }
+                    }
+                    assert!(
+                        began.elapsed() < Duration::from_secs(5),
+                        "fixture STOP missing"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let (status, body) = request("POST", json!({"sessionId":id.to_string()}));
+            worker.join().unwrap();
+            assert_eq!(status, 200);
+            assert_eq!(body["state"], "stopped");
+            assert!(body["sessionId"].is_null());
+            assert_eq!(body["workerActive"], false);
+            assert_eq!(body["directGripClear"], "no-output");
+        };
+
+        let old = Uuid::new_v4();
+        stop(old, install(old));
+        let current = Uuid::new_v4();
+        let shared = install(current);
+        for (body, expected) in [
+            (json!({}), 400),
+            (json!({"sessionId":null}), 400),
+            (json!({"sessionId":"not-a-uuid"}), 400),
+            (json!({"sessionId":old.to_string()}), 409),
+        ] {
+            assert_eq!(request("POST", body).0, expected);
+            let (status, observed) = request("GET", Value::Null);
+            assert_eq!(status, 200);
+            assert_eq!(observed["sessionId"], current.to_string());
+            assert_eq!(observed["state"], "running");
+            assert_eq!(observed["workerActive"], true);
+            let r = shared.lock().unwrap();
+            assert!(r.stop_at.is_none());
+            assert!(!r.link.as_ref().unwrap().stop.as_ref().unwrap().fired());
+            assert_eq!(
+                r.direct_lease
+                    .as_ref()
+                    .unwrap()
+                    .map
+                    .get(schema::STATE_OFFSET),
+                schema::STATE_ACTIVE as i32
+            );
+        }
+        stop(current, shared);
+        drop(app);
+        fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn monitor_preserves_control_lines_and_times_out_only_stuck_transitions() {
         let mut lines = vec![];
