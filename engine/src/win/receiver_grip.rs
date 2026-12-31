@@ -298,6 +298,34 @@ impl WatchProof {
         }
         Ok(())
     }
+    #[cfg(feature = "receiver-runtime")]
+    fn verify_observed_uid(&mut self, uid: ReceiverIdentity) -> ProbeResult<()> {
+        // A genuine reply already received on the original handle belongs
+        // to this session, even if STOP arrived before its parsing completed.
+        if uid != self.continuity.uid {
+            let e = error(
+                "FLYDIGI_RECEIVER_REPAIRED",
+                "same receiver now reports a different physical UID",
+            );
+            return Err(self.fail(e));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "receiver-runtime")]
+    fn check_terminal_cutoff(&mut self, cutoff: Instant, input: &MonitorSample) -> ProbeResult<()> {
+        // No post-STOP idle time can artificially expire a healthy proof.
+        // A successful observation racing the cutoff may be newer than it;
+        // accepting/renewing it already checked continuity to that timestamp.
+        // Clamping only for this final, non-rearming verdict cannot hide a
+        // failed renewal or a sticky observed fault before/during teardown.
+        let mut sample = input.clone();
+        sample.latest = sample.latest.map(|at| at.min(cutoff));
+        self.continuity.identity_at = self.continuity.identity_at.min(cutoff);
+        self.pnp_at = self.pnp_at.min(cutoff);
+        self.check(cutoff, &sample)
+    }
+
     fn renew_uid(
         &mut self,
         uid: ReceiverIdentity,
@@ -500,7 +528,7 @@ fn run_probe_with_policy<T: ReceiverIo>(
 #[cfg(feature = "receiver-runtime")]
 mod hardware {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use windows::Win32::Devices::HumanInterfaceDevice::{
         HIDP_BUTTON_CAPS, HidP_GetButtonCaps, HidP_GetUsageValue, HidP_MaxUsageListLength,
     };
@@ -1000,7 +1028,11 @@ mod hardware {
         thread: Option<thread::JoinHandle<()>>,
     }
     impl InputMonitor {
-        fn start(file: File, initial: Instant) -> ProbeResult<Self> {
+        fn start(
+            file: File,
+            initial: Instant,
+            cutoff: Arc<OnceLock<Instant>>,
+        ) -> ProbeResult<Self> {
             let last = Arc::new(Mutex::new(MonitorSample::new(initial)));
             let stop = Arc::new(AtomicBool::new(false));
             let out = Arc::clone(&last);
@@ -1012,12 +1044,15 @@ mod hardware {
                         let caps = MappedCaps::inspect(&file)?;
                         let mut io = OverlappedIo::new()?;
                         let h = HANDLE(file.as_raw_handle());
-                        while !finish.load(Ordering::Acquire) {
+                        while !finish.load(Ordering::Acquire) && cutoff.get().is_none() {
                             if !unsafe { HidD_FlushQueue(h) } {
                                 return Err(error(
                                     "FLYDIGI_RECEIVER_INPUT",
                                     "mapped monitor queue unavailable",
                                 ));
+                            }
+                            if finish.load(Ordering::Acquire) || cutoff.get().is_some() {
+                                break;
                             }
                             let sample = match io.read_len::<15>(h, 100, CANCEL_GRACE_MS) {
                                 Ok(sample) => sample,
@@ -1028,7 +1063,14 @@ mod hardware {
                                     let mut evidence = out.lock().map_err(|_| {
                                         error("FLYDIGI_RECEIVER_INPUT", "monitor state unavailable")
                                     })?;
-                                    if evidence.timeout_is_still_fresh(Instant::now()) {
+                                    let now = Instant::now();
+                                    // Confirmed timeout during intentional STOP
+                                    // is not new stale-input evidence. Final
+                                    // cutoff freshness is still checked after zero.
+                                    if finish.load(Ordering::Acquire) || cutoff.get().is_some() {
+                                        break;
+                                    }
+                                    if evidence.timeout_is_still_fresh(now) {
                                         continue;
                                     }
                                     return Err(error(
@@ -1039,21 +1081,25 @@ mod hardware {
                                 Err(e) => return Err(e),
                             };
                             caps.axes(&sample)?;
-                            if finish.load(Ordering::Acquire) {
-                                break;
-                            }
                             let mut evidence = out.lock().map_err(|_| {
                                 error("FLYDIGI_RECEIVER_INPUT", "monitor state unavailable")
                             })?;
-                            evidence.accept_report(Instant::now())?;
+                            let now = Instant::now();
+                            if finish.load(Ordering::Acquire) || cutoff.get().is_some() {
+                                break;
+                            }
+                            evidence.accept_report(now)?;
                             drop(evidence);
                             thread::sleep(Duration::from_millis(10));
                         }
                         Ok(())
                     })();
                     if let Err(e) = run {
+                        // Make live output ineligible before waiting to
+                        // publish the fault details under the state mutex.
+                        finish.store(true, Ordering::Release);
                         let stats = out.lock().ok().map(|mut sample| {
-                            sample.terminal = Some(e.clone());
+                            sample.terminal.get_or_insert(e.clone());
                             (sample.reports, sample.timeouts)
                         });
                         eprintln!("FLYDIGI_RECEIVER_MONITOR_STOP: {e}; reports/timeouts={stats:?}");
@@ -1223,11 +1269,12 @@ mod hardware {
     /// before acquiring it and before sending any subsequent query.
     fn watch_query(
         a: &VendorArbiter,
+        cutoff: &OnceLock<Instant>,
         file: &File,
         io: &mut OverlappedIo,
         frame: [u8; REPORT_BYTES],
     ) -> ProbeResult<Option<[u8; REPORT_BYTES]>> {
-        if a.background_paused() {
+        if a.background_paused() || cutoff.get().is_some() {
             return Ok(None);
         }
         let _guard = match a.tx.try_lock() {
@@ -1240,7 +1287,7 @@ mod hardware {
                 ));
             }
         };
-        if a.background_paused() {
+        if a.background_paused() || cutoff.get().is_some() {
             return Ok(None);
         }
         let result = (|| -> ProbeResult<[u8; REPORT_BYTES]> {
@@ -1251,7 +1298,7 @@ mod hardware {
                     "watchdog could not drain old vendor replies",
                 ));
             }
-            if a.background_paused() {
+            if a.background_paused() || cutoff.get().is_some() {
                 return Err(error(
                     "FLYDIGI_RECEIVER_QUERY_PAUSED",
                     "zero/stop before query submission",
@@ -1283,7 +1330,10 @@ mod hardware {
             Ok(reply) => Ok(Some(reply)),
             Err(e) if e.code() == "FLYDIGI_RECEIVER_QUERY_PAUSED" => Ok(None),
             Err(e) => {
+                // Still holding the original transaction: never let another
+                // nonzero write race ahead of the detailed fault publication.
                 a.poison_if_needed(&e);
+                a.stop.store(true, Ordering::Release);
                 Err(e)
             }
         }
@@ -1294,6 +1344,7 @@ mod hardware {
         thread: Option<thread::JoinHandle<()>>,
     }
     impl IdentityWatchdog {
+        #[allow(clippy::too_many_arguments)]
         fn start(
             vendor: File,
             mapped: File,
@@ -1302,6 +1353,7 @@ mod hardware {
             input: Arc<Mutex<MonitorSample>>,
             uid: ReceiverIdentity,
             identity_at: Instant,
+            cutoff: Arc<OnceLock<Instant>>,
         ) -> ProbeResult<Self> {
             let state = Arc::new(Mutex::new(WatchProof::new(
                 uid,
@@ -1320,11 +1372,13 @@ mod hardware {
                     let mut query_ms=0u128;
                     let mut report_at=Instant::now()+Duration::from_secs(1);
                     super::report_watchdog_started().map_err(|e|error("FLYDIGI_RECEIVER_WATCHDOG_REPORT",e.to_string()))?;
-                    while !ctl.stop.load(Ordering::Acquire){
+                    while !ctl.stop.load(Ordering::Acquire) && cutoff.get().is_none(){
                         let sample=state_sample(&input)?;
                         let (pnp_due,uid_due)={
                             let mut w=shared.lock().map_err(|_|error("FLYDIGI_RECEIVER_WATCHDOG","watchdog state unavailable"))?;
-                            let now=Instant::now();w.check(now,&sample)?;
+                            let now=Instant::now();
+                            if cutoff.get().is_some(){break}
+                            w.check(now,&sample)?;
                             (now.saturating_duration_since(w.pnp_at)>=RECEIVER_PNP_CHECK,
                              now.saturating_duration_since(w.continuity.identity_at)>=RECEIVER_IDENTITY_CHECK)
                         };
@@ -1332,31 +1386,43 @@ mod hardware {
                             // Slow CM/HID metadata probes cannot hold the vendor
                             // transaction or delay the original-handle zero.
                             let began=Instant::now();
+                            if cutoff.get().is_some(){break}
                             validate_pair(&paths.0,&paths.1,container)?;
+                            if cutoff.get().is_some(){break}
                             validate_handle(&vendor)?;
+                            if cutoff.get().is_some(){break}
                             MappedCaps::inspect(&mapped)?;
                             if ctl.stop.load(Ordering::Acquire){break}
                             pnp_ms=began.elapsed().as_millis();
                             let sample=state_sample(&input)?;
-                            shared.lock().map_err(|_|error("FLYDIGI_RECEIVER_WATCHDOG","watchdog state unavailable"))?.renew_pnp(Instant::now(),&sample)?;
+                            let mut w=shared.lock().map_err(|_|error("FLYDIGI_RECEIVER_WATCHDOG","watchdog state unavailable"))?;
+                            let now=Instant::now();
+                            if cutoff.get().is_some(){break}
+                            w.renew_pnp(now,&sample)?;
                         }
                         if uid_due&&!ctl.background_paused(){
                             if let Some(at)=info_at{
-                                if at.elapsed()>=Duration::from_millis(150){
+                                let began=Instant::now();
+                                if cutoff.get().is_some(){break}
+                                if began.saturating_duration_since(at)>=Duration::from_millis(150){
                                     return Err(error("FLYDIGI_RECEIVER_UID_STALE","INFO/UID exchange interrupted before completion; no retry"))
                                 }
-                                let began=Instant::now();
-                                if let Some(reply)=watch_query(&ctl,&vendor,&mut io,uid_request())?{
+                                if let Some(reply)=watch_query(&ctl,&cutoff,&vendor,&mut io,uid_request())?{
                                     let current=uid_response(&reply)?;
-                                    if ctl.stop.load(Ordering::Acquire){break}
-                                    query_ms+=began.elapsed().as_millis();
                                     let sample=state_sample(&input)?;
-                                    shared.lock().map_err(|_|error("FLYDIGI_RECEIVER_WATCHDOG","watchdog state unavailable"))?.renew_uid(current,Instant::now(),&sample)?;
+                                    let mut w=shared.lock().map_err(|_|error("FLYDIGI_RECEIVER_WATCHDOG","watchdog state unavailable"))?;
+                                    // Never discard an already-observed bad UID
+                                    // just because STOP won the outer race.
+                                    w.verify_observed_uid(current)?;
+                                    let now=Instant::now();
+                                    if ctl.stop.load(Ordering::Acquire)||cutoff.get().is_some(){break}
+                                    query_ms+=began.elapsed().as_millis();
+                                    w.renew_uid(current,now,&sample)?;
                                     info_at=None;rounds=rounds.saturating_add(1);
                                 }
                             } else {
                                 let began=Instant::now();
-                                if let Some(reply)=watch_query(&ctl,&vendor,&mut io,build_info_request())?{
+                                if let Some(reply)=watch_query(&ctl,&cutoff,&vendor,&mut io,build_info_request())?{
                                     receiver_info(&reply)?;
                                     query_ms=began.elapsed().as_millis();
                                     info_at=Some(Instant::now());
@@ -1380,6 +1446,7 @@ mod hardware {
                     Ok(())
                 })();
                 if let Err(e)=run{
+                    ctl.stop.store(true, Ordering::Release);
                     if let Ok(mut w)=shared.lock(){let _=w.fail(e.clone());}
                     eprintln!("FLYDIGI_RECEIVER_WATCHDOG_STOP: {e}");
                 }
@@ -1412,6 +1479,296 @@ mod hardware {
         }
     }
 
+    const TERMINAL_OBSERVER_SETTLE: Duration = Duration::from_millis(300);
+
+    /// Called only after the owner has attempted its one required zero (or
+    /// established no output). Pending read-only operations can unwind, but
+    /// never delay zero, acquire a new device, or submit another transaction.
+    /// A missing/poisoned/unsettled verdict cannot be a successful STOP.
+    fn settle_terminal_observers(
+        cutoff: Instant,
+        input: &Mutex<MonitorSample>,
+        watch: &Mutex<WatchProof>,
+        monitor_thread: &mut Option<thread::JoinHandle<()>>,
+        watchdog_thread: &mut Option<thread::JoinHandle<()>>,
+        budget: Duration,
+    ) -> ProbeResult<()> {
+        let began = Instant::now();
+        while [monitor_thread.as_ref(), watchdog_thread.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|t| !t.is_finished())
+        {
+            if began.elapsed() >= budget {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        let mut settled = true;
+        for slot in [monitor_thread, watchdog_thread] {
+            if slot.as_ref().is_some_and(|t| !t.is_finished()) {
+                settled = false;
+            } else if let Some(t) = slot.take() {
+                settled &= t.join().is_ok();
+            }
+        }
+        // Nonblocking independent snapshots: one busy/poisoned observer
+        // cannot conceal a concrete fault already recorded by the other.
+        let input = input.try_lock();
+        let watch = watch.try_lock();
+        if let Ok(proof) = &watch
+            && let Some(fault) = &proof.terminal
+        {
+            return Err(fault.clone());
+        }
+        if let Ok(sample) = &input
+            && let Some(fault) = &sample.terminal
+        {
+            return Err(error(
+                "FLYDIGI_RECEIVER_MONITOR_STOP",
+                format!(
+                    "{fault}; reports={} timeouts={}",
+                    sample.reports, sample.timeouts
+                ),
+            ));
+        }
+        let sample = input.map_err(|_| {
+            error(
+                "FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED",
+                "terminal mapped input verdict unavailable",
+            )
+        })?;
+        let mut proof = watch.map_err(|_| {
+            error(
+                "FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED",
+                "terminal identity verdict unavailable",
+            )
+        })?;
+        proof.check_terminal_cutoff(cutoff, &sample)?;
+        if !settled {
+            return Err(error(
+                "FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED",
+                "read-only receiver observers did not settle cleanly within the bounded post-zero window",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn receiver_terminal_observers_preserve_inflight_faults_and_bound_unsettled_workers() {
+        use std::sync::mpsc;
+        // Real concurrent background threads and the actual terminal
+        // collector; the fake task body never opens a controller or audio.
+        for case in 0..6 {
+            let t = Instant::now();
+            let input = Arc::new(Mutex::new(MonitorSample::new(t)));
+            let proof = Arc::new(Mutex::new(WatchProof::new(ReceiverIdentity([7; 13]), t, t)));
+            let (start, go) = mpsc::channel();
+            let (latched, observed) = mpsc::channel();
+            let worker_input = Arc::clone(&input);
+            let worker_proof = Arc::clone(&proof);
+            let worker = thread::spawn(move || {
+                go.recv().unwrap();
+                match case {
+                    0 => (), // healthy monitor shutdown, cutoff freshness only
+                    1 => {
+                        worker_proof
+                            .lock()
+                            .unwrap()
+                            .verify_observed_uid(ReceiverIdentity([8; 13]))
+                            .unwrap_err();
+                    }
+                    2 => {
+                        worker_proof.lock().unwrap().fail(error(
+                            "FLYDIGI_RECEIVER_PNP_STALE",
+                            "synthetic PnP failure in flight",
+                        ));
+                    }
+                    3 => {
+                        worker_input.lock().unwrap().terminal = Some(error(
+                            "FLYDIGI_RECEIVER_INPUT_STALE",
+                            "synthetic mapped input failure",
+                        ));
+                    }
+                    4 => {
+                        worker_proof.lock().unwrap().fail(error(
+                            "FLYDIGI_GRIP_IO_CANCEL_UNCONFIRMED",
+                            "synthetic uncertain read-only query cancellation",
+                        ));
+                    }
+                    5 => {} // deliberately leave worker pending through cutoff collection
+                    _ => unreachable!(),
+                }
+                latched.send(()).unwrap();
+            });
+            let mut monitor = None;
+            let mut watchdog = Some(worker);
+            // Fake completed zero preceding all actual collection work.
+            if case != 5 {
+                start.send(()).unwrap();
+            }
+            let verdict = settle_terminal_observers(
+                t,
+                &input,
+                &proof,
+                &mut monitor,
+                &mut watchdog,
+                if case == 5 {
+                    Duration::from_millis(10)
+                } else {
+                    TERMINAL_OBSERVER_SETTLE
+                },
+            );
+            match case {
+                0 => assert!(verdict.is_ok()),
+                1 => assert_eq!(verdict.unwrap_err().code(), "FLYDIGI_RECEIVER_REPAIRED"),
+                2 => assert_eq!(verdict.unwrap_err().code(), "FLYDIGI_RECEIVER_PNP_STALE"),
+                3 => assert_eq!(verdict.unwrap_err().code(), "FLYDIGI_RECEIVER_MONITOR_STOP"),
+                4 => assert_eq!(
+                    verdict.unwrap_err().code(),
+                    "FLYDIGI_GRIP_IO_CANCEL_UNCONFIRMED"
+                ),
+                5 => {
+                    assert_eq!(
+                        verdict.unwrap_err().code(),
+                        "FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED"
+                    );
+                    assert!(watchdog.as_ref().is_some_and(|t| !t.is_finished()));
+                    start.send(()).unwrap();
+                    watchdog.take().unwrap().join().unwrap();
+                }
+                _ => unreachable!(),
+            }
+            observed.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(watchdog.is_none());
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn receiver_terminal_cutoff_distinguishes_real_expiry_from_stop_idle_and_retains_observed_faults()
+     {
+        let t = Instant::now();
+        let cutoff = t + Duration::from_secs(1);
+        let fresh = cutoff - Duration::from_millis(1);
+        // Intentional STOP has no further samples. Valid proof at the cutoff
+        // must not expire just because terminal collection takes time.
+        let sample = MonitorSample::new(fresh);
+        let mut proof = WatchProof::new(ReceiverIdentity([7; 13]), fresh, fresh);
+        assert!(proof.check_terminal_cutoff(cutoff, &sample).is_ok());
+        for (input_at, uid_at, pnp_at, code) in [
+            (
+                cutoff - INPUT_TTL,
+                fresh,
+                fresh,
+                "FLYDIGI_RECEIVER_INPUT_STALE",
+            ),
+            (
+                fresh,
+                cutoff - RECEIVER_IDENTITY_TTL,
+                fresh,
+                "FLYDIGI_RECEIVER_UID_STALE",
+            ),
+            (
+                fresh,
+                fresh,
+                cutoff - RECEIVER_PNP_TTL,
+                "FLYDIGI_RECEIVER_PNP_STALE",
+            ),
+        ] {
+            let sample = MonitorSample::new(input_at);
+            let mut proof = WatchProof::new(ReceiverIdentity([7; 13]), uid_at, pnp_at);
+            assert_eq!(
+                proof
+                    .check_terminal_cutoff(cutoff, &sample)
+                    .unwrap_err()
+                    .code(),
+                code
+            );
+        }
+        // Genuine successful observations spanning the cutoff do not produce
+        // a false future timestamp fault; an already failed renewal still does.
+        let mut sample = MonitorSample::new(fresh);
+        let mut proof = WatchProof::new(ReceiverIdentity([7; 13]), fresh, fresh);
+        let after = cutoff + Duration::from_millis(1);
+        sample.accept_report(after).unwrap();
+        proof.renew_pnp(after, &sample).unwrap();
+        proof
+            .renew_uid(ReceiverIdentity([7; 13]), after, &sample)
+            .unwrap();
+        assert!(proof.check_terminal_cutoff(cutoff, &sample).is_ok());
+        assert!(
+            proof
+                .verify_observed_uid(ReceiverIdentity([8; 13]))
+                .is_err()
+        );
+        assert_eq!(
+            proof
+                .check_terminal_cutoff(cutoff, &sample)
+                .unwrap_err()
+                .code(),
+            "FLYDIGI_RECEIVER_REPAIRED"
+        );
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn receiver_terminal_known_fault_outweighs_other_observer_lock_contention() {
+        let t = Instant::now();
+        let input = Arc::new(Mutex::new(MonitorSample::new(t)));
+        let proof = Mutex::new(WatchProof::new(ReceiverIdentity([7; 13]), t, t));
+        proof.lock().unwrap().fail(error(
+            "FLYDIGI_RECEIVER_REPAIRED",
+            "synthetic late UID mismatch",
+        ));
+        let busy = Arc::clone(&input);
+        let (locked, ready) = std::sync::mpsc::channel();
+        let (release, go) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _lock = busy.lock().unwrap();
+            locked.send(()).unwrap();
+            go.recv().unwrap();
+        });
+        ready.recv().unwrap();
+        let mut monitor = Some(worker);
+        let mut watchdog = None;
+        let result = settle_terminal_observers(
+            t,
+            &input,
+            &proof,
+            &mut monitor,
+            &mut watchdog,
+            Duration::from_millis(10),
+        );
+        assert_eq!(result.unwrap_err().code(), "FLYDIGI_RECEIVER_REPAIRED");
+        release.send(()).unwrap();
+        monitor.take().unwrap().join().unwrap();
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn receiver_terminal_observer_panic_is_unconfirmed_not_clean_stop() {
+        let t = Instant::now();
+        let input = Mutex::new(MonitorSample::new(t));
+        let proof = Mutex::new(WatchProof::new(ReceiverIdentity([7; 13]), t, t));
+        let mut monitor = Some(thread::spawn(|| {
+            panic!("synthetic receiver observer panic")
+        }));
+        let mut watchdog = None;
+        let error = settle_terminal_observers(
+            t,
+            &input,
+            &proof,
+            &mut monitor,
+            &mut watchdog,
+            TERMINAL_OBSERVER_SETTLE,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED");
+        assert!(monitor.is_none());
+    }
+
     /// Same physical receiver owner as the one-pulse lab; audio never waits
     /// for a per-grip response. Fresh input is monitored on a cloned read-only
     /// handle, while vendor identity exchanges/timed writes remain serialized.
@@ -1419,6 +1776,7 @@ mod hardware {
         owner: Owner,
         monitor: Option<InputMonitor>,
         watch: Option<IdentityWatchdog>,
+        cutoff: Arc<OnceLock<Instant>>,
     }
     impl ContinuousOwner {
         pub(super) fn new(owner: Owner) -> Self {
@@ -1426,6 +1784,7 @@ mod hardware {
                 owner,
                 monitor: None,
                 watch: None,
+                cutoff: Arc::new(OnceLock::new()),
             }
         }
         fn basic_health(&self) -> ProbeResult<()> {
@@ -1442,7 +1801,18 @@ mod hardware {
                 .state
                 .lock()
                 .map_err(|_| error("FLYDIGI_RECEIVER_WATCHDOG", "watchdog state unavailable"))?;
-            proof.check(Instant::now(), &sample)
+            proof.check(Instant::now(), &sample)?;
+            if input.stop.load(Ordering::Acquire)
+                || watch.arb.stop.load(Ordering::Acquire)
+                || input.thread.as_ref().is_some_and(|t| t.is_finished())
+                || watch.thread.as_ref().is_some_and(|t| t.is_finished())
+            {
+                return Err(error(
+                    "FLYDIGI_RECEIVER_WATCHDOG_STOP",
+                    "receiver observer stopped or fault publication pending",
+                ));
+            }
+            Ok(())
         }
         fn final_device_health(&self) -> ProbeResult<()> {
             // After the host final-authority callback, take no blocking lock.
@@ -1475,7 +1845,12 @@ mod hardware {
                     "receiver watchdog snapshot busy",
                 )
             })?;
-            if watch.arb.background_paused() || watch.arb.poisoned.load(Ordering::Acquire) {
+            if watch.arb.background_paused()
+                || watch.arb.poisoned.load(Ordering::Acquire)
+                || input.stop.load(Ordering::Acquire)
+                || input.thread.as_ref().is_some_and(|t| t.is_finished())
+                || watch.thread.as_ref().is_some_and(|t| t.is_finished())
+            {
                 return Err(error(
                     "FLYDIGI_GRIP_AUTHORIZATION_REVOKED",
                     "receiver stopped or zero pending",
@@ -1513,6 +1888,8 @@ mod hardware {
             Ok(())
         }
         fn stop_background(&self) {
+            // First stop wins. Never refresh a deliberately ended proof.
+            self.cutoff.get_or_init(Instant::now);
             if let Some(w) = &self.watch {
                 w.stop();
             }
@@ -1554,7 +1931,7 @@ mod hardware {
                 .mapped
                 .try_clone()
                 .map_err(|e| error("FLYDIGI_RECEIVER_MONITOR", e.to_string()))?;
-            let input = InputMonitor::start(map, fresh)?;
+            let input = InputMonitor::start(map, fresh, Arc::clone(&self.cutoff))?;
             let vendor_watch = self
                 .owner
                 .vendor
@@ -1576,6 +1953,7 @@ mod hardware {
                 Arc::clone(&input.last),
                 uid,
                 identity_at,
+                Arc::clone(&self.cutoff),
             )?;
             self.monitor = Some(input);
             self.watch = Some(watch);
@@ -1594,6 +1972,34 @@ mod hardware {
         }
         fn terminal_stop(&mut self) {
             self.stop_background();
+        }
+        fn terminal_result(&mut self) -> ProbeResult<()> {
+            let cutoff = *self.cutoff.get().ok_or_else(|| {
+                error(
+                    "FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED",
+                    "receiver terminal cutoff missing",
+                )
+            })?;
+            let monitor = self.monitor.as_mut().ok_or_else(|| {
+                error(
+                    "FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED",
+                    "receiver mapped observer missing",
+                )
+            })?;
+            let watch = self.watch.as_mut().ok_or_else(|| {
+                error(
+                    "FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED",
+                    "receiver identity observer missing",
+                )
+            })?;
+            settle_terminal_observers(
+                cutoff,
+                &monitor.last,
+                &watch.state,
+                &mut monitor.thread,
+                &mut watch.thread,
+                TERMINAL_OBSERVER_SETTLE,
+            )
         }
 
         fn write_grip(&mut self, level: GripLevel, now: Instant) -> ProbeResult<Instant> {

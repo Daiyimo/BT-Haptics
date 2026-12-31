@@ -33,6 +33,12 @@ pub(super) trait OutputTransport {
     /// Close a transport's background read-only work before terminal zero.
     /// Existing wired transports do not have a separate watchdog.
     fn terminal_stop(&mut self) {}
+    /// Read the final transport verdict only AFTER original-handle zero.
+    /// Wired output has no asynchronous read-only workers to settle.
+    #[cfg(feature = "receiver-runtime")]
+    fn terminal_result(&mut self) -> std::result::Result<(), ProbeError> {
+        Ok(())
+    }
 
     fn write_grip(
         &mut self,
@@ -204,6 +210,10 @@ pub(super) struct DirectGripSession<O: OutputTransport> {
     last_audio_at: Option<Instant>,
     last_host_at: Option<Instant>,
     fault: Option<ProbeError>,
+    #[cfg(feature = "receiver-runtime")]
+    terminal_checked: bool,
+    #[cfg(feature = "receiver-runtime")]
+    terminal_fault: Option<ProbeError>,
     zero_failure: Option<ProbeError>,
     zero_write_success: bool,
     zero_uncertain: bool,
@@ -270,6 +280,10 @@ impl<O: OutputTransport> DirectGripSession<O> {
             last_audio_at: None,
             last_host_at: Some(now),
             fault: None,
+            #[cfg(feature = "receiver-runtime")]
+            terminal_checked: false,
+            #[cfg(feature = "receiver-runtime")]
+            terminal_fault: None,
             zero_failure: None,
             zero_write_success: false,
             zero_uncertain: false,
@@ -332,6 +346,11 @@ impl<O: OutputTransport> DirectGripSession<O> {
 
     pub(super) fn fault(&self) -> Option<&ProbeError> {
         self.fault.as_ref()
+    }
+
+    #[cfg(feature = "receiver-runtime")]
+    pub(super) fn terminal_fault(&self) -> Option<&ProbeError> {
+        self.terminal_fault.as_ref()
     }
 
     pub(super) fn zero_failure(&self) -> Option<&ProbeError> {
@@ -605,15 +624,27 @@ impl<O: OutputTransport> DirectGripSession<O> {
     /// exactly one emergency zero is attempted on the already-owned handle.
     /// No path is reopened and no other device is selected.
     pub(super) fn stop(&mut self, now: Instant) {
-        if self.state != SessionState::Running {
-            return;
-        }
-        self.owner.terminal_stop();
-        self.desired = None;
-        self.quantized_waiting_zero = false;
-        self.neutralize(now);
         if self.state == SessionState::Running {
-            self.state = SessionState::Stopped;
+            // Revocation and the original-handle zero ALWAYS precede the
+            // terminal observer verdict, even if a watchdog is outstanding.
+            self.owner.terminal_stop();
+            self.desired = None;
+            self.quantized_waiting_zero = false;
+            self.neutralize(now);
+            if self.state == SessionState::Running {
+                self.state = SessionState::Stopped;
+            }
+        }
+        #[cfg(feature = "receiver-runtime")]
+        if !self.terminal_checked {
+            self.terminal_checked = true;
+            if let Err(e) = self.owner.terminal_result() {
+                // Preserve an independently observed monitor fault even if
+                // an output/zero failure already gave the primary fault.
+                self.terminal_fault = Some(e.clone());
+                self.fault.get_or_insert(e);
+                self.state = SessionState::Faulted;
+            }
         }
     }
 
