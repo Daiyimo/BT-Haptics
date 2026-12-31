@@ -156,7 +156,10 @@ fn icon_entry(group: &[u8]) -> Option<&[u8]> {
     }
     group
         .get(6..6 + count * 14)?
-        .chunks_exact(14)
+        .as_chunks::<14>()
+        .0
+        .iter()
+        .map(|e| e.as_slice())
         .filter(|e| e[0] > 0 && e[0] <= 128 && e[1] == e[0] && e[3] == 0)
         .min_by_key(|e| {
             (
@@ -256,16 +259,32 @@ pub(crate) fn icon(root: &Path, id: &str) -> Result<Option<Vec<u8>>> {
     if format!("{pid}:{wanted}") != id {
         return Ok(None);
     }
-    let known = names(&flydigi_catalog::load(root).map_err(super::config::invalid)?);
+    // The caller cannot use the icon endpoint as an arbitrary PID inspector.
+    // Snapshot opens only allow-listed executable names. Re-open the same live
+    // PID/birth and verify its basename again before reading a resource.
+    let snapshot = snapshot(root)?;
+    if !snapshot["complete"].as_bool().unwrap_or(false) {
+        return Ok(None);
+    }
+    let candidate = snapshot["matches"].as_array().and_then(|rows| {
+        rows.iter().find(|r| {
+            r["id"] == id
+                && r["titles"]
+                    .as_array()
+                    .is_some_and(|titles| titles.len() == 1)
+        })
+    });
+    let Some(name) = candidate.and_then(|r| r["name"].as_str()) else {
+        return Ok(None);
+    };
     let Some((h, path, birth)) = process(pid) else {
         return Ok(None);
     };
     if birth != wanted
-        || !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-            known
-                .get(&n.to_ascii_lowercase())
-                .is_some_and(|titles| titles.len() == 1)
-        })
+        || !path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
     {
         return Ok(None);
     }
