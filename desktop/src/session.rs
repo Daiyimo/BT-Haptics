@@ -1591,7 +1591,110 @@ impl Run {
             "native"
         }
     }
+    // Receiver-process stderr is a fault channel, and the independent owner
+    // also publishes explicit terminal-fault controls on stdout. This latch
+    // is independent of stop_at and remains valid while both pipes drain
+    // after child exit. Do not lose the first real fault to a normal STOP.
+    fn receiver_process_fault(&mut self, text: &str) {
+        let text = sanitize_error(text);
+        if text.is_empty() {
+            return;
+        }
+        if receiver_error_code(&text, "FLYDIGI_GRIP_CLEAR_UNCONFIRMED") {
+            self.status["directGripClear"] = json!("unconfirmed");
+            self.diag.record(
+                "engine",
+                "writeOk",
+                None,
+                None,
+                "unconfirmed",
+                Some("clear_unconfirmed"),
+            );
+        }
+        if self.error.is_empty() {
+            self.error = text;
+        }
+        if self.failure.is_empty() {
+            self.failure = if receiver_error_code(&self.error, "FLYDIGI_GRIP_CLEAR_UNCONFIRMED") {
+                "无线握把归零提交未确认，请确认手柄已停止，必要时断开或关机。".into()
+            } else if self.error.contains("FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED") {
+                "无线握把独立监测的终态未确认，已终止本次会话；请重新确认设备。".into()
+            } else if self.error.starts_with("FLYDIGI_RECEIVER_WATCHDOG_STOP")
+                || self.error.starts_with("FLYDIGI_RECEIVER_MONITOR_STOP")
+                || self.error.starts_with("FLYDIGI_RECEIVER_TERMINAL_FAULT")
+            {
+                "无线手柄身份或输入监测异常，已终止本次会话，请重新确认设备。".into()
+            } else if matches!(
+                self.error.as_str(),
+                "AUDIO_RECONNECT" | "AUDIO_CAPTURE_ERROR"
+            ) {
+                "无线候选音源已中断，请重新授权，不会自动重连。".into()
+            } else {
+                telemetry::describe(&self.error).to_owned()
+            };
+        }
+        if let Some(lease) = &self.direct_lease {
+            lease.invalidate(unsafe { GetTickCount() });
+        }
+        if let Some(stop) = self.link.as_ref().and_then(|l| l.stop.as_ref()) {
+            stop.signal();
+        }
+        self.stop_at.get_or_insert_with(Instant::now);
+        self.status["running"] = json!(false);
+        self.status["state"] = json!("stopping");
+    }
+    fn receiver_process_clear(&mut self, next: &str) {
+        let before = self.status["directGripClear"].as_str().unwrap_or("pending");
+        if next == "unconfirmed"
+            || before == "unconfirmed"
+            || (matches!(before, "written" | "no-output") && before != next)
+        {
+            self.status["directGripClear"] = json!("unconfirmed");
+            self.receiver_process_fault("FLYDIGI_GRIP_CLEAR_UNCONFIRMED: terminal USB zero evidence missing or contradictory");
+        } else {
+            self.status["directGripClear"] = json!(next);
+        }
+    }
     fn line(&mut self, line: &str) {
+        if self.start_kind.receiver_process() {
+            // Exact protocol messages only. A health/metric/ordinary log
+            // mentioning a fault code does not become a terminal report.
+            if let Some(next) = match line {
+                "FLYDIGI_GRIP_CLEAR_OK" => Some("written"),
+                "FLYDIGI_GRIP_NO_OUTPUT" => Some("no-output"),
+                "FLYDIGI_GRIP_CLEAR_UNCONFIRMED" => Some("unconfirmed"),
+                _ => None,
+            } {
+                self.receiver_process_clear(next);
+                return;
+            }
+            for prefix in [
+                "FLYDIGI_RECEIVER_TERMINAL_FAULT",
+                "FLYDIGI_RECEIVER_OUTPUT_END",
+            ] {
+                if let Some(tail) = line.strip_prefix(prefix)
+                    && tail.chars().next().is_none_or(char::is_whitespace)
+                {
+                    // Terminal fault is independent from the transfer's
+                    // USB-clear proof. Only an actual CLEAR_UNCONFIRMED
+                    // error code invalidates that proof.
+                    let reason = tail.trim_start();
+                    if receiver_error_code(reason, "FLYDIGI_GRIP_CLEAR_UNCONFIRMED") {
+                        self.status["directGripClear"] = json!("unconfirmed");
+                    }
+                    if prefix == "FLYDIGI_RECEIVER_TERMINAL_FAULT" {
+                        self.receiver_process_fault(line);
+                    } else {
+                        self.receiver_process_fault(if reason.is_empty() {
+                            prefix
+                        } else {
+                            reason
+                        });
+                    }
+                    return;
+                }
+            }
+        }
         // Wired / DS ready signals are not evidence of a live receiver. Only the
         // dedicated readiness pair can publish running; ordinary telemetry is
         // displayed after that point but cannot select a different pipeline.
@@ -1599,6 +1702,10 @@ impl Run {
             return;
         }
         if self.start_kind.receiver() && matches!(line, "AUDIO_RECONNECT" | "AUDIO_CAPTURE_ERROR") {
+            if self.start_kind.receiver_process() {
+                self.receiver_process_fault(line);
+                return;
+            }
             self.failure = "无线验证的音源已中断，请重新授权，不会自动重连。".into();
             if let Some(lease) = &self.direct_lease {
                 lease.invalidate(unsafe { GetTickCount() });
@@ -1635,7 +1742,7 @@ impl Run {
                 _ => {}
             }
         }
-        if line.contains("CLEAR_UNCONFIRMED") {
+        if !self.start_kind.receiver_process() && line.contains("CLEAR_UNCONFIRMED") {
             self.failure = if self.device["brand"] == "flydigi" {
                 "未确认飞智手柄马达已停止，请重新连接。".into()
             } else {
@@ -2050,7 +2157,7 @@ impl Run {
             ),
             _ => {}
         }
-        if line.contains("CLEAR_UNCONFIRMED") {
+        if !self.start_kind.receiver_process() && line.contains("CLEAR_UNCONFIRMED") {
             self.diag.record(
                 "engine",
                 "writeOk",
@@ -2217,9 +2324,13 @@ impl Run {
             self.failure =
                 "飞智握把工作线程退出但未确认归零；请确认手柄已停止，必要时断开连接。".into();
         }
+        // A normal manual/deadline stop may race a real fatal stderr or
+        // terminal control. Never infer success solely from exit code and
+        // USB-zero submission when receiver-process error evidence exists.
         let ok = success
             && !pending
             && self.failure.is_empty()
+            && (!self.start_kind.receiver_process() || self.error.is_empty())
             && (!ds
                 || (self.closed
                     && (self.stop_at.is_some()
@@ -2290,6 +2401,16 @@ impl Run {
                 )
             }
         };
+        let message = if self.start_kind.receiver_process() && !ok {
+            let proof = match direct_clear.as_str() {
+                "written" => "USB 已提交归零指令；无线传输和机械停止无回执，请实际确认。",
+                "no-output" => "本次会话没有非零输出证据。",
+                _ => "归零提交未确认，请确认手柄已停止，必要时断开或关机。",
+            };
+            format!("{message}（{proof}）")
+        } else {
+            message
+        };
         self.status["message"] = json!(message);
         self.mix = None;
         if pending && ds {
@@ -2306,6 +2427,17 @@ impl Run {
     fn record_error(&mut self, line: &str) {
         let text = sanitize_error(line);
         if text.is_empty() {
+            return;
+        }
+        if self.start_kind.receiver_process()
+            && (text.starts_with("FLYDIGI_RECEIVER_WATCHDOG_STOP:")
+                || text.starts_with("FLYDIGI_RECEIVER_MONITOR_STOP:")
+                || receiver_error_code(&text, "FLYDIGI_RECEIVER_TERMINAL_FAULT")
+                || receiver_error_code(&text, "FLYDIGI_RECEIVER_OUTPUT_END")
+                || receiver_error_code(&text, "FLYDIGI_GRIP_CLEAR_UNCONFIRMED")
+                || !is_cleanup_line(&text))
+        {
+            self.receiver_process_fault(&text);
             return;
         }
         if is_cleanup_line(&text) {
@@ -2363,6 +2495,10 @@ pub(crate) fn sanitize_error(line: &str) -> String {
         out.push('…');
         out
     }
+}
+fn receiver_error_code(text: &str, code: &str) -> bool {
+    text.strip_prefix(code)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ') || rest.starts_with(':'))
 }
 fn is_cleanup_line(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
@@ -2451,9 +2587,16 @@ fn monitor(mut child: Child, shared: Arc<Mutex<Run>>, root: PathBuf, id: Uuid) {
                 return;
             }
         } else if let Some(reason) = r.tick(start) {
-            r.failure = reason.to_owned();
+            if r.start_kind.receiver_process() && !r.failure.is_empty() {
+                // A later cleanup timeout must not erase the original fault.
+                if r.cleanup.is_empty() {
+                    r.cleanup = reason.to_owned();
+                }
+            } else {
+                r.failure = reason.to_owned();
+            }
             r.status["state"] = json!("error");
-            r.status["message"] = json!(reason);
+            r.status["message"] = json!(&r.failure);
             r.status["running"] = json!(false);
             let direct_grace = r.direct_lease.is_some() && r.stop_at.is_none();
             r.stop_at.get_or_insert_with(Instant::now);
@@ -4767,6 +4910,300 @@ X","rearChannelMask":0x33}),
                 schema::STATE_INVALID as i32
             );
             assert_eq!(r.status["running"], false);
+        }
+    }
+
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    fn daily_stop_pipe_fixture(scenario: &str) -> (Value, String, String) {
+        use crate::flydigi_lease as schema;
+        let root = sandbox();
+        let id = Uuid::new_v4();
+        let name = format!("{}{}", schema::RECEIVER_PROCESS_SESSION_PREFIX, id.simple());
+        let armed = Object::event(&format!("{name}_fixture_armed"), true).unwrap();
+        let fault_seen = Object::event(&format!("{name}_fixture_fault_seen"), true).unwrap();
+        let (session, shared) = fake_session(&id.to_string());
+        let session = Arc::new(session);
+        {
+            let mut r = shared.lock().unwrap();
+            r.mode = Mode::Audio;
+            r.start_kind = StartKind::ReceiverProcess;
+            r.device = flydigi_device();
+            r.device["directGripCandidate"] = json!(false);
+            r.device["receiverGrip"] = json!({"identityCandidate":true});
+            r.device["receiverProcessGrip"] = json!({"candidate":true});
+            r.profile = config::defaults(&r.device)["profile"].clone();
+            r.status = idle();
+            r.status["sessionId"] = json!(id.to_string());
+            r.status["state"] = json!("starting");
+            r.status["workerActive"] = json!(true);
+            r.status["receiverProcess"] = json!(true);
+            r.status["directGripClear"] = json!("pending");
+            r.link = Some(Link::audio(&name).unwrap());
+            r.direct_lease = Some(
+                FlydigiLease::new_for_route(
+                    &format!("{}{}", schema::RECEIVER_PROCESS_LEASE_PREFIX, id.simple()),
+                    id.as_u128() as u64,
+                    platform::start_time().unwrap(),
+                    true,
+                )
+                .unwrap(),
+            );
+            publish(&r).unwrap();
+        }
+        let mut cmd = hidden(&env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "session::tests::receiver_daily_stop_pipe_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("BT_DAILY_STOP_FIXTURE", scenario)
+        .env("BT_DAILY_STOP_FIXTURE_NAME", &name);
+        let child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let watch = shared.clone();
+        let log_root = root.clone();
+        let monitor_thread = thread::spawn(move || monitor(child, watch, log_root, id));
+        let waited = Instant::now();
+        while (!armed.fired()
+            || (!scenario.starts_with("cancel-") && session.status()["running"] != true))
+            && !monitor_thread.is_finished()
+        {
+            assert!(
+                waited.elapsed() < Duration::from_secs(3),
+                "{scenario}: fixture did not arm"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(session.active(), "{scenario}: worker exited early");
+        let stop_thread = if scenario == "host-revoked" {
+            // Route becomes invalid; the host monitor must revoke the lease
+            // and signal STOP even without any user's explicit stop request.
+            shared.lock().unwrap().profile["grip"] = json!(false);
+            None
+        } else {
+            let s = session.clone();
+            Some(thread::spawn(move || s.stop(Some(id)).unwrap()))
+        };
+        let mut observed_invalid = false;
+        while !monitor_thread.is_finished() {
+            {
+                let r = shared.lock().unwrap();
+                if let Some(lease) = &r.direct_lease {
+                    observed_invalid |=
+                        lease.map.get(schema::STATE_OFFSET) == schema::STATE_INVALID as i32;
+                }
+                if !r.error.is_empty() {
+                    fault_seen.signal();
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        monitor_thread.join().unwrap();
+        if let Some(stopper) = stop_thread {
+            stopper.join().unwrap();
+        }
+        let state = session.status();
+        let r = shared.lock().unwrap();
+        let first_error = r.error.clone();
+        let failure = r.failure.clone();
+        drop(r);
+        let log = fs::read_to_string(root.join("logs").join(format!("session-{id}.log"))).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(
+            observed_invalid,
+            "{scenario}: host lease did not become INVALID before exit\\n{log}"
+        );
+        assert!(
+            log.contains("DAILY_STOP_FIXTURE_CHILD_OBSERVED_STOP"),
+            "{scenario}: missing actual STOP IPC evidence\\n{log}"
+        );
+        (state, first_error, failure)
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    #[ignore = "mock subprocess entry only; no device or audio paths"]
+    fn receiver_daily_stop_pipe_child() {
+        let Ok(scenario) = env::var("BT_DAILY_STOP_FIXTURE") else {
+            return;
+        };
+        if scenario == "post-exit-tail" {
+            // This independent synthetic grandchild inherits the actual
+            // stderr pipe, so the direct child has already exited successfully
+            // before the last fatal report is available to the host.
+            thread::sleep(Duration::from_millis(250));
+            eprintln!("FLYDIGI_RECEIVER_WATCHDOG_STOP: FLYDIGI_RECEIVER_PNP_STALE: late pipe tail");
+            return;
+        }
+        let name = env::var("BT_DAILY_STOP_FIXTURE_NAME").unwrap();
+        assert!(name.starts_with(crate::flydigi_lease::RECEIVER_PROCESS_SESSION_PREFIX));
+        let stop = Object::event(&format!("{name}_stop"), true).unwrap();
+        let armed = Object::event(&format!("{name}_fixture_armed"), true).unwrap();
+        println!();
+        if !scenario.starts_with("cancel-") {
+            println!("FLYDIGI_RECEIVER_PROCESS_READY");
+            println!("READY");
+        }
+        armed.signal();
+        let began = Instant::now();
+        while !stop.fired() {
+            assert!(began.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
+        println!("DAILY_STOP_FIXTURE_CHILD_OBSERVED_STOP");
+        match scenario.as_str() {
+            "cancel-no-output" => println!("FLYDIGI_GRIP_NO_OUTPUT"),
+            "uncertain" | "cancel-uncertain" => {
+                println!("FLYDIGI_GRIP_CLEAR_UNCONFIRMED");
+                // A contradictory late success/no-output is not a stronger
+                // proof and must never reverse an uncertain transfer.
+                println!(
+                    "{}",
+                    if scenario == "uncertain" {
+                        "FLYDIGI_GRIP_CLEAR_OK"
+                    } else {
+                        "FLYDIGI_GRIP_NO_OUTPUT"
+                    }
+                );
+            }
+            _ => println!("FLYDIGI_GRIP_CLEAR_OK"),
+        }
+        println!("FLYDIGI_RECEIVER_STOP physical_rf_verified=no");
+        // This health/status line contains words resembling fatal reports,
+        // but is not itself a terminal protocol report.
+        println!(
+            "FLYDIGI_RECEIVER_WATCHDOG_STATUS reports=10 report_note=FLYDIGI_RECEIVER_TERMINAL_FAULT CLEAR_UNCONFIRMED"
+        );
+        thread::sleep(Duration::from_millis(120));
+        match scenario.as_str() {
+            "normal" | "cancel-no-output" | "host-revoked" => {}
+            "cleanup-note" => eprintln!("cleanup complete"),
+            "late-watchdog" => {
+                let first = Object::event(&format!("{name}_fixture_fault_seen"), true).unwrap();
+                eprintln!(
+                    "FLYDIGI_RECEIVER_WATCHDOG_STOP: FLYDIGI_RECEIVER_UID_STALE: identity expired"
+                );
+                let began = Instant::now();
+                while !first.fired() {
+                    assert!(began.elapsed() < Duration::from_secs(2));
+                    thread::sleep(Duration::from_millis(5));
+                }
+                println!("FLYDIGI_RECEIVER_OUTPUT_END FLYDIGI_DIRECT_LEASE_REVOKED");
+            }
+            "late-pnp" => eprintln!(
+                "FLYDIGI_RECEIVER_WATCHDOG_STOP: FLYDIGI_RECEIVER_PNP_STALE: presence unconfirmed"
+            ),
+            "late-monitor" => eprintln!(
+                "FLYDIGI_RECEIVER_MONITOR_STOP: FLYDIGI_RECEIVER_MONITOR_STOP: input unconfirmed"
+            ),
+            "terminal-fault" => {
+                println!("FLYDIGI_RECEIVER_TERMINAL_FAULT FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED");
+                thread::sleep(Duration::from_millis(70));
+                println!("FLYDIGI_RECEIVER_OUTPUT_END FLYDIGI_DIRECT_LEASE_REVOKED");
+            }
+            "terminal-malformed" => println!("FLYDIGI_RECEIVER_TERMINAL_FAULT"),
+            "terminal-new-code" => {
+                println!("FLYDIGI_RECEIVER_TERMINAL_FAULT	FLYDIGI_RECEIVER_FUTURE_UNKNOWN")
+            }
+            "output-end" => println!("FLYDIGI_RECEIVER_OUTPUT_END AUDIO_PROCESS_EXITED"),
+            "uncertain" | "cancel-uncertain" => {
+                eprintln!("FLYDIGI_GRIP_CLEAR_UNCONFIRMED: USB submission uncertain")
+            }
+            "post-exit" => {
+                let mut cmd = hidden(&env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    "session::tests::receiver_daily_stop_pipe_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("BT_DAILY_STOP_FIXTURE", "post-exit-tail")
+                .stdin(Stdio::null())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+                let _tail = cmd.spawn().unwrap();
+                std::process::exit(0);
+            }
+            other => panic!("invalid synthetic test scenario {other}"),
+        }
+        thread::sleep(Duration::from_millis(100));
+        // Deliberately exit success; host classifies the proof independently.
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    fn receiver_daily_stop_drains_late_watchdog_fault_before_terminal_success() {
+        for (scenario, cause) in [
+            ("late-watchdog", "FLYDIGI_RECEIVER_UID_STALE"),
+            ("late-pnp", "FLYDIGI_RECEIVER_PNP_STALE"),
+            ("late-monitor", "FLYDIGI_RECEIVER_MONITOR_STOP"),
+            ("terminal-fault", "FLYDIGI_RECEIVER_TERMINAL_UNCONFIRMED"),
+            ("terminal-malformed", "FLYDIGI_RECEIVER_TERMINAL_FAULT"),
+            ("terminal-new-code", "FLYDIGI_RECEIVER_FUTURE_UNKNOWN"),
+            ("output-end", "AUDIO_PROCESS_EXITED"),
+            ("post-exit", "FLYDIGI_RECEIVER_PNP_STALE"),
+        ] {
+            let (state, first_error, failure) = daily_stop_pipe_fixture(scenario);
+            assert_eq!(
+                state["state"], "error",
+                "{scenario}: late fatal report must beat exit0 and USB clear"
+            );
+            assert_eq!(state["directGripRuntime"], "error");
+            assert_eq!(
+                state["directGripClear"], "written",
+                "do not erase USB evidence when another fault occurs"
+            );
+            assert!(
+                first_error.contains(cause),
+                "{scenario}: no original fault preserved: {first_error}"
+            );
+            assert!(!failure.is_empty(), "{scenario}: missing sticky failure");
+            assert!(
+                field(&state, "message").contains("物理")
+                    || field(&state, "message").contains("机械停止无回执")
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    fn receiver_daily_stop_clear_uncertain_and_normal_stop_are_independent() {
+        for (scenario, expected, clear) in [
+            ("normal", "stopped", "written"),
+            ("cleanup-note", "stopped", "written"),
+            ("cancel-no-output", "stopped", "no-output"),
+            ("uncertain", "error", "unconfirmed"),
+            ("cancel-uncertain", "error", "unconfirmed"),
+            ("host-revoked", "error", "written"),
+        ] {
+            let (state, error, failure) = daily_stop_pipe_fixture(scenario);
+            assert_eq!(state["state"], expected, "{scenario}: {}", state["message"]);
+            assert_eq!(state["directGripClear"], clear, "{scenario}");
+            if expected == "stopped" {
+                assert!(
+                    error.is_empty() && failure.is_empty(),
+                    "{scenario}: {error} {failure}"
+                );
+            } else {
+                assert!(!failure.is_empty(), "{scenario}: lost original failure");
+            }
         }
     }
 
