@@ -5,11 +5,10 @@ use std::{ffi::c_void, io, slice};
 use windows::Win32::{
     Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
     Media::Audio::{
-        AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
-        AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
-        IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-        WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eMultimedia, eRender,
+        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient,
+        IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+        eMultimedia, eRender,
     },
     System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -24,7 +23,15 @@ use super::ipc::Handle;
 
 mod capture_timeline;
 pub(crate) use capture_timeline::{CaptureTimeline, source_fresh as checked_source_fresh};
+mod checked_drain;
+#[cfg(feature = "lab-receiver-grip")]
+pub(in crate::win) use checked_drain::synthetic::{
+    SyntheticPacket, process_batch as synthetic_process_batch,
+};
+pub(crate) use checked_drain::{CaptureDrainStats, CheckedDrain};
 mod ds5_pcm_probe;
+#[cfg(feature = "lab-receiver-grip")]
+pub(super) mod process_diagnostic;
 mod process_loopback;
 pub use ds5_pcm_probe::{list_render_formats, probe_ds5_pcm};
 pub use process_loopback::{ProcessTarget, list_processes};
@@ -226,11 +233,6 @@ pub(crate) fn checked_capture_now() -> Result<u64> {
         .ok_or_else(|| "Invalid capture QPC".into())
 }
 
-pub(crate) struct CheckedDrain {
-    pub reset: bool,
-    pub oldest_packet_100ns: Option<u64>,
-}
-
 pub struct Capture {
     client: IAudioClient,
     capture: IAudioCaptureClient,
@@ -399,102 +401,13 @@ impl Capture {
         timeline: &mut CaptureTimeline,
         frames: &mut Vec<[f32; 2]>,
     ) -> Result<CheckedDrain> {
-        frames.clear();
-        if rear && self.format.channels != 4 {
-            return Err("Rear capture requires an exact four-channel format".into());
-        }
-        let freq = super::apex_ring::qpc_frequency()?;
-        let clock = || -> Result<u64> {
-            capture_timeline::qpc_100ns(super::apex_ring::qpc_now()?, freq)
-                .ok_or_else(|| "Invalid capture QPC".into())
-        };
-        let max_frames = (self.rate().saturating_mul(50) / 1000) as usize;
-        let mut reset = false;
-        let mut oldest = None;
-        for _ in 0..16 {
-            unsafe {
-                if self.capture.GetNextPacketSize()? == 0 {
-                    break;
-                }
-                let mut data = std::ptr::null_mut();
-                let mut count = 0;
-                let mut flags = 0;
-                let mut pos = 0u64;
-                let mut qpc = 0u64;
-                self.capture.GetBuffer(
-                    &mut data,
-                    &mut count,
-                    &mut flags,
-                    Some(&mut pos),
-                    Some(&mut qpc),
-                )?;
-                // Always release a successful GetBuffer even on malformed metadata
-                // or QPC conversion failure. Do not invoke external callback here.
-                let result = (|| -> Result<()> {
-                    if count == 0 {
-                        return Ok(());
-                    }
-                    let valid = timeline.packet(
-                        qpc,
-                        pos,
-                        count,
-                        clock()?,
-                        self.rate(),
-                        flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
-                        flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0,
-                    );
-                    if !valid || frames.len().saturating_add(count as usize) > max_frames {
-                        reset = true;
-                        frames.clear();
-                        return Ok(());
-                    }
-                    if reset {
-                        return Ok(());
-                    }
-                    let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
-                    if silent {
-                        frames.resize(frames.len() + count as usize, [0.; 2]);
-                    } else {
-                        if data.is_null() {
-                            return Err("Windows returned a null audio buffer".into());
-                        }
-                        let size = (count as usize)
-                            .checked_mul(self.format.stride)
-                            .ok_or("Audio packet size overflow")?;
-                        let pcm = slice::from_raw_parts(data, size);
-                        frames.extend(pcm.chunks_exact(self.format.stride).map(|f| {
-                            if rear {
-                                self.format.rear(f)
-                            } else {
-                                self.format.stereo(f)
-                            }
-                        }));
-                    }
-                    oldest.get_or_insert(qpc);
-                    Ok(())
-                })();
-                self.capture.ReleaseBuffer(count)?;
-                result?;
-            }
-        }
-        if unsafe { self.capture.GetNextPacketSize()? } != 0 {
-            // Continued queued data after bounded work is not real-time capture.
-            // Abort rather than repeatedly revive an old queue.
-            return Err("WASAPI capture backlog".into());
-        }
-        if let Some(qpc) = oldest
-            && !checked_source_fresh(qpc, clock()?)
-        {
-            reset = true;
-        }
-        if reset {
-            frames.clear();
-            oldest = None;
-        }
-        Ok(CheckedDrain {
-            reset,
-            oldest_packet_100ns: oldest,
-        })
+        Ok(checked_drain::drain_client(
+            &self.capture,
+            self.format,
+            rear,
+            timeline,
+            frames,
+        )?)
     }
 
     fn drain_raw(&self, mut process_frame: impl FnMut(Option<&[u8]>)) -> Result<bool> {

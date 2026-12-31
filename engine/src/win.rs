@@ -162,6 +162,20 @@ fn dispatch() -> Result<()> {
     }
     if args
         .first()
+        .is_some_and(|arg| arg == "--flydigi-process-capture-diagnostic-v1")
+    {
+        #[cfg(not(feature = "lab-receiver-grip"))]
+        return Err("Flydigi process capture diagnostic is disabled in production".into());
+        #[cfg(feature="lab-receiver-grip")]
+        return match args.as_slice(){
+            [_,identity,confirm] if confirm=="--confirm-process-metadata-only"=>{
+                audio::process_diagnostic::run(identity)
+            },
+            _=>Err("Usage: --flydigi-process-capture-diagnostic-v1 PID:BIRTH --confirm-process-metadata-only (30s, no hardware or recording)".into()),
+        };
+    }
+    if args
+        .first()
         .is_some_and(|arg| arg == "--self-test-wireless-host-monitor-v1")
     {
         #[cfg(not(feature = "lab-receiver-grip"))]

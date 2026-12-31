@@ -12,6 +12,22 @@ pub(crate) fn qpc_100ns(counter: u64, frequency: u64) -> Option<u64> {
 pub(crate) fn source_fresh(qpc: u64, now: u64) -> bool {
     qpc != 0 && qpc <= now && now - qpc < SOURCE_MAX_AGE_100NS
 }
+/// Keep the exact rejection policy and its high-water updates, but distinguish
+/// evidence instead of treating every dropped packet as an unspecified reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PacketReject {
+    Empty,
+    Discontinuity,
+    TimestampError,
+    QpcZero,
+    QpcFuture,
+    PositionOverflow,
+    BeforeBarrier,
+    QpcNonMonotonic,
+    PositionGap(u64),
+    Oversize,
+    Stale,
+}
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CaptureTimeline {
     last_qpc: Option<u64>,
@@ -26,6 +42,61 @@ impl CaptureTimeline {
         self.last_end = None;
     }
     #[allow(clippy::too_many_arguments)] // mirrors the packet metadata contract
+    pub(crate) fn packet_checked(
+        &mut self,
+        qpc: u64,
+        position: u64,
+        count: u32,
+        now: u64,
+        rate: u32,
+        discontinuity: bool,
+        timestamp_error: bool,
+    ) -> Result<(), PacketReject> {
+        if count == 0 {
+            return Err(PacketReject::Empty);
+        }
+        if discontinuity || timestamp_error || qpc == 0 || qpc > now {
+            // Keep accepted QPC high-water; do not trust this packet's position.
+            self.last_end = None;
+            return Err(if discontinuity {
+                PacketReject::Discontinuity
+            } else if timestamp_error {
+                PacketReject::TimestampError
+            } else if qpc == 0 {
+                PacketReject::QpcZero
+            } else {
+                PacketReject::QpcFuture
+            });
+        }
+        let max_frames = rate.saturating_mul(50) / 1000;
+        let Some(end) = position.checked_add(u64::from(count)) else {
+            self.last_end = None;
+            return Err(PacketReject::PositionOverflow);
+        };
+        if qpc <= self.barrier {
+            return Err(PacketReject::BeforeBarrier);
+        }
+        if self.last_qpc.is_some_and(|last| qpc <= last) {
+            return Err(PacketReject::QpcNonMonotonic);
+        }
+        let gap = self.last_end.map_or(0, |last| last.abs_diff(position));
+        // Consume exactly the same trustworthy metadata high-water even when
+        // an old packet, gap or oversized packet is discarded. Never regress.
+        self.last_qpc = Some(qpc);
+        self.last_end = Some(end);
+        if gap != 0 {
+            Err(PacketReject::PositionGap(gap))
+        } else if count > max_frames {
+            Err(PacketReject::Oversize)
+        } else if !source_fresh(qpc, now) {
+            Err(PacketReject::Stale)
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn packet(
         &mut self,
         qpc: u64,
@@ -36,28 +107,16 @@ impl CaptureTimeline {
         discontinuity: bool,
         timestamp_error: bool,
     ) -> bool {
-        if count == 0 {
-            return false;
-        }
-        if discontinuity || timestamp_error || qpc == 0 || qpc > now {
-            // Keep accepted QPC high-water; do not trust this packet's position.
-            self.last_end = None;
-            return false;
-        }
-        let max_frames = rate.saturating_mul(50) / 1000;
-        let Some(end) = position.checked_add(u64::from(count)) else {
-            self.last_end = None;
-            return false;
-        };
-        if qpc <= self.barrier || self.last_qpc.is_some_and(|last| qpc <= last) {
-            return false;
-        }
-        let contiguous = self.last_end.is_none_or(|last| last == position);
-        // Consume only the trustworthy metadata high-water even when an old
-        // packet, gap or oversized packet is discarded. Never move backwards.
-        self.last_qpc = Some(qpc);
-        self.last_end = Some(end);
-        contiguous && count <= max_frames && source_fresh(qpc, now)
+        self.packet_checked(
+            qpc,
+            position,
+            count,
+            now,
+            rate,
+            discontinuity,
+            timestamp_error,
+        )
+        .is_ok()
     }
 }
 

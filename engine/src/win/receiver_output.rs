@@ -187,7 +187,16 @@ impl Authority for HostAuthority {
 /// thread and in synthetic-clock tests. An expired producer/host/endpoint is
 /// terminal. Normal live-producer silence clears once and may later get *new*
 /// PCM on the original owner; neither terminal faults nor stale packets rearm.
+#[derive(Default)]
+struct SchedulerStats {
+    new_pcm: u64,
+    no_slot: u64,
+    invalid_source: u64,
+    settings_busy: u64,
+    settings_mismatch: u64,
+}
 struct Scheduler {
+    stats: SchedulerStats,
     opened: Instant,
     initial_gen: u32,
     latest: Mailbox,
@@ -203,6 +212,7 @@ struct Scheduler {
 impl Scheduler {
     fn new(now: Instant, generation: u32) -> Self {
         Self {
+            stats: SchedulerStats::default(),
             opened: now,
             initial_gen: generation,
             latest: Mailbox::default(),
@@ -251,6 +261,7 @@ impl Scheduler {
             return Err("FLYDIGI_DIRECT_ENDPOINT".into());
         }
         let Some(settings) = settings else {
+            self.stats.settings_busy += 1;
             // A transient host gain/settings publication cannot grant a
             // cached output or resurrect the last PCM. The finite busy
             // window also honors the independent producer/endpoint deadlines.
@@ -316,6 +327,7 @@ impl Scheduler {
             return Ok(grip.state() == SessionState::Running);
         };
         let Some(permit) = self.latest.permit else {
+            self.stats.no_slot += 1;
             let ready_at = deadline - Duration::from_secs(30);
             if now.saturating_duration_since(self.last_publish.unwrap_or(ready_at)) >= PRODUCER_TTL
             {
@@ -346,6 +358,7 @@ impl Scheduler {
         // Even a rejected observation cannot be replayed with a renewed
         // producer timestamp after settings change or an expired packet.
         if permit.settings != settings {
+            self.stats.settings_mismatch += 1;
             self.require_source_after = Some(now);
             self.last_fresh = None;
             grip.invalidate_quantized(now);
@@ -362,6 +375,7 @@ impl Scheduler {
                 .pcm_at
                 .is_some_and(|at| source_fresh(at, now, PCM_GAP));
         if new_pcm {
+            self.stats.new_pcm += 1;
             self.last_fresh = permit.pcm_at;
         }
         if !post_barrier
@@ -370,6 +384,7 @@ impl Scheduler {
                 .last_fresh
                 .is_none_or(|at| !source_fresh(at, now, PCM_GAP))
         {
+            self.stats.invalid_source += 1;
             self.last_fresh = None;
             grip.invalidate_quantized(now);
             shared
@@ -429,6 +444,10 @@ fn finish<O: OutputTransport>(
         )
     };
     if report {
+        let _ = super::super::report::control(format!(
+            "FLYDIGI_RECEIVER_OUTPUT_FINAL {}",
+            grip.dispatch_diagnostic()
+        ));
         shared.report_terminal(marker, error.as_deref());
     }
     shared
@@ -444,10 +463,24 @@ fn owner_loop<O: OutputTransport, A: Authority>(
     report: bool,
 ) -> Finished {
     let mut scheduler = Scheduler::new(Instant::now(), generation);
+    let mut report_at = Instant::now() + Duration::from_secs(1);
     let result = loop {
         match scheduler.tick(shared, grip, authority, Instant::now(), &mut Instant::now) {
             Ok(true) => {
                 shared.publish_metrics(grip);
+                if report && Instant::now() >= report_at {
+                    let d = std::mem::take(&mut scheduler.stats);
+                    super::super::report::level(format!(
+                        "FLYDIGI_RECEIVER_OUTPUT_STATUS fresh_pcm={} no_slot={} invalid_source={} settings_busy={} settings_mismatch={} {}",
+                        d.new_pcm,
+                        d.no_slot,
+                        d.invalid_source,
+                        d.settings_busy,
+                        d.settings_mismatch,
+                        grip.dispatch_diagnostic()
+                    ));
+                    report_at = Instant::now() + Duration::from_secs(1);
+                }
                 thread::park_timeout(TICK);
             }
             Ok(false) => break Ok(()),
@@ -1486,6 +1519,187 @@ pub(super) mod tests {
         Ok(())
     }
 
+    #[cfg_attr(test, test)]
+    fn receiver_checked_process_pcm_dynamic_ten_seconds_without_replay() {
+        use super::super::super::audio::{
+            CaptureTimeline, SyntheticPacket, synthetic_process_batch,
+        };
+        use std::collections::HashSet;
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let shared = Shared::default();
+        let radio = Arc::new(Mutex::new(Radio::default()));
+        let mut host = Host::default();
+        host.settings.playback_generation = 1;
+        let mut grip = session(Arc::clone(&radio), &host, start);
+        let mut scheduler = Scheduler::new(start, 1);
+        assert!(shared.ready(start + Duration::from_secs(30)));
+        let mut timeline = CaptureTimeline::default();
+        let mut front = FlydigiFront::new(44_100, &host.settings, true);
+        let mut dsp = FlydigiLayers::new(44_100);
+        let mut frames = Vec::new();
+        const BASE_QPC: u64 = 10_000_000;
+        timeline.barrier(BASE_QPC - 1);
+        let mut last_capture = None::<Instant>;
+        let mut pending = None::<Instant>;
+        let mut consumed = 0u64;
+        let mut fresh_batches = 0u32;
+        let mut samples = 0u64;
+        let mut requested = 0u32;
+        let amplitudes = [
+            0.12, 0.30, 0.95, 0.18, 0.75, 0.45, 0.10, 0.85, 0.55, 0.23, 0.68,
+        ];
+        for ms in (0..=10_500u64).step_by(5) {
+            let now = at(ms);
+            if ms % 10 == 0 {
+                // Mirror real PCM producer's ack/age handling: one latest
+                // slot, oldest source timestamp persists until consume.
+                let ack = shared.consumed.load(Ordering::Acquire);
+                if ack != consumed {
+                    dsp.consume_peaks();
+                    pending = None;
+                    consumed = ack;
+                }
+                if pending.is_some_and(|at| !source_fresh(at, now, WASAPI_MAX_SOURCE_AGE)) {
+                    dsp.reset();
+                    front.reset(&host.settings, true);
+                    shared.barrier();
+                    pending = None;
+                    last_capture = None;
+                }
+                let idx = (ms / 100) as usize % amplitudes.len();
+                let qpc = BASE_QPC + ms * 10_000;
+                let block = synthetic_process_batch(
+                    SyntheticPacket {
+                        frames: 441,
+                        position: (ms / 10) * 441,
+                        qpc,
+                        flags: 0,
+                        amplitude: [amplitudes[idx], amplitudes[(idx + 4) % amplitudes.len()]],
+                    },
+                    qpc + 100_000,
+                    &mut timeline,
+                    &mut frames,
+                )
+                .unwrap();
+                assert!(
+                    !block.reset,
+                    "fresh contiguous 44.1kHz stream was discarded at {ms}ms"
+                );
+                assert_eq!(block.stats.accepted_frames, 441);
+                assert_eq!(block.oldest_packet_100ns, Some(qpc));
+                let source_at = now.checked_sub(Duration::from_millis(10)).unwrap();
+                let mut processed = 0usize;
+                for &frame in &frames {
+                    processed += front
+                        .push(frame, &host.settings, |raw, output, muted| {
+                            dsp.push_protected(raw, output, 1., host.settings.grip, muted)
+                        })
+                        .unwrap();
+                }
+                if processed > 0 {
+                    fresh_batches += 1;
+                    samples += processed as u64;
+                    last_capture = Some(now);
+                }
+                pending = Some(pending.map_or(source_at, |old| old.min(source_at)));
+                let source_at = pending;
+                let expired =
+                    source_at.is_none_or(|at| !source_fresh(at, now, WASAPI_MAX_SOURCE_AGE));
+                let levels = dsp.output_with_age(
+                    host.settings.grip,
+                    LOW_LEVEL,
+                    GripStyle::Clear,
+                    if expired {
+                        Duration::from_millis(50)
+                    } else {
+                        last_capture.map_or(Duration::from_millis(50), |at| {
+                            now.saturating_duration_since(at)
+                        })
+                    },
+                );
+                if levels != [0, 0] {
+                    requested += 1;
+                }
+                assert!(shared.offer(Permit {
+                    levels,
+                    pcm_at: last_capture,
+                    produced_at: now,
+                    source_at,
+                    endpoint_at: at(ms / 750 * 750),
+                    generation: 1,
+                    settings: host.settings
+                }));
+            }
+            // Model the independently observed ~20ms INFO/UID transaction
+            // each 200ms; no write retry/backlog or bypass of authority.
+            radio.lock().unwrap().busy = ms % 200 < 20;
+            assert!(tick(&mut scheduler, &shared, &mut grip, &mut host, now).unwrap());
+        }
+        assert!(fresh_batches >= 1000, "fresh_batches={fresh_batches}");
+        assert!(
+            samples >= 440_000 && requested >= 1000,
+            "samples={samples} requested={requested}"
+        );
+        let r = radio.lock().unwrap();
+        let writes: Vec<_> = r.writes.iter().filter(|v| !v.0.is_zero()).collect();
+        let distinct: HashSet<_> = writes.iter().map(|v| (v.0.left, v.0.right)).collect();
+        let buckets: HashSet<_> = writes
+            .iter()
+            .map(|v| v.1.duration_since(start).as_secs())
+            .collect();
+        let max_gap = writes
+            .windows(2)
+            .map(|w| w[1].1.duration_since(w[0].1))
+            .max()
+            .unwrap_or_default();
+        let span = writes
+            .last()
+            .zip(writes.first())
+            .map_or(Duration::ZERO, |(last, first)| {
+                last.1.duration_since(first.1)
+            });
+        assert!(
+            writes.len() >= 75
+                && distinct.len() >= 8
+                && buckets.len() >= 10
+                && span >= Duration::from_secs(10)
+                && max_gap <= Duration::from_millis(250),
+            "synthetic dynamic model starved: writes={} distinct={} buckets={} span_ms={} max_gap_ms={}",
+            writes.len(),
+            distinct.len(),
+            buckets.len(),
+            span.as_millis(),
+            max_gap.as_millis()
+        );
+        assert!(
+            writes
+                .windows(2)
+                .all(|v| v[1].1.duration_since(v[0].1) >= Duration::from_millis(50))
+        );
+        assert!(
+            writes
+                .iter()
+                .all(|v| v.0.left <= LOW_LEVEL && v.0.right <= LOW_LEVEL)
+        );
+        let write_count = writes.len();
+        let distinct_count = distinct.len();
+        drop(r);
+        // Normal stop, no rearm, no physical evidence implied.
+        shared.stop.store(true, Ordering::Release);
+        assert!(!tick(&mut scheduler, &shared, &mut grip, &mut host, at(10_510)).unwrap());
+        assert!(finish(&shared, &mut grip, Ok(()), false).error.is_none());
+        let r = radio.lock().unwrap();
+        assert_eq!(r.writes.last().unwrap().0, GripLevel::ZERO);
+        assert_eq!(r.zero_attempts, 1);
+        assert!(r.terminal);
+        println!(
+            "receiver_dynamic_process_pcm_selftest=passed hardware=false fresh_batches={fresh_batches} processed_frames={samples} nonzero_changes={write_count} distinct={distinct_count} span_ms={} max_gap_ms={}",
+            span.as_millis(),
+            max_gap.as_millis()
+        );
+    }
+
     // Compiled only into the explicitly gated lab executable. This invokes
     // exactly the same synthetic scheduler/transport tests as cargo test,
     // including a real concurrent freeze. It never opens a Windows device.
@@ -1497,5 +1711,6 @@ pub(super) mod tests {
         receiver_output_owner_final_permit_rechecks_absolute_deadline_endpoint_and_host();
         receiver_output_owner_settings_contention_holds_zero_with_fresh_pcm_only_recovery();
         receiver_output_owner_high_rate_publication_does_not_starve_paced_latest_output();
+        receiver_checked_process_pcm_dynamic_ten_seconds_without_replay();
     }
 }

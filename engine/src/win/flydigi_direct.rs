@@ -852,6 +852,15 @@ fn run_common(
         let mut endpoint_check = Instant::now() + endpoint_period;
         let mut report_at = Instant::now();
         let mut rate_started = Instant::now();
+        let mut capture_stats = super::audio::CaptureDrainStats::default();
+        let mut diagnostic_fresh = 0u64;
+        let mut diagnostic_processed = 0u64;
+        let mut diagnostic_nonzero_requests = 0u64;
+        let mut diagnostic_post_drain_stale = 0u64;
+        let mut diagnostic_settings_resets = 0u64;
+        let mut diagnostic_gap_resets = 0u64;
+        let mut diagnostic_source_resets = 0u64;
+        let mut diagnostic_max_loop_us = 0u128;
         let mut first_capture = validation_limit.is_some();
         let mut first_fresh = validation_limit.is_some();
         let mut loop_at = Instant::now();
@@ -897,6 +906,7 @@ fn run_common(
                 }
             }
             if last_settings != settings {
+                diagnostic_settings_resets += 1;
                 active.barrier(&mut capture_timeline)?;
                 layers.reset();
                 layers.set_focus_effects(settings.focus_effects);
@@ -910,6 +920,7 @@ fn run_common(
             if last_capture
                 .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(50))
             {
+                diagnostic_gap_resets += 1;
                 layers.reset();
                 layers.set_focus_effects(settings.focus_effects);
                 // A capture gap is a fresh conditioning generation, not a
@@ -948,9 +959,19 @@ fn run_common(
                 ActiveCapture::Wasapi(capture, route) => {
                     let block = capture
                         .drain_checked(*route == 2, &mut capture_timeline, &mut capture_frames)
-                        .map_err(|_| "FLYDIGI_DIRECT_CAPTURE")?;
+                        .map_err(|e| {
+                            let label=match *route {0=>"system",1=>"process",2=>"rear",_=>"unknown"};
+                            if validation_limit.is_some(){
+                                let _=super::report::control(format!(
+                                    "FLYDIGI_RECEIVER_PCM_END route={label} fresh_batches={diagnostic_fresh} processed_frames={diagnostic_processed} requested_nonzero_batches={diagnostic_nonzero_requests} prior_window {capture_stats} error {e}"
+                                ));
+                            }
+                            format!("FLYDIGI_DIRECT_CAPTURE route={label} {e}")
+                        })?;
+                    capture_stats.merge(block.stats);
                     let age_reference = Instant::now();
-                    let now_100ns = super::audio::checked_capture_now()?;
+                    let now_100ns = super::audio::checked_capture_now()
+                        .map_err(|e| format!("FLYDIGI_DIRECT_CAPTURE_CLOCK {e}"))?;
                     let at = block
                         .oldest_packet_100ns
                         .filter(|&tick| super::audio::checked_source_fresh(tick, now_100ns))
@@ -958,6 +979,9 @@ fn run_common(
                             age_reference
                                 .checked_sub(Duration::from_nanos((now_100ns - tick) * 100))
                         });
+                    if block.oldest_packet_100ns.is_some() && at.is_none() {
+                        diagnostic_post_drain_stale += 1;
+                    }
                     (&capture_frames[..], at, block.reset)
                 }
                 ActiveCapture::Telemetry(_) => return Err("Telemetry is not PCM".into()),
@@ -975,6 +999,7 @@ fn run_common(
                 || pending_source_at
                     .is_some_and(|at| !source_fresh(at, Instant::now(), source_budget))
             {
+                diagnostic_source_resets += 1;
                 layers.reset();
                 layers.set_focus_effects(settings.focus_effects);
                 front.reset(&settings, true);
@@ -1031,6 +1056,8 @@ fn run_common(
                 let fresh = drained && processed_frames > 0;
                 if fresh {
                     last_capture = Some(now);
+                    diagnostic_fresh += 1;
+                    diagnostic_processed += processed_frames as u64;
                 }
                 // Retain the oldest age even for a partial conditioning block
                 // that produced no sample yet; its later completion isn't fresh.
@@ -1040,6 +1067,7 @@ fn run_common(
                 }
                 fresh
             } else {
+                diagnostic_settings_resets += 1;
                 active.barrier(&mut capture_timeline)?;
                 layers.reset();
                 layers.set_focus_effects(after_settings.focus_effects);
@@ -1070,6 +1098,10 @@ fn run_common(
                     })
                 },
             );
+            if fresh && levels != [0, 0] {
+                diagnostic_nonzero_requests += 1;
+            }
+            diagnostic_max_loop_us = diagnostic_max_loop_us.max(loop_started.elapsed().as_micros());
             if first_fresh && fresh {
                 first_fresh = false;
                 super::report::control(format!(
@@ -1166,6 +1198,20 @@ fn run_common(
             if elapsed >= Duration::from_secs(1) {
                 let rate = grip.take_successful_writes() as f64 / elapsed.as_secs_f64();
                 super::report::level(format!("OUTPUT_RATE {rate:.1}"));
+                if validation_limit.is_some() {
+                    super::report::level(format!(
+                        "FLYDIGI_RECEIVER_PCM_STATUS fresh_batches={diagnostic_fresh} processed_frames={diagnostic_processed} requested_nonzero_batches={diagnostic_nonzero_requests} post_drain_stale={diagnostic_post_drain_stale} settings_resets={diagnostic_settings_resets} gap_resets={diagnostic_gap_resets} source_resets={diagnostic_source_resets} max_loop_us={diagnostic_max_loop_us} {capture_stats}"
+                    ));
+                }
+                capture_stats = Default::default();
+                diagnostic_fresh = 0;
+                diagnostic_processed = 0;
+                diagnostic_nonzero_requests = 0;
+                diagnostic_post_drain_stale = 0;
+                diagnostic_settings_resets = 0;
+                diagnostic_gap_resets = 0;
+                diagnostic_source_resets = 0;
+                diagnostic_max_loop_us = 0;
                 rate_started = measured;
             }
         }
