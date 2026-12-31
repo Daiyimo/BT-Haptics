@@ -53,6 +53,7 @@ try {
     Build-Desktop $player $bridge
     $exe=Join-Path $player 'BT-Haptics.exe'
     if ((Get-FileHash -LiteralPath $engine).Hash -ne $before) { throw "Rust binary changed during publish: $engine" }
+    Run $Python @('-B','tools/acceptance_contract.py','player',$exe)
     Run $Python @('tools/public_release.py','audit',$exe,$audit,$engine,$preview,$library)
     $ship=Join-Path $work 'attachments'
     $null=New-Item -ItemType Directory -Path $ship

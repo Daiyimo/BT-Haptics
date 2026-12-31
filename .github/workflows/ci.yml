@@ -29,8 +29,6 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             cargo clippy --locked --manifest-path $manifest --all-targets -- -D warnings
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            cargo test --locked --manifest-path $manifest
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           cargo check --locked --manifest-path engine/Cargo.toml --features lab-raw-probe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -51,8 +49,11 @@ jobs:
           & ./artifacts/test-link/KunpengBridge.Preview.exe --self-test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ./tools/test-bridge-output.ps1 -Preview "$PWD/artifacts/test-link/KunpengBridge.Preview.exe" -Engine "$PWD/engine/target/release/bt-haptics-engine.exe"
-      - name: Frontend tests
-        run: node --test "tests/web/*.test.mjs"
+      - name: Historical contracts (Rust + Web; deleted or skipped anchors fail)
+        run: |
+          python -X utf8 -B tests/test_acceptance_contract.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 -B tools/acceptance_contract.py source
       - name: Source packaging tests
         run: python tests/test_source_pack.py
       - name: Rebuild and test ASB14 from the vendored sources
@@ -88,7 +89,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m playwright install chromium --only-shell
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tests/e2e/webui_e2e.py --bundled --candidate artifacts/ci-player --out artifacts/ci-e2e
+          python tests/e2e/device_contract_static.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/e2e/game_detection_static.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/e2e/webui_e2e.py --bundled --no-local-apex5-art --candidate artifacts/ci-player --out artifacts/ci-e2e
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/acceptance_contract.py browser artifacts/ci-e2e/report.json artifacts/ci-player/BT-Haptics.exe
       - name: Upload tested release files
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

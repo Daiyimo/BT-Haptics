@@ -10,6 +10,7 @@ from public_release import SOURCE_MANIFEST, manifest_text, source_files, tracked
 ROOT = Path(__file__).resolve().parents[1]
 EXTRA = (
     "tools/publish-github-exe.ps1", "tools/build-viiper-ci.ps1", "tools/release_notes.py",
+    "AGENTS.md", "docs/acceptance-contract.md", "tools/acceptance_contract.py", "tools/verify_local_launcher.py",
     "tools/test-bridge-output.ps1", ".github/workflows/ci.yml",
     "docs/open-bridge.md", "docs/binary-inventory.md", "docs/release.md",
     "docs/architecture.md", "docs/testing.md", "docs/compatibility.md",

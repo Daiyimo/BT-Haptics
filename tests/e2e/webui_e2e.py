@@ -798,6 +798,8 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
                                  headers={'ETag': '"fixture"'})
         if req.method == 'GET' and path == '/api/status':
             return route.fulfill(json=status, content_type='application/json')
+        if req.method == 'GET' and path == '/api/apex-provider/status':
+            return route.fulfill(json={'phase':'idle','active':False}, content_type='application/json')
         if req.method == 'GET' and path == '/api/options':
             return route.fulfill(json=dict(startAtLogin=False, keepAwake=True),
                                  content_type='application/json',
@@ -826,6 +828,10 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
     page.goto(base + '/release/#gamepad-test')
     wait_until(page, "async () => { const {state} = await import('/state.js'); "
                      "return state.devices.length === 1 && state.selectedId === 'apex-fixture'; }")
+    check('Provider group list remains height bounded and scrollable under release CSP', page.evaluate("""() => {
+        const s=getComputedStyle(document.querySelector('#apexProviderGroupList'));
+        return s.overflowY === 'auto' && s.maxHeight !== 'none' && parseFloat(s.maxHeight) > 0;
+    }"""))
     artwork = '/apex5-local.png' if local_apex5_art else None
     wait_until(page, f"document.querySelector('#testController .test-native-art image')"
                      f"?.getAttribute('href') === {json.dumps(artwork)}")
@@ -877,7 +883,7 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
     photo_scale = 900 / 492
     photo_y = (650 - 340 * photo_scale) / 2
     if local_apex5_art:
-        check('APEX5 local sidecar is served with exact dimensions and SHA-256',
+        check('APEX5 local OEM photo is served with exact dimensions and SHA-256',
               asset.ok and asset.headers.get('content-type') == 'image/png'
               and len(asset.body()) == 146667
               and hashlib.sha256(asset.body()).hexdigest().upper()
@@ -887,7 +893,7 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
               page.locator('html').evaluate("el => el.classList.contains('local-apex5-art')")
               and page.request.get(base + '/apex5-local.png').status == 200)
     else:
-        check('No OEM sidecar: all three views have no image source and show a diagnostic',
+        check('No approved OEM photo: all three views have no image source and show a diagnostic',
               page.locator('#deviceImage').get_attribute('src') is None
               and page.locator('.device-icon img').first.get_attribute('src') is None
               and page.locator('#testController .test-native-art image').get_attribute('href') is None
@@ -1936,7 +1942,7 @@ def check_navigation(page, check, out):
     page.set_viewport_size({'width': 1440, 'height': 1000})
 
 
-def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False, local_apex5_art=False):
+def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False, local_apex5_art=None):
     app = app_dir / 'BT-Haptics.exe'
     preview = app_dir / 'KunpengBridge.Preview.exe'
     out.mkdir(parents=True, exist_ok=True)
@@ -1951,6 +1957,19 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
         browser = pw.chromium.launch(headless=True, executable_path=os.environ.get('BT_CHROME'))
         data_dir = Path(tempfile.mkdtemp(prefix='profile-', dir=out)).resolve()
         with launch(app, [], out, 'release', data_dir) as (base, token):
+            # RC19 may serve exact approved pixels from the installed Space Station even
+            # without a sidecar. Do not guess from the OS, filename, or the CSS class.
+            art_probe = pw.request.new_context()
+            try:
+                res = art_probe.get(base + '/apex5-local.png')
+                digest = hashlib.sha256(res.body()).hexdigest()
+                present = res.status == 200 and digest == '923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320'
+                check('Local OEM route returns only exact approved bytes or 404', present or res.status == 404)
+                if local_apex5_art is not None:
+                    check('Explicit host artwork expectation matches the served file', local_apex5_art == present)
+                local_apex5_art = present
+            finally:
+                art_probe.dispose()
             check_browser_rumble(browser, base, token, check, issues)
             check_apex5_mapped_ui(
                 browser, base, token, check, issues, out, local_apex5_art, 'IG_02', False)
@@ -2460,8 +2479,12 @@ def main():
     variants.add_argument('--public-only', action='store_true', help='Run against the public player without a bridge DLL')
     variants.add_argument('--bundled', action='store_true', help='Run against the single-file local DualSense build')
     ap.add_argument("--local-art", action="store_true", help="Expect private art provided by tools/publish-local.ps1 -LocalArtDir")
-    ap.add_argument("--local-apex5-art", action="store_true",
-                    help="Expect the separate private local-art/apex5.png sidecar next to the candidate exe")
+    art = ap.add_mutually_exclusive_group()
+    art.add_argument("--local-apex5-art", dest="local_apex5_art", action="store_true",
+                     help="Require the exact approved sidecar or installed Space Station artwork")
+    art.add_argument("--no-local-apex5-art", dest="local_apex5_art", action="store_false",
+                     help="Require absence of OEM artwork (clean public CI host)")
+    ap.set_defaults(local_apex5_art=None)
     args = ap.parse_args()
     run(args.candidate.resolve(), args.out.resolve(), args.public_only, args.bundled, args.local_art, args.local_apex5_art)
 

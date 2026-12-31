@@ -202,3 +202,5 @@ python tests/e2e/webui_e2e.py --candidate artifacts/bridge-web-lab-local --out a
 - [ ] 浏览器控制台无未捕获异常，主要页面在 1440px 与较小窗口可用。
 
 自动化测试不能替代真实手柄、驱动与游戏兼容性验收。未执行的手工项应在 PR 或发布说明中明确写出。
+
+本地候选、CI 硬门禁与必须另做的真机检查见 [历史需求验收契约](acceptance-contract.md)。

@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$ViiperDll,
     [string]$Version,
     [string]$LocalArtDir,
+    [string]$Python = 'python',
     [string]$OutputRoot,
     [switch]$DesktopCandidate,
     [switch]$InstallRoot
@@ -31,11 +32,23 @@ $allowed = @(
 )
 Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 try {
+    & ./tools/build-engine.ps1
+    # A failed contract must stop publication before any existing root launcher is touched.
+    & $Python -X utf8 -B tests/test_acceptance_contract.py
+    if ($LASTEXITCODE) { throw 'Acceptance-gate self-test failed.' }
+    & $Python -X utf8 -B tools/acceptance_contract.py source
+    if ($LASTEXITCODE) { throw 'Source contracts failed.' }
+    & $Python -X utf8 -B tests/e2e/game_detection_static.py
+    if ($LASTEXITCODE) { throw 'Offline game-page regression failed; install the documented Playwright runtime.' }
+    $photo = Join-Path $ProjectRoot 'local-art/apex5.png'
+    $photoArgs = @()
+    if (Test-Path -LiteralPath $photo -PathType Leaf) { $photoArgs = @('--local-photo', $photo) }
+    & $Python -X utf8 -B tests/e2e/device_contract_static.py @photoArgs
+    if ($LASTEXITCODE) { throw 'Three-view input/device contract failed.' }
     if (!$OutputRoot) { $OutputRoot = Join-Path $PWD 'artifacts' }
     $output = Join-Path ([IO.Path]::GetFullPath($OutputRoot)) "local-$Version"
     $bridge = Join-Path $output 'bridge'
     $player = Join-Path $output 'player'
-    & ./tools/build-engine.ps1
     Build-PadLink $bridge
     $dll = Join-Path $bridge 'libVIIPER.dll'
     Copy-Item -LiteralPath $source -Destination $dll
@@ -50,39 +63,50 @@ try {
     Build-Desktop $player $bridge $LocalArtDir
     $exe = Join-Path $player 'BT-Haptics.exe'
     $hash = (Get-FileHash -LiteralPath $exe).Hash
-    # Check every locally built player, including the one left in artifacts.
-    # Re-create bytes in a new file so an old target's ACL/streams are not copied.
-    $targets = @($exe)
-    if ($InstallRoot) { $targets += Join-Path $PWD 'BT-Haptics.exe' }
-    foreach ($target in $targets) {
-        if ($target -eq $exe -and (Get-LauncherZone $exe) -eq 0) { continue }
-        $directory = Split-Path -Parent $target
-        $ready = $false
-        while ($directory) {
-            $stage = Join-Path $directory ("BT-Haptics-$([guid]::NewGuid().ToString('N')).exe")
-            $created = $false
-            try {
-                $stream = [IO.File]::Open($stage, 'CreateNew', 'Write', 'None')
-                $created = $true
-                try {
-                    $inputFile = [IO.File]::OpenRead($exe)
-                    try { $inputFile.CopyTo($stream) } finally { $inputFile.Dispose() }
-                } finally { $stream.Dispose() }
-                if ((Get-LauncherZone $stage) -eq 0) {
-                    if ((Get-FileHash -LiteralPath $stage).Hash -ne $hash) { throw 'Staged launcher hash mismatch.' }
-                    [IO.File]::Move($stage, $target, $true)
-                    $ready = $true
-                    break
-                }
-            } finally {
-                if ($created -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage }
-            }
-            $directory = Split-Path -Parent $directory
-        }
-        if (!$ready -or (Get-LauncherZone $target) -ne 0 -or (Get-FileHash -LiteralPath $target).Hash -ne $hash) {
-            throw "Cannot verify local launcher. Choose a writable local directory: $target"
-        }
-        Write-Host "Verified local desktop launcher (audio + DualSense): $target"
+    & $Python -B tools/acceptance_contract.py player $exe
+    if ($LASTEXITCODE) { throw 'Launcher size / OEM byte policy failed.' }
+    & $Python -B tools/public_release.py audit $exe (Join-Path $output 'audit') "$ProjectRoot/engine/target/release/bt-haptics-engine.exe" $tool $dll
+    if ($LASTEXITCODE) { throw 'Native x64 payload and source-asset audit failed.' }
+
+    # A candidate with the right hash can still be denied ordinary data access.
+    # Never roam parent folders in search of a different zone; never edit a label,
+    # ADS, ACL, directory, driver or OS policy to make a build pass.
+    function Assert-Launchable([string]$file) {
+        & $Python -B tools/verify_local_launcher.py $file --same-as $exe
+        if ($LASTEXITCODE) { throw "Actual file label/hash rejected: $file." }
+        if ((Get-LauncherZone $file) -ne 0) { throw "Not a trusted local launcher path: $file. Nothing was unblocked." }
+        & $Python -B tools/verify_local_launcher.py $file --same-as $exe --startup
+        if ($LASTEXITCODE) { throw "Actual launcher verification failed: $file. No permissions were changed." }
     }
+    Assert-Launchable $exe
+    if ($InstallRoot) {
+        $rootExe = Join-Path $ProjectRoot 'BT-Haptics.exe'
+        if (!(Test-Path -LiteralPath $rootExe) -or (Get-FileHash -LiteralPath $rootExe).Hash -ne $hash) {
+            # Stage only in the explicitly selected final directory. Verify its
+            # inherited label before replacing anything, then re-check the installed file.
+            $stage = Join-Path $ProjectRoot ("BT-Haptics-" + [guid]::NewGuid().ToString('N') + ".exe")
+            try {
+                [IO.File]::Copy($exe,$stage,$false)
+                if ((Get-LauncherZone $stage) -ne 0) { throw 'Root staging path is not local; old root file retained.' }
+                & $Python -B tools/verify_local_launcher.py $stage --same-as $exe
+                if ($LASTEXITCODE) { throw 'Root staging label/hash rejected; old root file retained.' }
+                [IO.File]::Move($stage,$rootExe,$true)
+            } finally {
+                if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+            }
+        }
+        Assert-Launchable $rootExe
+    }
+    $commit = $null; $dirty = $null
+    if (Test-Path .git) {
+        $commit = git rev-parse --verify HEAD
+        if ($LASTEXITCODE) { throw 'Cannot determine build commit.' }
+        $dirty = [bool](git status --porcelain)
+        if ($LASTEXITCODE) { throw 'Cannot determine worktree status.' }
+    }
+    [ordered]@{version=$Version; variant='full-local'; executable='player/BT-Haptics.exe'; commit=$commit
+        dirty=$dirty; sha256=$hash; bytes=(Get-Item -LiteralPath $exe).Length
+        inventory='audit/bundle-inventory.json'; manualHardware='not verified by software gates'
+    } | ConvertTo-Json | Set-Content (Join-Path $output 'BUILD-INFO.json') -Encoding utf8
     Get-FileHash -LiteralPath $exe
 } finally { Pop-Location }

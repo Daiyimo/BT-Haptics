@@ -1,0 +1,145 @@
+{
+  "schema": 1,
+  "fullPlayerMaxBytes": 12582912,
+  "contracts": [
+    {
+      "id": "ART-01",
+      "requirement": "同一已确认实体型号驱动首页、侧栏、测试图；共用 PID、缺图/错图只显示可读异常，无贴图、热点或冒用真机；仅未连接允许明确标识 706D 预览。",
+      "mustPass": {
+        "web": [
+          "empty native test restores the original 706D preview without fake input or motor state"
+        ],
+        "browser": [
+          "Ambiguous shared PID explicitly diagnosed at home/sidebar/test with no src or overlay",
+          "APEX5 reconnect restores the shared APEX5 artwork",
+          "empty native preview is explicitly disconnected and unlit"
+        ],
+        "desktop": [
+          "only_fixed_model_member_with_bounded_offset_and_verified_image",
+          "unknown_or_vector_requests_never_receive_placeholder_bytes"
+        ]
+      }
+    },
+    {
+      "id": "INPUT-01",
+      "requirement": "北通原生 M 只亮 M；飞智独立摇杆方向、松手复位，严格区分只读输入与可写输出，DS5 图不丢。",
+      "mustPass": {
+        "web": [
+          "physical diagram uses only fresh native bits and isolates M mappings",
+          "fresh strictly bound IG00 sample lights only the mapped APEX 5 diagram and Z"
+        ],
+        "browser": [
+          "DS5 test diagram keeps the PS5 image on the actual SVG"
+        ],
+        "desktop": [
+          "sample_that_reaches_acceptance_after_ttl_is_never_fresh"
+        ]
+      }
+    },
+    {
+      "id": "ROUTE-01",
+      "requirement": "高级设置只开放当前型号、传输和会话可控的位置；四个物理位置不等于四路输出，接收器在线不等于已连接，机械扳机不是握把。",
+      "mustPass": {
+        "web": [
+          "G4 trusted reports two controllable grips instead of the legacy four channels",
+          "preview shows only effective positions and keeps left/right independent tuning",
+          "motor test handler rejects unsupported G4/F4 channels before any request"
+        ],
+        "desktop": [
+          "direct_grip_path_and_chain_require_exact_wired_unique_collection",
+          "explicit_policy_table_distinguishes_physical_and_audio_positions"
+        ],
+        "browser": [
+          "standby receiver does not imply a connected controller"
+        ]
+      }
+    },
+    {
+      "id": "AUDIO-01",
+      "requirement": "0 dB 表示该设备/音源的标称增益；北通与飞智校准不串用；用合成底噪、瞬态、立体声、高低频验证动态与左右分离而不是简单整体减音量。",
+      "mustPass": {
+        "desktop": [
+          "new_playback_calibration_is_device_scope_isolated_and_legacy_is_not_reapplied",
+          "flydigi_profiles_are_per_physical_device_and_do_not_touch_betong_keys"
+        ],
+        "engine": [
+          "real_grip_dsp_iir_maintains_frequency_weighted_envelopes_at_zero_db",
+          "layered_mixed_background_transients_stereo_and_gain_matrix",
+          "mono_hits_leave_the_other_side_silent_and_release_independently"
+        ]
+      }
+    },
+    {
+      "id": "AUDIO-02",
+      "requirement": "系统全量音频必须明确选择；媒体/游戏/遥测/原生分组不丢失来源而暗中回落全系统；仅真实分组可单选/叠加，失效、暂停或断连停止并清零。",
+      "mustPass": {
+        "web": [
+          "native explicit rear and group sources never authorize a default system mix",
+          "two actual DS selector refreshes keep an expired user or suggested target blocked until explicit manual choice"
+        ],
+        "engine": [
+          "same_tick_independent_groups_actual_mix_and_no_replay",
+          "group_gains_apply_before_fixed_headroom_soft_mix",
+          "gate_pure_disabled_parent_host_endpoint_and_stale_audio_stop_with_zero",
+          "disconnect_zero_failure_is_uncertain_and_does_not_retry"
+        ]
+      }
+    },
+    {
+      "id": "GAME-01",
+      "requirement": "独立游戏识别页区分候选、有效进程、活动来源；本地游戏图标，无任意外链；未命中、同名冲突、PID 重用和迟到结果不能驱动设备。",
+      "mustPass": {
+        "web": [
+          "one catalog hit is not one process without exact birth, name and PID",
+          "manual choice wins while an automatic running-process request is pending"
+        ],
+        "desktop": [
+          "silent_instance_and_icon",
+          "bounded_icon_directory"
+        ]
+      }
+    },
+    {
+      "id": "DS-01",
+      "requirement": "DS5 虚拟、灯光和力反馈必须按真实能力/驱动/来源区分；回环≠原生支持；生命周期结束清理；显示预览不代表真机输出。",
+      "mustPass": {
+        "web": [
+          "software loopback, cleanup and disconnected Web never count as native ready",
+          "DS launch needs one writable eligible device, XInput, loaded settings and the USB/IP driver"
+        ],
+        "browser": [
+          "DS preview shows three screen-only zones",
+          "DS5 settings expose both direct downloads",
+          "usbip-win2 triggers an attachment without leaving settings",
+          "HidHide triggers an attachment without leaving settings"
+        ],
+        "engine": [
+          "fake_lifecycle_requires_confirmation_and_cleans_only_its_own_sides"
+        ],
+        "desktop": [
+          "direct_grip_stop_evidence_is_not_inferred_from_process_exit"
+        ]
+      }
+    },
+    {
+      "id": "UX-01",
+      "requirement": "首次新手教程、默认基础设置、进阶可自定义、无设备不写、启动器与网页图标一致。",
+      "mustPass": {
+        "web": [
+          "three useful steps, no automatic output, no unknown or flydigi-only test affordance"
+        ],
+        "browser": [
+          "first launch focuses tutorial over basic controls",
+          "reload defaults to basic and remembers guide",
+          "legacy favicon URL also serves the launcher icon"
+        ]
+      }
+    }
+  ],
+  "manual": [
+    "两品牌每台设备有线/接收器分别验证；连接与停机、热拔插、异常清理须记载，握把与机械扳机分列。",
+    "同一素材、系统音量、0 dB 与独立声道分别盲听/触感；主观手感不能由数字波形代签。",
+    "指定游戏版本和来源；只在有原生 DS、实物灯光、力反馈扳机或真实授权分轨证据时宣称支持。",
+    "设备型号、连接方式、固件、候选 SHA、样本/时刻、停止/恢复、通过/失败/未验证；不能以设备列表、可见 UI 或 mock 替代。"
+  ]
+}
