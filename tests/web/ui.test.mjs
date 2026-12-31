@@ -54,7 +54,7 @@ test("browser XInput aliases use a uniquely matched device and never guess betwe
   assert.ok(!matchesProduct(pad, device));
 });
 
-test("Flydigi APEX 5 uses its own generic art and never a Betong or shared-alias binding", async () => {
+test("Flydigi APEX 5 rejects stale generic art and never a Betong or shared-alias binding", async () => {
   const { displayName, isFlydigi, matchesProduct, productImage } =
     await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
   const apex = { brand: "flydigi", provider: "flydigi", pid: "2501", name: "飞智八爪鱼5（APEX 5）",

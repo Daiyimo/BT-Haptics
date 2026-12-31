@@ -193,6 +193,7 @@ def isolation_recovery_view(browser, page, check):
 def ordinary_views(browser, base, token, check, issues, out, photo):
     ui.check_apex5_mapped_ui(browser, base, token, check, issues, out, photo, "IG_02", False)
     ui.check_apex5_mapped_ui(browser, base, token, check, issues, out, photo, "IG_00", True)
+    ui.check_kp50_artwork_matrix(browser, base, token, check, issues, out)
     ctx = browser.new_context(viewport={"width": 1440, "height": 1000})
     page = ctx.new_page()
     ui.attach(page, issues)

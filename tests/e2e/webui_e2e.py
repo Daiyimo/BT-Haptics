@@ -245,9 +245,44 @@ def local_safe_route(route, issues):
     return route.abort()
 
 
+def simulate_clean_artwork():
+    return os.environ.get("BT_HAPTICS_E2E_SIMULATE_CLEAN_ARTWORK") == "1"
+
+
+def install_clean_art_view(page, issues):
+    # Only local developer playback of the clean-CI UI state. Do not modify
+    # installed OEM applications, the real HTTP probe, or the product bytes.
+    def release_document(route):
+        req = route.request
+        if req.method != "GET":
+            issues.append("clean-art simulation received a non-GET document")
+            return route.abort()
+        response = route.fetch(max_redirects=0)
+        if response.status != 200:
+            issues.append(f"clean-art simulation document HTTP {response.status}")
+            return route.abort()
+        def classes(match):
+            return '<html lang="zh-CN" class="' + " ".join(
+                item for item in match.group(1).split() if item != "local-apex5-art") + '">'
+        html, count = re.subn(r'<html lang="zh-CN" class="([^"]*)">', classes, response.text(), count=1)
+        if count != 1:
+            issues.append("clean-art simulation did not find the real launcher document")
+            return route.abort()
+        return route.fulfill(response=response, body=html)
+    # Exact local document and optional OEM paths only. Unexpected image
+    # requests receive 404 and remain errors in the normal browser collector.
+    page.context.route(re.compile(r"^http://127\.0\.0\.1:\d+/(?:release/?)?(?:\?.*)?$"), release_document)
+    page.context.route(re.compile(r"^http://127\.0\.0\.1:\d+/(?:apex5-local\.png|pad/[0-9a-fA-F]{4}(?:\.svg)?)$"),
+                       lambda route: route.fulfill(status=404, content_type="text/plain", body="optional artwork absent"))
+
+
 def attach(page, issues):
     if local_safe_mode():
         page.context.route("**/*", lambda route: local_safe_route(route, issues))
+    if simulate_clean_artwork():
+        if not local_safe_mode():
+            raise RuntimeError("Clean artwork simulation requires the explicit local-safe mode")
+        install_clean_art_view(page, issues)
     if os.environ.get("BT_HAPTICS_E2E_DEMO") == "1":
         # Page-level device fixtures still take priority over this empty scan.
         page.context.route(is_device_scan, lambda route: route.fulfill(json=dict(devices=[], issue=None)))
@@ -1139,6 +1174,246 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
                                '#testController .test-native-art .tested').count() == 0)
     page.close()
 
+# A KP50 layout-only PNG for the browser fixture (not controller artwork).
+# It never enters the web assets, source model catalog or player. The exact
+# dimensions and unique pixels exercise decoding plus model-specific geometry
+# independently of whether the host has the optional official client installed.
+def kp50_layout_fixture_png():
+    import struct
+    import zlib
+    width, height = 460, 342
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = []
+    for y in range(height):
+        row = bytearray([91, 52, 173] * width)
+        # Two explicit calibration marks, no hand-drawn controller silhouette.
+        if y in (124, 236):
+            x = 110 if y == 124 else 174
+            row[x * 3:x * 3 + 3] = bytes((241, 170, 25))
+        rows.append(b"\0" + row)
+    return (b"\x89PNG\r\n\x1a\n" +
+            chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
+
+
+def check_kp50_artwork_matrix(browser, base, token, check, issues, out, require_absent=False):
+    """Same real packaged JS, three deterministic optional-artwork states."""
+    from struct import unpack
+    asset = "/pad/5149"
+    device = dict(id="art-706d", pid="5173", modelCode="KP70C", name="北通鲲鹏70 6D升级款",
+                  brand="beitong", art="kunpeng706d.png", transport="usb", channelCount=6,
+                  details="KP70C · 20BC:5173", input=True, access="ready", shoulders=True,
+                  nativeButtons=True, forceTriggers=True, direct=True,
+                  hardwareCapabilities=s6_hardware_capabilities())
+    screen = dict(device, id="art-50", pid="5149", modelCode="KP50C", name="鲲鹏50 星穹紫",
+                  direct=False, shoulders=False, forceTriggers=False, nativeButtons=False, art=None,
+                  hardwareCapabilities=None,
+                  face=dict(lx=110, ly=124, rx=283, ry=187, dx=176, dy=186, fx=351, fy=132,
+                            step=26, viewX=174, menuX=285, navY=236, homeX=248, homeY=236))
+    profile = dict(sourceMode="custom", audioResponse="rhythm", audioSourceExplicit=True,
+                   shoulder=True, grip=True, audioGrip=True, trigger=True, channels=[None] * 6)
+    status = dict(version="fixture", build="fixture", inputRates=[], activeDevice=None,
+                  drivers={}, keepAwake=dict(enabled=False, responding=False),
+                  session=dict(state="stopped", running=False, workerActive=False, sessionId=None))
+    scan = dict(devices=[device, screen], issue=None)
+    data = {"status": status, "session": status["session"], "drivers": {},
+            "options": dict(keepAwake=False, startAtLogin=False),
+            "audio/default-playback": dict(name="fixture"),
+            "audio/processes": [], "audio/render-formats": [], "audio/rear-endpoints": []}
+    for target in scan["devices"]:
+        pid, did = target["pid"], target["id"]
+        data["devices/" + pid + "/profile"] = profile
+        data["devices/" + pid + "/presets"] = []
+        data["devices/" + pid + "/dualsense"] = dict(gains=[65] * 4, enabled=[True] * 4)
+        data["devices/" + pid + "/report-rate?deviceId=" + did] = dict(supported=False)
+        data["test/input/" + pid + "?deviceId=" + did] = dict(deviceId=did, available=False)
+        data["test/buttons/" + pid + "?deviceId=" + did] = dict(deviceId=did, available=False)
+    def fixture_page(art, page_issues):
+        screen["art"] = art
+        page = new_page(browser, token, viewport={"width":1440,"height":1000})
+        attach(page, page_issues)
+        page.add_init_script("""navigator.getGamepads=()=>['5173','5149'].map((pid,index)=>({
+          id:'Gamepad (Vendor: 20bc Product: '+pid+')',index,mapping:'standard',connected:true,
+          axes:[0,0,0,0],buttons:Array.from({length:17},()=>({pressed:false,value:0}))}))""")
+        def handle(route):
+            req = route.request
+            parsed = urllib.parse.urlsplit(req.url)
+            if req.method == "GET" and is_device_scan(req.url):
+                return route.fulfill(json=scan, headers={"ETag":'"fixture"'})
+            path = parsed.path.removeprefix("/api/") + ("?" + parsed.query if parsed.query else "")
+            if req.method == "GET" and path in data:
+                return route.fulfill(json=data[path], headers={"ETag":'"fixture"'})
+            if idle_metadata_fixture(route):
+                return
+            page_issues.append(f"KP50 fixture blocked unexpected API: {req.method} {path}")
+            return route.abort()
+        page.route("**/api/**", handle)
+        return page
+    def select_screen(page):
+        page.goto(base + "/release/?test=kp50-art#gamepad-test")
+        page.locator("#deviceList .device-row").nth(1).click()
+        wait_until(page, """document.querySelectorAll('.device-row')[1]?.getAttribute('aria-current') === 'true' &&
+           document.querySelector('#brandModel').textContent.includes('鲲鹏50')""")
+    def text_only(page, load_failed=False):
+        return page.evaluate("""failed => {
+          const hero=document.querySelector('#deviceImage'), row=document.querySelectorAll('.device-icon')[1],
+                side=row?.querySelector('img'), svg=document.querySelector('#testController .test-native-art'),
+                test=svg?.querySelector('image'), notice=document.querySelector('#testModelArtIssue'),
+                detail=document.querySelector('#liveProduct .model-art-notice'),
+                mini=row?.querySelector('.model-art-notice');
+          const text='型号图片缺失：鲲鹏50 星穹紫。';
+          return {pass:!!hero&&hero.hidden&&!hero.hasAttribute('src')&&hero.naturalWidth===0&&
+            !!side&&side.hidden&&!side.hasAttribute('src')&&side.naturalWidth===0&&
+            !!detail&&!detail.hidden&&detail.textContent===text&&!!mini&&!mini.hidden&&mini.textContent==='无图'&&mini.title===text&&
+            !!test&&!test.hasAttribute('href')&&svg.classList.contains('test-no-art')&&
+            ['.test-native-overlay','.test-native-shoulders','.test-native-extra'].every(s=>svg.querySelector(s)?.hasAttribute('hidden'))&&
+            svg.querySelector('use')?.getAttribute('visibility')==='hidden'&&!!notice&&!notice.hidden&&
+            notice.textContent===(failed?'型号图片加载失败，不显示手柄图。':text),
+            heroSrc:hero?.getAttribute('src'),heroWidth:hero?.naturalWidth,sideSrc:side?.getAttribute('src'),
+            testHref:test?.getAttribute('href'),home:detail?.textContent,sidebar:mini?.textContent,native:notice?.textContent};
+        }""", load_failed)
+    def wait_text_only(page, load_failed=False):
+        deadline = time.monotonic() + 10
+        while True:
+            result = text_only(page, load_failed)
+            if result["pass"] or time.monotonic() >= deadline:
+                return result
+            page.wait_for_timeout(50)
+    def exact_sources(page, expected):
+        return page.evaluate("""expected => {
+          const hero=document.querySelector('#deviceImage'), side=document.querySelectorAll('.device-icon img')[1],
+                native=document.querySelector('#testController .test-native-art image');
+          return !!hero&&!!side&&!!native&&hero.getAttribute('src')===expected&&!hero.hidden&&hero.naturalWidth===460&&
+              hero.naturalHeight===342&&side.getAttribute('src')===expected&&!side.hidden&&side.naturalWidth===460&&
+              side.naturalHeight===342&&native.getAttribute('href')===expected;
+        }""", expected)
+    # The real host must supply a bounded exact-model image or report absence.
+    # APIRequestContext bypasses browser interceptions; the positive fixture
+    # below cannot make this actual HTTP assertion pass.
+    page = fixture_page(None, issues)
+    try:
+        response = page.request.get(base + asset)
+        body = response.body()
+        present = (response.status == 200 and response.headers.get("content-type") == "image/png"
+                   and 32 <= len(body) <= 524288 and body.startswith(b"\x89PNG\r\n\x1a\n")
+                   and unpack(">II", body[16:24]) == (460, 342))
+        check("Optional KP50 host route serves a model PNG or genuine 404, never a placeholder",
+              (response.status == 404 if require_absent else (present or response.status == 404)) and
+              all(page.request.get(base + path).status == 404 for path in
+                  (asset + ".svg", "/public-pad.svg", "/flydigi-apex5-generic.svg")),
+              f"actual HTTP {response.status}; {len(body)} bytes; exact-model dimensions={present}")
+        omitted = []
+        def never_request(route):
+            omitted.append(route.request.url)
+            return route.abort()
+        page.route(base + asset, never_request)
+        select_screen(page)
+        missing = wait_text_only(page)
+        check("Known KP50 without a photo is text-only at home, sidebar and native test",
+              missing["pass"] and not omitted, json.dumps(missing, ensure_ascii=False))
+        # Navigate back and use the explicitly identified browser picker.
+        page.locator("#deviceList .device-row").first.click()
+        page.locator("#testDeviceSelect").select_option("1:Gamepad (Vendor: 20bc Product: 5149)")
+        missing = wait_text_only(page)
+        check("A unique KP50 picker selects the same missing-art physical target without borrowing 706D",
+              missing["pass"] and not omitted and page.locator(".device-row").nth(1).get_attribute("aria-current") == "true",
+              json.dumps(missing, ensure_ascii=False))
+    finally:
+        page.close()
+
+    # An advertised URL can fail after discovery. Count only the deliberate
+    # GET/image/404 in this separate page. Any other error still fails the gate.
+    faults, requests, console_errors = [], [], []
+    page = fixture_page("pad/5149", faults)
+    def missing_asset(route):
+        req = route.request
+        if req.method != "GET" or req.url != base + asset or req.resource_type != "image":
+            faults.append("unexpected failure-injection request")
+            return route.abort()
+        requests.append(req.url)
+        return route.fulfill(status=404, content_type="text/plain", body="fixture missing")
+    page.route(base + asset, missing_asset)
+    page.on("console", lambda message: console_errors.append((message.text, message.location.get("url")))
+            if message.type == "error" else None)
+    try:
+        select_screen(page)
+        failed = wait_text_only(page, True)
+        page.wait_for_timeout(150)
+    finally:
+        page.close()
+    expected_http = "http 404: " + base + asset
+    expected_console = "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    check("Stale KP50 photo HTTP 404 clears all three image sources and physical overlays",
+          failed["pass"] and bool(requests) and faults.count(expected_http) == len(requests)
+          and all(f in (expected_http, "console.error: " + expected_console) for f in faults)
+          and faults.count("console.error: " + expected_console) == len(console_errors)
+          and all(text == expected_console and url == base + asset for text, url in console_errors),
+          json.dumps({"view":failed, "expectedImage404":len(requests), "observedHTTP404":faults.count(expected_http),
+                      "consoleCount":len(console_errors), "unexpected": [f for f in faults
+                          if f not in (expected_http,"console.error: "+expected_console)]}, ensure_ascii=False))
+
+    # Always exercise positive geometry with our test-only calibration pixels.
+    # Do not copy the optional installed OEM image or make it a generic fallback.
+    page = fixture_page("pad/5149", issues)
+    received = []
+    pixels = kp50_layout_fixture_png()
+    def calibrated_asset(route):
+        if route.request.method != "GET" or route.request.url != base + asset or route.request.resource_type != "image":
+            issues.append("unexpected KP50 calibration asset request")
+            return route.abort()
+        received.append(route.request.url)
+        return route.fulfill(status=200, content_type="image/png", body=pixels)
+    page.route(base + asset, calibrated_asset)
+    view_center = """n => {
+        const rect = n.firstElementChild, point=n.ownerSVGElement.createSVGPoint();
+        point.x=rect.x.baseVal.value+rect.width.baseVal.value/2;
+        point.y=rect.y.baseVal.value+rect.height.baseVal.value/2;
+        const matrix=n.transform.baseVal.consolidate()?.matrix, p=matrix?point.matrixTransform(matrix):point;
+        return [p.x,p.y];
+    }"""
+    try:
+        select_screen(page)
+        wait_until(page, """document.querySelector('#deviceImage').naturalWidth===460 &&
+            document.querySelectorAll('.device-icon img')[1]?.naturalWidth===460 &&
+            document.querySelector('.test-native-art image').getAttribute('href')==='/pad/5149'""")
+        # SVGImageElement is the actual tester image, not a parallel probe.
+        svg_pixels = """() => {
+          const src=document.querySelector('.test-native-art image'), canvas=document.createElement('canvas');
+          canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');
+          try {ctx.drawImage(src,0,0,1,1);}catch{return false;}
+          const rgba=ctx.getImageData(0,0,1,1).data;
+          return rgba[0]===91&&rgba[1]===52&&rgba[2]===173&&rgba[3]===255;
+        }"""
+        wait_until(page, svg_pixels)
+        check("device thumbnail, tuning and native test use the same 50 front view",
+              exact_sources(page, asset) and bool(received) and page.evaluate(svg_pixels)
+              and page.locator(".test-native-art use").get_attribute("visibility") == "hidden"
+              and not page.locator(".test-native-art .test-native-overlay").evaluate("n=>n.hasAttribute('hidden')"),
+              "test-only 460×342 calibration PNG; no OEM or generic asset in the player")
+        view_key = page.locator('.test-native-art [data-test-button="8"]')
+        center = view_key.evaluate(view_center)
+        check("View moves below the display", abs(center[0]-352)<0.01 and abs(center[1]-465.75)<0.01, str(center))
+        page.locator("#testController").screenshot(path=str(out / "native-kunpeng50-calibration-fixture.png"))
+        page.locator("#deviceList .device-row").first.click()
+        wait_until(page, """document.querySelector('#deviceImage').getAttribute('src')==='/kunpeng706d.png'
+          && document.querySelector('#deviceImage').naturalWidth>0
+          && document.querySelector('.test-native-art image').getAttribute('href')==='/kunpeng706d.png'""")
+        check("switching back restores 706D coordinates and direction pad",
+              view_key.evaluate(view_center)==[368.5,197.5]
+              and page.locator(".test-native-art use").get_attribute("visibility")=="visible"
+              and page.locator(".device-icon img").first.get_attribute("src")=="/kunpeng706d.png")
+        page.locator("#testDeviceSelect").select_option("1:Gamepad (Vendor: 20bc Product: 5149)")
+        wait_until(page, """document.querySelector('#deviceImage').getAttribute('src')==='/pad/5149'
+          && document.querySelector('#deviceImage').naturalWidth===460
+          && document.querySelector('.test-native-art image').getAttribute('href')==='/pad/5149'""")
+        check("unique native test picker follows the same physical target as the sidebar",
+              page.locator(".device-row").nth(1).get_attribute("aria-current")=="true"
+              and exact_sources(page,asset) and page.evaluate(svg_pixels))
+    finally:
+        page.close()
+
+
 def check_706d_ui(page, base, check, out, native):
     # Persist fixture edits in memory only. Never forward a write to hardware.
     device = dict(id='fixture', pid='5173', modelCode='KP70C', name='北通鲲鹏70 6D升级款', art='kunpeng706d.png', transport='usb', channelCount=6,
@@ -1826,58 +2101,6 @@ def check_706d_ui(page, base, check, out, native):
     check('images on the connected device page decode',
           page.evaluate("Array.from(document.images).filter(i => i.hasAttribute('src')).every(i => i.complete && i.naturalWidth > 0)"))
 
-    # The 50 has a display and bottom navigation, unlike the 706D.
-    screen = dict(device, id='screen', pid='5149', modelCode='KP50C', name='鲲鹏50 星穹紫',
-        shoulders=False, forceTriggers=False, nativeButtons=False, art='pad/5149',
-        hardwareCapabilities=None,
-        face=dict(lx=110, ly=124, rx=283, ry=187, dx=176, dy=186, fx=351, fy=132, step=26,
-                  viewX=174, menuX=285, navY=236, homeX=248, homeY=236))
-    scan['devices'] = [device, screen]
-    for section in ('profile', 'dualsense', 'presets'):
-        data['devices/5149/' + section] = data['devices/5173/' + section]
-    data['test/input/5149?deviceId=screen'] = dict(available=False)
-    page.goto(base + '/release/?test=art#gamepad-test')
-    page.locator('#deviceList .device-row').nth(1).click()
-    wait_until(page, """document.querySelector('#deviceImage').getAttribute('src') === '/pad/5149'
-        && document.querySelector('#deviceImage').naturalWidth > 0""")
-    check('device thumbnail, tuning and native test use the same 50 front view',
-          page.locator('.device-icon img').nth(1).get_attribute('src') == '/pad/5149'
-          and page.locator('.test-native-art image').get_attribute('href') == '/pad/5149'
-          and page.locator('.test-native-art use').get_attribute('visibility') == 'hidden')
-    page.locator('#testController').screenshot(path=str(out / 'native-kunpeng50.png'))
-    view_key = page.locator('.test-native-art [data-test-button="8"]')
-    # Shared SVG uses a common base coordinate system. Assert actual overlay
-    # centers in the viewBox, not an implementation-specific translate delta.
-    view_center = """n => {
-        const rect = n.firstElementChild;
-        const point = n.ownerSVGElement.createSVGPoint();
-        point.x = rect.x.baseVal.value + rect.width.baseVal.value / 2;
-        point.y = rect.y.baseVal.value + rect.height.baseVal.value / 2;
-        const matrix = n.transform.baseVal.consolidate()?.matrix;
-        const p = matrix ? point.matrixTransform(matrix) : point;
-        return [p.x, p.y];
-    }"""
-    screen_center = view_key.evaluate(view_center)
-    check('View moves below the display',
-          abs(screen_center[0] - 352) < 0.01 and abs(screen_center[1] - 465.75) < 0.01,
-          str(screen_center))
-    page.locator('#deviceList .device-row').first.click()
-    wait_until(page, "document.querySelector('.test-native-art image').getAttribute('href') === '/kunpeng706d.png'")
-    check('switching back restores 706D coordinates and direction pad',
-          view_key.evaluate(view_center) == [368.5, 197.5]
-          and page.locator('.test-native-art use').get_attribute('visibility') == 'visible')
-
-    page.evaluate("""() => {
-        const pads = navigator.getGamepads();
-        pads[1].id = 'Gamepad (Vendor: 20bc Product: 5149)';
-        navigator.getGamepads = () => pads;
-    }""")
-    page.locator('#testDeviceSelect').select_option('1:Gamepad (Vendor: 20bc Product: 5149)')
-    wait_until(page, "document.querySelector('.test-native-art image').getAttribute('href') === '/pad/5149'")
-    check('unique native test picker follows the same physical target as the sidebar',
-          page.locator('.device-row').nth(1).get_attribute('aria-current') == 'true'
-          and page.locator('#deviceImage').get_attribute('src') == '/pad/5149')
-
     scan['devices'] = [device]
     data['status']['activeDevice'] = device
     data['devices/5173/profile'] = dict(profile, audioGrip=False, mixGrip=True)
@@ -2043,7 +2266,7 @@ def check_fh5_idle_telemetry(page, check):
           json.dumps(snap, ensure_ascii=False))
 
 
-def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False, local_apex5_art=None):
+def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False, local_apex5_art=None, require_no_beitong_art=False):
     app = app_dir / 'BT-Haptics.exe'
     preview = app_dir / 'KunpengBridge.Preview.exe'
     out.mkdir(parents=True, exist_ok=True)
@@ -2076,13 +2299,15 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                 check('Local OEM route returns only exact approved bytes or 404', present or res.status == 404)
                 if local_apex5_art is not None:
                     check('Explicit host artwork expectation matches the served file', local_apex5_art == present)
-                local_apex5_art = present
+                actual_host_apex5_art = present
+                local_apex5_art = present and not simulate_clean_artwork()
             finally:
                 art_probe.dispose()
             check_browser_rumble(browser, base, token, check, issues)
             check_apex5_mapped_ui(
                 browser, base, token, check, issues, out, local_apex5_art, 'IG_02', False)
             check_apex5_direct_grip_ui(browser, base, token, check, issues, out)
+            check_kp50_artwork_matrix(browser, base, token, check, issues, out, require_absent=require_no_beitong_art)
             context = browser.new_context(viewport={'width': 1440, 'height': 1000})
             page = context.new_page()
             attach(page, issues)
@@ -2586,6 +2811,11 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
     report = {'time': datetime.now().isoformat(timespec='seconds'), 'candidate': str(app_dir), 'checks': checks, 'issues': issues, 'asset_observations': notes, 'not_verified': ['profile save/reload requires a connected supported controller; state.demo disables save (no hardware)', 'real HID/visual game compatibility not run'], 'summary': 'PASS' if all(c['pass'] for c in checks) else 'FAIL'}
     report['simulated_empty_scan'] = os.environ.get("BT_HAPTICS_E2E_DEMO") == "1"
     report['local_safe'] = local_safe_mode()
+    report['actual_host_apex5_art'] = actual_host_apex5_art
+    report['simulated_clean_artwork'] = simulate_clean_artwork()
+    report['require_actual_no_beitong_art'] = require_no_beitong_art
+    if simulate_clean_artwork():
+        report['not_verified'].append('clean OEM absence was simulated in the browser only; HTTP probes still record the actual host')
     if local_safe_mode():
         report['not_verified'].append('hardware heartbeat remains disabled from first launch; default-on still asserted by ordinary CI and Rust fake tests')
     report['exe_sha256'] = hashlib.sha256(app.read_bytes()).hexdigest()
@@ -2604,6 +2834,10 @@ def main():
     ap.add_argument("--local-art", action="store_true", help="Expect private art provided by tools/publish-local.ps1 -LocalArtDir")
     ap.add_argument("--local-safe", action="store_true",
                     help="Full developer E2E with isolated heartbeat off and guards against real device/output requests (CI default unchanged)")
+    ap.add_argument("--no-local-beitong-art", action="store_true",
+                    help="Require the real optional KP50 artwork HTTP route to return 404 on a clean public host")
+    ap.add_argument("--simulate-clean-artwork", action="store_true",
+                    help="Local-safe browser-only absence scenario; the real host artwork probes remain unchanged")
     art = ap.add_mutually_exclusive_group()
     art.add_argument("--local-apex5-art", dest="local_apex5_art", action="store_true",
                      help="Require the exact approved sidecar or installed Space Station artwork")
@@ -2613,6 +2847,11 @@ def main():
     args = ap.parse_args()
     if args.local_safe:
         os.environ["BT_HAPTICS_E2E_LOCAL_SAFE"] = "1"
-    run(args.candidate.resolve(), args.out.resolve(), args.public_only, args.bundled, args.local_art, args.local_apex5_art)
+    if args.simulate_clean_artwork:
+        if not args.local_safe or args.local_art or args.no_local_beitong_art:
+            ap.error("--simulate-clean-artwork requires --local-safe and cannot stand in for a real absent-host expectation")
+        os.environ["BT_HAPTICS_E2E_SIMULATE_CLEAN_ARTWORK"] = "1"
+    run(args.candidate.resolve(), args.out.resolve(), args.public_only, args.bundled, args.local_art,
+        args.local_apex5_art, require_no_beitong_art=args.no_local_beitong_art)
 
 if __name__ == '__main__': main()

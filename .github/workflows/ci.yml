@@ -119,7 +119,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tests/e2e/game_detection_static.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tests/e2e/webui_e2e.py --bundled --no-local-apex5-art --candidate artifacts/ci-player --out artifacts/ci-e2e
+          python tests/e2e/webui_e2e.py --bundled --no-local-apex5-art --no-local-beitong-art --candidate artifacts/ci-player --out artifacts/ci-e2e
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Bind the historical named contracts to the actual release bytes
           # through an additional strict no-device browser path.

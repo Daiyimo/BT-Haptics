@@ -7,12 +7,21 @@
       "requirement": "同一已确认实体型号驱动首页、侧栏、测试图；共用 PID、缺图/错图只显示可读异常，无贴图、热点或冒用真机；仅未连接允许明确标识 706D 预览。",
       "mustPass": {
         "web": [
-          "empty native test restores the original 706D preview without fake input or motor state"
+          "empty native test restores the original 706D preview without fake input or motor state",
+          "failed exact model image clears src without retries or clearing the newer model"
         ],
         "browser": [
           "Ambiguous shared PID explicitly diagnosed at home/sidebar/test with no src or overlay",
           "APEX5 reconnect restores the shared APEX5 artwork",
-          "empty native preview is explicitly disconnected and unlit"
+          "empty native preview is explicitly disconnected and unlit",
+          "Optional KP50 host route serves a model PNG or genuine 404, never a placeholder",
+          "Known KP50 without a photo is text-only at home, sidebar and native test",
+          "A unique KP50 picker selects the same missing-art physical target without borrowing 706D",
+          "Stale KP50 photo HTTP 404 clears all three image sources and physical overlays",
+          "device thumbnail, tuning and native test use the same 50 front view",
+          "View moves below the display",
+          "switching back restores 706D coordinates and direction pad",
+          "unique native test picker follows the same physical target as the sidebar"
         ],
         "desktop": [
           "apex_art::tests::only_fixed_model_member_with_bounded_offset_and_verified_image",
