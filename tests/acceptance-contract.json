@@ -152,7 +152,7 @@
     },
     {
       "id": "WIRELESS-01",
-      "requirement": "飞智无线短脉冲实感仅为历史同型固件证据，不自动开放普通版；独立实验须绑定唯一新鲜真实实体、同一连接代次和明确音源，限双握把低幅30秒，撤销、异常、换配对后不可复用。本次 USB 提交与清零不能冒充物理执行。 健康有序 stdout 不撤销真实宿主租约，致命 stderr 必须撤销并由原模拟唯一 owner 终止归零；实际跨进程软件夹具同源链接、独立普通发行明确禁止。 空队列后新包下轮处理，真实积压/超龄/错误释放则拒绝；仅已成功创建的虚拟进程环回可用三包丢弃资格和严格QPC零位连续性，物理/系统/后置/北通旧策略不放宽；真实链接合成30秒动态模型不得饿死、过期重放或超时不归零。",
+      "requirement": "飞智无线短脉冲实感仅为历史同型固件证据，不自动开放普通版；独立实验须绑定唯一新鲜真实实体、同一连接代次和明确音源，限双握把低幅30秒，撤销、异常、换配对后不可复用。本次 USB 提交与清零不能冒充物理执行。 健康有序 stdout 不撤销真实宿主租约，致命 stderr 必须撤销并由原模拟唯一 owner 终止归零；实际跨进程软件夹具同源链接、独立普通发行明确禁止。 空队列后新包下轮处理，真实积压/超龄/错误释放则拒绝；仅已成功创建的虚拟进程环回可用三包丢弃资格和严格QPC零位连续性，物理/系统/后置/北通旧策略不放宽；真实链接合成30秒动态模型不得饿死、过期重放或超时不归零。 RC24已确认一次接收器30秒实物触感且完全停止，证据仅限同一已测连接/固件与产物，不授权普通启动；合成安静PCM窗保持会话但清零，恢复必须为新鲜动态PCM、后段不饿死，硬截止原owner再零，拒绝以单个非零/软件回包替代真实触感。",
       "mustPass": {
         "engine": [
           "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
@@ -168,7 +168,13 @@
           "win::audio::capture_timeline::tests::process_zero_position_qpc_missing_overlap_epoch_drift_and_replay_requalify",
           "win::audio::capture_timeline::tests::process_zero_position_flags_expiry_future_watermark_and_variable_packet_duration",
           "win::audio::capture_timeline::tests::process_native_position_mode_stays_exact_and_physical_default_never_uses_qpc_fallback",
-          "win::audio::tests::checked_timeline_policy_cannot_relax_system_rear_and_legacy_process_remains_strict"
+          "win::audio::tests::checked_timeline_policy_cannot_relax_system_rear_and_legacy_process_remains_strict",
+          "win::direct_grip::tests::stop_prioritizes_zero_and_is_idempotent_without_duplicate_writes",
+          "win::direct_grip::tests::identity_change_before_write_only_zeroes_if_dirty_and_never_reopens",
+          "win::direct_grip::tests::stable_audio_is_not_turned_off_by_last_sent_age_but_stale_audio_is",
+          "win::direct_grip::tests::quantized_window_consumes_once_on_write_or_duplicate_and_expired_input_clears",
+          "win::direct_grip::tests::soft_knee_is_monotone_full_range_and_preserves_low_level_differences",
+          "dsp::tests::layered_peak_consumption_age_silence_and_exact_reset_do_not_cross_sides"
         ],
         "engineReceiverLab": [
           "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
@@ -196,7 +202,14 @@
           "win::audio::capture_timeline::tests::process_native_position_mode_stays_exact_and_physical_default_never_uses_qpc_fallback",
           "win::audio::tests::checked_timeline_policy_cannot_relax_system_rear_and_legacy_process_remains_strict",
           "win::flydigi_direct::receiver_output::tests::receiver_checked_process_pcm_dynamic_ten_seconds_without_replay",
-          "win::flydigi_direct::receiver_output::tests::receiver_zero_position_checked_process_pcm_dynamic_until_thirty_second_deadline"
+          "win::flydigi_direct::receiver_output::tests::receiver_zero_position_checked_process_pcm_dynamic_until_thirty_second_deadline",
+          "win::direct_grip::tests::stop_prioritizes_zero_and_is_idempotent_without_duplicate_writes",
+          "win::direct_grip::tests::identity_change_before_write_only_zeroes_if_dirty_and_never_reopens",
+          "win::direct_grip::tests::stable_audio_is_not_turned_off_by_last_sent_age_but_stale_audio_is",
+          "win::direct_grip::tests::quantized_window_consumes_once_on_write_or_duplicate_and_expired_input_clears",
+          "win::direct_grip::tests::soft_knee_is_monotone_full_range_and_preserves_low_level_differences",
+          "dsp::tests::layered_peak_consumption_age_silence_and_exact_reset_do_not_cross_sides",
+          "win::flydigi_direct::receiver_output::tests::receiver_zero_position_process_pcm_silence_then_late_dynamic_and_deadline"
         ],
         "desktop": [
           "hardware::flydigi::tests::wireless_receiver_presence_is_independent_of_verified_mapped_input",
@@ -233,6 +246,7 @@
     "两品牌每台设备有线/接收器分别验证；连接与停机、热拔插、异常清理须记载，握把与机械扳机分列。",
     "同一素材、系统音量、0 dB 与独立声道分别盲听/触感；主观手感不能由数字波形代签。",
     "指定游戏版本和来源；只在有原生 DS、实物灯光、力反馈扳机或真实授权分轨证据时宣称支持。",
-    "设备型号、连接方式、固件、候选 SHA、样本/时刻、停止/恢复、通过/失败/未验证；不能以设备列表、可见 UI 或 mock 替代。"
+    "设备型号、连接方式、固件、候选 SHA、样本/时刻、停止/恢复、通过/失败/未验证；不能以设备列表、可见 UI 或 mock 替代。",
+    "RC24无线单次30秒真实触感/完全停止只绑定已测APEX5接收器、固件及实验播放器/引擎SHA，后续源/二进制不得继承实物通过；自动CI仅合成音频与模拟输出，长期或异常场景仍须重新授权与实物验收。"
   ]
 }

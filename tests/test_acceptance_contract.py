@@ -103,7 +103,9 @@ class ContractTest(unittest.TestCase):
         invalid = subprocess.CompletedProcess([], 0, "receiver_continuous_selftest=passed hardware=true\n", "")
         dynamic = "receiver_dynamic_process_pcm_selftest=passed hardware=false fresh_batches=1051 processed_frames=463491 nonzero_changes=207 distinct=79 span_ms=10460 max_gap_ms=80\n"
         zero = "receiver_zero_position_process_pcm_selftest=passed hardware=false fresh_batches=2997 processed_frames=1321677 nonzero_changes=592 distinct=89 span_ms=29960 max_gap_ms=80\n"
-        good = subprocess.CompletedProcess([], 0, dynamic + zero + "receiver_continuous_selftest=passed hardware=false\n", "")
+        silence = "receiver_zero_position_silence_process_pcm_selftest=passed hardware=false fresh_batches=2997 processed_frames=1321677 nonzero_changes=553 distinct=83 span_ms=29960 max_gap_ms=80\n"
+        quiet = "receiver_zero_position_silence_evidence hardware=false quiet_batches=200 late_changes=175 quiet_zero=1 final_zero=1\n"
+        good = subprocess.CompletedProcess([], 0, dynamic + zero + silence + quiet + "receiver_continuous_selftest=passed hardware=false\n", "")
         no_consent = subprocess.CompletedProcess([], 1, "", "Usage:")
         no_identity = subprocess.CompletedProcess([], 1, "", "FLYDIGI_PROCESS_CAPTURE_IDENTITY")
         with patch.object(gate, "RECEIVER_VALIDATION_MARKER", b"def test_lab_runtime"):
@@ -121,12 +123,16 @@ class ContractTest(unittest.TestCase):
                               subprocess.CompletedProcess([], 0, "", "")]):
                 with self.assertRaisesRegex(ValueError, "did not reject"):
                     gate.lab_engine(exe)
-        gate.verify_dynamic_evidence(dynamic + zero)
-        for wrong in (dynamic, zero, dynamic + zero.replace("hardware=false", "hardware=true"),
-                      dynamic + zero.replace("span_ms=29960", "span_ms=1000"),
-                      dynamic + zero.replace("max_gap_ms=80", "max_gap_ms=900"),
-                      dynamic + zero.replace("nonzero_changes=592", "nonzero_changes=0")):
-            with self.assertRaisesRegex(ValueError, "software scenarios|starved"):
+        baseline = dynamic + zero + silence + quiet
+        gate.verify_dynamic_evidence(baseline)
+        for wrong in (dynamic, zero, dynamic + zero, baseline.replace(zero, zero.replace("hardware=false", "hardware=true")),
+                      baseline.replace(zero, zero.replace("span_ms=29960", "span_ms=1000")),
+                      baseline.replace(zero, zero.replace("max_gap_ms=80", "max_gap_ms=900")),
+                      baseline.replace(zero, zero.replace("nonzero_changes=592", "nonzero_changes=0")),
+                      baseline.replace(quiet, ""), baseline.replace("quiet_batches=200", "quiet_batches=0"),
+                      baseline.replace("late_changes=175", "late_changes=1"),
+                      baseline.replace("quiet_zero=1", "quiet_zero=0"), baseline.replace("final_zero=1", "final_zero=0")):
+            with self.assertRaisesRegex(ValueError, "software scenarios|starved|quiet-window"):
                 gate.verify_dynamic_evidence(wrong)
         with patch.object(gate, "RECEIVER_VALIDATION_MARKER", b"def test_lab_runtime"):
             with self.assertRaisesRegex(ValueError, "ordinary engine advertises"):

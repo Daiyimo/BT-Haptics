@@ -132,18 +132,22 @@ def production_engine(engine):
 def verify_dynamic_evidence(output):
     # Same real linked scheduler/drain/DSP with deterministic, synthetic
     # frames and fake owner; no process capture or physical transport.
-    pattern = (r"^receiver_(dynamic|zero_position)_process_pcm_selftest=passed hardware=false "
+    pattern = (r"^receiver_(dynamic|zero_position|zero_position_silence)_process_pcm_selftest=passed hardware=false "
                r"fresh_batches=(\d+) processed_frames=(\d+) nonzero_changes=(\d+) "
                r"distinct=(\d+) span_ms=(\d+) max_gap_ms=(\d+)$")
     rows = re.findall(pattern, output, re.M)
-    require(len(rows) == 2 and {r[0] for r in rows} == {"dynamic", "zero_position"},
-            "linked engine lacks both checked process PCM software scenarios")
+    require(len(rows) == 3 and {r[0] for r in rows} == {"dynamic", "zero_position", "zero_position_silence"},
+            "linked engine lacks all three checked process PCM software scenarios")
     for mode, batches, frames, changes, distinct, span, gap in rows:
-        min_batches, min_span, min_changes = (2995, 29000, 200) if mode == "zero_position" else (1000, 10000, 75)
+        min_batches, min_span, min_changes = (1000, 10000, 75) if mode == "dynamic" else (2995, 29000, 200)
         require(int(batches) >= min_batches and int(frames) >= min_batches * 441
                 and int(changes) >= min_changes and int(distinct) >= 8
                 and int(span) >= min_span and 0 < int(gap) <= 250,
                 f"linked engine dynamic PCM model starved or lacked duration: {mode}")
+    quiet = re.findall(r"^receiver_zero_position_silence_evidence hardware=false quiet_batches=(\d+) "
+                       r"late_changes=(\d+) quiet_zero=1 final_zero=1$", output, re.M)
+    require(len(quiet) == 1 and int(quiet[0][0]) == 200 and int(quiet[0][1]) >= 100,
+            "linked engine lacks quiet-window zero, late dynamic recovery or terminal zero")
 
 
 def lab_engine(engine):
@@ -162,7 +166,8 @@ def lab_engine(engine):
         if cmd == "--flydigi-receiver-grip-v1":
             verify_dynamic_evidence(p.stdout)
             for line in p.stdout.splitlines():
-                if line.startswith(("receiver_dynamic_process_pcm_selftest=", "receiver_zero_position_process_pcm_selftest=")):
+                if line.startswith(("receiver_dynamic_process_pcm_selftest=", "receiver_zero_position_process_pcm_selftest=",
+                                    "receiver_zero_position_silence_process_pcm_selftest=", "receiver_zero_position_silence_evidence ")):
                     print(line)
         print(f"PASS lab runtime {cmd} (software, hardware=false)")
     # Only rejected invocations: neither contains any valid PID:BIRTH. Do

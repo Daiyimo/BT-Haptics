@@ -1521,13 +1521,19 @@ pub(super) mod tests {
 
     #[cfg_attr(test, test)]
     fn receiver_checked_process_pcm_dynamic_ten_seconds_without_replay() {
-        checked_process_pcm_dynamic_model(false);
+        checked_process_pcm_dynamic_model(false, false);
     }
     #[cfg_attr(test, test)]
     fn receiver_zero_position_checked_process_pcm_dynamic_until_thirty_second_deadline() {
-        checked_process_pcm_dynamic_model(true);
+        checked_process_pcm_dynamic_model(true, false);
     }
-    fn checked_process_pcm_dynamic_model(zero_position: bool) {
+    #[cfg_attr(test, test)]
+    fn receiver_zero_position_process_pcm_silence_then_late_dynamic_and_deadline() {
+        checked_process_pcm_dynamic_model(true, true);
+    }
+    fn checked_process_pcm_dynamic_model(zero_position: bool, silence_window: bool) {
+        const QUIET_START: u64 = 3_000;
+        const QUIET_END: u64 = 5_000;
         use super::super::super::audio::{
             CaptureTimeline, SyntheticPacket, synthetic_process_batch,
         };
@@ -1558,6 +1564,7 @@ pub(super) mod tests {
         let mut fresh_batches = 0u32;
         let mut samples = 0u64;
         let mut requested = 0u32;
+        let mut quiet_batches = 0u32;
         let amplitudes = [
             0.12, 0.30, 0.95, 0.18, 0.75, 0.45, 0.10, 0.85, 0.55, 0.23, 0.68,
         ];
@@ -1581,6 +1588,7 @@ pub(super) mod tests {
                     last_capture = None;
                 }
                 let idx = (ms / 100) as usize % amplitudes.len();
+                let quiet = silence_window && (QUIET_START..QUIET_END).contains(&ms);
                 let qpc = (BASE_QPC as i64
                     + ms as i64 * 10_000
                     + if zero_position {
@@ -1595,7 +1603,11 @@ pub(super) mod tests {
                         position: if zero_position { 0 } else { (ms / 10) * 441 },
                         sample_offset: (ms / 10) * 441,
                         qpc,
-                        flags: 0,
+                        flags: if quiet {
+                            windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_SILENT.0 as u32
+                        } else {
+                            0
+                        },
                         amplitude: [amplitudes[idx], amplitudes[(idx + 4) % amplitudes.len()]],
                     },
                     qpc_now,
@@ -1619,6 +1631,11 @@ pub(super) mod tests {
                     );
                     assert_eq!(block.stats.accepted_frames, 441);
                     assert_eq!(block.oldest_packet_100ns, Some(qpc));
+                    if quiet {
+                        assert_eq!(block.stats.silent_packets, 1);
+                        assert!(frames.iter().all(|f| *f == [0., 0.]));
+                        quiet_batches += 1;
+                    }
                 }
                 let source_at = block
                     .oldest_packet_100ns
@@ -1679,7 +1696,8 @@ pub(super) mod tests {
             "fresh_batches={fresh_batches}"
         );
         assert!(
-            samples >= u64::from(expected_min) * 441 && requested >= expected_min,
+            samples >= u64::from(expected_min) * 441
+                && requested >= expected_min - if silence_window { 250 } else { 0 },
             "samples={samples} requested={requested}"
         );
         let r = radio.lock().unwrap();
@@ -1691,6 +1709,10 @@ pub(super) mod tests {
             .collect();
         let max_gap = writes
             .windows(2)
+            // A declared, genuinely silent PCM window is intentionally not
+            // an active-output starvation interval. All other active gaps
+            // stay subject to the original 250ms maximum.
+            .filter(|w| !(silence_window && w[0].1 < at(QUIET_END) && w[1].1 >= at(QUIET_END)))
             .map(|w| w[1].1.duration_since(w[0].1))
             .max()
             .unwrap_or_default();
@@ -1703,7 +1725,14 @@ pub(super) mod tests {
         assert!(
             writes.len() >= if zero_position { 200 } else { 75 }
                 && distinct.len() >= 8
-                && buckets.len() >= if zero_position { 29 } else { 10 }
+                && buckets.len()
+                    >= if silence_window {
+                        27
+                    } else if zero_position {
+                        29
+                    } else {
+                        10
+                    }
                 && span >= Duration::from_secs(if zero_position { 29 } else { 10 })
                 && max_gap <= Duration::from_millis(250),
             "synthetic dynamic model starved: writes={} distinct={} buckets={} span_ms={} max_gap_ms={}",
@@ -1723,8 +1752,41 @@ pub(super) mod tests {
                 .iter()
                 .all(|v| v.0.left <= LOW_LEVEL && v.0.right <= LOW_LEVEL)
         );
+        let late_changes = writes.iter().filter(|w| w.1 >= at(21_000)).count();
+        if silence_window {
+            // Mirror the accepted real case's quiet interval and later
+            // dynamic output, without using any of its recorded PCM.
+            assert_eq!(quiet_batches, (QUIET_END - QUIET_START) as u32 / 10);
+            assert!(
+                r.writes
+                    .iter()
+                    .any(|w| w.0.is_zero()
+                        && (at(QUIET_START)..=at(QUIET_START + 250)).contains(&w.1))
+            );
+            assert!(
+                !writes
+                    .iter()
+                    .any(|w| (at(QUIET_START + 250)..at(QUIET_END)).contains(&w.1))
+            );
+            assert!(
+                writes
+                    .iter()
+                    .any(|w| (at(QUIET_END)..=at(QUIET_END + 250)).contains(&w.1))
+            );
+            let late_distinct: HashSet<_> = writes
+                .iter()
+                .filter(|w| w.1 >= at(21_000))
+                .map(|w| (w.0.left, w.0.right))
+                .collect();
+            assert!(late_changes >= 100 && late_distinct.len() >= 8);
+            assert_eq!(
+                r.zero_attempts, 1,
+                "silence should clear the owned output once"
+            );
+        }
         let write_count = writes.len();
         let distinct_count = distinct.len();
+        let previous_zero_attempts = r.zero_attempts;
         drop(r);
         // Normal stop, no rearm, no physical evidence implied.
         if zero_position {
@@ -1738,9 +1800,14 @@ pub(super) mod tests {
         assert!(finish(&shared, &mut grip, Ok(()), false).error.is_none());
         let r = radio.lock().unwrap();
         assert_eq!(r.writes.last().unwrap().0, GripLevel::ZERO);
-        assert_eq!(r.zero_attempts, 1);
+        assert_eq!(previous_zero_attempts, u32::from(silence_window));
+        assert_eq!(r.zero_attempts, previous_zero_attempts + 1);
         assert!(r.terminal);
-        let marker = if zero_position {
+        assert!(r.writes.iter().all(|w| w.2 == r.writes[0].2));
+        assert!(!shared.offer(permit(&host, at(30_001), [26, 26])));
+        let marker = if silence_window {
+            "receiver_zero_position_silence_process_pcm_selftest"
+        } else if zero_position {
             "receiver_zero_position_process_pcm_selftest"
         } else {
             "receiver_dynamic_process_pcm_selftest"
@@ -1750,6 +1817,11 @@ pub(super) mod tests {
             span.as_millis(),
             max_gap.as_millis()
         );
+        if silence_window {
+            println!(
+                "receiver_zero_position_silence_evidence hardware=false quiet_batches={quiet_batches} late_changes={late_changes} quiet_zero=1 final_zero=1"
+            );
+        }
     }
 
     // Compiled only into the explicitly gated lab executable. This invokes
@@ -1765,5 +1837,6 @@ pub(super) mod tests {
         receiver_output_owner_high_rate_publication_does_not_starve_paced_latest_output();
         receiver_checked_process_pcm_dynamic_ten_seconds_without_replay();
         receiver_zero_position_checked_process_pcm_dynamic_until_thirty_second_deadline();
+        receiver_zero_position_process_pcm_silence_then_late_dynamic_and_deadline();
     }
 }
