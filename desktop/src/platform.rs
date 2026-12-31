@@ -10,6 +10,45 @@ use windows_sys::Win32::{
     Foundation::*,
     System::{Memory::*, Threading::*},
 };
+/// Read our own effective process integrity; never opens another process or changes a token.
+pub(crate) fn integrity_rid() -> Option<u32> {
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+    };
+    let mut h = null_mut();
+    // SAFETY: handle is owned after OpenProcessToken succeeds, and the aligned
+    // buffer covers TOKEN_MANDATORY_LABEL and the embedded SECURITY_MAX_SID_SIZE.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut h) == 0 {
+            return None;
+        }
+        let token = Object::check(h).ok()?;
+        let mut words = [0usize; 32];
+        let mut len = 0;
+        if GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            words.as_mut_ptr().cast(),
+            size_of_val(&words) as u32,
+            &mut len,
+        ) == 0
+            || (len as usize) < size_of::<TOKEN_MANDATORY_LABEL>()
+        {
+            return None;
+        }
+        let sid = (*words.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        if IsValidSid(sid) == 0 {
+            return None;
+        }
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return None;
+        }
+        Some(*GetSidSubAuthority(sid, u32::from(count - 1)))
+    }
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }

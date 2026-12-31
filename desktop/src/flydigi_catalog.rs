@@ -159,7 +159,7 @@ fn matching_executables(row: &Value) -> Vec<String> {
     out
 }
 const CATALOG_FILE: &str = "flydigi-catalog.json";
-pub(crate) fn known_local_catalog_path() -> Result<std::path::PathBuf, &'static str> {
+pub(crate) fn known_flydigi_install_root() -> Result<std::path::PathBuf, &'static str> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::{
         System::Com::CoTaskMemFree,
@@ -192,7 +192,10 @@ pub(crate) fn known_local_catalog_path() -> Result<std::path::PathBuf, &'static 
         CoTaskMemFree(folder.cast());
         result.ok_or("Program Files unavailable")?
     };
-    Ok(path.join(r"Flydigi Space Station\Configs\Controller\Trigger\adapterTriggerGames.json"))
+    Ok(path.join("Flydigi Space Station"))
+}
+pub(crate) fn known_local_catalog_path() -> Result<std::path::PathBuf, &'static str> {
+    Ok(known_flydigi_install_root()?.join(r"Configs\Controller\Trigger\adapterTriggerGames.json"))
 }
 pub(crate) fn safe_components(path: &std::path::Path) -> Result<(), &'static str> {
     for p in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {

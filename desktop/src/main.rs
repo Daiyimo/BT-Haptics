@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #![windows_subsystem = "windows"]
 #![recursion_limit = "256"]
+mod apex_art;
 mod apex_provider;
 #[allow(dead_code)]
 #[path = "../../engine/src/capability.rs"]
@@ -375,13 +376,15 @@ pub(crate) fn isolation_pending(root: &Path) -> bool {
     root.join("isolation.json").exists() || root.join("isolation.json.bak").exists()
 }
 fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
-    // Optional private sidecar: fixed exe-relative path, read once before
-    // classes and instance identity are derived. Missing/invalid files simply
-    // leave the normal public artwork and startup path unchanged.
-    opt.local_apex5_art = load_local_apex5_art(exe);
-    let (_instance, first) = Object::mutex(r"Local\BTHaptics.Web.Instance")?;
-    let activate = Object::event(r"Local\BTHaptics.Web.Show", false)?;
-    let build = digest(&fs::read(exe)?);
+    // Read exact local artwork only. A standalone launcher can use the installed
+    // Space Station image; neither optional path writes or distributes OEM data.
+    opt.local_apex5_art = load_local_apex5_art(exe).or_else(apex_art::installed);
+    let (_instance, first) =
+        Object::mutex(r"Local\BTHaptics.Web.Instance").context("启动阶段：建立本地单实例互斥锁")?;
+    let activate = Object::event(r"Local\BTHaptics.Web.Show", false)
+        .context("启动阶段：建立本地窗口唤醒事件")?;
+    let build =
+        digest(&fs::read(exe).with_context(|| format!("启动阶段：读取启动器 {}", exe.display()))?);
     let id = format!(
         r"Local\BT.Desktop.{}.{}.{}.{}",
         opt.port,
@@ -390,7 +393,7 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         opt.loopback()
     );
     if !first {
-        let (_, different) = Object::mutex(&id)?;
+        let (_, different) = Object::mutex(&id).context("启动阶段：核对本地实例版本与模式")?;
         if different {
             let message = "已有不同版本、端口或模式的实例，请先停止会话并从托盘退出。";
             eprintln!("{message}");
@@ -405,13 +408,22 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         return Ok(0);
     }
     let root = config::data_dir();
-    let eng = unpack(&root.join("rust-engine").join(digest(ENGINE.1)), ENGINE)?;
+    let engine_dir = root.join("rust-engine").join(digest(ENGINE.1));
+    let eng = unpack(&engine_dir, ENGINE).with_context(|| {
+        format!(
+            "启动阶段：校验或解包引擎 {}",
+            engine_dir.join(ENGINE.0).display()
+        )
+    })?;
     ENGINE_PATH.set(eng).unwrap();
     let mut warning = None;
     if opt.native && opt.bridge.is_none() {
         let dir = root.join("ds-bridge").join(&build[..32]);
-        unpack(&dir, VIIPER)?;
-        let bridge = unpack(&dir, PAD)?;
+        unpack(&dir, VIIPER).with_context(|| {
+            format!("启动阶段：校验或解包组件 {}", dir.join(VIIPER.0).display())
+        })?;
+        let bridge = unpack(&dir, PAD)
+            .with_context(|| format!("启动阶段：校验或解包桥接 {}", dir.join(PAD.0).display()))?;
         let data_dir = root.to_string_lossy().into_owned();
         if isolation_pending(&root)
             && probe::execute(
@@ -428,14 +440,16 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         }
         opt.bridge = Some(bridge);
     }
-    let _token = Token::create(&root)?;
+    let _token = Token::create(&root)
+        .with_context(|| format!("启动阶段：创建当前用户会话文件（目录：{}）", root.display()))?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(3)
         .enable_all()
-        .build()?;
+        .build()
+        .context("启动阶段：创建本地服务运行时")?;
     let listener = rt
         .block_on(tokio::net::TcpListener::bind(("127.0.0.1", opt.port)))
-        .context("无法启动本地配置服务，请检查端口。")?;
+        .with_context(|| format!("启动阶段：绑定本机配置服务 127.0.0.1:{}", opt.port))?;
     let app = Arc::new(App {
         root,
         opt,
@@ -458,8 +472,8 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
         .fallback(http::serve)
         .with_state(app.clone());
     let server = rt.spawn(async move { axum::serve(listener, router).await });
-    let (_identity, _) = Object::mutex(&id)?;
-    let result = tray::run(app, activate);
+    let (_identity, _) = Object::mutex(&id).context("启动阶段：核对本地实例版本与模式")?;
+    let result = tray::run(app, activate).context("启动阶段：初始化托盘窗口或打开配置页");
     server.abort();
     rt.shutdown_timeout(Duration::from_secs(2));
     result.map(|()| 0)
@@ -489,6 +503,20 @@ fn encode_cli(args: &[String]) -> Option<std::process::ExitCode> {
     let _ = writeln!(std::io::stdout(), "{}", hex::encode_upper(bytes));
     Some(0.into())
 }
+fn startup_error(e: &anyhow::Error, exe: &Path, rid: Option<u32>) -> String {
+    let mut detail = format!("{e:#}");
+    let denied = e.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied)
+    });
+    // SECURITY_MANDATORY_MEDIUM_RID = 0x2000. Never relaunch/elevate or relax ACLs.
+    if denied && rid.is_some_and(|value| value < 0x2000) {
+        detail.push_str(&format!("\n\nWindows 正以低完整性运行此启动器，无法写入普通用户位置或打开受保护的对象。\n当前文件：{}\n请从普通本地用户目录运行已验证的启动器副本。无需管理员权限，也不必修改安全设置。", exe.display()));
+    }
+    detail
+}
+
 fn main() -> std::process::ExitCode {
     let Ok(exe) = env::current_exe() else {
         return 1.into();
@@ -514,9 +542,10 @@ fn main() -> std::process::ExitCode {
     match launch(opt, &exe) {
         Ok(n) => (n as u8).into(),
         Err(e) => {
-            eprintln!("{e:#}");
+            let detail = startup_error(&e, &exe, platform::integrity_rid());
+            eprintln!("{detail}");
             if !quiet {
-                tray::alert(&format!("{e:#}"))
+                tray::alert(&detail)
             }
             1.into()
         }
@@ -525,6 +554,24 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_errors_keep_original_stage_and_only_explain_a_real_low_integrity_denial() {
+        let exe = Path::new(r"C:\Launcher\BT-Haptics.exe");
+        let err = anyhow::Error::from(std::io::Error::from_raw_os_error(5))
+            .context("创建当前用户会话文件");
+        let detail = startup_error(&err, exe, Some(0x1000));
+        assert!(
+            detail.contains("创建当前用户会话文件")
+                && detail.contains("低完整性")
+                && detail.contains("BT-Haptics.exe")
+        );
+        for rid in [None, Some(0x2000), Some(0x3000)] {
+            assert!(!startup_error(&err, exe, rid).contains("低完整性"));
+        }
+        let missing = anyhow::Error::from(std::io::Error::from_raw_os_error(2));
+        assert!(!startup_error(&missing, exe, Some(0x1000)).contains("低完整性"));
+        assert!(platform::integrity_rid().is_some());
+    }
     #[test]
     fn launch_boundaries() {
         for args in [
