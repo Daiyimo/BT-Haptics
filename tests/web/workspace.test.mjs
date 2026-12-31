@@ -346,7 +346,7 @@ function deviceCardHarness({ request = () => { throw new Error("device card test
   const sandbox = {
     state, $: element, document,
     Option: class Option { constructor(text, value) { this.textContent = text; this.value = value; } },
-    productImage: () => "",
+    productImage: () => "", artworkIssue: () => "设备识别异常",
     isFlydigi: () => false,
     activeSession: () => false,
     selectedDevice: () => state.devices.find(device => device.id === state.selectedId) || null,
@@ -746,7 +746,7 @@ function configurationHarness() {
     refreshAudioProcesses() {}, refreshSetupAudio() {}, renderDsChecks() {}, resetFormatScan() {},
     usesGameAudio: () => false,
     loadOptions: async () => {},
-    productImage: () => "",
+    productImage: () => "", artworkIssue: () => "设备识别异常",
     isFlydigi: () => false,
     hardwareCapabilities,
     mappedInput

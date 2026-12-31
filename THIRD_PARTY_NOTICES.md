@@ -89,7 +89,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## 随包图像与本机图像
 
-随包保留原有的网络图片 `kunpeng706d.png`、`ds5.png` 和项目沿用的 `tray.ico`。第三方图像的权利归各自权利人。其他型号按需读取玩家本机 BetopGame 安装目录的图片，这些本机图片不写入 EXE 或源码包。兼容路由 `/favicon.svg` 使用项目的 `public-pad.svg`。
+随包保留原有的网络图片 `kunpeng706d.png`、`ds5.png` 和项目沿用的 `tray.ico`。第三方图像的权利归各自权利人。其他型号按需读取玩家本机 BetopGame 安装目录的图片，这些本机图片不写入 EXE 或源码包。公共版兼容图标路由使用启动器自己的 tray.ico。
 
 ## 预设与标识
 

@@ -35,14 +35,7 @@ fn main() {
     for p in assets {
         let n = p.file_name().unwrap().to_str().unwrap();
         if matches!(p.extension().and_then(|e| e.to_str()), Some("png" | "svg"))
-            && !matches!(
-                n,
-                "public-pad.svg"
-                    | "kunpeng706d.png"
-                    | "ds5.png"
-                    | "favicon.svg"
-                    | "flydigi-apex5-generic.svg"
-            )
+            && !matches!(n, "kunpeng706d.png" | "ds5.png" | "favicon.svg")
         {
             continue;
         }

@@ -74,7 +74,19 @@ pub(super) fn product_code(pid: &str, product: &str) -> Option<&'static str> {
         _ => return None,
     };
     let upper = product.to_ascii_uppercase();
-    codes.into_iter().find(|s| upper.contains(s))
+    // USB product strings are evidence only for an exact, unambiguous model token.
+    // A future/revised SKU such as KP20A1 is not the known KP20A; conflicting
+    // model labels must not select the first catalogue entry.
+    let mut tokens = upper
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| {
+            word.starts_with("KP") && word.as_bytes().get(2).is_some_and(u8::is_ascii_digit)
+        });
+    let first = tokens.next()?;
+    if tokens.any(|word| word != first) {
+        return None;
+    }
+    codes.into_iter().find(|code| *code == first)
 }
 
 pub(super) fn device_id(pid: &str, path: &str) -> String {
@@ -152,7 +164,7 @@ pub(super) fn flydigi_info(
         "brand":"flydigi","provider":"flydigi","vendorId":"37D7",
         "containerId":hex::encode_upper(container),
         "name":"飞智八爪鱼5（APEX 5）","modelCode":"APEX5",
-        "art":"flydigi/apex5-generic","face":null,
+        "art":null,"face":null,
         "transport":transport,
         "access":"readonly","sessionAttached":false,
         "input":input,"inputObserved":input,"verified":false,"candidate":true,
@@ -304,7 +316,7 @@ pub(super) fn info_with_facts(
         _ => pid,
     };
 
-    let face = if ambiguous_pid {
+    let face = if ambiguous_pid || code == "KP40B" {
         None
     } else {
         super::art::face(face_pid)
@@ -314,13 +326,19 @@ pub(super) fn info_with_facts(
     } else if code == "KP70C" {
         Some("kunpeng706d.png".to_owned())
     } else {
-        face.as_ref().map(|_| format!("pad/{face_pid}"))
+        face.as_ref()
+            .filter(|f| super::art::photo_available(f))
+            .map(|_| format!("pad/{face_pid}"))
     };
     let uncertain_name = format!("北通手柄（PID {pid}，型号待确认）");
     let name = if ambiguous_pid {
         &uncertain_name
     } else if code == "KP20A" {
         "北通鲲鹏20 智控游戏手柄"
+    } else if code == "KP40A" {
+        "北通鲲鹏40 智控游戏手柄"
+    } else if code == "KP40B" {
+        "北通鲲鹏40（KP40B）"
     } else {
         m.name
     };
@@ -472,8 +490,25 @@ mod tests {
         assert_eq!(product_code("5127", "BETOP kp20a"), Some("KP20A"));
         assert_eq!(product_code("5146", "kp40b"), Some("KP40B"));
         assert_eq!(product_code("5173", "kp20a"), None);
+        for label in ["KP20A/KP40A", "KP20A1", "XKP20A", "KP40A KP90A"] {
+            assert_eq!(product_code("5127", label), None, "{label}");
+        }
+        assert_eq!(product_code("5127", "北通（KP20A） kp20a"), Some("KP20A"));
+        let exact = info("5146", "mock", Some("KP40B"), true, true, None);
+        assert!(exact["art"].is_null() && exact["face"].is_null());
+        assert_eq!(exact["modelIdentityUncertain"], false);
+        let uncertain = info(
+            "5127",
+            "mock",
+            product_code("5127", "KP20A / KP40A"),
+            true,
+            true,
+            None,
+        );
+        assert_eq!(uncertain["modelIdentityUncertain"], true);
+        assert!(uncertain["art"].is_null() && uncertain["face"].is_null());
         let a = info("5127", "ThisPath", Some("KP20A"), true, true, None);
-        assert_eq!(a["art"], "pad/5126");
+        assert!(a["art"].is_null() || a["art"] == "pad/5126");
         assert_eq!(a["face"]["key"], "kp20");
         assert_eq!(
             a["id"],

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
-import { productImage } from "../../src/BT-Haptics.Web/wwwroot/gamepad-model.js";
+import { productImage, artworkIssue } from "../../src/BT-Haptics.Web/wwwroot/gamepad-model.js";
 import { hardwareCapabilities, mappedInput } from "../../src/BT-Haptics.Web/wwwroot/hardware-capabilities.js";
 import { apex as apexCapability, apexMapped, deviceFor, s6 } from "./hardware-capabilities-fixtures.mjs";
 
@@ -133,7 +133,7 @@ function harness({ confirmResult = false } = {}) {
     renderPresets() {}, renderSaveState() {}, renderSession() {}, updateModeAvailability() {},
     refreshAudioProcesses() {}, refreshSetupAudio() {}, renderDsChecks() {}, resetFormatScan() {},
     usesGameAudio: () => false, loadOptions: async () => {},
-    productImage, hardwareCapabilities, mappedInput
+    productImage, artworkIssue, hardwareCapabilities, mappedInput
   };
   const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
   const workspace = runInContext(source + "\n({ refreshDevices, selectDevice, loadDeviceData, renderDevicePresentation, loadReportRate, bindReportRate })",

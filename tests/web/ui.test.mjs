@@ -62,8 +62,8 @@ test("Flydigi APEX 5 uses its own generic art and never a Betong or shared-alias
   assert.equal(isFlydigi(apex), true);
   assert.equal(matchesProduct({ id: "20bc-2501-BEITONG" }, apex), false);
   assert.equal(matchesProduct({ id: "Vendor: 37d7 Product: 2501" }, apex), false);
-  assert.equal(productImage(apex), "/flydigi-apex5-generic.svg");
-  assert.equal(productImage(apex, true), "/flydigi-apex5-generic.svg");
+  assert.equal(productImage(apex), null);
+  assert.equal(productImage(apex, true), null);
   const pad = { index: 0, mapping: "standard",
     id: "Xbox 360 Controller (XInput STANDARD GAMEPAD) Vendor: 045e Product: 02e0" };
   const name = displayName(pad, [apex], 1);
@@ -88,7 +88,7 @@ test("product art and calibrated controls follow the selected controller", async
   const { productImage, nativePositions } = await import("../../src/BT-Haptics.Web/wwwroot/gamepad-model.js");
   assert.equal(productImage(null), "/kunpeng706d.png");
   assert.equal(productImage({art:"pad/514A"}), "/pad/514A");
-  assert.equal(productImage({art:"pad/../../private"}), "/public-pad.svg");
+  assert.equal(productImage({art:"pad/../../private"}), null);
   assert.equal(nativePositions(null), null);
   const points = nativePositions({lx:110, ly:124, rx:283, ry:187, dx:176, dy:186,
     fx:351, fy:132, step:26, viewX:174, menuX:285, navY:236, homeX:248, homeY:236});

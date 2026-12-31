@@ -218,14 +218,15 @@ fn resource(app: &App, path: &str, nonce: &str) -> Response {
             )
                 .into_response();
         }
-        "/favicon.ico" | "/app-icon.ico" => {
+        name if matches!(name, "/favicon.ico" | "/app-icon.ico")
+            || (name == "/favicon.svg" && !cfg!(feature = "local-art")) =>
+        {
             return (
                 [("content-type", "image/x-icon")],
                 include_bytes!("../../src/BT-Haptics.Web/tray.ico").as_slice(),
             )
                 .into_response();
         }
-        "/favicon.svg" if !cfg!(feature = "local-art") => "public-pad.svg",
         "/apex5-local.png" => {
             return match &app.opt.local_apex5_art {
                 Some(bytes) => ([("content-type", "image/png")], bytes.clone()).into_response(),
@@ -1059,15 +1060,11 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
 mod tests {
     use super::*;
     #[test]
-    fn bundled_apex5_art_is_project_svg_and_served_as_image() {
+    fn generic_controller_assets_are_absent() {
         let app = test_app(&env::temp_dir());
-        let response = resource(&app, "/flydigi-apex5-generic.svg", "");
-        assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()["content-type"], "image/svg+xml");
-        assert_eq!(
-            response_text(response),
-            include_str!("../../src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg")
-        );
+        for path in ["/public-pad.svg", "/flydigi-apex5-generic.svg"] {
+            assert_eq!(resource(&app, path, "").status(), 404);
+        }
     }
     #[test]
     fn local_apex5_sidecar_route_is_opt_in_and_exact() {

@@ -18,13 +18,17 @@ test("only explicitly known models receive dedicated art; unknown and Flydigi fa
   assert.equal(productImage(null), "/kunpeng706d.png");
   assert.equal(productImage(null, true), "/kunpeng706d.png");
   assert.equal(isApex5(apex), true);
-  assert.equal(productImage(apex), "/flydigi-apex5-generic.svg");
-  assert.equal(productImage(apex, true), "/flydigi-apex5-generic.svg");
-  assert.equal(productImage({ brand: "flydigi", pid: "2502", name: "未知飞智" }), "/public-pad.svg");
-  assert.equal(productImage({ brand: "unknown", name: "未知手柄" }), "/public-pad.svg");
-  assert.equal(productImage({ brand: "unknown", art: "pad/514A" }), "/public-pad.svg");
+  for(const d of [{brand:"flydigi",pid:"2501",name:"APEX5-like"},
+    {...apex,pid:"2502"}, {...apex,hardwareCapabilities:{model:{brand:"flydigi",code:"APEX6"}}}]){
+    assert.equal(isApex5(d),false); assert.equal(productImage(d,true,true),null);
+  }
+  assert.equal(productImage(apex), null);
+  assert.equal(productImage(apex, true), null);
+  assert.equal(productImage({ brand: "flydigi", pid: "2502", name: "未知飞智" }), null);
+  assert.equal(productImage({ brand: "unknown", name: "未知手柄" }), null);
+  assert.equal(productImage({ brand: "unknown", art: "pad/514A" }), null);
   assert.equal(productImage({ brand: "beitong", art: "pad/514A" }), "/pad/514A");
-  assert.equal(productImage({ brand: "beitong", art: "pad/../../private" }), "/public-pad.svg");
+  assert.equal(productImage({ brand: "beitong", art: "pad/../../private" }), null);
   assert.equal(productImage({ brand: "beitong", art: "kunpeng706d.png" }), "/kunpeng706d.png");
   assert.equal(productOverlay(apex), false);
   assert.equal(productOverlay({ brand: "beitong", art: "kunpeng706d.png" }), true);
@@ -35,12 +39,12 @@ test("known Beitong models without trusted art use the neutral schematic instead
     brand: "beitong", pid: "5175", modelCode: "KP20A", art: null,
     input: true, nativeButtons: true, face: null
   };
-  assert.equal(productImage(missing), "/public-pad.svg");
-  assert.equal(productImage(missing, true), "/public-pad.svg");
+  assert.equal(productImage(missing), null);
+  assert.equal(productImage(missing, true), null);
   assert.equal(productOverlay(missing), false);
   const neutral = nativeArt(missing);
   assert.equal(neutral.kind, "neutral");
-  assert.equal(neutral.src, "/public-pad.svg");
+  assert.equal(neutral.src, null);
   assert.equal(neutral.overlay, "none");
   assert.equal(neutral.positions, null);
   assert.equal(neutral.shoulders, null);
@@ -57,9 +61,9 @@ test("known Beitong models without trusted art use the neutral schematic instead
   assert.deepEqual(legacy.positions[0], [631, 290]);
 
   const explicit = { brand: "beitong", modelCode: "KP20A", art: "kunpeng706d.png" };
-  assert.equal(productImage(explicit), "/kunpeng706d.png");
+  assert.equal(productImage(explicit), null, "conflicting model code and asset must never borrow 706D");
   assert.equal(productImage({ brand: "beitong", modelCode: "KP20A", art: "pad/5126" }), "/pad/5126");
-  assert.equal(productImage({ brand: "unknown", modelCode: "KP70C" }), "/public-pad.svg");
+  assert.equal(productImage({ brand: "unknown", modelCode: "KP70C" }), null);
   const calibrated = nativeArt({
     brand: "beitong", art: "pad/5149", nativeButtons: false,
     face: {
@@ -88,27 +92,17 @@ test("APEX 5 artwork, test overlay and layout coordinates share one source", () 
   assert.equal(art.positions[0][1] > art.positions[3][1], true, "A must sit below Y");
   assert.equal(art.positions[2][0] < art.positions[1][0], true, "X must sit left of B");
 
-  const svg = readFileSync(new URL("../../src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg", import.meta.url), "utf8");
-  assert.match(svg, /<rect x="330" y="124" width="240" height="42"/);
-  assert.match(svg, /<circle cx="315" cy="315" r="52"\/>/);
-  assert.match(svg, /<circle cx="585" cy="375" r="52"\/>/);
-  assert.match(svg, /<rect x="176" y="40" width="132" height="58"/);
-  assert.match(svg, /<rect x="592" y="40" width="132" height="58"/);
-  assert.match(svg, /<rect x="176" y="112" width="132" height="40"/);
-  assert.match(svg, /<rect x="592" y="112" width="132" height="40"/);
-  assert.match(svg, /<path d="M435 282h30v33h33v30h-33v33h-30v-33h-33v-30h33Z"/);
-  assert.match(svg, /<text x="695" y="293">Y<\/text>/);
-  assert.match(svg, /<text x="755" y="343">B<\/text>/);
-  assert.match(svg, /<text x="635" y="343">X<\/text>/);
-  assert.match(svg, /<text x="695" y="393">A<\/text>/);
-  assert.doesNotMatch(svg, /<image\b|href=|data:image|M1|背部|背键|北通/);
-  assert.match(svg, /项目自绘，非厂商素材/);
-
-  const neutral = readFileSync(new URL("../../src/BT-Haptics.Web/wwwroot/public-pad.svg", import.meta.url), "utf8");
-  assert.match(neutral, /viewBox="0 0 900 675"/);
-  assert.doesNotMatch(neutral, /北通|706D|kunpeng/i);
+  assert.match(art.label, /型号图片缺失/);
+  for (const device of [apex, {brand:"beitong",modelCode:"KP70C",art:"kunpeng706d.png"}]) {
+    const ambiguous = {...device, modelIdentityUncertain:true, pid:"5125"};
+    assert.equal(productImage(ambiguous, true, true), null);
+    const missing = nativeArt(ambiguous, true);
+    assert.equal(missing.src,null);
+    assert.equal(missing.overlay,"none");
+    assert.match(missing.label,/设备识别异常.*5125/);
+  }
   assert.equal(nativeArt({ brand: "unknown", name: "未知" }).kind, "neutral");
-  assert.equal(nativeArt({ brand: "unknown", name: "未知" }).src, "/public-pad.svg");
+  assert.equal(nativeArt({ brand: "unknown", name: "未知" }).src, null);
   const preview = nativeArt(null);
   assert.equal(preview.kind, "preview");
   assert.equal(preview.src, "/kunpeng706d.png");
@@ -137,10 +131,10 @@ test("optional local APEX 5 sidecar uses one URL and independent photo geometry"
   const offset = (650 - 340 * scale) / 2;
   assert.equal(productImage(apex, false, true), "/apex5-local.png");
   assert.equal(productImage(apex, false, { localApex5: true }), "/apex5-local.png");
-  assert.equal(productImage(apex, true, false), "/flydigi-apex5-generic.svg",
+  assert.equal(productImage(apex, true, false), null,
     "the old localArt boolean keeps its existing meaning");
   assert.equal(productImage(null, false, true), "/kunpeng706d.png");
-  assert.equal(productImage({ brand: "unknown" }, false, true), "/public-pad.svg");
+  assert.equal(productImage({ brand: "unknown" }, false, true), null);
   assert.equal(productImage({ brand: "beitong", modelCode: "KP70C", art: "kunpeng706d.png" }, false, true),
     "/kunpeng706d.png");
 
@@ -174,7 +168,7 @@ test("optional local APEX 5 sidecar uses one URL and independent photo geometry"
   assert.equal(APEX5_LOCAL_LAYOUT.center.home, null);
 
   const generic = nativeArt(apex);
-  assert.equal(generic.src, "/flydigi-apex5-generic.svg");
+  assert.equal(generic.src, null);
   assert.equal(generic.kind, "apex5");
   assert.equal(generic.shapes[10].r, APEX5_LAYOUT.leftStick.r);
   assert.equal(generic.shapes[0].r, APEX5_LAYOUT.face.a.r);

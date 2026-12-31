@@ -952,3 +952,11 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .diag-layer.observed{color:#0b6b55}
 
 #flydigiEvidenceText { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+
+.model-art-notice { color: var(--muted, #536174); font-size: .875rem; text-align: center; }
+.device-icon .model-art-notice { font-size: .7rem; line-height: 1.25; }
+.test-native-art text.model-art-notice { fill: currentColor; font-size: 19px; font-weight: 500; }
+.test-native-art.test-no-art { max-height: 13rem; }
+.product-art img[hidden], .model-art-notice[hidden] { display: none !important; }
+
+.product-art.art-unavailable svg { display: none; }

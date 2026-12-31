@@ -442,6 +442,7 @@ export function bindGamepadMonitor() {
       const sh = P.shoulders;
       return `<svg class="test-native-art test-beitong-art test-preview-art" viewBox="${L.viewBox}" role="img" aria-label="${P.label}">
         <image href="${P.src}" x="${P.x}" y="${P.y}" width="${P.width}" height="${P.height}"/>
+        <text class="model-art-notice" text-anchor="middle" x="450" y="320" visibility="hidden"></text>
         <use href="#kp70-dpad" x="${P.x}" y="${P.y}" visibility="visible"/>
         <g class="test-native-overlay">
           ${stick(10,at(10)[0],at(10)[1],L.leftStick.r)}${stick(11,at(11)[0],at(11)[1],L.rightStick.r)}
@@ -534,8 +535,14 @@ export function bindGamepadMonitor() {
     svg.classList.toggle("test-preview-art", art.kind === "preview");
     const image = svg.querySelector("image");
     const use = svg.querySelector("use");
+    const failed = !!art.src && image?.dataset?.failedArt === art.src;
     if (image) {
-      if (image.getAttribute("href") !== art.src) image.setAttribute("href", art.src);
+      if (image.dataset.modelUrl !== (art.src || "")) { image.dataset.modelUrl = art.src || ""; delete image.dataset.failedArt; }
+      image.onerror = () => {
+        if (art.src && image.getAttribute("href") === art.src) { image.dataset.failedArt = art.src; applyNativeArtwork(); }
+      };
+      if (!art.src || failed) image.removeAttribute?.("href");
+      else if (image.getAttribute("href") !== art.src) image.setAttribute("href", art.src);
       image.setAttribute("x", String(art.x));
       image.setAttribute("y", String(art.y));
       image.setAttribute("width", String(art.width));
@@ -543,11 +550,15 @@ export function bindGamepadMonitor() {
       if (art.kind === "neutral") image.setAttribute("preserveAspectRatio", "xMidYMid meet");
       else image.removeAttribute?.("preserveAspectRatio");
     }
-    use?.setAttribute("visibility", art.useDpad ? "visible" : "hidden");
-    use?.toggleAttribute?.("hidden", !art.useDpad);
-    svg.querySelector(".test-native-overlay")?.toggleAttribute?.("hidden", art.kind === "neutral");
-    svg.querySelector(".test-native-shoulders")?.toggleAttribute?.("hidden", art.kind === "neutral");
-    const hideExtra = art.kind === "neutral" || art.kind === "apex5" || art.kind === "apex5-local" ||
+    const unavailable = !art.src || failed;
+    const notice = svg.querySelector(".model-art-notice");
+    if (notice) { notice.textContent = unavailable ? (failed ? "型号图片加载失败，不显示手柄图。" : art.label) : ""; notice.setAttribute("visibility", unavailable ? "visible" : "hidden"); }
+    svg.classList.toggle("test-no-art", unavailable);
+    use?.setAttribute("visibility", (!unavailable && art.useDpad) ? "visible" : "hidden");
+    use?.toggleAttribute?.("hidden", unavailable || !art.useDpad);
+    svg.querySelector(".test-native-overlay")?.toggleAttribute?.("hidden", unavailable || art.kind === "neutral");
+    svg.querySelector(".test-native-shoulders")?.toggleAttribute?.("hidden", unavailable || art.kind === "neutral");
+    const hideExtra = unavailable || art.kind === "neutral" || art.kind === "apex5" || art.kind === "apex5-local" ||
       (art.kind === "beitong" && nativeTarget?.nativeButtons === false);
     svg.querySelector(".test-native-extra")?.toggleAttribute?.("hidden", hideExtra);
     const hidden = new Set(art.hiddenButtons || []);
@@ -713,7 +724,7 @@ export function bindGamepadMonitor() {
     el("testLayoutHint").textContent = previewMode
       ? "未连接预览：仅展示北通鲲鹏70 6D 默认外观，不显示真实输入、按键高亮或马达数据。"
       : neutralObservation
-      ? "未知型号或未绑定的浏览器输入：仅显示中性示意图和 XInput 数字观察，不伪造物理按键状态。"
+      ? "未知型号或未绑定的浏览器输入：设备识别异常，不显示手柄图，仅作 XInput 数字观察，不伪造物理按键状态。"
       : apex5BrowserObservation
       ? "飞智 APEX 5 模型：当前显示显式选择的浏览器 XInput 标准布局观察（非物理绑定）；仅点亮 ABXY、方向键、双摇杆、LB/RB、View/Menu、LS/RS，LT/RT 为浏览器逻辑数值，Home/M/体感/独立原始扳机不可读取，不发送震动。"
       : mappedMode

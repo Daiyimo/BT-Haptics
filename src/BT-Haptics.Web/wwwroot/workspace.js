@@ -9,7 +9,7 @@ import { applyDualSenseToForm, applyProfileToForm } from "./profile.js";
 import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
 import { $, activeSession, demoProfile, state } from "./state.js";
 import { renderSaveState, selectedDevice } from "./ui.js";
-import { productImage } from "./gamepad-model.js";
+import { productImage, artworkIssue } from "./gamepad-model.js";
 import { hardwareCapabilities, mappedInput } from "./hardware-capabilities.js";
 
 let browsingSession = null;
@@ -260,10 +260,11 @@ function renderDevices() {
     icon.className = "device-icon product-art";
     const image = document.createElement("img");
     const artUrl = productImage(device, undefined, localApex5ArtAvailable());
-    image.src = artUrl;
+    const issue = document.createElement("span"); issue.className = "model-art-notice";
+    presentModelImage(image, issue, device, artUrl, true);
     image.classList.toggle("local-apex5-photo", artUrl === "/apex5-local.png");
     image.alt = "";
-    icon.append(image);
+    icon.append(image, issue);
     if (artUrl === "/kunpeng706d.png") {
       const overlay = document.querySelector("#liveProduct .product-art svg");
       if (overlay) icon.append(overlay.cloneNode(true));
@@ -472,6 +473,28 @@ function serialRow(device, name) {
   return row;
 }
 
+// Do not set an empty src: browsers may request the page itself. Re-check the
+// current source on failure so a stale image event cannot remove a newer model.
+function presentModelImage(image, notice, device, url, compact = false) {
+  const title = artworkIssue(device);
+  const container = image.closest?.(".product-art");
+  function showMissing() {
+    container?.classList.add("art-unavailable");
+    image.hidden = true;
+    if (notice) { notice.hidden = false; notice.textContent = compact ? (device?.modelIdentityUncertain ? "识别异常" : "无图") : title; notice.title = title; }
+  }
+  image.onerror = null;
+  if (image.dataset.modelUrl !== (url || "")) { delete image.dataset.failedArt; image.dataset.modelUrl = url || ""; }
+  if (!url || image.dataset.failedArt === url) { image.removeAttribute?.("src"); showMissing(); return; }
+  container?.classList.remove("art-unavailable");
+  if (notice) notice.hidden = true;
+  image.hidden = false;
+  image.onerror = () => {
+    if (image.getAttribute("src") === url && !image.naturalWidth) { image.dataset.failedArt = url; showMissing(); }
+  };
+  if (image.getAttribute("src") !== url) image.src = url;
+}
+
 function renderDevicePresentation(device, snapshot = null) {
   const actual = device || null;
   if (!snapshot && state.selectedSnapshot?.id === state.selectedId) snapshot = state.selectedSnapshot;
@@ -526,7 +549,7 @@ function renderDevicePresentation(device, snapshot = null) {
         ? `${group || "HID"} 固件映射只读`
         : `${group ? group + " " : ""}HID 映射未验证`;
       evidenceText.textContent = ["USB 父设备：" + (diag.usbParentPresent ? "有" : "未确认") + "；MI_00：" + (diag.mi00Present ? "有" : "未确认") + "；FFA0：" + (diag.ffa0Collections ?? 0),
-        `连接方式：${transport}；${mapping}；${capabilities.directGripEligible ? "独立有线握把候选；短脉冲已验收，持续音频需主动启动复核固件；XInput 槽未绑定" : "物理绑定未验证；禁止马达输出"}`, ...slots, ...collections].join("\n");
+        `连接方式：${transport}；${mapping}；${capabilities.directGripEligible ? "独立有线握把候选；短脉冲已验收，持续音频需主动启动复核固件；XInput 槽未绑定" : "物理绑定未验证；禁止马达输出"}`, "八爪鱼 5 有两只握把马达和两枚机械力反馈扳机。无线接收器可识别；本版未验证无线输出与扳机复位，两者均不发送命令。握把验收不代表扳机已适配。", ...slots, ...collections].join("\n");
     } else evidenceText.textContent = "";
   }
   const notice = $("deviceSnapshotNotice");
@@ -544,7 +567,9 @@ function renderDevicePresentation(device, snapshot = null) {
   const product = shown ? $("liveProduct") : $("demoProduct");
   const image = shown ? $("deviceImage") : $("demoProductImage");
   const url = productImage(shown, undefined, localApex5ArtAvailable());
-  if (image.getAttribute("src") !== url) image.src = url;
+  let noticeArt = product.querySelector(".model-art-notice");
+  if (!noticeArt) { noticeArt = document.createElement("figcaption"); noticeArt.className = "model-art-notice"; product.append(noticeArt); }
+  presentModelImage(image, noticeArt, shown, url);
   product.classList.toggle("local-apex5-photo", url === "/apex5-local.png");
   image.classList.toggle("local-apex5-photo", url === "/apex5-local.png");
   product.classList.toggle("illustrated", !!shown?.art?.startsWith("pad/"));

@@ -9,18 +9,17 @@ export function isFlydigi(device) {
 }
 
 export function isApex5(device) {
-  if (!isFlydigi(device)) return false;
+  if (!isFlydigi(device) || device.modelIdentityUncertain) return false;
   const model = device?.hardwareCapabilities?.model;
   if (model?.brand && model.brand !== "flydigi") return false;
-  const code = device?.modelCode ?? model?.code ?? null;
-  if (code) return String(code).toUpperCase() === "APEX5";
-  const pid = device?.pid ?? model?.productId ?? null;
-  if (pid) return String(pid).toLowerCase() === "2501";
-  return /APEX\s*5|八爪鱼\s*5/i.test(device?.name || "");
+  const pids = [device.pid,model?.productId].filter(Boolean);
+  if (pids.some(p => String(p).toLowerCase() !== "2501")) return false;
+  const codes = [device.modelCode,model?.code].filter(Boolean);
+  return codes.length > 0 && codes.every(code => String(code).toUpperCase() === "APEX5");
 }
 
 // Only an explicitly identified model may receive a model-specific picture.
-// Unknown devices deliberately fall back to the project-drawn neutral artwork.
+// Ambiguous identity and missing exact artwork are distinct text-only states.
 export function isKnownBeitong(device) {
   if (!device || isFlydigi(device)) return false;
   const brand = device.brand ?? device.provider;
@@ -42,17 +41,24 @@ function localApex5Enabled(value) {
 
 export function productImage(device, localArt = globalThis.document?.documentElement?.classList?.contains("local-art"), localApex5 = false) {
   if (!device) return "/kunpeng706d.png";
+  if (device.modelIdentityUncertain) return null;
   if (isApex5(device)) return localApex5Enabled(localApex5)
-    ? "/apex5-local.png" : "/flydigi-apex5-generic.svg";
-  if (device.modelIdentityUncertain || isFlydigi(device) || !isKnownBeitong(device)) return "/public-pad.svg";
+    ? "/apex5-local.png" : null;
+  if (isFlydigi(device) || !isKnownBeitong(device)) return null;
   if (BEITONG_FACE_ART.test(device.art || "")) return "/" + device.art;
   const model = device.hardwareCapabilities?.model;
   const code = device.modelCode ?? model?.code;
   const explicit706d = (typeof code === "string" && code.toUpperCase() === "KP70C") ||
-    device.art === "kunpeng706d.png";
+    (!code && device.art === "kunpeng706d.png");
   if (explicit706d) return "/kunpeng706d.png";
   // A known model without trusted art must not borrow the KP70C/706D image.
-  return "/public-pad.svg";
+  return null;
+}
+
+export function artworkIssue(device) {
+  if (device?.modelIdentityUncertain) return "设备识别异常：多个型号共用 PID " + String(device.pid || "未知") + "，无法确定具体型号。";
+  if (!isApex5(device) && !isKnownBeitong(device)) return "设备识别异常：未确认型号，不显示手柄图。";
+  return "型号图片缺失：" + String(device?.name || "当前设备") + "。";
 }
 
 export function productOverlay(device) {
@@ -183,12 +189,12 @@ export function nativeArt(device, localApex5 = false) {
       label: "北通鲲鹏70 6D · 未连接预览／默认示意"
     };
   }
-  if (isApex5(device)) {
+  if (!device.modelIdentityUncertain && isApex5(device)) {
     const local = localApex5Enabled(localApex5);
     const layout = local ? APEX5_LOCAL_LAYOUT : APEX5_LAYOUT;
     return {
       kind: local ? "apex5-local" : "apex5",
-      src: local ? "/apex5-local.png" : "/flydigi-apex5-generic.svg",
+      src: local ? "/apex5-local.png" : null,
       x: local ? APEX5_LOCAL_LAYOUT.image.x : 0,
       y: local ? APEX5_LOCAL_LAYOUT.image.y : 0,
       width: local ? APEX5_LOCAL_LAYOUT.image.width : 900,
@@ -202,17 +208,17 @@ export function nativeArt(device, localApex5 = false) {
         8: layout.center.view.angle, 9: layout.center.menu.angle
       } : {},
       label: local ? "飞智 APEX 5 本地标准外观图（用户本机提供）"
-        : "飞智 APEX 5 标准 XInput 布局示意图（项目自绘）"
+        : "型号图片缺失：飞智八爪鱼 5。仅显示输入数值。"
     };
   }
   if (isKnownBeitong(device)) {
     const src = productImage(device, false);
-    if (src !== "/kunpeng706d.png" && !src.startsWith("/pad/")) {
+    if (src !== "/kunpeng706d.png" && !src?.startsWith("/pad/")) {
       return {
-        kind: "neutral", src: "/public-pad.svg", x: 0, y: 0, width: 900, height: 650,
+        kind: "neutral", src: null, x: 0, y: 0, width: 900, height: 650,
         useDpad: false, overlay: "none", positions: null, shoulders: null,
         shapes: shapeSpecs(APEX5_LAYOUT), hiddenButtons: [], angles: {},
-        label: (device?.name || "北通手柄") + " · 无型号图，中性输入示意"
+        label: artworkIssue(device)
       };
     }
     const positions = nativePositions(device?.face);
@@ -220,16 +226,16 @@ export function nativeArt(device, localApex5 = false) {
       kind: "beitong", src,
       x: positions ? 47.5 : 81, y: positions ? 52.75 : 76,
       width: positions ? 805 : 738, height: positions ? 598.5 : 552,
-      useDpad: !src.startsWith("/pad/"), overlay: "beitong",
+      useDpad: !src?.startsWith("/pad/"), overlay: "beitong",
       positions: positions || BEITONG_FALLBACK_POSITIONS, shoulders: nativeShoulders(device),
       shapes: shapeSpecs(APEX5_LAYOUT), hiddenButtons: [], angles: {},
       label: (device?.name || "北通手柄") + "与按键高亮"
     };
   }
   return {
-    kind: "neutral", src: "/public-pad.svg", x: 0, y: 0, width: 900, height: 650,
+    kind: "neutral", src: null, x: 0, y: 0, width: 900, height: 650,
     useDpad: false, overlay: "none", positions: null, shoulders: null,
-    shapes: shapeSpecs(APEX5_LAYOUT), hiddenButtons: [], angles: {}, label: "未识别手柄输入示意"
+    shapes: shapeSpecs(APEX5_LAYOUT), hiddenButtons: [], angles: {}, label: artworkIssue(device)
   };
 }
 
