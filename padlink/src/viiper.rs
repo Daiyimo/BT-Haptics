@@ -192,6 +192,43 @@ impl Viiper {
     // old latch content is consumed, then arms and runs the actual exchange.
     pub fn send_gated(&mut self, frame: &Report, triggers: bool) -> Result<()> {
         self.feedback.gate(triggers);
+        self.flush_pending()?;
+        self.submit_input(frame)
+    }
+    // The checked preview has already completed its pre-arm flush and
+    // revalidated the input deadline. Never start another implicit flush
+    // between that validation and submitting the report.
+    pub(crate) fn submit_preview_input(&mut self, frame: &Report, armed: bool) -> Result<()> {
+        self.feedback.gate(armed);
+        if self.feedback.needs_flush() {
+            self.feedback.abort_batch();
+            return Err("Flydigi preview arm was not confirmed before submission.".into());
+        }
+        self.submit_input(frame)
+    }
+    fn submit_input(&mut self, frame: &Report) -> Result<()> {
+        let result = self.exchange(frame);
+        match &result {
+            Ok(()) => {
+                self.last_input = *frame;
+                self.feedback.finish_batch();
+            }
+            Err(_) => self.feedback.abort_batch(),
+        }
+        result
+    }
+    // Flydigi's attach=false preview is the only caller. Its owner first
+    // confirms a disarmed neutral exchange, then may consume the old latch
+    // separately. Never flush a held input from this preview entry.
+    pub(crate) fn prepare_preview_arm(&mut self) -> Result<()> {
+        self.feedback.gate(true);
+        if self.feedback.needs_flush() && self.last_input != Pad::default().report() {
+            self.feedback.abort_batch();
+            return Err("Flydigi preview pre-arm requires confirmed neutral input.".into());
+        }
+        self.flush_pending()
+    }
+    fn flush_pending(&mut self) -> Result<()> {
         if self.feedback.needs_flush() {
             // Flush with the previously submitted input so the new input
             // (including a new button press edge) is only submitted once,
@@ -205,15 +242,7 @@ impl Viiper {
                 }
             }
         }
-        let result = self.exchange(frame);
-        match &result {
-            Ok(()) => {
-                self.last_input = *frame;
-                self.feedback.finish_batch();
-            }
-            Err(_) => self.feedback.abort_batch(),
-        }
-        result
+        Ok(())
     }
     fn exchange(&mut self, frame: &Report) -> Result<()> {
         let sent = Instant::now();
@@ -353,6 +382,99 @@ print("PROBE face_reports="+str(count),file=sys.stderr)
             assert!(
                 err.contains("PROBE face_reports=1"),
                 "reply_on={reply_on}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn flydigi_preview_rechecks_ttl_after_prearm_flush_and_rejects_failed_flush() {
+        use crate::{
+            flydigi_ds::decode_v2_fresh, flydigi_ds_ipc::script_frame,
+            flydigi_fusion::FlydigiPreviewSession,
+            flydigi_loopback::send_preview_exchange_with_clock, input::FlydigiSample,
+        };
+        // This worker is only a byte-counting local pipe fixture. Its second
+        // request is the pre-arm neutral flush. A deterministic clock models
+        // its completion at 119/120ms exactly, independent of host scheduling.
+        let src = r#"import sys,msvcrt,os
+msvcrt.setmode(sys.stdin.fileno(),os.O_BINARY)
+msvcrt.setmode(sys.stdout.fileno(),os.O_BINARY)
+sys.stdout.buffer.write(b"R")
+sys.stdout.buffer.flush()
+count=0
+lt=0
+while True:
+ s=sys.stdin.buffer.read(33)
+ if len(s)<33:break
+ count+=1
+ if s[4]!=0:lt+=1
+ sys.stdout.buffer.write(bytes([1 if sys.argv[1]=="fail" and count==2 else 0]))
+ sys.stdout.buffer.flush()
+print("PROBE reports="+str(count)+" lt="+str(lt),file=sys.stderr)
+"#;
+        for (age, fail, expected_reports, expected_lt) in
+            [(119, false, 3, 1), (120, false, 3, 0), (119, true, 2, 0)]
+        {
+            let mut child = Command::new("python")
+                .args(["-c", src, if fail { "fail" } else { "ok" }])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdout = child.stdout.take().unwrap();
+            let mut ready = [0; 1];
+            stdout.read_exact(&mut ready).unwrap();
+            assert_eq!(ready, *b"R");
+            let mut v = Viiper {
+                worker: child,
+                output: Replies::new(stdout).unwrap(),
+                feedback: Feedback::new(),
+                rejected: false,
+                last_input: Pad::default().report(),
+            };
+            let t = Instant::now();
+            let at = |ms| t + Duration::from_millis(ms);
+            let mut lifecycle = FlydigiPreviewSession::new(7, t);
+            assert!(send_preview_exchange_with_clock(&mut lifecycle, &mut v, || t).is_ok());
+            let sample = |ms| FlydigiSample::Frame {
+                decoded: decode_v2_fresh(&script_frame(2), true).unwrap(),
+                arrived: at(ms),
+            };
+            assert_ne!(
+                lifecycle.observe(sample(1), at(1), &mut v.feedback),
+                Pad::default().report()
+            );
+            let mut stamps = [at(2), at(1 + age), at(1 + age)].into_iter();
+            let result =
+                send_preview_exchange_with_clock(&mut lifecycle, &mut v, || stamps.next().unwrap());
+            assert_eq!(result.is_err(), fail);
+            if fail {
+                // Cleanup may send neutral later, but failed flush has made
+                // this owner terminal and no actual press was sent.
+                assert_eq!(
+                    lifecycle.observe(sample(122), at(122), &mut v.feedback),
+                    Pad::default().report()
+                );
+            } else if age == 120 {
+                assert!(!lifecycle.active(at(121)));
+                assert!(!lifecycle.needs_neutral(), "disarmed neutral was confirmed");
+            } else {
+                assert!(lifecycle.active(at(120)));
+            }
+            v.stop().unwrap();
+            let mut err = String::new();
+            v.worker
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut err)
+                .unwrap();
+            assert!(
+                err.contains(&format!(
+                    "PROBE reports={expected_reports} lt={expected_lt}"
+                )),
+                "age={age} fail={fail}: {err}"
             );
         }
     }

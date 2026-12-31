@@ -82,7 +82,7 @@ fn complex_left_simple_right() -> Vec<u8> {
     flydigi_fusion::frame(1, &p)
 }
 
-struct PreviewExchange {
+pub(crate) struct PreviewExchange {
     report: Report,
     armed: bool,
     sent_at: Instant,
@@ -94,12 +94,28 @@ fn send_preview_exchange(
     lifecycle: &mut FlydigiPreviewSession,
     bridge: &mut Viiper,
 ) -> Result<PreviewExchange> {
-    let sent_at = Instant::now();
+    send_preview_exchange_with_clock(lifecycle, bridge, Instant::now)
+}
+
+/// Preview-only split exchange. The old North send_gated route is unchanged.
+/// Recheck at the actual submission boundary *after* the potentially slow
+/// pre-arm flush, not merely before the combined send.
+pub(crate) fn send_preview_exchange_with_clock(
+    lifecycle: &mut FlydigiPreviewSession,
+    bridge: &mut Viiper,
+    mut now: impl FnMut() -> Instant,
+) -> Result<PreviewExchange> {
+    let (_, prepare_arm) = lifecycle.exchange_report(now(), &mut bridge.feedback);
+    if prepare_arm && let Err(error) = bridge.prepare_preview_arm() {
+        lifecycle.stop(now(), &mut bridge.feedback);
+        return Err(error);
+    }
+    let sent_at = now();
     let (report, armed) = lifecycle.exchange_report(sent_at, &mut bridge.feedback);
     // In this attach=false branch only, an active input owner permits
     // mechanical intent *parsing*, never rendering or physical torque.
-    let result = bridge.send_gated(&report, armed);
-    let completed_at = Instant::now();
+    let result = bridge.submit_preview_input(&report, armed);
+    let completed_at = now();
     let neutral_confirmed = lifecycle.exchange_complete(
         &report,
         armed,
