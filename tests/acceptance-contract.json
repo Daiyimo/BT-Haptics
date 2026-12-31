@@ -164,13 +164,15 @@
         ],
         "desktop": [
           "hardware::flydigi::tests::wireless_receiver_presence_is_independent_of_verified_mapped_input",
-          "http::tests::receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning"
+          "http::tests::receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning",
+          "hardware::flydigi::tests::receiver_validation_scanner_separates_transport_uniqueness_and_pulse_history"
         ],
         "desktopReceiverLab": [
           "session::receiver::tests::receiver_validation_consent_expires_binds_source_paths_and_connection_generation",
           "session::receiver::tests::receiver_validation_cli_and_profile_are_grip_only_system_or_exact_process",
           "http::tests::receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning",
-          "session::tests::receiver_validation_ready_and_cleanup_are_not_physical_acceptance"
+          "session::tests::receiver_validation_ready_and_cleanup_are_not_physical_acceptance",
+          "hardware::flydigi::tests::receiver_validation_scanner_separates_transport_uniqueness_and_pulse_history"
         ],
         "web": [
           "receiver input activity explains the transport gate, never arms motors",
