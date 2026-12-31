@@ -103,6 +103,49 @@ trait ReceiverIo {
     fn wait_until(&mut self, deadline: Instant);
 }
 
+/// Fresh, independently observed physical controller. Never assume the
+/// receiver's presence or cached data is proof that its pad is awake.
+fn prepare<T: ReceiverIo>(io: &mut T) -> ProbeResult<ReceiverIdentity> {
+    let id = io.identity()?;
+    io.awake(true)?;
+    if io.cancelled() {
+        return Err(error(
+            "FLYDIGI_RECEIVER_CANCELLED",
+            "cancelled before any motor report",
+        ));
+    }
+    if io.identity()? != id {
+        return Err(error(
+            "FLYDIGI_RECEIVER_REPAIRED",
+            "controller changed during wake check",
+        ));
+    }
+    let fresh = io.awake(false)?;
+    if Instant::now().saturating_duration_since(fresh) >= INPUT_TTL {
+        return Err(error("FLYDIGI_RECEIVER_STALE", "mapped input is too old"));
+    }
+    if io.cancelled() {
+        return Err(error(
+            "FLYDIGI_RECEIVER_CANCELLED",
+            "cancelled before any motor report",
+        ));
+    }
+    Ok(id)
+}
+/// Separate zero-only stage to capture an actual receiver acknowledgement
+/// before anyone authorizes a nonzero pulse. Same identity and awake guards.
+fn run_zero_check<T: ReceiverIo>(io: &mut T) -> ProbeResult<()> {
+    let id = prepare(io)?;
+    io.grip(GripLevel::ZERO, &mut |_| true)?;
+    if io.identity()? != id {
+        return Err(error(
+            "FLYDIGI_RECEIVER_REPAIRED",
+            "controller changed during zero check",
+        ));
+    }
+    Ok(())
+}
+
 /// Same orchestration for real lab entry and the offline software replay.
 /// No retry, no alternate handle, no trigger/mod/config writes.
 fn run_probe<T: ReceiverIo>(io: &mut T, level: GripLevel) -> ProbeResult<()> {
@@ -116,11 +159,7 @@ fn run_probe<T: ReceiverIo>(io: &mut T, level: GripLevel) -> ProbeResult<()> {
             "one explicit low-amplitude grip side only",
         ));
     }
-    let identity = io.identity()?;
-    io.awake(true)?;
-    if io.cancelled() {
-        return Err(error("FLYDIGI_RECEIVER_CANCELLED", "cancel before prezero"));
-    }
+    let identity = prepare(io)?;
     io.grip(GripLevel::ZERO, &mut |_| true)?;
     let current = io.identity()?;
     if current != identity {
@@ -532,7 +571,13 @@ mod hardware {
             r
         }
         fn grip_ack(&mut self) -> ProbeResult<()> {
-            if positive_grip_reply(&self.response(CMD_GRIP, MAX_ACK_WAIT)?) {
+            let reply = self.response(CMD_GRIP, MAX_ACK_WAIT)?;
+            // Only frame metadata/status, never UID or controller input bytes.
+            println!(
+                "receiver_grip_reply_frames={} index={} status={}",
+                reply[4], reply[5], reply[6]
+            );
+            if positive_grip_reply(&reply) {
                 Ok(())
             } else {
                 Err(error(
@@ -747,23 +792,28 @@ pub(in crate::win) fn cli(args: &[String]) -> super::super::Result<()> {
         return Err("wireless lab self-test failure".into());
     }
     let [path, ig, container, side, confirm] = args else {
-        return Err("Usage: --flydigi-receiver-grip-probe-v1 <vendor path> <mapped IG path> <container hex> left|right --confirm-wireless-low-pulse".into());
+        return Err("Usage: --flydigi-receiver-grip-probe-v1 <vendor path> <mapped IG path> <container hex> left|right --confirm-wireless-low-pulse OR zero --confirm-wireless-zero-check".into());
     };
-    if confirm != "--confirm-wireless-low-pulse" {
-        return Err("explicit lab pulse authorization missing".into());
-    }
-    let level = match side.as_str() {
-        "left" => GripLevel::new(LOW_LEVEL, 0),
-        "right" => GripLevel::new(0, LOW_LEVEL),
-        _ => return Err("one side only".into()),
+    let level = match (side.as_str(), confirm.as_str()) {
+        ("zero", "--confirm-wireless-zero-check") => GripLevel::ZERO,
+        ("left", "--confirm-wireless-low-pulse") => GripLevel::new(LOW_LEVEL, 0),
+        ("right", "--confirm-wireless-low-pulse") => GripLevel::new(0, LOW_LEVEL),
+        _ => return Err("exact one-side pulse or zero-only authorization required".into()),
     };
     let _cancel = CancelGuard::install()?;
     let mut io = hardware::Owner::acquire(path, ig, container)?;
-    println!("Wireless lab: move the left stick now; one grip pulse only, no trigger writes.");
-    run_probe(&mut io, level)?;
     println!(
-        "receiver_lab_protocol_replies=yes physical_output_verified=no physical_stop_verified=no automatic_restart=no"
+        "Wireless lab: move the left stick now and keep moving until this check finishes. No trigger writes."
     );
+    if level.is_zero() {
+        run_zero_check(&mut io)?;
+        println!("receiver_lab_zero_only=yes protocol_reply=yes physical_stop_verified=no");
+    } else {
+        run_probe(&mut io, level)?;
+        println!(
+            "receiver_lab_protocol_replies=yes physical_output_verified=no physical_stop_verified=no automatic_restart=no"
+        );
+    }
     Ok(())
 }
 
@@ -847,6 +897,21 @@ mod tests {
     #[test]
     fn same_receiver_lab_flow_handles_both_sides_and_failures() {
         let left = GripLevel::new(LOW_LEVEL, 0);
+        let mut zero_only = Fake::default();
+        run_zero_check(&mut zero_only).unwrap();
+        assert_eq!(zero_only.writes, [GripLevel::ZERO]);
+        let mut repaired = Fake {
+            repair: true,
+            ..Default::default()
+        };
+        assert!(run_zero_check(&mut repaired).is_err());
+        assert!(repaired.writes.is_empty());
+        let mut bad_ack = Fake {
+            fail_pre: true,
+            ..Default::default()
+        };
+        assert!(run_zero_check(&mut bad_ack).is_err());
+        assert_eq!(bad_ack.writes, [GripLevel::ZERO]);
         for level in [left, GripLevel::new(0, LOW_LEVEL)] {
             let mut io = Fake::default();
             run_probe(&mut io, level).unwrap();
