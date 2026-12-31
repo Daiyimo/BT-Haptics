@@ -81,6 +81,15 @@ impl FlydigiNativeFusion {
         self.barrier_at = Some(now);
         self.last = Preview::zero();
     }
+    // The first owner also has a boundary: pre-input supplements and
+    // feedback cannot acquire authority when the first input arrives.
+    fn begin_input(&mut self, now: Instant) {
+        self.opened = now;
+        self.floor = Some(now);
+        if self.barrier_at.is_some() {
+            self.barrier_at = Some(now);
+        }
+    }
     pub fn mix(
         &mut self,
         epoch: u64,
@@ -222,6 +231,9 @@ pub struct FlydigiPreviewSession {
     last_input: Option<Instant>,
     input_floor: Option<Instant>,
     discard_first_exchange: bool,
+    // A successful, explicitly disarmed neutral exchange is required after
+    // startup/revocation, not merely a neutral report prepared by observe().
+    neutral_pending: bool,
     terminal: bool,
 }
 impl FlydigiPreviewSession {
@@ -235,12 +247,14 @@ impl FlydigiPreviewSession {
             last_input: None,
             input_floor: None,
             discard_first_exchange: false,
+            neutral_pending: true,
             terminal: false,
         }
     }
 
     pub fn active(&self, now: Instant) -> bool {
         !self.terminal
+            && !self.neutral_pending
             && self.last_input.is_some_and(|at| {
                 now.checked_duration_since(at)
                     .is_some_and(|age| age < Self::TTL)
@@ -253,9 +267,11 @@ impl FlydigiPreviewSession {
     }
 
     fn revoke(&mut self, now: Instant, feedback: &mut Feedback) {
+        let floor = self.last_input.map_or(now, |last| last.max(now));
         self.input.disconnect(now);
         self.last_input = None;
-        self.input_floor = Some(self.input_floor.map_or(now, |old| old.max(now)));
+        self.input_floor = Some(self.input_floor.map_or(floor, |old| old.max(floor)));
+        self.neutral_pending = true;
         self.fusion.suspend(now);
         self.discard_first_exchange = false;
         Self::disarm_feedback(feedback);
@@ -278,9 +294,10 @@ impl FlydigiPreviewSession {
             match sample {
                 FlydigiSample::Disconnected => self.stop(now, feedback),
                 FlydigiSample::Frame { decoded, arrived }
-                    if now
-                        .checked_duration_since(arrived)
-                        .is_some_and(|age| age < Self::TTL)
+                    if !self.neutral_pending
+                        && now
+                            .checked_duration_since(arrived)
+                            .is_some_and(|age| age < Self::TTL)
                         && self.input_floor.is_none_or(|floor| arrived > floor)
                         && self.last_input.is_none_or(|last| arrived > last) =>
                 {
@@ -292,11 +309,9 @@ impl FlydigiPreviewSession {
                         // not just the trigger latch, before publishing.
                         Self::disarm_feedback(feedback);
                         self.discard_first_exchange = true;
-                        if self.input_floor.is_some() {
-                            // Nothing received while waiting may authorize a
-                            // resumed owner (including an external supplement).
-                            self.fusion.suspend(now);
-                        }
+                        // Both first activation and recovery get a new
+                        // feedback floor, without resetting PCM high-water.
+                        self.fusion.begin_input(now);
                     }
                     self.input.accept(decoded, arrived, now);
                     self.last_input = Some(arrived);
@@ -305,6 +320,49 @@ impl FlydigiPreviewSession {
             }
         }
         self.input.sample(now, Self::TTL).report()
+    }
+
+    /// Recheck immediately before submitting to Viiper, rather than relying
+    /// on an earlier provider observation.
+    pub fn exchange_report(&mut self, now: Instant, feedback: &mut Feedback) -> (Report, bool) {
+        self.expire(now, feedback);
+        if self.active(now) {
+            (self.input.sample(now, Self::TTL).report(), true)
+        } else {
+            (Self::neutral_report(), false)
+        }
+    }
+
+    pub fn needs_neutral(&self) -> bool {
+        self.neutral_pending
+    }
+
+    /// Confirm precisely the successful exchange; a failure is terminal.
+    /// In particular, an armed report which expires during I/O cannot serve
+    /// as the disarmed neutral barrier, even if its bytes happened to be zero.
+    pub fn exchange_complete(
+        &mut self,
+        report: &Report,
+        armed: bool,
+        now: Instant,
+        succeeded: bool,
+        feedback: &mut Feedback,
+    ) -> bool {
+        if !succeeded {
+            self.stop(now, feedback);
+            return false;
+        }
+        self.expire(now, feedback);
+        if self.neutral_pending && !armed && *report == Self::neutral_report() {
+            self.neutral_pending = false;
+            // Reports acquired before/during the neutral exchange cannot
+            // trigger the subsequent arm; require a later observation.
+            self.input.disconnect(now);
+            self.input_floor = Some(self.input_floor.map_or(now, |old| old.max(now)));
+            Self::disarm_feedback(feedback);
+            return true;
+        }
+        false
     }
 
     /// Call only after a successful bridge exchange (or a pure fixture of it).
@@ -579,6 +637,7 @@ mod tests {
             session.feedback(at(1), &mut feedback, None),
             Preview::zero()
         );
+        assert!(session.exchange_complete(&neutral, false, at(1), true, &mut feedback));
         assert_ne!(
             session.observe(sample(2, at(10)), at(10), &mut feedback),
             neutral
@@ -620,6 +679,7 @@ mod tests {
             session.observe(FlydigiSample::NoFrame, at(131), &mut feedback),
             neutral
         );
+        assert!(session.exchange_complete(&neutral, false, at(131), true, &mut feedback));
         assert!(feedback.accept(&pcm(3, 32767, 32767), at(132)));
         assert!(feedback.accept(&light([255; 3], 4), at(132)));
 
@@ -695,6 +755,136 @@ mod tests {
         assert_eq!(
             session.observe(sample(1, at(204)), at(204), &mut feedback),
             neutral
+        );
+    }
+
+    #[test]
+    fn exchange_expiry_requires_confirmed_disarmed_neutral_before_again_arming() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let neutral = FlydigiPreviewSession::neutral_report();
+        let mut session = FlydigiPreviewSession::new(17, t);
+        let mut feedback = Feedback::default();
+        // Initial neutral exchange is also a real barrier, not assumed based
+        // on a cache initialized to neutral.
+        assert_eq!(
+            session.observe(sample(2, at(1)), at(1), &mut feedback),
+            neutral
+        );
+        assert!(session.needs_neutral());
+        let (report, armed) = session.exchange_report(at(1), &mut feedback);
+        assert!(!armed);
+        assert!(session.exchange_complete(&report, armed, at(2), true, &mut feedback));
+        assert_eq!(
+            session.observe(sample(2, at(2)), at(3), &mut feedback),
+            neutral
+        );
+        let old = session.observe(sample(2, at(4)), at(4), &mut feedback);
+        assert_ne!(old, neutral);
+        let (report, armed) = session.exchange_report(at(123), &mut feedback);
+        assert_eq!(report, old);
+        assert!(armed);
+        // The previous nonneutral ASB submission itself outlasted the
+        // 120ms TTL. Viiper.last_input still equals old until neutral ACK.
+        let mut last_submitted = report;
+        assert!(!session.exchange_complete(&report, armed, at(124), true, &mut feedback));
+        assert!(session.needs_neutral());
+        assert_eq!(
+            session.feedback(at(124), &mut feedback, None),
+            Preview::zero()
+        );
+        assert_eq!(last_submitted, old);
+
+        // A new fresh frame immediately after the delayed exchange must not
+        // arm the gate while last_input still contains the old held report.
+        assert_eq!(
+            session.observe(sample(3, at(125)), at(125), &mut feedback),
+            neutral
+        );
+        let (report, armed) = session.exchange_report(at(125), &mut feedback);
+        assert_eq!(report, neutral);
+        assert!(!armed);
+        // No confirmation / wrong exchange can't satisfy the barrier.
+        assert!(!session.exchange_complete(&old, false, at(126), true, &mut feedback));
+        assert!(!session.exchange_complete(&neutral, true, at(126), true, &mut feedback));
+        assert_eq!(
+            session.observe(sample(3, at(127)), at(127), &mut feedback),
+            neutral
+        );
+        assert!(session.needs_neutral());
+        last_submitted = report;
+        assert!(session.exchange_complete(&report, armed, at(130), true, &mut feedback));
+        assert!(!session.needs_neutral());
+        assert_eq!(
+            session.observe(sample(3, at(129)), at(131), &mut feedback),
+            neutral
+        );
+        let new = session.observe(sample(3, at(132)), at(132), &mut feedback);
+        assert_ne!(new, neutral);
+        assert_ne!(new, old);
+        assert_eq!(
+            last_submitted, neutral,
+            "the next Viiper pre-arm flush is neutral"
+        );
+        let (report, armed) = session.exchange_report(at(132), &mut feedback);
+        assert!(armed);
+        assert_eq!(report, new);
+
+        // Even if the next neutral attempt fails, no further input can
+        // revive this owner. A later successful neutral only cleans up.
+        assert!(!session.exchange_complete(&report, armed, at(252), true, &mut feedback));
+        assert!(session.needs_neutral());
+        let (report, armed) = session.exchange_report(at(253), &mut feedback);
+        assert_eq!(report, neutral);
+        assert!(!armed);
+        assert!(!session.exchange_complete(&report, armed, at(255), false, &mut feedback));
+        assert_eq!(
+            session.observe(sample(2, at(256)), at(256), &mut feedback),
+            neutral
+        );
+        assert!(session.exchange_complete(&neutral, false, at(257), true, &mut feedback));
+        assert_eq!(
+            session.observe(sample(2, at(258)), at(258), &mut feedback),
+            neutral
+        );
+        assert_eq!(
+            session.feedback(at(258), &mut feedback, None),
+            Preview::zero()
+        );
+    }
+
+    #[test]
+    fn initial_input_rejects_supplement_received_before_activation() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let neutral = FlydigiPreviewSession::neutral_report();
+        let mut session = FlydigiPreviewSession::new(19, t);
+        let mut feedback = Feedback::default();
+        assert!(session.exchange_complete(&neutral, false, at(1), true, &mut feedback));
+        let old = Supplement {
+            epoch: 19,
+            at: at(5),
+            pair: [65535; 2],
+        };
+        let report = session.observe(sample(2, at(10)), at(10), &mut feedback);
+        assert_ne!(report, neutral);
+        assert!(!session.exchange_complete(&report, true, at(10), true, &mut feedback));
+        assert_eq!(
+            session.feedback(at(10), &mut feedback, None),
+            Preview::zero()
+        );
+        assert_eq!(
+            session.feedback(at(11), &mut feedback, Some(old)),
+            Preview::zero()
+        );
+        let fresh = Supplement {
+            epoch: 19,
+            at: at(12),
+            pair: [65535, 0],
+        };
+        assert_eq!(
+            session.feedback(at(12), &mut feedback, Some(fresh)).grips,
+            [13, 0]
         );
     }
 

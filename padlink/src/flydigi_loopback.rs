@@ -82,6 +82,41 @@ fn complex_left_simple_right() -> Vec<u8> {
     flydigi_fusion::frame(1, &p)
 }
 
+struct PreviewExchange {
+    report: Report,
+    armed: bool,
+    sent_at: Instant,
+    completed_at: Instant,
+    neutral_confirmed: bool,
+}
+
+fn send_preview_exchange(
+    lifecycle: &mut FlydigiPreviewSession,
+    bridge: &mut Viiper,
+) -> Result<PreviewExchange> {
+    let sent_at = Instant::now();
+    let (report, armed) = lifecycle.exchange_report(sent_at, &mut bridge.feedback);
+    // In this attach=false branch only, an active input owner permits
+    // mechanical intent *parsing*, never rendering or physical torque.
+    let result = bridge.send_gated(&report, armed);
+    let completed_at = Instant::now();
+    let neutral_confirmed = lifecycle.exchange_complete(
+        &report,
+        armed,
+        completed_at,
+        result.is_ok(),
+        &mut bridge.feedback,
+    );
+    result?;
+    Ok(PreviewExchange {
+        report,
+        armed,
+        sent_at,
+        completed_at,
+        neutral_confirmed,
+    })
+}
+
 pub fn run(library: &str, engine: &str) -> Result<()> {
     let library_path = Path::new(library);
     let engine_path = Path::new(engine);
@@ -103,7 +138,10 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
     let mut lifecycle = FlydigiPreviewSession::new(token, Instant::now());
     let mut producer: Option<std::process::Child> = None;
     let result = (|| -> Result<()> {
-        bridge.send_gated(&neutral, false)?;
+        if !send_preview_exchange(&mut lifecycle, &mut bridge)?.neutral_confirmed {
+            return Err("Flydigi initial disarmed neutral exchange was not confirmed".into());
+        }
+        let mut neutral_confirmations = 1;
         let name = format!("{}{}", abi::PREFIX, Uuid::new_v4().simple());
         let pid = ipc::current_pid();
         let birth = ipc::current_birth()?;
@@ -164,8 +202,12 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(4) {
             let sample = provider.sample();
-            let sampled_at = Instant::now();
-            let report = lifecycle.observe(sample, sampled_at, &mut bridge.feedback);
+            lifecycle.observe(sample, Instant::now(), &mut bridge.feedback);
+            let exchange = send_preview_exchange(&mut lifecycle, &mut bridge)?;
+            let report = exchange.report;
+            let sampled_at = exchange.sent_at;
+            let now = exchange.completed_at;
+            neutral_confirmations += u32::from(exchange.neutral_confirmed);
             // Independent exact comparison makes every standard button/axis
             // and absence of unverified PS/touch/gyro bytes part of this test.
             if report != neutral && !expected.contains(&report) {
@@ -178,7 +220,7 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
                 if report == expected[7] {
                     recovered_arrival = Some(arrived);
                 }
-                if (next < 6 || next == 7) && report == expected[next] {
+                if exchange.armed && (next < 6 || next == 7) && report == expected[next] {
                     next += 1;
                 }
             }
@@ -212,11 +254,6 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
                 }
                 disconnect_polls += 1;
             }
-            // In this attach=false branch only, an active input owner can
-            // parse mechanical intent. No Feedback::levels or hardware sink
-            // is called; the gate authorizes preview parsing, not torque.
-            bridge.send_gated(&report, lifecycle.active(sampled_at))?;
-            let now = Instant::now();
             if next == 6 && report == expected[5] && lifecycle.active(now) {
                 // A live, held raw input and fresh rear-zero must take
                 // precedence over nonzero native energy and HID rumble.
@@ -329,6 +366,17 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
                 let _ = lifecycle.feedback(now, &mut bridge.feedback, None);
             }
             last_report = report;
+            if lifecycle.needs_neutral() {
+                // Expiry may have occurred during a slow armed exchange or
+                // while processing its reply. Submit neutral immediately,
+                // before polling/accepting any subsequent provider frame.
+                let clear = send_preview_exchange(&mut lifecycle, &mut bridge)?;
+                if clear.report != neutral || clear.armed || !clear.neutral_confirmed {
+                    return Err("Flydigi disarmed neutral exchange was not confirmed".into());
+                }
+                neutral_confirmations += 1;
+                last_report = neutral;
+            }
             if next == expected.len() && disconnect_polls >= 3 {
                 break;
             }
@@ -340,6 +388,15 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         if !(native_zero && independent_roles && stale_cleared && resumed_zero && resumed_fresh) {
             return Err(format!("Flydigi integrated feedback incomplete: native_zero={native_zero} roles={independent_roles} stale={stale_cleared} resume_zero={resumed_zero} resume_fresh={resumed_fresh}").into());
         }
+        if neutral_confirmations < 3 {
+            return Err(
+                "Flydigi startup, stale and terminal neutral exchanges were not confirmed".into(),
+            );
+        }
+        writeln!(
+            io::stdout(),
+            "FLYDIGI_DS_NEUTRAL_BARRIER disarmed_confirmations={neutral_confirmations} require_ack_before_arm=true hardware_output=false"
+        )?;
         writeln!(
             io::stdout(),
             "FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true fresh_recovery=true terminal_no_rearm=true hardware_output=false"
@@ -351,7 +408,10 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         Ok(())
     })();
     lifecycle.stop(Instant::now(), &mut bridge.feedback);
-    let result = ipc::cleanup(result, bridge.send_gated(&neutral, false));
+    let result = ipc::cleanup(
+        result,
+        send_preview_exchange(&mut lifecycle, &mut bridge).map(|_| ()),
+    );
     // Any late reply to the final neutral exchange is unowned.
     lifecycle.stop(Instant::now(), &mut bridge.feedback);
     let result = ipc::cleanup(result, bridge.stop());
