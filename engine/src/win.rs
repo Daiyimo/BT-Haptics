@@ -191,6 +191,15 @@ fn dispatch() -> Result<()> {
     }
     if args
         .first()
+        .is_some_and(|arg| arg == "--flydigi-receiver-grip-probe-v1")
+    {
+        #[cfg(not(feature = "lab-receiver-grip"))]
+        return Err("Wireless grip validation is disabled in production; requires the separate lab-receiver-grip build and explicit physical-test authorization.".into());
+        #[cfg(feature = "lab-receiver-grip")]
+        return direct_vendor::receiver_grip::cli(&args[1..]);
+    }
+    if args
+        .first()
         .is_some_and(|arg| arg == "--flydigi-grip-probe-v1")
     {
         return match args.as_slice() {

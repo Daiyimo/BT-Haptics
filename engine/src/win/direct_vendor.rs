@@ -55,6 +55,12 @@ const PRODUCT: u16 = 0x2501;
 const HID_CLASS_GUID: &str = "#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 const HID_PATH_PREFIX: &str = r"\\?\hid#vid_37d7&pid_2501&mi_02&col01#";
 const WIRED_BUS_DESCRIPTION: &str = "Flydigi APEX5";
+const RECEIVER_BUS_DESCRIPTION: &str = "Flydigi APEX5 Wireless";
+
+#[cfg(any(test, feature = "lab-receiver-grip"))]
+#[path = "receiver_grip.rs"]
+pub(super) mod receiver_grip;
+
 const REPORT_BYTES: usize = 32;
 const REPORT_ID_OUT: u8 = 0x03;
 const REPORT_ID_IN: u8 = 0x04;
@@ -803,6 +809,33 @@ fn validate_chain(
     usb_parent_count: usize,
     ffa0_count: usize,
 ) -> std::result::Result<(), ProbeError> {
+    validate_chain_bus(
+        hid,
+        mi02,
+        usb,
+        expected_container,
+        expected_hid,
+        expected_mi02,
+        expected_usb,
+        usb_parent_count,
+        ffa0_count,
+        WIRED_BUS_DESCRIPTION,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_chain_bus(
+    hid: &PnpNode,
+    mi02: &PnpNode,
+    usb: &PnpNode,
+    expected_container: &Container,
+    expected_hid: &str,
+    expected_mi02: &str,
+    expected_usb: &str,
+    usb_parent_count: usize,
+    ffa0_count: usize,
+    expected_bus: &str,
+) -> std::result::Result<(), ProbeError> {
     if usb_parent_count != 1 || ffa0_count != 1 {
         return Err(error(
             "FLYDIGI_GRIP_AMBIGUOUS",
@@ -844,10 +877,10 @@ fn validate_chain(
             "HID, USB MI_02, and composite parent do not share the expected nonzero container",
         ));
     }
-    if usb.bus_description.as_deref().map(str::trim) != Some(WIRED_BUS_DESCRIPTION) {
+    if usb.bus_description.as_deref().map(str::trim) != Some(expected_bus) {
         return Err(error(
             "FLYDIGI_GRIP_BUS",
-            "composite BusReportedDeviceDesc is not exactly Flydigi APEX5 (wired)",
+            format!("composite BusReportedDeviceDesc is not exactly {expected_bus}"),
         ));
     }
     Ok(())
@@ -856,6 +889,14 @@ fn validate_chain(
 fn validate_cm_target(
     path: &str,
     expected_container: &Container,
+) -> std::result::Result<(), ProbeError> {
+    validate_cm_target_bus(path, expected_container, WIRED_BUS_DESCRIPTION)
+}
+
+fn validate_cm_target_bus(
+    path: &str,
+    expected_container: &Container,
+    expected_bus: &str,
 ) -> std::result::Result<(), ProbeError> {
     let hid_id = canonical_hid_pnp_id(path).ok_or_else(|| {
         error(
@@ -915,17 +956,35 @@ fn validate_cm_target(
             "FFA0 collection is missing or not unique",
         ));
     }
-    validate_chain(
-        &hid,
-        &mi02,
-        &usb,
-        expected_container,
-        &hid_id,
-        &mi02_id,
-        &usb_id,
-        1,
-        1,
-    )
+    if expected_bus == WIRED_BUS_DESCRIPTION {
+        validate_chain(
+            &hid,
+            &mi02,
+            &usb,
+            expected_container,
+            &hid_id,
+            &mi02_id,
+            &usb_id,
+            1,
+            1,
+        )
+    } else {
+        if expected_bus != RECEIVER_BUS_DESCRIPTION {
+            return Err(error("FLYDIGI_GRIP_BUS", "unrecognized transport"));
+        }
+        validate_chain_bus(
+            &hid,
+            &mi02,
+            &usb,
+            expected_container,
+            &hid_id,
+            &mi02_id,
+            &usb_id,
+            1,
+            1,
+            expected_bus,
+        )
+    }
 }
 
 fn validate_handle(file: &File) -> std::result::Result<(), ProbeError> {
@@ -1090,6 +1149,16 @@ impl OverlappedIo {
         wait_ms: u32,
         grace_ms: u32,
     ) -> std::result::Result<[u8; REPORT_BYTES], ProbeError> {
+        self.read_len::<REPORT_BYTES>(handle, wait_ms, grace_ms)
+    }
+
+    fn read_len<const N: usize>(
+        &mut self,
+        handle: HANDLE,
+        wait_ms: u32,
+        grace_ms: u32,
+    ) -> std::result::Result<[u8; N], ProbeError> {
+        assert!(N <= REPORT_BYTES && N > 0);
         let Some(transfer) = self.transfer.as_mut() else {
             return Err(io_error(
                 "FLYDIGI_GRIP_IO_POISONED",
@@ -1105,20 +1174,21 @@ impl OverlappedIo {
             ..OVERLAPPED::default()
         };
         let ov = &raw mut transfer.overlapped;
-        let submitted = unsafe { ReadFile(handle, Some(&mut transfer.buffer), None, Some(ov)) };
+        let submitted =
+            unsafe { ReadFile(handle, Some(&mut transfer.buffer[..N]), None, Some(ov)) };
         if let Err(e) = submitted {
             if !is_win32(&e, windows::Win32::Foundation::ERROR_IO_PENDING) {
                 return Err(io_error("FLYDIGI_GRIP_IO_READ", e.to_string()));
             }
         } else if let Some(result) = completion(handle, ov) {
             let bytes = result.map_err(|e| io_error("FLYDIGI_GRIP_IO_READ", e.to_string()))?;
-            return exact_read(bytes, &transfer.buffer);
+            return exact_read_len::<N>(bytes, &transfer.buffer);
         }
         if unsafe { WaitForSingleObject(event, wait_ms) } == WAIT_OBJECT_0
             && let Some(result) = completion(handle, ov)
         {
             let bytes = result.map_err(|e| io_error("FLYDIGI_GRIP_IO_READ", e.to_string()))?;
-            return exact_read(bytes, &transfer.buffer);
+            return exact_read_len::<N>(bytes, &transfer.buffer);
         }
         let _ = unsafe { CancelIoEx(handle, Some(ov)) };
         if completion(handle, ov).is_none() {
@@ -1150,12 +1220,12 @@ fn exact_write(bytes: u32) -> std::result::Result<(), ProbeError> {
     }
 }
 
-fn exact_read(
+fn exact_read_len<const N: usize>(
     bytes: u32,
     buffer: &[u8; REPORT_BYTES],
-) -> std::result::Result<[u8; REPORT_BYTES], ProbeError> {
-    if bytes == REPORT_BYTES as u32 {
-        Ok(*buffer)
+) -> std::result::Result<[u8; N], ProbeError> {
+    if bytes == N as u32 {
+        Ok(buffer[..N].try_into().expect("bounded read width"))
     } else {
         Err(io_error(
             "FLYDIGI_GRIP_IO_SHORT_READ",
@@ -2119,6 +2189,73 @@ mod tests {
             parent: parent.map(str::to_owned),
             bus_description: bus.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn receiver_chain_requires_unique_exact_nodes_and_does_not_unlock_wired_path() {
+        let c = [0x11; 16];
+        let h = r"HID\VID_37D7&PID_2501&MI_02&COL01\x";
+        let m = r"USB\VID_37D7&PID_2501&MI_02\x";
+        let u = r"USB\VID_37D7&PID_2501\x";
+        let hid = pnp(h, Some(m), c, true, true, None);
+        let mi = pnp(m, Some(u), c, true, true, None);
+        let receiver = pnp(u, None, c, true, true, Some(RECEIVER_BUS_DESCRIPTION));
+        assert!(
+            validate_chain_bus(
+                &hid,
+                &mi,
+                &receiver,
+                &c,
+                h,
+                m,
+                u,
+                1,
+                1,
+                RECEIVER_BUS_DESCRIPTION
+            )
+            .is_ok()
+        );
+        assert!(validate_chain(&hid, &mi, &receiver, &c, h, m, u, 1, 1).is_err());
+        for (parents, collections) in [(2, 1), (1, 2), (0, 1)] {
+            assert!(
+                validate_chain_bus(
+                    &hid,
+                    &mi,
+                    &receiver,
+                    &c,
+                    h,
+                    m,
+                    u,
+                    parents,
+                    collections,
+                    RECEIVER_BUS_DESCRIPTION
+                )
+                .is_err()
+            );
+        }
+        let wrong = pnp(
+            u,
+            None,
+            [0x22; 16],
+            true,
+            true,
+            Some(RECEIVER_BUS_DESCRIPTION),
+        );
+        assert!(
+            validate_chain_bus(
+                &hid,
+                &mi,
+                &wrong,
+                &c,
+                h,
+                m,
+                u,
+                1,
+                1,
+                RECEIVER_BUS_DESCRIPTION
+            )
+            .is_err()
+        );
     }
 
     #[test]
