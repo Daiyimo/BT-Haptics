@@ -394,7 +394,23 @@ mod tests {
                 .iter()
                 .any(|r| r["name"] == exe_name)
         );
-        std::fs::remove_file(exe).unwrap();
+        // Windows may retain a transient image/icon scanner handle after
+        // the two owned synthetic children have been joined. Clean only
+        // this uniquely allocated fixture, with a bounded sharing retry;
+        // no behavior assertion or permanent leaked handle is ignored.
+        let cleanup_deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match std::fs::remove_file(&exe) {
+                Ok(()) => break,
+                Err(e)
+                    if matches!(e.raw_os_error(), Some(32 | 33))
+                        && std::time::Instant::now() < cleanup_deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => panic!("synthetic PE cleanup failed: {e}"),
+            }
+        }
         std::fs::remove_file(root.join("flydigi-catalog.json")).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
