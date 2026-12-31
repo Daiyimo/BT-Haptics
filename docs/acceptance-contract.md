@@ -49,3 +49,6 @@ WIRELESS-EVIDENCE-01：RC27两次真实网页试验后，第一轮新鲜PCM但0�
 RC28 ISOLATION-02：隔离恢复未确认时继续阻断实际启动/马达测试/回报率写入，已知错误分类、备份记录、同版本不同SHA和恢复指引不构成恢复证明；不显示真实设备序列、私有路径或错误原文。真实内嵌Web三变体均用合成状态检查原构建指导及警示可见、模拟断连仍保留、仅成功的新鲜状态才移除；无恢复工具、驱动或真实用户隔离记录。后续只读加固待办：悬空reparse/symlink存在性可用symlink_metadata区分准确NotFound与其他失败（其他失败继续fail-closed）；诊断的metadata→open一致性可改为同一打开handle/reparse校验，待另行审查，不把诊断元数据当恢复授权。
 
 FLYDIGI-DS-PREVIEW-01：复用同一RawSession/输入owner及ASB反馈预览，原始复杂机械类型拒绝、旧角色高水位、PCM有效零优先、独立左右、RGB黑/释放、过期/断开撤销/不能复活。普通和两独立候选各以**实际同源链接**的PadLink/engine和固定SHA-256的VIIPER DLL运行固定driverless mock入口，必须保留9个逐字节33B输入oracle、终态至少3次、完整同owner集成marker和最后attach=false清理成功；报告记录组件SHA，运行前后比对不变。自动门禁只使用固定合成脚本与合成ASB角色数据，不捕获真实PCM、不启动物理设备或驱动、不改真实DS兼容/扳机/灯光权限。所有历史240锚保留，新精确具名及实际链接/浏览器增量见合同。
+
+
+同owner边界补强：ASB交换返回时若刚跨输入120ms截止，逻辑撤权仍须驱动同一软件桥提交并确认一次禁止反馈的中性输入交换；未确认就不得以旧last_input恢复，首次输入以前到达的补充也不得接受。新增两个封闭源测试；三种实际同源driverless运行除旧marker外，还须有唯一 neutral-barrier 标记、禁止反馈的中性确认次数至少3次及 require_ack_before_arm=true、hardware_output=false，并在最终attach=false清理之前出现。共264个具名定义，旧240全保留。所有成功均为软件证据，未开放飞智真DS/扳机/灯光。

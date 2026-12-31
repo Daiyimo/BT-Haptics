@@ -87,6 +87,13 @@ jobs:
           if ($info.padlinkBuild.commit -cne $info.commit -or $info.padlinkBuild.dirty -ne $false -or
               $info.padlinkBuild.version -cne $version -or $info.padlinkBuild.feature -cne 'default' -or
               $info.padlinkBuild.sha256 -ne $info.embeddedSha256.'KunpengBridge.Preview.exe') { throw 'PadLink release provenance mismatch.' }
+          $ds=$info.flydigiDsSoftware
+          if ($ds.variant -cne 'ordinary' -or $ds.attach -ne $false -or $ds.hardwareOutput -ne $false -or
+              $ds.neutralBarrierRequiresAckBeforeArm -ne $true -or $ds.neutralBarrierConfirmations -lt 3 -or
+              $ds.exactAsb -ne 9 -or $ds.terminalPolls -lt 3 -or
+              $ds.sha256.padlink -ne $info.embeddedSha256.'KunpengBridge.Preview.exe' -or
+              $ds.sha256.engine -ne $info.embeddedSha256.'bt-haptics-engine.exe' -or
+              $ds.sha256.viiper -ne $info.embeddedSha256.'libVIIPER.dll') { throw 'Driverless DS release provenance or neutral barrier mismatch.' }
           foreach ($line in Get-Content "$dest/SHA256SUMS.txt") {
             $hash, $file = $line -split '  ', 2
             if ((Get-FileHash -LiteralPath "$dest/$file").Hash -ne $hash) { throw "Hash mismatch for $file" }

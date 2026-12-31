@@ -30,6 +30,7 @@ VIIPER_DRIVERLESS_SHA = "6bbb42ad59d633ec48744dbf373dcbfab323c9a338921bc0ca3d6c9
 DS_DRIVERLESS_MARKER = ("FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true "
                         "complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true "
                         "fresh_recovery=true terminal_no_rearm=true hardware_output=false")
+DS_NEUTRAL_BARRIER_ANCHOR = "FLYDIGI_DS_NEUTRAL_BARRIER require_ack_before_arm=true hardware_output=false disarmed_confirmations>=3"
 DS_DRIVERLESS_CLEANUP = "PASS: Flydigi mock-only DS software loopback (attach=false, no HID/XInput/device)"
 DS_DRIVERLESS_SUITES = {"ordinary": "dsDriverlessOrdinary", "daily": "dsDriverlessDaily", "lab": "dsDriverlessLab"}
 
@@ -310,16 +311,22 @@ def verify_driverless_ds(output, variant):
     lines = output.splitlines()
     integrated = [line for line in lines if line.startswith("FLYDIGI_DS_INTEGRATED_PREVIEW")]
     stages = [line for line in lines if line.startswith("FLYDIGI_MOCK_STAGE_CHECKS")]
+    barriers = [line for line in lines if line.startswith("FLYDIGI_DS_NEUTRAL_BARRIER")]
     expected = (r"FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true "
                 r"terminal_polls=(\d+) native_feedback_roles=verified_fake zero_barriers=verified_fake "
                 r"raw_lifecycle=verified_fake")
     stage = re.fullmatch(expected, stages[0]) if len(stages) == 1 else None
+    barrier = (re.fullmatch(r"FLYDIGI_DS_NEUTRAL_BARRIER disarmed_confirmations=(\d+) "
+                            r"require_ack_before_arm=true hardware_output=false",barriers[0])
+               if len(barriers)==1 else None)
     require(integrated == [DS_DRIVERLESS_MARKER] and stage is not None and int(stage[1]) >= 3
+            and barrier is not None and int(barrier[1]) >= 3
             and lines.count(DS_DRIVERLESS_CLEANUP) == 1
-            and lines.index(DS_DRIVERLESS_MARKER) < lines.index(stages[0]) < lines.index(DS_DRIVERLESS_CLEANUP),
-            "linked driverless DS evidence missing integrated roles, 9 ASB oracles or terminal attach=false cleanup")
-    verify(DS_DRIVERLESS_SUITES[variant], set(integrated))
-    return int(stage[1])
+            and lines.index(DS_DRIVERLESS_MARKER) < lines.index(stages[0]) < lines.index(DS_DRIVERLESS_CLEANUP)
+            and lines.index(barriers[0]) < lines.index(DS_DRIVERLESS_CLEANUP),
+            "linked driverless DS evidence missing integrated roles, 9 ASB oracles, neutral barrier or terminal attach=false cleanup")
+    verify(DS_DRIVERLESS_SUITES[variant], {DS_DRIVERLESS_MARKER, DS_NEUTRAL_BARRIER_ANCHOR})
+    return int(stage[1]), int(barrier[1])
 
 
 def driverless_ds(padlink, engine, dll, variant, report):
@@ -334,13 +341,15 @@ def driverless_ds(padlink, engine, dll, variant, report):
     require(before["viiper"] == VIIPER_DRIVERLESS_SHA, "driverless DLL digest is not the pinned source-built VIIPER")
     output = run([str(padlink), "--flydigi-ds-mock-loopback", str(dll), str(engine),
                   "--confirm-driverless-software-loopback"], timeout=25)
-    polls = verify_driverless_ds(output, variant)
+    polls, neutral_confirmations = verify_driverless_ds(output, variant)
     require(before == {k: hashlib.sha256(v.read_bytes()).hexdigest() for k,v in files.items()},
             "linked driverless component changed during verification")
     report.parent.mkdir(parents=True, exist_ok=True)
     with report.open("x", encoding="utf8") as f:
         json.dump({"schema": 1, "variant": variant, "hardwareOutput": False, "attach": False,
                    "sha256": before, "exactAsb": 9, "terminalPolls": polls,
+                   "neutralBarrierConfirmations": neutral_confirmations,
+                   "neutralBarrierRequiresAckBeforeArm": True,
                    "integratedMarker": DS_DRIVERLESS_MARKER, "cleanupMarker": DS_DRIVERLESS_CLEANUP},
                   f, ensure_ascii=False, indent=2)
     print(f"PASS actual linked driverless DS {variant}: {before}; no hardware output or driver attach")

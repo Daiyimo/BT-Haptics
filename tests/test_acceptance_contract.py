@@ -192,10 +192,13 @@ class ContractTest(unittest.TestCase):
                  "terminal_polls=3 native_feedback_roles=verified_fake zero_barriers=verified_fake "
                  "raw_lifecycle=verified_fake")
         cleanup = gate.DS_DRIVERLESS_CLEANUP
-        good = "\n".join((marker,stage,cleanup))
+        neutral = "FLYDIGI_DS_NEUTRAL_BARRIER disarmed_confirmations=3 require_ack_before_arm=true hardware_output=false"
+        good = "\n".join((marker,stage,neutral,cleanup))
         with contextlib.redirect_stdout(io.StringIO()):
             for variant in gate.DS_DRIVERLESS_SUITES:
-                self.assertEqual(gate.verify_driverless_ds(good,variant),3)
+                self.assertEqual(gate.verify_driverless_ds(good,variant),(3,3))
+                self.assertEqual(gate.verify_driverless_ds(good.replace("disarmed_confirmations=3",
+                                                                       "disarmed_confirmations=4"),variant),(3,4))
             for bad in (good.replace("hardware_output=false","hardware_output=true"),
                         good.replace("stale_feedback_revoked=true","stale_feedback_revoked=false"),
                         good.replace("exact_asb=9","exact_asb=8"),
@@ -203,7 +206,10 @@ class ContractTest(unittest.TestCase):
                         good.replace("fresh_disconnect=true","fresh_disconnect=false"),
                         good.replace("raw_lifecycle=verified_fake","raw_lifecycle=unknown"),
                         good.replace("attach=false","attach=true"), good.replace(cleanup,""),
-                        good+"\n"+marker, good+"\n"+stage, cleanup+"\n"+marker+"\n"+stage):
+                        good.replace(neutral,""), good.replace("disarmed_confirmations=3","disarmed_confirmations=2"),
+                        good.replace("require_ack_before_arm=true","require_ack_before_arm=false"),
+                        good+"\n"+neutral, good+"\n"+marker, good+"\n"+stage,
+                        cleanup+"\n"+marker+"\n"+stage+"\n"+neutral):
                 with self.assertRaisesRegex(ValueError,"driverless DS evidence"):
                     gate.verify_driverless_ds(bad,"ordinary")
         # Reject unrelated library bytes before even launching the inert CLI.
