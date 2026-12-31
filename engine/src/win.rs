@@ -162,6 +162,22 @@ fn dispatch() -> Result<()> {
     }
     if args
         .first()
+        .is_some_and(|arg| arg == "--self-test-wireless-host-monitor-v1")
+    {
+        #[cfg(not(feature = "lab-receiver-grip"))]
+        return Err("Wireless host IPC software fixture is disabled in production".into());
+        #[cfg(feature="lab-receiver-grip")]
+        return match args.as_slice(){
+            [_,name,parent,lease_name,token,parent_birth,mode] if matches!(mode.as_str(),"normal"|"failure")=>{
+                // Only the synthetic route, no product/path/transport/audio
+                // argument exists here. Real hardware entry is separate.
+                flydigi_direct::receiver_host_ipc_software_test(name,parent.parse()?,lease_name,u64::from_str_radix(token,16)?,parent_birth.parse()?,mode)
+            },
+            _=>Err("Usage: --self-test-wireless-host-monitor-v1 NAME PARENT_PID LEASE_NAME TOKEN_HEX PARENT_BIRTH normal|failure (software only)".into()),
+        };
+    }
+    if args
+        .first()
         .is_some_and(|arg| arg == "--flydigi-receiver-grip-v1")
     {
         #[cfg(not(feature = "lab-receiver-grip"))]

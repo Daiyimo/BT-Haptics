@@ -170,11 +170,7 @@ impl Authority for HostAuthority {
         if self.process.as_ref().is_some_and(|p| p.exited()) {
             return Err("AUDIO_PROCESS_EXITED".into());
         }
-        let Some(snapshot) =
-            lease_valid(&self.lease, &self.lease_name, self.token, self.parent_birth)
-        else {
-            return Err("FLYDIGI_DIRECT_LEASE".into());
-        };
+        let snapshot = lease_checked(&self.lease, &self.lease_name, self.token, self.parent_birth)?;
         Ok((
             self.session.fresh_receiver_settings()?,
             snapshot.endpoint_generation,
@@ -1210,6 +1206,284 @@ pub(super) mod tests {
         assert!(!result.unwrap());
         assert!(finish(&shared, &mut grip, Ok(()), false).error.is_none());
         assert_eq!(radio.lock().unwrap().zero_attempts, 1);
+    }
+
+    /// Cross-process fixture for the real desktop monitor. No Capture,
+    /// receiver paths, vendor/IG handles, or real hardware factory appear in
+    /// this route. The only transport is Fake; both host IPC readers, the
+    /// scheduler, DSP, reporting pipe and lease checks are production code.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::win::flydigi_direct) fn host_ipc_test(
+        name: &str,
+        parent: u32,
+        lease_name: &str,
+        token: u64,
+        parent_birth: u64,
+        mode: &str,
+    ) -> super::super::super::Result<()> {
+        use super::super::super::{ipc::ReceiverSettingsLatch, report};
+        if !crate::flydigi_lease::valid_pair(name, lease_name, token)
+            || parent_birth == 0
+            || !matches!(mode, "normal" | "failure")
+        {
+            return Err("FLYDIGI_RECEIVER_HOST_IPC_TEST_INVALID_ARGS".into());
+        }
+        let failure = mode == "failure";
+        let latch = ReceiverSettingsLatch::default();
+        let mut producer = Session::open_for_direct(name, parent, parent_birth)?;
+        producer.bind_receiver_settings(latch.clone());
+        let lease = LeaseView::open(lease_name)?;
+        let first = lease_checked(&lease, lease_name, token, parent_birth)?;
+        let Some(_) = producer.startup_settings()? else {
+            return Err("host IPC fixture stopped before startup".into());
+        };
+        let shared = Arc::new(Shared::default());
+        let radio = Arc::new(Mutex::new(Radio::default()));
+        let worker_shared = Arc::clone(&shared);
+        let worker_radio = Arc::clone(&radio);
+        let (opened, open_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let (finished, done) = mpsc::sync_channel::<Finished>(1);
+        let name = name.to_owned();
+        let worker_lease_name = lease_name.to_owned();
+        let owner = thread::Builder::new()
+            .name("synthetic-receiver-output".into())
+            .spawn(move || {
+                let setup = || -> super::super::super::Result<_> {
+                    let mut session = Session::open_for_direct(&name, parent, parent_birth)?;
+                    session.bind_receiver_settings(latch);
+                    let mut authority = HostAuthority {
+                        session,
+                        lease: LeaseView::open(&worker_lease_name)?,
+                        lease_name: worker_lease_name,
+                        token,
+                        parent_birth,
+                        // The host process itself is a known synthetic target.
+                        // Merely verify its exact PID+creation time, never capture it.
+                        process: Some(super::super::super::audio::ProcessTarget::open(&format!(
+                            "{parent}:{parent_birth}"
+                        ))?),
+                    };
+                    let began = Instant::now();
+                    let (settings, generation) = loop {
+                        let (settings, generation) = authority.inspect()?;
+                        if generation != first.endpoint_generation {
+                            return Err("host IPC fixture endpoint changed".into());
+                        }
+                        if let Some(settings) = settings {
+                            break (settings, generation);
+                        }
+                        if began.elapsed() >= SETTINGS_BUSY_LIMIT {
+                            return Err("host IPC fixture startup settings busy".into());
+                        }
+                        thread::park_timeout(TICK);
+                    };
+                    let grip = DirectGripSession::start_with_owner(
+                        Fake(worker_radio),
+                        gate(&settings, true, u64::from(generation), true),
+                        GripSessionConfig {
+                            max_level: LOW_LEVEL,
+                            ..Default::default()
+                        },
+                        Instant::now(),
+                    )?;
+                    // Exactly the same healthy event emitter as the real
+                    // IdentityWatchdog::start. Reverting it to stderr reproduces
+                    // RC22 against the actual Desktop monitor.
+                    super::super::super::direct_vendor::receiver_grip::report_watchdog_started()?;
+                    Ok((grip, authority, generation))
+                };
+                match setup() {
+                    Ok((mut grip, mut authority, generation)) => {
+                        if opened.send(Ok(())).is_err() {
+                            worker_shared.stop.store(true, Ordering::Release);
+                        }
+                        let end = owner_loop(
+                            &worker_shared,
+                            &mut grip,
+                            &mut authority,
+                            generation,
+                            false,
+                        );
+                        let _ = finished.send(end);
+                    }
+                    Err(e) => {
+                        worker_shared.stop.store(true, Ordering::Release);
+                        let _ = opened.send(Err(e.to_string()));
+                        let _ = finished.send(Finished {
+                            error: Some(e.to_string()),
+                        });
+                    }
+                }
+            })?;
+        let run = (|| -> super::super::super::Result<(bool, bool)> {
+            open_rx
+                .recv_timeout(Duration::from_secs(2))?
+                .map_err(|e| format!("host IPC fixture start: {e}"))?;
+            // Use actual stdout report pump and playback generation handoff.
+            report::control("AUDIO_ENDPOINT 1\tsynthetic-process:test.exe\tSynthetic".into())?;
+            report::control("AUDIO_WAKE event".into())?;
+            let start = Instant::now();
+            if !shared.ready(start + Duration::from_secs(30)) {
+                return Err("host IPC fixture ready revoked".into());
+            }
+            report::control("FLYDIGI_RECEIVER_VALIDATION_READY".into())?;
+            report::control("READY".into())?;
+            report::flush();
+            // No input/capture APIs: deterministic synthetic 92Hz stereo
+            // samples enter the real FlydigiLayers and lease-stamped slot.
+            let mut dsp = FlydigiLayers::new(48_000);
+            let mut sample = 0u64;
+            let mut consumed = 0u64;
+            let mut last_settings = None;
+            let mut handoff = false;
+            let mut heartbeat = false;
+            let mut sent_failure = false;
+            loop {
+                let snapshot = match lease_checked(&lease, lease_name, token, parent_birth) {
+                    Ok(s) => s,
+                    Err("FLYDIGI_DIRECT_LEASE_REVOKED") if failure && sent_failure => {
+                        break Ok((true, heartbeat));
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                if snapshot.endpoint_generation != first.endpoint_generation {
+                    return Err("host IPC fixture lease generation changed".into());
+                }
+                heartbeat |= snapshot.host_tick != first.host_tick;
+                if producer.wait_for_stop(0)? {
+                    return Err("host IPC fixture unexpected host stop".into());
+                }
+                if start.elapsed() >= Duration::from_secs(2) {
+                    return Err(
+                        "host IPC fixture timed out before expected handoff/revocation".into(),
+                    );
+                }
+                let settings = producer.receiver_capture_settings()?;
+                if last_settings != Some(settings) {
+                    dsp.reset();
+                    dsp.set_focus_effects(settings.focus_effects);
+                    shared.barrier();
+                    last_settings = Some(settings);
+                }
+                let ack = shared.consumed.load(Ordering::Acquire);
+                if ack != consumed {
+                    dsp.consume_peaks();
+                    consumed = ack;
+                }
+                let now = Instant::now();
+                let pcm = settings.playback_generation == 1;
+                handoff |= pcm;
+                if pcm {
+                    for _ in 0..480 {
+                        let x = (sample as f32 * (std::f32::consts::TAU * 92.0 / 48_000.0)).sin()
+                            * 0.85;
+                        sample += 1;
+                        dsp.push_protected(
+                            [x, x * 0.45],
+                            [x, x * 0.45],
+                            settings.playback_gain(1, false),
+                            settings.grip,
+                            0,
+                        );
+                    }
+                }
+                let requested = if pcm {
+                    dsp.output_with_age(settings.grip, LOW_LEVEL, GripStyle::Clear, Duration::ZERO)
+                } else {
+                    [0, 0]
+                };
+                if !shared.offer(Permit {
+                    levels: requested,
+                    pcm_at: pcm.then_some(now),
+                    produced_at: now,
+                    source_at: pcm.then_some(now),
+                    endpoint_at: now,
+                    settings,
+                    generation: snapshot.endpoint_generation,
+                }) {
+                    // On injected failure the owner may observe lease
+                    // revocation before the PCM reader. Independently read
+                    // the same real Windows mapping once more, not reopen.
+                    if failure
+                        && sent_failure
+                        && matches!(
+                            lease_checked(&lease, lease_name, token, parent_birth),
+                            Err("FLYDIGI_DIRECT_LEASE_REVOKED")
+                        )
+                    {
+                        break Ok((true, heartbeat));
+                    }
+                    return Err("host IPC fixture output owner stopped early".into());
+                }
+                let active = radio
+                    .lock()
+                    .unwrap()
+                    .writes
+                    .last()
+                    .is_some_and(|v| !v.0.is_zero());
+                if handoff && heartbeat && active && start.elapsed() >= Duration::from_millis(500) {
+                    if failure && !sent_failure {
+                        // Deliberate, synthetic *fatal* stderr, unlike the
+                        // healthy STARTED event. Require actual host lease
+                        // INVALID and original synthetic-owner zero, never
+                        // set or fake INVALID from the child.
+                        eprintln!(
+                            "FLYDIGI_RECEIVER_WATCHDOG_STOP: FLYDIGI_RECEIVER_HOST_IPC_SYNTHETIC_FATAL"
+                        );
+                        sent_failure = true;
+                    } else if !failure {
+                        break Ok((false, heartbeat));
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        })();
+        // Normal fixture stops the fake owner only after observed endpoint
+        // generation handoff, heartbeat and nonzero. For a fault, let the
+        // independent owner observe *actual* host revocation first.
+        if !matches!(run, Ok((true, _))) {
+            shared.stop.store(true, Ordering::Release);
+            owner.thread().unpark();
+        }
+        let outcome = done.recv_timeout(FINISH_LIMIT)?;
+        owner
+            .join()
+            .map_err(|_| "host IPC fixture owner panicked")?;
+        let (revoked, heartbeat) = run?;
+        let r = radio.lock().unwrap();
+        let nonzero = r.writes.iter().filter(|v| !v.0.is_zero()).count();
+        let zero = r.writes.iter().filter(|v| v.0.is_zero()).count();
+        if !heartbeat
+            || nonzero == 0
+            || zero == 0
+            || !r.terminal
+            || !r.writes.last().is_some_and(|v| v.0.is_zero())
+            || r.writes
+                .windows(2)
+                .any(|v| v[0].2 != v[1].2 || v[0].0.is_zero() && v[1].0.is_zero())
+            || r.zero_attempts as usize != zero
+            || if revoked {
+                outcome.error.as_deref() != Some("FLYDIGI_DIRECT_LEASE_REVOKED")
+            } else {
+                outcome.error.is_some()
+            }
+        {
+            return Err(format!("host IPC fixture failed: nonzero={nonzero} zero={zero} heartbeat={heartbeat} revoked={revoked} owner={:?}",outcome.error).into());
+        }
+        // No physical output occurred, regardless of fake transport activity.
+        report::control("FLYDIGI_GRIP_NO_OUTPUT".into())?;
+        report::control(format!(
+            "FLYDIGI_RECEIVER_HOST_IPC_TEST mode={mode} hardware=false synthetic_nonzero={nonzero} synthetic_zero={zero} lease_revoked={}",
+            if revoked { "yes" } else { "no" }
+        ))?;
+        report::flush();
+        if revoked {
+            // Allow the real monitor to observe INVALID and drain the summary
+            // before child exit. This wait has no real transport/actuator.
+            thread::sleep(Duration::from_millis(100));
+            return Err("FLYDIGI_RECEIVER_HOST_IPC_SYNTHETIC_FATAL".into());
+        }
+        Ok(())
     }
 
     // Compiled only into the explicitly gated lab executable. This invokes

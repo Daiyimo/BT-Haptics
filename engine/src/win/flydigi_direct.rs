@@ -26,6 +26,17 @@ mod receiver_output;
 pub(super) fn receiver_output_software_self_test() {
     receiver_output::tests::software_self_test();
 }
+#[cfg(feature = "lab-receiver-grip")]
+pub(super) fn receiver_host_ipc_software_test(
+    name: &str,
+    parent: u32,
+    lease_name: &str,
+    token: u64,
+    parent_birth: u64,
+    mode: &str,
+) -> super::Result<()> {
+    receiver_output::tests::host_ipc_test(name, parent, lease_name, token, parent_birth, mode)
+}
 use super::ipc::{Handle, Session};
 use crate::dsp::{FlydigiLayers, GripStyle};
 use std::{
@@ -140,7 +151,7 @@ impl LeaseView {
             view,
         })
     }
-    fn snapshot(&self) -> Option<crate::flydigi_lease::LeaseSnapshot> {
+    fn snapshot(&self) -> std::result::Result<crate::flydigi_lease::LeaseSnapshot, &'static str> {
         use crate::flydigi_lease as schema;
         let word = |offset: usize| unsafe {
             (&*self.view.Value.cast::<u8>().add(offset).cast::<AtomicU32>()).load(Ordering::Acquire)
@@ -148,17 +159,49 @@ impl LeaseView {
         // Immutable identity/header; only tick changes between reads. Check
         // terminal revocation on both sides of the snapshot.
         if word(schema::STATE_OFFSET) != schema::STATE_ACTIVE {
-            return None;
+            return Err("FLYDIGI_DIRECT_LEASE_REVOKED");
         }
         let mut bytes = [0u8; schema::SIZE];
         for (index, chunk) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             chunk.copy_from_slice(&word(index * 4).to_le_bytes());
         }
         if word(schema::STATE_OFFSET) != schema::STATE_ACTIVE {
-            return None;
+            return Err("FLYDIGI_DIRECT_LEASE_REVOKED");
         }
-        schema::LeaseSnapshot::decode(&bytes)
+        schema::LeaseSnapshot::decode(&bytes).ok_or("FLYDIGI_DIRECT_LEASE_SCHEMA")
     }
+}
+
+fn lease_checked(
+    lease: &LeaseView,
+    lease_name: &str,
+    token: u64,
+    parent_birth: u64,
+) -> std::result::Result<crate::flydigi_lease::LeaseSnapshot, &'static str> {
+    use crate::flydigi_lease as schema;
+    if !schema::valid_name(lease_name) {
+        return Err("FLYDIGI_DIRECT_LEASE_NAME");
+    }
+    let snapshot = lease.snapshot()?;
+    if snapshot.state != schema::STATE_ACTIVE {
+        return Err("FLYDIGI_DIRECT_LEASE_REVOKED");
+    }
+    if snapshot.magic != schema::MAGIC || snapshot.version != schema::VERSION || snapshot.token == 0
+    {
+        return Err("FLYDIGI_DIRECT_LEASE_SCHEMA");
+    }
+    if snapshot.token != token {
+        return Err("FLYDIGI_DIRECT_LEASE_TOKEN");
+    }
+    if snapshot.parent_birth != parent_birth {
+        return Err("FLYDIGI_DIRECT_LEASE_PARENT_BIRTH");
+    }
+    // Preserve exact wrapping GetTickCount freshness and the existing 1s
+    // TTL. Diagnostic classification never retries or renews a lease.
+    if !snapshot.fresh(unsafe { GetTickCount() }) {
+        return Err("FLYDIGI_DIRECT_LEASE_STALE");
+    }
+    Ok(snapshot)
 }
 
 fn lease_valid(
@@ -167,12 +210,7 @@ fn lease_valid(
     token: u64,
     parent_birth: u64,
 ) -> Option<crate::flydigi_lease::LeaseSnapshot> {
-    let snapshot = lease.snapshot()?;
-    (snapshot.fresh(unsafe { GetTickCount() })
-        && snapshot.token == token
-        && snapshot.parent_birth == parent_birth
-        && crate::flydigi_lease::valid_name(lease_name))
-    .then_some(snapshot)
+    lease_checked(lease, lease_name, token, parent_birth).ok()
 }
 
 fn gate(
@@ -517,9 +555,7 @@ fn run_common(
     if settings.needs_compatibility_worker || !settings.grip_enabled {
         return Err("FLYDIGI_DIRECT_SETTINGS".into());
     }
-    if lease_valid(&lease, lease_name, token, parent_birth).is_none() {
-        return Err("FLYDIGI_DIRECT_LEASE".into());
-    }
+    lease_checked(&lease, lease_name, token, parent_birth)?;
     let _com = if matches!(&source, FlydigiSource::Telemetry(..)) {
         None
     } else {
@@ -566,9 +602,7 @@ fn run_common(
     let Some(settings) = capture_startup_settings(&mut session, validation_limit.is_some())? else {
         return Ok(());
     };
-    let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
-        return Err("FLYDIGI_DIRECT_LEASE".into());
-    };
+    let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
     if process_target
         .as_ref()
         .is_some_and(|target| target.exited())
@@ -599,9 +633,7 @@ fn run_common(
         if session.wait_for_stop(0)? {
             return Ok(());
         }
-        let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
-            return Err("FLYDIGI_DIRECT_LEASE".into());
-        };
+        let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
         let settings = capture_settings(&mut session, validation_limit.is_some())?;
         let now = Instant::now();
         let observed_gate = gate(
@@ -659,9 +691,7 @@ fn run_common(
             let mut rate_started = Instant::now();
             while !session.wait_for_stop(super::POLL_MS)? {
                 let settings = capture_settings(&mut session, validation_limit.is_some())?;
-                let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
-                    return Err("FLYDIGI_DIRECT_LEASE".into());
-                };
+                let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
                 let now = Instant::now();
                 grip.update_gate(
                     now,
@@ -686,9 +716,7 @@ fn run_common(
                 if session.wait_for_stop(0)? {
                     break;
                 }
-                let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
-                    return Err("FLYDIGI_DIRECT_LEASE".into());
-                };
+                let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
                 let after = capture_settings(&mut session, validation_limit.is_some())?;
                 let now = Instant::now();
                 grip.update_gate(
@@ -770,9 +798,7 @@ fn run_common(
             if session.wait_for_stop(0)? {
                 return Ok(());
             }
-            let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
-                return Err("FLYDIGI_DIRECT_LEASE".into());
-            };
+            let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
             let settings = capture_settings(&mut session, validation_limit.is_some())?;
             let now = Instant::now();
             grip.update_gate(
@@ -836,9 +862,7 @@ fn run_common(
                 break;
             }
             let settings = capture_settings(&mut session, validation_limit.is_some())?;
-            let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
-                return Err("FLYDIGI_DIRECT_LEASE".into());
-            };
+            let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
             let now = Instant::now();
             grip.update_gate(
                 now,
@@ -984,9 +1008,7 @@ fn run_common(
             }
             // A slow audio drain must not extend a lease. Read freshness
             // immediately before the output call, not just before capture.
-            let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
-                return Err("FLYDIGI_DIRECT_LEASE".into());
-            };
+            let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
             let settings = capture_settings(&mut session, validation_limit.is_some())?;
             let now = Instant::now();
             grip.update_gate(
@@ -1157,6 +1179,106 @@ fn run_common(
 #[cfg(test)]
 mod source_age_tests {
     use super::*;
+    #[test]
+    fn direct_lease_named_mapping_reports_revocation_expiry_and_identity_without_rearming() {
+        use crate::flydigi_lease as schema;
+        use windows::Win32::{
+            Foundation::INVALID_HANDLE_VALUE,
+            System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, PAGE_READWRITE},
+        };
+        // Unique, isolated Windows named mapping, not any user's session.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        let name = format!(
+            "{}{:016x}{:016x}",
+            schema::PREFIX,
+            std::process::id(),
+            nonce
+        );
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let mapping = Handle(unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                schema::SIZE as u32,
+                PCWSTR(wide.as_ptr()),
+            )
+            .unwrap()
+        });
+        let view = unsafe { MapViewOfFile(mapping.0, FILE_MAP_WRITE, 0, 0, schema::SIZE) };
+        assert!(!view.Value.is_null());
+        let writer = LeaseView {
+            _mapping: mapping,
+            view,
+        }; // RAII only; writes below are isolated test data.
+        let put = |offset: usize, value: u32| unsafe {
+            (&*writer
+                .view
+                .Value
+                .cast::<u8>()
+                .add(offset)
+                .cast::<AtomicU32>())
+                .store(value, Ordering::Release);
+        };
+        let token = 0x1020_3040_5060_7080u64;
+        let birth = 0x1122_3344_5566_7788u64;
+        put(schema::MAGIC_OFFSET, schema::MAGIC);
+        put(schema::VERSION_OFFSET, schema::VERSION);
+        put(schema::TOKEN_OFFSET, token as u32);
+        put(schema::TOKEN_OFFSET + 4, (token >> 32) as u32);
+        put(schema::PARENT_BIRTH_OFFSET, birth as u32);
+        put(schema::PARENT_BIRTH_OFFSET + 4, (birth >> 32) as u32);
+        put(schema::ENDPOINT_GENERATION_OFFSET, 1);
+        put(schema::HOST_TICK_OFFSET, unsafe { GetTickCount() });
+        put(schema::STATE_OFFSET, schema::STATE_ACTIVE);
+        let reader = LeaseView::open(&name).unwrap();
+        assert_eq!(
+            lease_checked(&reader, &name, token, birth)
+                .unwrap()
+                .endpoint_generation,
+            1
+        );
+        assert_eq!(
+            lease_checked(&reader, &name, token + 1, birth),
+            Err("FLYDIGI_DIRECT_LEASE_TOKEN")
+        );
+        assert_eq!(
+            lease_checked(&reader, &name, token, birth + 1),
+            Err("FLYDIGI_DIRECT_LEASE_PARENT_BIRTH")
+        );
+        assert_eq!(
+            lease_checked(&reader, "unrelated", token, birth),
+            Err("FLYDIGI_DIRECT_LEASE_NAME")
+        );
+        put(schema::VERSION_OFFSET, schema::VERSION + 1);
+        assert_eq!(
+            lease_checked(&reader, &name, token, birth),
+            Err("FLYDIGI_DIRECT_LEASE_SCHEMA")
+        );
+        put(schema::VERSION_OFFSET, schema::VERSION);
+        put(
+            schema::HOST_TICK_OFFSET,
+            unsafe { GetTickCount() }.wrapping_sub(schema::MAX_AGE_MS + 100),
+        );
+        assert_eq!(
+            lease_checked(&reader, &name, token, birth),
+            Err("FLYDIGI_DIRECT_LEASE_STALE")
+        );
+        put(schema::HOST_TICK_OFFSET, unsafe { GetTickCount() });
+        // Terminal revocation is never repaired by a fresh host tick.
+        put(schema::STATE_OFFSET, schema::STATE_INVALID);
+        put(schema::HOST_TICK_OFFSET, unsafe { GetTickCount() });
+        assert_eq!(
+            lease_checked(&reader, &name, token, birth),
+            Err("FLYDIGI_DIRECT_LEASE_REVOKED")
+        );
+        assert!(lease_valid(&reader, &name, token, birth).is_none());
+    }
+
     #[test]
     fn telemetry_controls_ignore_audio_only_settings_but_not_gain_or_gate() {
         let a = crate::protocol::Settings::default();

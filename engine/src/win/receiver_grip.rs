@@ -1306,7 +1306,7 @@ mod hardware {
                     let mut pnp_ms=0u128;
                     let mut query_ms=0u128;
                     let mut report_at=Instant::now()+Duration::from_secs(1);
-                    eprintln!("FLYDIGI_RECEIVER_WATCHDOG_STARTED input_ttl_ms=250 uid_ttl_ms=500 pnp_ttl_ms=250");
+                    super::report_watchdog_started().map_err(|e|error("FLYDIGI_RECEIVER_WATCHDOG_REPORT",e.to_string()))?;
                     while !ctl.stop.load(Ordering::Acquire){
                         let sample=state_sample(&input)?;
                         let (pnp_due,uid_due)={
@@ -2021,6 +2021,18 @@ fn offline_continuous_self_test() -> ProbeResult<()> {
         return Err(fail());
     }
     Ok(())
+}
+
+/// The host's worker stderr is a terminal fault channel. A healthy
+/// watchdog transition must share the ordered stdout control stream with
+/// AUDIO_ENDPOINT and READY, not accidentally invalidate the host lease.
+/// The physical watchdog and the cross-process software fixture use this
+/// exact emitter. Real MONITOR_STOP/WATCHDOG_STOP errors still use stderr.
+#[cfg(feature = "lab-receiver-grip")]
+pub(in crate::win) fn report_watchdog_started() -> super::super::Result<()> {
+    super::super::report::control(
+        "FLYDIGI_RECEIVER_WATCHDOG_STARTED input_ttl_ms=250 uid_ttl_ms=500 pnp_ttl_ms=250".into(),
+    )
 }
 
 #[cfg(feature = "lab-receiver-grip")]
