@@ -247,6 +247,7 @@ impl Capture {
                     sample_size: 2,
                     encoding: Encoding::I16,
                 },
+                process_loopback: true,
                 ready_event: Some(ready),
                 // Stable across restarts. Keep the PID and creation time exclusively
                 // for selecting and validating the capture target.

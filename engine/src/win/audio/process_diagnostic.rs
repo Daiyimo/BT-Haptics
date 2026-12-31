@@ -4,8 +4,7 @@
 //! HID, system fallback, recording, PCM output or audio rendering.
 //! Only aggregate packet metadata and simulated DSP change counts are printed.
 use super::{
-    Capture, CaptureDrainStats, CaptureTimeline, Com, ProcessTarget, checked_capture_now,
-    checked_source_fresh,
+    Capture, CaptureDrainStats, Com, ProcessTarget, checked_capture_now, checked_source_fresh,
 };
 use crate::win::flydigi_front::FlydigiFront;
 use crate::{
@@ -31,6 +30,7 @@ struct Counts {
     simulated_nonzero_changes: u64,
     simulated_zero_changes: u64,
     max_fresh_gap_us: u64,
+    max_dynamic_gap_us: u64,
     post_drain_stale: u64,
     gap_resets: u64,
 }
@@ -43,12 +43,13 @@ impl Counts {
         self.simulated_nonzero_changes += other.simulated_nonzero_changes;
         self.simulated_zero_changes += other.simulated_zero_changes;
         self.max_fresh_gap_us = self.max_fresh_gap_us.max(other.max_fresh_gap_us);
+        self.max_dynamic_gap_us = self.max_dynamic_gap_us.max(other.max_dynamic_gap_us);
         self.post_drain_stale += other.post_drain_stale;
         self.gap_resets += other.gap_resets;
     }
     fn report(&self, label: &str, elapsed: Duration) {
         println!(
-            "FLYDIGI_PROCESS_CAPTURE_{label} elapsed_ms={} hardware=false recording=false fresh_batches={} processed_frames={} requested_nonzero_batches={} simulated_nonzero_changes={} simulated_zero_changes={} max_fresh_gap_ms={:.2} post_drain_stale={} gap_resets={} {}",
+            "FLYDIGI_PROCESS_CAPTURE_{label} elapsed_ms={} hardware=false recording=false fresh_batches={} processed_frames={} requested_nonzero_batches={} simulated_nonzero_changes={} simulated_zero_changes={} max_fresh_gap_ms={:.2} max_dynamic_gap_ms={:.2} post_drain_stale={} gap_resets={} {}",
             elapsed.as_millis(),
             self.fresh_batches,
             self.processed_frames,
@@ -56,6 +57,7 @@ impl Counts {
             self.simulated_nonzero_changes,
             self.simulated_zero_changes,
             self.max_fresh_gap_us as f64 / 1000.0,
+            self.max_dynamic_gap_us as f64 / 1000.0,
             self.post_drain_stale,
             self.gap_resets,
             self.packet
@@ -88,7 +90,7 @@ pub(in crate::win) fn run(identity: &str) -> super::super::Result<()> {
         playback_generation: 1,
         ..Default::default()
     };
-    let mut timeline = CaptureTimeline::default();
+    let mut timeline = capture.checked_timeline();
     timeline.barrier(checked_capture_now()?);
     let mut front = FlydigiFront::new(rate, &settings, true);
     let mut dsp = FlydigiLayers::new(rate);
@@ -107,6 +109,8 @@ pub(in crate::win) fn run(identity: &str) -> super::super::Result<()> {
     let mut pending_source = None::<Instant>;
     let mut last_sim_at = None::<Instant>;
     let mut last_sim = [0u8; 2];
+    let mut first_dynamic_seen = None::<Instant>;
+    let mut last_dynamic_seen = None::<Instant>;
     println!(
         "FLYDIGI_PROCESS_CAPTURE_START mode=process duration_ms=30000 rate={rate} hardware=false recording=false"
     );
@@ -222,6 +226,16 @@ pub(in crate::win) fn run(identity: &str) -> super::super::Result<()> {
                         counts.simulated_zero_changes += 1;
                     } else {
                         counts.simulated_nonzero_changes += 1;
+                        first_dynamic_seen.get_or_insert(now);
+                        if let Some(last) = last_dynamic_seen {
+                            counts.max_dynamic_gap_us = counts.max_dynamic_gap_us.max(
+                                now.saturating_duration_since(last)
+                                    .as_micros()
+                                    .min(u128::from(u64::MAX))
+                                    as u64,
+                            );
+                        }
+                        last_dynamic_seen = Some(now);
                     }
                     last_sim = levels;
                     last_sim_at = Some(now);
@@ -258,7 +272,7 @@ pub(in crate::win) fn run(identity: &str) -> super::super::Result<()> {
     total.merge(&counts);
     total.report("SUMMARY", ended.saturating_duration_since(start));
     println!(
-        "FLYDIGI_PROCESS_CAPTURE_RESULT complete={} fresh_windows={fresh_seconds} dynamic_windows={dynamic_seconds} first_fresh_delay_ms={:?} fresh_span_ms={} trailing_no_pcm_ms={} hardware=false recording=false",
+        "FLYDIGI_PROCESS_CAPTURE_RESULT complete={} fresh_windows={fresh_seconds} dynamic_windows={dynamic_seconds} first_fresh_delay_ms={:?} fresh_span_ms={} trailing_no_pcm_ms={} dynamic_span_ms={} trailing_no_dynamic_ms={} hardware=false recording=false",
         result.is_ok(),
         first_fresh_seen.map(|at| at.saturating_duration_since(start).as_millis()),
         last_fresh_seen
@@ -268,6 +282,14 @@ pub(in crate::win) fn run(identity: &str) -> super::super::Result<()> {
                 .as_millis()),
         ended
             .saturating_duration_since(last_fresh_seen.unwrap_or(start))
+            .as_millis(),
+        last_dynamic_seen
+            .zip(first_dynamic_seen)
+            .map_or(0, |(last, first)| last
+                .saturating_duration_since(first)
+                .as_millis()),
+        ended
+            .saturating_duration_since(last_dynamic_seen.unwrap_or(start))
             .as_millis()
     );
     result

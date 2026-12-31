@@ -237,6 +237,7 @@ pub struct Capture {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     format: Format,
+    process_loopback: bool,
     pub(super) ready_event: Option<Handle>,
     pub id: String,
     pub name: String,
@@ -302,6 +303,18 @@ fn active_rear_device(id: &str, mask: u32) -> Result<(IMMDevice, Format)> {
         return Ok((device, format));
     }
     Err("Requested active rear render endpoint was not found".into())
+}
+
+// Only a capture that was actually created via the virtual process-loopback
+// API may opt into its measured QPC continuity mode. The existing exact
+// policy remains valid for every route, including legacy native workers
+// that have deliberately retained it.
+fn checked_timeline_allowed(
+    process_loopback: bool,
+    rear: bool,
+    timeline: &CaptureTimeline,
+) -> bool {
+    !timeline.is_process_loopback() || (process_loopback && !rear)
 }
 
 impl Capture {
@@ -371,6 +384,7 @@ impl Capture {
                 client,
                 capture,
                 format,
+                process_loopback: false,
                 ready_event,
                 id,
                 name,
@@ -380,6 +394,14 @@ impl Capture {
 
     pub fn default_endpoint_id() -> Result<String> {
         take_string(unsafe { default_device()?.GetId()? })
+    }
+
+    pub(crate) fn checked_timeline(&self) -> CaptureTimeline {
+        if self.process_loopback {
+            CaptureTimeline::for_process_loopback()
+        } else {
+            CaptureTimeline::default()
+        }
     }
 
     pub fn rate(&self) -> u32 {
@@ -401,6 +423,12 @@ impl Capture {
         timeline: &mut CaptureTimeline,
         frames: &mut Vec<[f32; 2]>,
     ) -> Result<CheckedDrain> {
+        if !checked_timeline_allowed(self.process_loopback, rear, timeline)
+            || (rear && self.process_loopback)
+        {
+            frames.clear();
+            return Err("CaptureTimelinePolicyMismatch".into());
+        }
         Ok(checked_drain::drain_client(
             &self.capture,
             self.format,
@@ -458,6 +486,21 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_timeline_policy_cannot_relax_system_rear_and_legacy_process_remains_strict() {
+        let exact = CaptureTimeline::default();
+        let process = CaptureTimeline::for_process_loopback();
+        assert!(checked_timeline_allowed(false, false, &exact));
+        assert!(checked_timeline_allowed(false, true, &exact));
+        // Native process worker's existing default exact timeline still
+        // runs rather than suddenly failing an unrelated compatibility gate.
+        assert!(checked_timeline_allowed(true, false, &exact));
+        assert!(checked_timeline_allowed(true, false, &process));
+        assert!(!checked_timeline_allowed(false, false, &process));
+        assert!(!checked_timeline_allowed(false, true, &process));
+        assert!(!checked_timeline_allowed(true, true, &process));
+    }
 
     #[test]
     fn malformed_frames_are_silent() {

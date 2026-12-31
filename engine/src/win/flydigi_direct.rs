@@ -791,7 +791,10 @@ fn run_common(
         layers.set_focus_effects(settings.focus_effects);
         let mut front = FlydigiFront::new(active.rate(), &settings, true);
         let mut last_settings = settings;
-        let mut capture_timeline = super::audio::CaptureTimeline::default();
+        let mut capture_timeline = match &active {
+            ActiveCapture::Wasapi(capture, _) => capture.checked_timeline(),
+            _ => super::audio::CaptureTimeline::default(),
+        };
         let mut capture_frames = Vec::new();
         active.barrier(&mut capture_timeline)?;
         if let Some(limit) = validation_limit {

@@ -5,7 +5,7 @@
 //! diagnostics. The ordinary legacy drain and native Betong route are unchanged.
 use super::{
     CaptureTimeline, Format,
-    capture_timeline::{self, PacketReject},
+    capture_timeline::{self, PacketReject, ProcessPositionMode},
 };
 use std::{fmt, slice, time::Instant};
 use windows::Win32::Media::Audio::{
@@ -43,6 +43,20 @@ pub(crate) struct CaptureDrainStats {
     pub(crate) reject_position_overflow: u64,
     pub(crate) reject_oversize: u64,
     pub(crate) reject_stale: u64,
+    pub(crate) process_zero_mode_packets: u64,
+    pub(crate) process_position_mode_packets: u64,
+    pub(crate) reject_position_qualification: u64,
+    pub(crate) reject_position_mode_changed: u64,
+    pub(crate) reject_qpc_duration_gap: u64,
+    pub(crate) reject_qpc_duration_overlap: u64,
+    pub(crate) reject_qpc_epoch_drift: u64,
+    pub(crate) qpc_timing_pairs: u64,
+    pub(crate) min_qpc_delta_100ns: u64,
+    pub(crate) max_qpc_delta_100ns: u64,
+    pub(crate) min_qpc_expected_100ns: u64,
+    pub(crate) max_qpc_expected_100ns: u64,
+    pub(crate) max_qpc_step_error_100ns: u64,
+    pub(crate) max_qpc_epoch_error_100ns: u64,
     pub(crate) reject_batch_limit: u64,
     pub(crate) reset_batches: u64,
     pub(crate) late_batch: u64,
@@ -80,6 +94,14 @@ impl CaptureDrainStats {
             reject_position_overflow,
             reject_oversize,
             reject_stale,
+            process_zero_mode_packets,
+            process_position_mode_packets,
+            reject_position_qualification,
+            reject_position_mode_changed,
+            reject_qpc_duration_gap,
+            reject_qpc_duration_overlap,
+            reject_qpc_epoch_drift,
+            qpc_timing_pairs,
             reject_batch_limit,
             reset_batches,
             late_batch,
@@ -88,6 +110,26 @@ impl CaptureDrainStats {
         );
         self.max_packet_frames = self.max_packet_frames.max(other.max_packet_frames);
         self.max_gap_frames = self.max_gap_frames.max(other.max_gap_frames);
+        fn min_nonzero(a: u64, b: u64) -> u64 {
+            match (a, b) {
+                (0, v) | (v, 0) => v,
+                _ => a.min(b),
+            }
+        }
+        self.min_qpc_delta_100ns = min_nonzero(self.min_qpc_delta_100ns, other.min_qpc_delta_100ns);
+        self.max_qpc_delta_100ns = self.max_qpc_delta_100ns.max(other.max_qpc_delta_100ns);
+        self.min_qpc_expected_100ns =
+            min_nonzero(self.min_qpc_expected_100ns, other.min_qpc_expected_100ns);
+        self.max_qpc_expected_100ns = self
+            .max_qpc_expected_100ns
+            .max(other.max_qpc_expected_100ns);
+        self.max_qpc_step_error_100ns = self
+            .max_qpc_step_error_100ns
+            .max(other.max_qpc_step_error_100ns);
+        self.max_qpc_epoch_error_100ns = self
+            .max_qpc_epoch_error_100ns
+            .max(other.max_qpc_epoch_error_100ns);
+
         self.max_source_age_100ns = self.max_source_age_100ns.max(other.max_source_age_100ns);
         self.max_drain_us = self.max_drain_us.max(other.max_drain_us);
     }
@@ -113,6 +155,27 @@ impl CaptureDrainStats {
             self.timestamp_error_flags += 1;
         }
     }
+    fn timeline_observation(&mut self, timeline: &CaptureTimeline) {
+        match timeline.process_position_mode() {
+            Some(ProcessPositionMode::ZeroPosition) => self.process_zero_mode_packets += 1,
+            Some(ProcessPositionMode::FramePositions) => self.process_position_mode_packets += 1,
+            _ => (),
+        }
+        if let Some(t) = timeline.qpc_timing() {
+            self.qpc_timing_pairs += 1;
+            if self.min_qpc_delta_100ns == 0 || t.delta_100ns < self.min_qpc_delta_100ns {
+                self.min_qpc_delta_100ns = t.delta_100ns;
+            }
+            if self.min_qpc_expected_100ns == 0 || t.expected_100ns < self.min_qpc_expected_100ns {
+                self.min_qpc_expected_100ns = t.expected_100ns;
+            }
+            self.max_qpc_delta_100ns = self.max_qpc_delta_100ns.max(t.delta_100ns);
+            self.max_qpc_expected_100ns = self.max_qpc_expected_100ns.max(t.expected_100ns);
+            self.max_qpc_step_error_100ns = self.max_qpc_step_error_100ns.max(t.step_error_100ns);
+            self.max_qpc_epoch_error_100ns =
+                self.max_qpc_epoch_error_100ns.max(t.epoch_error_100ns);
+        }
+    }
     fn rejected(&mut self, reason: PacketReject) {
         match reason {
             PacketReject::Empty => (), // counted once by packet()
@@ -129,6 +192,11 @@ impl CaptureDrainStats {
             PacketReject::PositionOverflow => self.reject_position_overflow += 1,
             PacketReject::Oversize => self.reject_oversize += 1,
             PacketReject::Stale => self.reject_stale += 1,
+            PacketReject::PositionQualification => self.reject_position_qualification += 1,
+            PacketReject::PositionModeChanged => self.reject_position_mode_changed += 1,
+            PacketReject::QpcDurationGap => self.reject_qpc_duration_gap += 1,
+            PacketReject::QpcDurationOverlap => self.reject_qpc_duration_overlap += 1,
+            PacketReject::QpcEpochDrift => self.reject_qpc_epoch_drift += 1,
         }
     }
 }
@@ -169,6 +237,24 @@ impl fmt::Display for CaptureDrainStats {
             self.max_gap_frames,
             self.max_source_age_100ns as f64 / 10_000.0,
             self.max_drain_us as f64 / 1000.0
+        )?;
+        write!(
+            f,
+            " process_zero_mode_packets={} process_position_mode_packets={} reject_position_qualification={} reject_position_mode_changed={} reject_qpc_duration_gap={} reject_qpc_duration_overlap={} reject_qpc_epoch_drift={} qpc_timing_pairs={} min_qpc_delta_ms={:.4} max_qpc_delta_ms={:.4} min_qpc_expected_ms={:.4} max_qpc_expected_ms={:.4} max_qpc_step_error_ms={:.4} max_qpc_epoch_error_ms={:.4}",
+            self.process_zero_mode_packets,
+            self.process_position_mode_packets,
+            self.reject_position_qualification,
+            self.reject_position_mode_changed,
+            self.reject_qpc_duration_gap,
+            self.reject_qpc_duration_overlap,
+            self.reject_qpc_epoch_drift,
+            self.qpc_timing_pairs,
+            self.min_qpc_delta_100ns as f64 / 10000.0,
+            self.max_qpc_delta_100ns as f64 / 10000.0,
+            self.min_qpc_expected_100ns as f64 / 10000.0,
+            self.max_qpc_expected_100ns as f64 / 10000.0,
+            self.max_qpc_step_error_100ns as f64 / 10000.0,
+            self.max_qpc_epoch_error_100ns as f64 / 10000.0
         )
     }
 }
@@ -355,10 +441,16 @@ fn drain_packets<S: PacketSource>(
                     p.flags & DISCONTINUITY != 0,
                     p.flags & TIMESTAMP_ERROR != 0,
                 );
+                stats.timeline_observation(timeline);
                 let batch_full = frames.len().saturating_add(p.count as usize) > max_frames;
                 // Keep the same packet and batch freshness/discontinuity policy.
                 if let Err(reason) = decision {
                     stats.rejected(reason);
+                    if reason == PacketReject::PositionModeChanged {
+                        // ReleaseBuffer below still runs before this terminal
+                        // error. Never switch/reopen a physical or process path.
+                        return Err(Fault::operation("ProcessPositionModeChanged"));
+                    }
                     reset = true;
                 }
                 if batch_full {
@@ -453,6 +545,8 @@ pub(super) mod synthetic {
     pub(in crate::win) struct SyntheticPacket {
         pub(in crate::win) frames: u32,
         pub(in crate::win) position: u64,
+        // Synthetic waveform phase is independent of reported cursor.
+        pub(in crate::win) sample_offset: u64,
         pub(in crate::win) qpc: u64,
         pub(in crate::win) flags: u32,
         pub(in crate::win) amplitude: [f32; 2],
@@ -466,7 +560,7 @@ pub(super) mod synthetic {
             // Original deterministic test signal, no recordings or actual audio.
             let mut data = Vec::with_capacity(spec.frames as usize * 4);
             for i in 0..spec.frames {
-                let t = (spec.position + u64::from(i)) as f32 / 44_100.0;
+                let t = (spec.sample_offset + u64::from(i)) as f32 / 44_100.0;
                 for (side, hz) in [92.0f32, 151.0].into_iter().enumerate() {
                     let value = (t * std::f32::consts::TAU * hz).sin() * spec.amplitude[side];
                     data.extend_from_slice(&((value.clamp(-1., 1.) * 32767.) as i16).to_le_bytes());
@@ -565,11 +659,102 @@ pub(super) mod synthetic {
             SyntheticPacket {
                 frames,
                 position,
+                sample_offset: position,
                 qpc,
                 flags,
                 amplitude: [0.8, 0.3],
             }
         }
+        #[test]
+        fn checked_process_zero_position_thirty_seconds_with_bounded_qpc_jitter_and_exact_age() {
+            let mut timeline = CaptureTimeline::for_process_loopback();
+            timeline.barrier(900_000);
+            let mut frames = Vec::new();
+            let mut aggregate = CaptureDrainStats::default();
+            // Reproduce the measured 441-frame, all-zero device positions.
+            // Source age 11.89ms matches observed max; independent deterministic
+            // timestamp jitter (not asserted to be measured) stays <1ms.
+            let jitter = [0i64, 1800, -2200, 3200, -3000, 1000];
+            for i in 0..3000u64 {
+                let qpc =
+                    (1_000_000i64 + i as i64 * 100_000 + jitter[i as usize % jitter.len()]) as u64;
+                let mut packet = spec(441, 0, qpc, 0);
+                packet.sample_offset = i * 441; // genuine advancing synthetic sample sequence
+                let block =
+                    process_batch(packet, qpc + 118_900, &mut timeline, &mut frames).unwrap();
+                if i < 3 {
+                    assert!(block.reset);
+                    assert!(frames.is_empty());
+                    assert_eq!(block.stats.reject_position_qualification, 1);
+                } else {
+                    assert!(!block.reset, "valid zero-position QPC packet {i} rejected");
+                    assert_eq!(frames.len(), 441);
+                    assert_eq!(block.oldest_packet_100ns, Some(qpc));
+                }
+                aggregate.merge(block.stats);
+            }
+            assert_eq!(aggregate.packets, 3000);
+            assert_eq!(aggregate.zero_position, 3000);
+            assert_eq!(aggregate.reject_position_qualification, 3);
+            assert_eq!(aggregate.accepted_frames, 2997 * 441);
+            assert_eq!(aggregate.reject_position_gap, 0);
+            assert_eq!(aggregate.reject_qpc_duration_gap, 0);
+            assert_eq!(aggregate.reject_qpc_duration_overlap, 0);
+            assert_eq!(aggregate.reject_qpc_epoch_drift, 0);
+            assert_eq!(aggregate.qpc_timing_pairs, 2999);
+            assert!(aggregate.max_qpc_step_error_100ns <= 10_000);
+            assert!(aggregate.max_qpc_epoch_error_100ns <= 10_000);
+            assert_eq!(aggregate.max_source_age_100ns, 118_900);
+            assert_eq!(
+                timeline.process_position_mode(),
+                Some(ProcessPositionMode::ZeroPosition)
+            );
+        }
+
+        #[test]
+        fn checked_process_zero_mode_switch_releases_packet_and_drops_batch_terminally() {
+            let mut timeline = CaptureTimeline::for_process_loopback();
+            let mut frames = Vec::new();
+            for qpc in [1_000_000, 1_100_000, 1_200_000, 1_300_000] {
+                process_batch(
+                    spec(441, 0, qpc, 0),
+                    qpc + 100_000,
+                    &mut timeline,
+                    &mut frames,
+                )
+                .unwrap();
+            }
+            // A valid zero-mode packet followed by changed nonzero cursor:
+            // discard even the already staged valid packet and release both.
+            let mut fake = FakeSource {
+                pending: [
+                    Packet::new(spec(441, 0, 1_400_000, 0)),
+                    Packet::new(spec(441, 441, 1_500_000, 0)),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            let result = drain_packets(
+                &mut fake,
+                format(),
+                false,
+                &mut timeline,
+                &mut frames,
+                &mut || Ok(1_600_000),
+            );
+            let Err(e) = result else {
+                panic!("mode change accepted");
+            };
+            assert_eq!(e.fault.op, "ProcessPositionModeChanged");
+            assert_eq!(e.stats.reject_position_mode_changed, 1);
+            assert_eq!(fake.releases, [441, 441]);
+            assert!(frames.is_empty());
+            assert_eq!(
+                timeline.process_position_mode(),
+                Some(ProcessPositionMode::Invalid)
+            );
+        }
+
         #[test]
         fn checked_process_drain_empty_boundary_defers_new_packet_not_false_backlog() {
             let mut source = FakeSource {

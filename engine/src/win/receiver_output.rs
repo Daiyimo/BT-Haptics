@@ -1521,6 +1521,13 @@ pub(super) mod tests {
 
     #[cfg_attr(test, test)]
     fn receiver_checked_process_pcm_dynamic_ten_seconds_without_replay() {
+        checked_process_pcm_dynamic_model(false);
+    }
+    #[cfg_attr(test, test)]
+    fn receiver_zero_position_checked_process_pcm_dynamic_until_thirty_second_deadline() {
+        checked_process_pcm_dynamic_model(true);
+    }
+    fn checked_process_pcm_dynamic_model(zero_position: bool) {
         use super::super::super::audio::{
             CaptureTimeline, SyntheticPacket, synthetic_process_batch,
         };
@@ -1534,7 +1541,12 @@ pub(super) mod tests {
         let mut grip = session(Arc::clone(&radio), &host, start);
         let mut scheduler = Scheduler::new(start, 1);
         assert!(shared.ready(start + Duration::from_secs(30)));
-        let mut timeline = CaptureTimeline::default();
+        let mut timeline = if zero_position {
+            CaptureTimeline::for_process_loopback()
+        } else {
+            CaptureTimeline::default()
+        };
+        let duration_ms = if zero_position { 29_995 } else { 10_500 };
         let mut front = FlydigiFront::new(44_100, &host.settings, true);
         let mut dsp = FlydigiLayers::new(44_100);
         let mut frames = Vec::new();
@@ -1549,7 +1561,8 @@ pub(super) mod tests {
         let amplitudes = [
             0.12, 0.30, 0.95, 0.18, 0.75, 0.45, 0.10, 0.85, 0.55, 0.23, 0.68,
         ];
-        for ms in (0..=10_500u64).step_by(5) {
+        let jitter = [0i64, 1800, -2200, 3200, -3000, 1000];
+        for ms in (0..=duration_ms).step_by(5) {
             let now = at(ms);
             if ms % 10 == 0 {
                 // Mirror real PCM producer's ack/age handling: one latest
@@ -1568,27 +1581,49 @@ pub(super) mod tests {
                     last_capture = None;
                 }
                 let idx = (ms / 100) as usize % amplitudes.len();
-                let qpc = BASE_QPC + ms * 10_000;
+                let qpc = (BASE_QPC as i64
+                    + ms as i64 * 10_000
+                    + if zero_position {
+                        jitter[(ms / 10) as usize % jitter.len()]
+                    } else {
+                        0
+                    }) as u64;
+                let qpc_now = BASE_QPC + ms * 10_000 + 100_000;
                 let block = synthetic_process_batch(
                     SyntheticPacket {
                         frames: 441,
-                        position: (ms / 10) * 441,
+                        position: if zero_position { 0 } else { (ms / 10) * 441 },
+                        sample_offset: (ms / 10) * 441,
                         qpc,
                         flags: 0,
                         amplitude: [amplitudes[idx], amplitudes[(idx + 4) % amplitudes.len()]],
                     },
-                    qpc + 100_000,
+                    qpc_now,
                     &mut timeline,
                     &mut frames,
                 )
                 .unwrap();
-                assert!(
-                    !block.reset,
-                    "fresh contiguous 44.1kHz stream was discarded at {ms}ms"
-                );
-                assert_eq!(block.stats.accepted_frames, 441);
-                assert_eq!(block.oldest_packet_100ns, Some(qpc));
-                let source_at = now.checked_sub(Duration::from_millis(10)).unwrap();
+                if zero_position && ms < 30 {
+                    assert!(block.reset);
+                    assert_eq!(block.stats.reject_position_qualification, 1);
+                    assert!(frames.is_empty());
+                    dsp.reset();
+                    front.reset(&host.settings, true);
+                    shared.barrier();
+                    last_capture = None;
+                    pending = None;
+                } else {
+                    assert!(
+                        !block.reset,
+                        "fresh contiguous 44.1kHz stream discarded at {ms}ms"
+                    );
+                    assert_eq!(block.stats.accepted_frames, 441);
+                    assert_eq!(block.oldest_packet_100ns, Some(qpc));
+                }
+                let source_at = block
+                    .oldest_packet_100ns
+                    .and_then(|v| now.checked_sub(Duration::from_nanos((qpc_now - v) * 100)));
+
                 let mut processed = 0usize;
                 for &frame in &frames {
                     processed += front
@@ -1602,7 +1637,9 @@ pub(super) mod tests {
                     samples += processed as u64;
                     last_capture = Some(now);
                 }
-                pending = Some(pending.map_or(source_at, |old| old.min(source_at)));
+                if let Some(source_at) = source_at {
+                    pending = Some(pending.map_or(source_at, |old| old.min(source_at)));
+                }
                 let source_at = pending;
                 let expired =
                     source_at.is_none_or(|at| !source_fresh(at, now, WASAPI_MAX_SOURCE_AGE));
@@ -1636,9 +1673,13 @@ pub(super) mod tests {
             radio.lock().unwrap().busy = ms % 200 < 20;
             assert!(tick(&mut scheduler, &shared, &mut grip, &mut host, now).unwrap());
         }
-        assert!(fresh_batches >= 1000, "fresh_batches={fresh_batches}");
+        let expected_min = if zero_position { 2995 } else { 1000 };
         assert!(
-            samples >= 440_000 && requested >= 1000,
+            fresh_batches >= expected_min,
+            "fresh_batches={fresh_batches}"
+        );
+        assert!(
+            samples >= u64::from(expected_min) * 441 && requested >= expected_min,
             "samples={samples} requested={requested}"
         );
         let r = radio.lock().unwrap();
@@ -1660,10 +1701,10 @@ pub(super) mod tests {
                 last.1.duration_since(first.1)
             });
         assert!(
-            writes.len() >= 75
+            writes.len() >= if zero_position { 200 } else { 75 }
                 && distinct.len() >= 8
-                && buckets.len() >= 10
-                && span >= Duration::from_secs(10)
+                && buckets.len() >= if zero_position { 29 } else { 10 }
+                && span >= Duration::from_secs(if zero_position { 29 } else { 10 })
                 && max_gap <= Duration::from_millis(250),
             "synthetic dynamic model starved: writes={} distinct={} buckets={} span_ms={} max_gap_ms={}",
             writes.len(),
@@ -1686,15 +1727,26 @@ pub(super) mod tests {
         let distinct_count = distinct.len();
         drop(r);
         // Normal stop, no rearm, no physical evidence implied.
-        shared.stop.store(true, Ordering::Release);
-        assert!(!tick(&mut scheduler, &shared, &mut grip, &mut host, at(10_510)).unwrap());
+        if zero_position {
+            // Actual 30s owner deadline, fresh source still available;
+            // deadline wins and does not extend to a new generation.
+            assert!(!tick(&mut scheduler, &shared, &mut grip, &mut host, at(30_000)).unwrap());
+        } else {
+            shared.stop.store(true, Ordering::Release);
+            assert!(!tick(&mut scheduler, &shared, &mut grip, &mut host, at(10_510)).unwrap());
+        }
         assert!(finish(&shared, &mut grip, Ok(()), false).error.is_none());
         let r = radio.lock().unwrap();
         assert_eq!(r.writes.last().unwrap().0, GripLevel::ZERO);
         assert_eq!(r.zero_attempts, 1);
         assert!(r.terminal);
+        let marker = if zero_position {
+            "receiver_zero_position_process_pcm_selftest"
+        } else {
+            "receiver_dynamic_process_pcm_selftest"
+        };
         println!(
-            "receiver_dynamic_process_pcm_selftest=passed hardware=false fresh_batches={fresh_batches} processed_frames={samples} nonzero_changes={write_count} distinct={distinct_count} span_ms={} max_gap_ms={}",
+            "{marker}=passed hardware=false fresh_batches={fresh_batches} processed_frames={samples} nonzero_changes={write_count} distinct={distinct_count} span_ms={} max_gap_ms={}",
             span.as_millis(),
             max_gap.as_millis()
         );
@@ -1712,5 +1764,6 @@ pub(super) mod tests {
         receiver_output_owner_settings_contention_holds_zero_with_fresh_pcm_only_recovery();
         receiver_output_owner_high_rate_publication_does_not_starve_paced_latest_output();
         receiver_checked_process_pcm_dynamic_ten_seconds_without_replay();
+        receiver_zero_position_checked_process_pcm_dynamic_until_thirty_second_deadline();
     }
 }
