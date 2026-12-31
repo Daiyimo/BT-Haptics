@@ -496,6 +496,38 @@
           "FLYDIGI_DS_NEUTRAL_BARRIER require_ack_before_arm=true hardware_output=false disarmed_confirmations>=3"
         ]
       }
+    },
+    {
+      "id": "FLYDIGI-RAW-LAB-01",
+      "requirement": "独立显式lab-raw-probe的同原owner raw观察只接收READY后6秒内有效帧，查询500ms在实际WriteFile前约束，禁止迟到/未知回复及未确认应用后的复投、抢权、虚假归零或原状态确认。五flags/holder重查并以新鲜一次性许可提交；普通、日用、接收器实验实际x64 PE必须拒绝raw且不含raw独占确认、READY、报表内容。自动门禁只串行运行软件测试、静态读取独立原始输入实验PE及其他三类PE，不启动raw程序或物理设备；独立候选禁止嵌入播放器。 完整开启写后的正常取消若原owner的首个确认仍明确有效，须先确认并仅一次安全恢复、禁止READY；未决确认不再查询、不清除、不假确认。",
+      "mustPass": {
+        "engine": [
+          "win::flydigi_raw::tests::real_probe_restore_requires_confirmed_original_holder_and_nonraw_flags",
+          "win::flydigi_raw::tests::real_probe_failed_enable_already_original_and_preenabled_end_state_never_write_restore",
+          "win::flydigi_raw::tests::real_probe_six_second_deadline_rechecks_after_identity_and_rejects_late_input",
+          "win::flydigi_raw::tests::raw_query_absolute_deadline_rejects_late_reply_and_expired_submission",
+          "win::flydigi_raw::tests::raw_query_unresolved_reply_fences_same_owner_and_never_accepts_late_response",
+          "win::flydigi_raw::tests::raw_enable_submitted_unknown_and_unconfirmed_delayed_application_never_retry_or_certify",
+          "win::flydigi_raw::tests::raw_pre_enable_rechecks_all_flags_and_fresh_grant_is_single_use",
+          "win::flydigi_raw::tests::reusable_raw_session_unconfirmed_set_drop_never_queries_or_restores",
+          "win::direct_vendor::tests::raw_query_final_writefile_guard_rejects_expired_identity_check_and_bounds_wait",
+          "win::flydigi_raw::tests::raw_completed_enable_cancel_before_or_during_confirmation_restores_once_without_ready",
+          "win::flydigi_raw::tests::raw_cancelled_completed_enable_unresolved_confirmation_never_requeries_or_clears"
+        ],
+        "packaging": [
+          "__main__.ContractTest.test_raw_feature_pe_isolation_refuses_wrong_or_truncated_images_before_execution",
+          "__main__.ContractTest.test_raw_feature_software_suite_is_serial_and_missing_named_case_fails"
+        ],
+        "nonrawOrdinary": [
+          "exclusive raw CLI disabled; no raw READY/observation/confirmation/report markers; PE x64"
+        ],
+        "nonrawDaily": [
+          "exclusive raw CLI disabled; no raw READY/observation/confirmation/report markers; PE x64"
+        ],
+        "nonrawReceiverLab": [
+          "exclusive raw CLI disabled; no raw READY/observation/confirmation/report markers; PE x64"
+        ]
+      }
     }
   ],
   "manual": [

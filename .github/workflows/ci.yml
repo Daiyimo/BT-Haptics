@@ -23,6 +23,8 @@ jobs:
       - name: Check and test Rust components
         run: |
           ./tools/build-engine.ps1
+          python -X utf8 -B tools/acceptance_contract.py nonraw-engine engine/target/release/bt-haptics-engine.exe --variant ordinary
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($project in 'engine','desktop','padlink') {
             $manifest = "$project/Cargo.toml"
             cargo fmt --manifest-path $manifest -- --check
@@ -30,7 +32,7 @@ jobs:
             cargo clippy --locked --manifest-path $manifest --all-targets -- -D warnings
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          cargo check --locked --manifest-path engine/Cargo.toml --features lab-raw-probe
+          cargo clippy --locked --manifest-path engine/Cargo.toml --no-default-features --features lab-raw-probe --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Compile/lint the optional receiver lab independently, never ship it in the player.
           cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets --features lab-receiver-grip -- -D warnings

@@ -40,6 +40,8 @@ try {
     $initial = Get-BuildSourceState
     if ($initial.Dirty) { throw 'Source worktree is dirty. Commit or create an isolated clean candidate before packaging.' }
     & ./tools/build-engine.ps1
+    & $Python -X utf8 -B tools/acceptance_contract.py nonraw-engine "$ProjectRoot/engine/target/release/bt-haptics-engine.exe" --variant ordinary
+    if ($LASTEXITCODE) { throw 'Ordinary raw feature isolation failed before any engine execution.' }
     # A failed contract must stop publication before any existing root launcher is touched.
     & $Python -X utf8 -B tools/acceptance_contract.py source
     if ($LASTEXITCODE) { throw 'Source contracts failed.' }

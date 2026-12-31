@@ -38,6 +38,7 @@ try {
     $legal = Join-Path $work 'licenses'
     & ./tools/build-engine.ps1
     $engine=Join-Path $root 'engine/target/release/bt-haptics-engine.exe'
+    Run $Python @('-B','tools/acceptance_contract.py','nonraw-engine',$engine,'--variant','ordinary')
     $before = (Get-FileHash -LiteralPath $engine).Hash
     $rustVersion = (Get-Content engine/Cargo.toml | Select-String '^version = "([^"]+)"$').Matches.Groups[1].Value
     if ($rustVersion -cne $version) { throw 'Cargo and product versions must match.' }

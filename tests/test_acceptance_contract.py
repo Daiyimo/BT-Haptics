@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -18,7 +19,87 @@ import acceptance_contract as gate
 import verify_local_launcher as launch
 
 
+def inert_engine_pe(markers):
+    # Structurally bounded PE header plus a single synthetic raw section.
+    # Inert bytes, not executable machine code; subprocess is always mocked.
+    payload = b"\0".join(markers)
+    size = max(512, (len(payload)+511)//512*512)
+    data = bytearray(512+size)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 128)
+    data[128:132] = b"PE\0\0"
+    struct.pack_into("<HH", data, 132, 0x8664, 1)
+    struct.pack_into("<H", data, 148, 240)
+    struct.pack_into("<H", data, 152, 0x20b)
+    struct.pack_into("<I", data, 212, 512)
+    struct.pack_into("<I", data, 260, 16)
+    struct.pack_into("<II", data, 408, size, 512)
+    data[512:512+len(payload)] = payload
+    return bytes(data)
+
+
+def inert_nonraw_engine(*markers):
+    return inert_engine_pe((gate.RAW_CMD_MARKER, gate.RAW_DISABLED_MARKER, *markers))
+
+
 class ContractTest(unittest.TestCase):
+    def nonraw_fixture(self, *markers):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        exe = Path(tmp.name) / "inert.exe"
+        exe.write_bytes(inert_nonraw_engine(*markers))
+        return exe
+
+    def test_raw_feature_pe_isolation_refuses_wrong_or_truncated_images_before_execution(self):
+        raw = inert_engine_pe((gate.RAW_CMD_MARKER, *gate.RAW_ONLY_MARKERS))
+        with patch.object(gate.subprocess, "run") as run:
+            gate.raw_engine_policy(raw)
+            for variant, marks in (("ordinary", ()), ("daily", (gate.DAILY_MARKER,)),
+                                   ("lab", (gate.RECEIVER_VALIDATION_MARKER,))):
+                valid = inert_nonraw_engine(*marks)
+                gate.nonraw_engine_policy(valid, variant)
+                for bad in (raw, valid[:-1], valid.replace(gate.RAW_DISABLED_MARKER, bytes(len(gate.RAW_DISABLED_MARKER))),
+                            inert_nonraw_engine(*marks, *gate.RAW_ONLY_MARKERS)):
+                    with self.assertRaises(ValueError):
+                        gate.nonraw_engine_policy(bad, variant)
+                for mark in gate.RAW_ONLY_MARKERS:
+                    with self.subTest(variant=variant, marker=mark), self.assertRaisesRegex(ValueError,"raw-only"):
+                        gate.nonraw_engine_policy(inert_nonraw_engine(*marks, mark), variant)
+            x86 = bytearray(raw); struct.pack_into("<H", x86, 132, 0x14c)
+            managed = bytearray(raw); managed[376] = 1
+            for bad in (bytes(x86),bytes(managed),raw[:-1], inert_nonraw_engine(), raw.replace(gate.RAW_CMD_MARKER, bytes(len(gate.RAW_CMD_MARKER))),
+                        inert_engine_pe((gate.RAW_CMD_MARKER, *gate.RAW_ONLY_MARKERS, gate.RAW_DISABLED_MARKER)),
+                        inert_engine_pe((gate.RAW_CMD_MARKER, *gate.RAW_ONLY_MARKERS, gate.DAILY_MARKER)),
+                        inert_engine_pe((gate.RAW_CMD_MARKER, *gate.RAW_ONLY_MARKERS, gate.RECEIVER_VALIDATION_MARKER))):
+                with self.assertRaises(ValueError):
+                    gate.raw_engine_policy(bad)
+            for marker in gate.RAW_ONLY_MARKERS:
+                with self.subTest(marker=marker), self.assertRaisesRegex(ValueError,"standalone raw"):
+                    gate.raw_engine_policy(raw.replace(marker, bytes(len(marker))))
+            with tempfile.TemporaryDirectory() as tmp:
+                exe = Path(tmp) / "inert.exe"
+                for fn, marks in ((gate.production_engine,()),(gate.daily_engine,(gate.DAILY_MARKER,)),
+                                  (gate.lab_engine,(gate.RECEIVER_VALIDATION_MARKER,))):
+                    exe.write_bytes(inert_nonraw_engine(*marks, gate.RAW_ONLY_MARKERS[1]))
+                    with self.assertRaisesRegex(ValueError,"raw-only"):
+                        fn(exe)
+            run.assert_not_called()
+
+    def test_raw_feature_software_suite_is_serial_and_missing_named_case_fails(self):
+        names = [n for row in gate.CONTRACT["contracts"] for n in row["mustPass"].get("engine",())]
+        expected = ["cargo","test","--locked","--manifest-path","engine/Cargo.toml","--no-default-features",
+                    "--features","lab-raw-probe","--","--test-threads=1"]
+        env={"TEMP":"synthetic"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(gate,"run",return_value="\n".join("test "+n+" ... ok" for n in names)) as run:
+                gate.raw_source(env)
+                run.assert_called_once_with(expected,env)
+            raw = next(row for row in gate.CONTRACT["contracts"] if row["id"]=="FLYDIGI-RAW-LAB-01")
+            for skipped in raw["mustPass"]["engine"]:
+                text="\n".join("test "+n+" ... "+("ignored" if n==skipped else "ok") for n in names)
+                with patch.object(gate,"run",return_value=text), self.assertRaisesRegex(ValueError,"missing/ignored"):
+                    gate.raw_source(env)
+
     def test_flattening_empty_suite_is_not_success(self):
         gate.validate_contract(gate.CONTRACT)
         with self.assertRaises(ValueError):
@@ -53,8 +134,8 @@ class ContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p, daily, lab = (Path(tmp) / name for name in ("fixture.bin", "daily.bin", "lab.bin"))
             p.write_bytes(b"x" * 8)
-            daily.write_bytes(gate.DAILY_MARKER)
-            lab.write_bytes(gate.RECEIVER_VALIDATION_MARKER)
+            daily.write_bytes(inert_nonraw_engine(gate.DAILY_MARKER))
+            lab.write_bytes(inert_nonraw_engine(gate.RECEIVER_VALIDATION_MARKER))
             with patch.dict(gate.CONTRACT, fullPlayerMaxBytes=7):
                 with self.assertRaisesRegex(ValueError, "budget"):
                     gate.image_policy(p)
@@ -245,7 +326,7 @@ class ContractTest(unittest.TestCase):
 
     def test_production_probe_gate_demands_explicit_rejection_not_just_exit_failure(self):
         import subprocess
-        exe = Path(__file__)
+        exe = self.nonraw_fixture()
         pulse = [str(exe.resolve()), "--flydigi-receiver-grip-probe-v1", "--software-self-test"]
         continuous = [str(exe.resolve()), "--flydigi-receiver-grip-v1", "--software-self-test"]
         host = [str(exe.resolve()), gate.HOST_FIXTURE_CMD]
@@ -285,13 +366,13 @@ class ContractTest(unittest.TestCase):
             self.assertEqual([call.args[0] for call in run.call_args_list], [pulse, continuous, host, diagnostic, daily])
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "daily.exe"
-            exe.write_bytes(gate.DAILY_MARKER)
+            exe.write_bytes(inert_nonraw_engine(gate.DAILY_MARKER))
             with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal, host_refusal, diag_refusal,
                               subprocess.CompletedProcess([], 1, "", "Usage: " + gate.DAILY_CMD)]):
                 gate.daily_engine(exe)
             with self.assertRaisesRegex(ValueError, "ordinary engine advertises"):
                 gate.production_engine(exe)
-            exe.write_bytes(gate.DAILY_MARKER + gate.RECEIVER_VALIDATION_MARKER)
+            exe.write_bytes(inert_nonraw_engine(gate.DAILY_MARKER,gate.RECEIVER_VALIDATION_MARKER))
             with self.assertRaisesRegex(ValueError, "exclusive runtime marker"):
                 gate.daily_engine(exe)
             with self.assertRaisesRegex(ValueError, "advertises daily output"):
@@ -299,7 +380,7 @@ class ContractTest(unittest.TestCase):
 
     def test_lab_runtime_must_explicitly_report_software_only(self):
         import subprocess
-        exe = Path(__file__)
+        exe = self.nonraw_fixture(b"def test_lab_runtime")
         pulse = subprocess.CompletedProcess([], 0, "receiver_lab_selftest=passed hardware=false\n", "")
         invalid = subprocess.CompletedProcess([], 0, "receiver_continuous_selftest=passed hardware=true\n", "")
         dynamic = "receiver_dynamic_process_pcm_selftest=passed hardware=false fresh_batches=1051 processed_frames=463491 nonzero_changes=207 distinct=79 span_ms=10460 max_gap_ms=80\n"

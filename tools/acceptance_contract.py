@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -15,7 +16,8 @@ CONTRACT = json.loads((ROOT / "tests/acceptance-contract.json").read_text("utf-8
 SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "desktopReceiverLab", "receiverHostIntegration",
           "engineReceiverRuntime", "desktopReceiverProcess", "receiverDailyHostIntegration", "web", "browser",
           "browserReceiverProcess", "browserReceiverLab", "packaging",
-          "dsDriverlessOrdinary", "dsDriverlessDaily", "dsDriverlessLab"}
+          "dsDriverlessOrdinary", "dsDriverlessDaily", "dsDriverlessLab",
+          "nonrawOrdinary", "nonrawDaily", "nonrawReceiverLab"}
 OEM_HASH = "923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320"
 OEM_LENGTH = 146667
 RECEIVER_VALIDATION_MARKER = b'FLYDIGI_RECEIVER_VALIDATION_READY'
@@ -25,6 +27,18 @@ PROCESS_DIAGNOSTIC_CMD = '--flydigi-process-capture-diagnostic-v1'
 DAILY_CMD = '--flydigi-receiver-process-grip-v1'
 DAILY_MARKER = b'FLYDIGI_RECEIVER_PROCESS_RUNTIME_BUILD_V1'
 DAILY_REFUSAL = 'wireless daily process output is disabled in this build'
+RAW_CMD_MARKER = b"--flydigi-raw-observation-probe-v1"
+RAW_DISABLED_MARKER = b"Real raw observation probe is disabled in this build"
+RAW_ONLY_MARKERS = (
+    b"--confirm-raw-observation",
+    b"FLYDIGI_RAW_READY duration_ms=6000",
+    b"FLYDIGI_RAW_OBSERVATION_PROBE_V1",
+    b"set_write_submitted=", b"set_write_uncertain=",
+    b"restore_write_attempted=", b"restore_write_submitted=", b"restore_write_uncertain=",
+    b"final_state_verified=",
+)
+NONRAW_SUITES = {"ordinary": "nonrawOrdinary", "daily": "nonrawDaily", "lab": "nonrawReceiverLab"}
+NONRAW_ANCHOR = "exclusive raw CLI disabled; no raw READY/observation/confirmation/report markers; PE x64"
 DAILY_HOST_TEST = 'session::tests::receiver_daily_host_monitor_real_engine_fixture'
 VIIPER_DRIVERLESS_SHA = "6bbb42ad59d633ec48744dbf373dcbfab323c9a338921bc0ca3d6c92332fb8b3"
 DS_DRIVERLESS_MARKER = ("FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true "
@@ -131,6 +145,67 @@ def rust_suites(env):
     output = run(["cargo", "test", "--locked", "--manifest-path", "engine/Cargo.toml",
                   "--features", "lab-receiver-grip"], env)
     verify("engineReceiverLab", parse_passes("engineReceiverLab", output))
+    verify("engine", parse_passes("engine", output))
+    raw_source(env)
+
+
+def raw_source(env):
+    # Run the actual same source under the explicit raw feature, with no
+    # defaults/other experimental features. Unit/integration tests are software
+    # only; skipped hardware tests remain skipped. Serial also avoids unrelated
+    # local fixture-port contention. Never dispatch the physical CLI.
+    output = run(["cargo", "test", "--locked", "--manifest-path", "engine/Cargo.toml",
+                  "--no-default-features", "--features", "lab-raw-probe",
+                  "--", "--test-threads=1"], env)
+    verify("engine", parse_passes("engine", output))
+    print("PASS dedicated lab-raw-probe serial software suite (no hardware CLI)")
+
+
+def native_engine_pe(data):
+    # Validate the actual native x64 PE before accepting feature strings.
+    # Do not load/execute the candidate. Existing embedded-bundle PE audit
+    # independently checks the identical engine bytes within each player.
+    require(len(data) >= 64 and data[:2] == b"MZ", "invalid engine PE header")
+    at = struct.unpack_from("<I", data, 60)[0]
+    require(at >= 64 and at + 24 <= len(data) and data[at:at+4] == b"PE\0\0",
+            "invalid engine PE signature")
+    machine, sections = struct.unpack_from("<HH", data, at+4)
+    optional_size = struct.unpack_from("<H", data, at+20)[0]
+    opt = at + 24
+    table = opt + optional_size
+    require(machine == 0x8664 and 0 < sections <= 96 and optional_size >= 232
+            and table + 40 * sections <= len(data)
+            and struct.unpack_from("<H", data, opt)[0] == 0x20b,
+            "engine is not a complete x64 PE32+")
+    headers = struct.unpack_from("<I", data, opt + 60)[0]
+    directories = struct.unpack_from("<I", data, opt+108)[0]
+    require(table + 40 * sections <= headers <= len(data) and directories >= 15
+            and data[opt+224:opt+232] == bytes(8), "invalid native engine PE layout")
+    for section in range(sections):
+        size, offset = struct.unpack_from("<II", data, table + section*40 + 16)
+        require(size == 0 or headers <= offset <= len(data)-size, "truncated engine PE section")
+
+
+def nonraw_engine_policy(data, variant):
+    native_engine_pe(data)
+    require(variant in NONRAW_SUITES, "unknown nonraw engine variant")
+    require(RAW_CMD_MARKER in data and RAW_DISABLED_MARKER in data
+            and not any(marker in data for marker in RAW_ONLY_MARKERS),
+            "nonraw PE lacks explicit raw refusal or contains raw-only capability")
+    expected = (DAILY_MARKER if variant == "daily" else RECEIVER_VALIDATION_MARKER if variant == "lab" else None)
+    require(all((marker in data) == (marker == expected)
+                for marker in (DAILY_MARKER, RECEIVER_VALIDATION_MARKER)),
+            "nonraw PE variant marker mismatch")
+    verify(NONRAW_SUITES[variant], {NONRAW_ANCHOR})
+
+
+def raw_engine_policy(data):
+    native_engine_pe(data)
+    require(RAW_CMD_MARKER in data and RAW_DISABLED_MARKER not in data
+            and all(marker in data for marker in RAW_ONLY_MARKERS)
+            and DAILY_MARKER not in data and RECEIVER_VALIDATION_MARKER not in data,
+            "standalone raw PE must contain only the explicit raw observation feature markers")
+    print("PASS standalone raw PE static feature boundary (not launched, no hardware)")
 
 
 def image_policy(player, bounded=True):
@@ -158,6 +233,7 @@ def candidate_image_policy(player, engine, variant):
     expected, forbidden = ((DAILY_MARKER, RECEIVER_VALIDATION_MARKER) if variant == "daily"
                            else (RECEIVER_VALIDATION_MARKER, DAILY_MARKER))
     require(expected in data and forbidden not in data, "candidate engine variant does not match selected packaging")
+    nonraw_engine_policy(data, variant)
 
 
 def explicit_refusal(engine, cmd, refusal, args=()):
@@ -184,6 +260,7 @@ def production_engine(engine):
     data = engine.read_bytes()
     require(RECEIVER_VALIDATION_MARKER not in data and DAILY_MARKER not in data,
             "ordinary engine advertises experimental wireless readiness")
+    nonraw_engine_policy(data, "ordinary")
     reject_lab_routes(engine)
     explicit_refusal(engine, DAILY_CMD, DAILY_REFUSAL)
 
@@ -192,6 +269,7 @@ def daily_engine(engine):
     data = engine.read_bytes()
     require(DAILY_MARKER in data and RECEIVER_VALIDATION_MARKER not in data,
             "daily engine missing its exclusive runtime marker or contains validation marker")
+    nonraw_engine_policy(data, "daily")
     reject_lab_routes(engine)
     # Parsing an EMPTY invocation must not build any lease or open hardware.
     p = subprocess.run([str(engine.resolve(strict=True)), DAILY_CMD], timeout=5,
@@ -227,6 +305,7 @@ def lab_engine(engine):
     data = engine.read_bytes()
     require(RECEIVER_VALIDATION_MARKER in data and DAILY_MARKER not in data,
             "separate validation engine lacks its readiness marker or advertises daily output")
+    nonraw_engine_policy(data, "lab")
     explicit_refusal(engine, DAILY_CMD, DAILY_REFUSAL)
     for cmd, marker in (
         ("--flydigi-receiver-grip-probe-v1", "receiver_lab_selftest=passed hardware=false"),
@@ -372,6 +451,12 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     subs = cli.add_subparsers(dest="phase", required=True)
     subs.add_parser("source")
+    subs.add_parser("raw-source")
+    raw = subs.add_parser("raw-engine")
+    raw.add_argument("engine", type=Path)
+    nonraw = subs.add_parser("nonraw-engine")
+    nonraw.add_argument("engine", type=Path)
+    nonraw.add_argument("--variant", required=True, choices=tuple(NONRAW_SUITES))
     lab = subs.add_parser("lab-engine")
     lab.add_argument("engine", type=Path)
     daily = subs.add_parser("daily-engine")
@@ -397,6 +482,15 @@ def main():
     validate_contract(CONTRACT)
     if args.phase == "source":
         source()
+    elif args.phase == "raw-source":
+        work = ROOT / "artifacts"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="raw-contract-fixtures-", dir=work) as tmp:
+            raw_source({"TEMP": tmp, "TMP": tmp, "TMPDIR": tmp})
+    elif args.phase == "raw-engine":
+        raw_engine_policy(args.engine.read_bytes())
+    elif args.phase == "nonraw-engine":
+        nonraw_engine_policy(args.engine.read_bytes(), args.variant)
     elif args.phase == "lab-engine":
         lab_engine(args.engine)
         lab_host(args.engine)
