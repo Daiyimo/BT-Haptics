@@ -82,6 +82,8 @@ try {
     if ($LASTEXITCODE) { throw 'Bridge ABI check failed' }
     & $tool --test-output "$PWD/engine/target/release/bt-haptics-engine.exe"
     if ($LASTEXITCODE) { throw 'Bridge output dry run failed' }
+    & $Python -B tools/acceptance_contract.py ds-driverless $tool "$ProjectRoot/engine/target/release/bt-haptics-engine.exe" $dll --variant ordinary --report (Join-Path $output 'audit/flydigi-ds-driverless.json')
+    if ($LASTEXITCODE) { throw 'Actual linked Flydigi driverless DS contract failed.' }
     Build-Desktop $player $bridge $LocalArtDir
     $exe = Join-Path $player 'BT-Haptics.exe'
     $hash = (Get-FileHash -LiteralPath $exe).Hash
@@ -173,6 +175,7 @@ try {
         receiverLabEngineBuildInfo='audit/receiver-lab-engine-build-info.json'; receiverRuntimeEngineBuildInfo='audit/receiver-runtime-engine-build-info.json'
         browserContract='browser-contract/report.json'; manualHardware='not verified by software gates'
         padlinkBuildInfo='audit/padlink-build-info.json'; padlinkSha256=$padInfo.sha256
+        flydigiDsSoftware='audit/flydigi-ds-driverless.json'
     } | ConvertTo-Json | Set-Content (Join-Path $output 'BUILD-INFO.json') -Encoding utf8
     Get-FileHash -LiteralPath $exe
 } finally { Pop-Location }

@@ -134,6 +134,7 @@ jobs:
             ${{ runner.temp }}/wireless-candidates/**/audit/bundle-inventory.json
             ${{ runner.temp }}/wireless-candidates/**/audit/engine-build-info.json
             ${{ runner.temp }}/wireless-candidates/**/audit/padlink-build-info.json
+            ${{ runner.temp }}/wireless-candidates/**/audit/flydigi-ds-driverless.json
             ${{ runner.temp }}/wireless-candidates/**/browser-contract/report.json
           if-no-files-found: error
       - name: Upload tested release files

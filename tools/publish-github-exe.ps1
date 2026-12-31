@@ -52,6 +52,8 @@ try {
     Run $preview @('--loopback-test',$library,'--engine',$engine)
     Run $Python @('tests/usbip_loopback.py',$engine,$library)
     Run $preview @('--test-output',$engine)
+    $dsReport=Join-Path $audit 'flydigi-ds-driverless.json'
+    Run $Python @('-B','tools/acceptance_contract.py','ds-driverless',$preview,$engine,$library,'--variant','ordinary','--report',$dsReport)
     Build-Desktop $player $bridge
     $exe=Join-Path $player 'BT-Haptics.exe'
     if ((Get-FileHash -LiteralPath $engine).Hash -ne $before) { throw "Rust binary changed during publish: $engine" }
@@ -79,9 +81,9 @@ try {
     [ordered]@{
         variant='full'; version=$version; commit=$commit; dirty=$dirty
         executable=$name; sha256=(Get-FileHash -LiteralPath "$ship/$name").Hash.ToLowerInvariant()
-        embeddedSha256=$hashes; padlinkBuild=$padInfo; rustPackage=$rustVersion; rustToolchain=(Get-Content engine/rust-toolchain.toml | Select-String '^channel = "([^"]+)"$').Matches.Groups[1].Value
+        embeddedSha256=$hashes; padlinkBuild=$padInfo; flydigiDsSoftware=(Get-Content -LiteralPath $dsReport -Raw|ConvertFrom-Json); rustPackage=$rustVersion; rustToolchain=(Get-Content engine/rust-toolchain.toml | Select-String '^channel = "([^"]+)"$').Matches.Groups[1].Value
         viiper='v0.7.0-asb14'; viiperLogPatchSha256=(Get-FileHash -LiteralPath 'third_party/libviiper/bth-sized-log.patch').Hash.ToLowerInvariant(); go='1.26.12'; llvmMingw='20260826-ucrt-x86_64'
-    } | ConvertTo-Json | Set-Content -LiteralPath $info -Encoding utf8NoBOM
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $info -Encoding utf8NoBOM
     Copy-Item -LiteralPath $info -Destination $legal
     Run $Python @('tools/bridge_source.py',"$ship/BT-Haptics-$version-source.zip",'--vendor',$vendor,'--info',$info)
     Run $Python @('tools/public_release.py','licenses',$legal,"$ship/BT-Haptics-$version-runtime-licenses.zip")

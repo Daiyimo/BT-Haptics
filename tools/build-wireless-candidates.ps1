@@ -73,6 +73,8 @@ try {
         if (Test-Path -LiteralPath $dest) { throw "Existing candidate untouched: $dest" }
         $player=Join-Path $dest 'player'
         if ((Confirm-PadLinkBuild $candidateBridge $sourceState).sha256 -ne $padInfo.sha256) { throw 'Source-built PadLink changed.' }
+        & $Python -B tools/acceptance_contract.py ds-driverless $pad $engine $dll --variant $variant --report (Join-Path $dest 'audit/flydigi-ds-driverless.json')
+        if ($LASTEXITCODE) { throw "Actual linked $variant Flydigi driverless DS contract failed." }
         Build-WirelessDesktop $player $candidateBridge $engine $variant $target
         $exe=Join-Path $player 'BT-Haptics.exe'
         & $Python -X utf8 -B tools/acceptance_contract.py candidate-player $exe $engine --variant $variant
@@ -99,6 +101,7 @@ try {
             engineFeatures=@($engineFeatures);desktopFeatures=$desktopFeatures.Split(',');embedded=$inventory;
             inventory='audit/bundle-inventory.json';engineBuildInfo='audit/engine-build-info.json';browserContract='browser-contract/report.json';
             padlinkBuildInfo='audit/padlink-build-info.json';padlinkSha256=$padInfo.sha256;
+            flydigiDsSoftware='audit/flydigi-ds-driverless.json';
             physicalAcceptance='not performed for this candidate; requires fresh user authorization'
         } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dest 'BUILD-INFO.json') -Encoding utf8
         Get-Content -LiteralPath (Join-Path $dest 'BUILD-INFO.json')

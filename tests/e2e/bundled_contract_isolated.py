@@ -152,6 +152,44 @@ class MockBrowser:
         return route.fulfill(json=obj, headers={"ETag": '"fixture"'})
 
 
+def isolation_recovery_view(browser, page, check):
+    # Only the injected synthetic status is involved; never read a local
+    # isolation journal or invoke a recovery program. A rejected status poll
+    # is simulated before fetch reaches the network, avoiding real API errors.
+    calls_before = list(browser.calls)
+    reason = "本次启动时的自动恢复结果：隔离记录未通过校验。"
+    hint = "启动时桥接构建不同。请使用开启隔离时的原构建；即使版本号相同也可能不同。"
+    browser.status["isolationRecovery"] = {"reason": reason, "buildHint": hint}
+    panel = page.locator("#isolationRecovery")
+    ui.wait_until(page, """()=>!document.getElementById('isolationRecovery').hidden &&
+      document.getElementById('isolationRecoveryReason').textContent===%s &&
+      document.getElementById('isolationRecoveryBuild').textContent===%s"""
+      % (json.dumps(reason,ensure_ascii=False),json.dumps(hint,ensure_ascii=False)))
+    text = panel.inner_text()
+    visible = panel.is_visible() and all(word in text for word in
+        ("上次的手柄隔离恢复尚未确认", "原构建", "前 32 位", "--recover-isolation", "isolation.json.bak", "阻止")) and not panel.locator("button").count()
+    page.evaluate("""()=>{window.__bthRecoveryOriginalFetch=window.fetch;
+      window.fetch=function(input,...args){
+        const path=new URL(typeof input==='string'||input instanceof URL?input:input.url,location.href).pathname;
+        if(path==='/api/status')return Promise.reject(new Error('synthetic status disconnect'));
+        return window.__bthRecoveryOriginalFetch.call(this,input,...args);
+      };}""")
+    try:
+        ui.wait_until(page, """async()=>{const {state}=await import('/state.js');return state.serviceDisconnected}""")
+        # Even when a hypothetical later status would have cleared the banner,
+        # it is not authoritative while the actual poll is disconnected.
+        browser.status["isolationRecovery"] = None
+        retained = panel.is_visible() and page.locator("#isolationRecoveryReason").inner_text()==reason and page.locator("#isolationRecoveryBuild").inner_text()==hint
+    finally:
+        page.evaluate("""()=>{window.fetch=window.__bthRecoveryOriginalFetch;delete window.__bthRecoveryOriginalFetch;}""")
+    ui.wait_until(page, """async()=>{const {state}=await import('/state.js');return !state.serviceDisconnected &&
+       document.getElementById('isolationRecovery').hidden &&
+       document.getElementById('isolationRecoveryReason').textContent==='' &&
+       document.getElementById('isolationRecoveryBuild').textContent===''}""")
+    check("isolation recovery notice survives simulated disconnect and only fresh status dismisses it",
+          visible and retained and panel.is_hidden() and browser.calls==calls_before)
+
+
 def ordinary_views(browser, base, token, check, issues, out, photo):
     ui.check_apex5_mapped_ui(browser, base, token, check, issues, out, photo, "IG_02", False)
     ui.check_apex5_mapped_ui(browser, base, token, check, issues, out, photo, "IG_00", True)
@@ -170,6 +208,7 @@ def ordinary_views(browser, base, token, check, issues, out, photo):
     check("reload defaults to basic and remembers guide", not page.locator("#quickGuide").is_visible()
           and page.locator("#basicPanel").is_visible() and not page.locator("#audioPanels").is_visible()
           and page.locator(".project-link").get_attribute("href") == "https://github.com/Daiyimo/BT-Haptics")
+    isolation_recovery_view(browser, page, check)
     icon = page.request.get(base + "/app-icon.ico")
     check("legacy favicon URL also serves the launcher icon", icon.status == 200 and
           page.request.get(base + "/favicon.ico").body() == icon.body() == (ui.ROOT / "src/BT-Haptics.Web/tray.ico").read_bytes())
@@ -321,6 +360,7 @@ def candidate_views(browser, base, token, check, issues):
               len([body for path,body in browser.calls if path=="/api/session/start"]) == 1 and
               browser.status["session"]["state"] == "stopped" and not browser.status["session"]["workerActive"])
     receiver_startup_views(browser, page, check, d)
+    isolation_recovery_view(browser, page, check)
     page.context.close()
 
 

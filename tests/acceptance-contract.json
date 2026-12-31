@@ -437,6 +437,59 @@
           "__main__.ContractTest.test_rc27_archived_page_stop_requires_real_active_output_and_subjective_not_rf"
         ]
       }
+    },
+    {
+      "id": "ISOLATION-02",
+      "requirement": "尚未确认的HidHide隔离恢复继续阻断新会话/马达/回报率写入，识别有限已知原因与备份、原构建（相同版本重发不等价）；不泄露原始标识、不给假恢复确认，断连保留提示、仅新鲜状态可清除，不在网页执行恢复工具。",
+      "mustPass": {
+        "desktop": [
+          "isolation_recovery::tests::isolation_diagnostics_classifies_only_known_messages",
+          "isolation_recovery::tests::isolation_diagnostics_backup_only_same_version_rebuilt_never_claims_recovered",
+          "http::tests::pending_isolation_blocks_restart_motor_and_report_rate_writes"
+        ],
+        "web": [
+          "isolation recovery status survives disconnect and only fresh status clears it"
+        ],
+        "browser": [
+          "isolation recovery notice survives simulated disconnect and only fresh status dismisses it"
+        ],
+        "browserReceiverProcess": [
+          "isolation recovery notice survives simulated disconnect and only fresh status dismisses it"
+        ],
+        "browserReceiverLab": [
+          "isolation recovery notice survives simulated disconnect and only fresh status dismisses it"
+        ]
+      }
+    },
+    {
+      "id": "FLYDIGI-DS-PREVIEW-01",
+      "requirement": "仅合成输入/反馈在同一owner、固定ASB与验证过的VIIPER DLL attach=false桥闭环中测试；保留九个精确33B输入oracle及终态不复活。各独立角色新鲜度、PCM零权威、源水位防重放、真实原0x21/0x22不近似机械wall、颜色黑/释放仅预览；先撤销无效输入后原owner恢复，绝不推导真实DS/机械/灯光/HID输出支持。",
+      "mustPass": {
+        "engine": [
+          "win::flydigi_raw::tests::reusable_raw_session_stales_on_non_state_and_restores_only_once",
+          "win::flydigi_raw::tests::reusable_raw_session_competing_owner_and_uncertain_restore_never_retry"
+        ],
+        "padlink": [
+          "flydigi_fusion::tests::actual_feedback_software_route",
+          "flydigi_fusion::tests::supplement_requires_same_owner_fresh_and_bounded",
+          "flydigi_fusion::tests::mechanical_preview_is_independent_and_pcm_replay_after_expiry_is_rejected",
+          "flydigi_fusion::tests::integrated_owner_revokes_stale_input_feedback_and_never_revives_terminal",
+          "flydigi_fusion::tests::source_change_requires_new_independent_role_stamps",
+          "flydigi_fusion::tests::complex_mechanical_modes_are_never_flattened_to_static_wall"
+        ],
+        "packaging": [
+          "__main__.ContractTest.test_linked_flydigi_driverless_requires_pinned_dll_nine_oracles_and_terminal_cleanup"
+        ],
+        "dsDriverlessOrdinary": [
+          "FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true fresh_recovery=true terminal_no_rearm=true hardware_output=false"
+        ],
+        "dsDriverlessDaily": [
+          "FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true fresh_recovery=true terminal_no_rearm=true hardware_output=false"
+        ],
+        "dsDriverlessLab": [
+          "FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true fresh_recovery=true terminal_no_rearm=true hardware_output=false"
+        ]
+      }
     }
   ],
   "manual": [

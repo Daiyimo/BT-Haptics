@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "tests/acceptance-contract.json").read_text("utf-8"))
 SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "desktopReceiverLab", "receiverHostIntegration",
           "engineReceiverRuntime", "desktopReceiverProcess", "receiverDailyHostIntegration", "web", "browser",
-          "browserReceiverProcess", "browserReceiverLab", "packaging"}
+          "browserReceiverProcess", "browserReceiverLab", "packaging",
+          "dsDriverlessOrdinary", "dsDriverlessDaily", "dsDriverlessLab"}
 OEM_HASH = "923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320"
 OEM_LENGTH = 146667
 RECEIVER_VALIDATION_MARKER = b'FLYDIGI_RECEIVER_VALIDATION_READY'
@@ -25,6 +26,13 @@ DAILY_CMD = '--flydigi-receiver-process-grip-v1'
 DAILY_MARKER = b'FLYDIGI_RECEIVER_PROCESS_RUNTIME_BUILD_V1'
 DAILY_REFUSAL = 'wireless daily process output is disabled in this build'
 DAILY_HOST_TEST = 'session::tests::receiver_daily_host_monitor_real_engine_fixture'
+VIIPER_DRIVERLESS_SHA = "6bbb42ad59d633ec48744dbf373dcbfab323c9a338921bc0ca3d6c92332fb8b3"
+DS_DRIVERLESS_MARKER = ("FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true "
+                        "complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true "
+                        "fresh_recovery=true terminal_no_rearm=true hardware_output=false")
+DS_DRIVERLESS_CLEANUP = "PASS: Flydigi mock-only DS software loopback (attach=false, no HID/XInput/device)"
+DS_DRIVERLESS_SUITES = {"ordinary": "dsDriverlessOrdinary", "daily": "dsDriverlessDaily", "lab": "dsDriverlessLab"}
+
 
 
 def require(condition, message):
@@ -296,6 +304,48 @@ def lab_host(engine, daily=False):
     print(f"PASS real host IPC software integration: lab engine SHA256 {before}")
 
 
+def verify_driverless_ds(output, variant):
+    # Do not accept a substring, duplicate/conflicting marker, a partial
+    # oracle or an apparent success before actual producer/bridge cleanup.
+    lines = output.splitlines()
+    integrated = [line for line in lines if line.startswith("FLYDIGI_DS_INTEGRATED_PREVIEW")]
+    stages = [line for line in lines if line.startswith("FLYDIGI_MOCK_STAGE_CHECKS")]
+    expected = (r"FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true "
+                r"terminal_polls=(\d+) native_feedback_roles=verified_fake zero_barriers=verified_fake "
+                r"raw_lifecycle=verified_fake")
+    stage = re.fullmatch(expected, stages[0]) if len(stages) == 1 else None
+    require(integrated == [DS_DRIVERLESS_MARKER] and stage is not None and int(stage[1]) >= 3
+            and lines.count(DS_DRIVERLESS_CLEANUP) == 1
+            and lines.index(DS_DRIVERLESS_MARKER) < lines.index(stages[0]) < lines.index(DS_DRIVERLESS_CLEANUP),
+            "linked driverless DS evidence missing integrated roles, 9 ASB oracles or terminal attach=false cleanup")
+    verify(DS_DRIVERLESS_SUITES[variant], set(integrated))
+    return int(stage[1])
+
+
+def driverless_ds(padlink, engine, dll, variant, report):
+    # Always the fixed synthetic script and audited library; no real endpoint,
+    # HID/driver attach, game capture, user isolation record or force commands.
+    padlink, engine, dll = (p.resolve(strict=True) for p in (padlink, engine, dll))
+    report = report.resolve()
+    require(not report.exists(), "existing driverless report left untouched")
+    require(variant in DS_DRIVERLESS_SUITES, "unknown driverless candidate variant")
+    files = {"padlink": padlink, "engine": engine, "viiper": dll}
+    before = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k,v in files.items()}
+    require(before["viiper"] == VIIPER_DRIVERLESS_SHA, "driverless DLL digest is not the pinned source-built VIIPER")
+    output = run([str(padlink), "--flydigi-ds-mock-loopback", str(dll), str(engine),
+                  "--confirm-driverless-software-loopback"], timeout=25)
+    polls = verify_driverless_ds(output, variant)
+    require(before == {k: hashlib.sha256(v.read_bytes()).hexdigest() for k,v in files.items()},
+            "linked driverless component changed during verification")
+    report.parent.mkdir(parents=True, exist_ok=True)
+    with report.open("x", encoding="utf8") as f:
+        json.dump({"schema": 1, "variant": variant, "hardwareOutput": False, "attach": False,
+                   "sha256": before, "exactAsb": 9, "terminalPolls": polls,
+                   "integratedMarker": DS_DRIVERLESS_MARKER, "cleanupMarker": DS_DRIVERLESS_CLEANUP},
+                  f, ensure_ascii=False, indent=2)
+    print(f"PASS actual linked driverless DS {variant}: {before}; no hardware output or driver attach")
+
+
 def verify_browser(report, player, variant="ordinary"):
     result = json.loads(report.read_text("utf8"))
     require(result.get("summary") == "PASS" and result.get("issues") == [], "E2E failed or missing")
@@ -317,6 +367,12 @@ def main():
     lab.add_argument("engine", type=Path)
     daily = subs.add_parser("daily-engine")
     daily.add_argument("engine", type=Path)
+    ds = subs.add_parser("ds-driverless")
+    ds.add_argument("padlink", type=Path)
+    ds.add_argument("engine", type=Path)
+    ds.add_argument("dll", type=Path)
+    ds.add_argument("--variant", required=True, choices=tuple(DS_DRIVERLESS_SUITES))
+    ds.add_argument("--report", type=Path, required=True)
     browser = subs.add_parser("browser")
     browser.add_argument("report", type=Path)
     browser.add_argument("player", type=Path)
@@ -338,6 +394,8 @@ def main():
         lab_host(args.engine, daily=True)
     elif args.phase == "daily-engine":
         daily_engine(args.engine)
+    elif args.phase == "ds-driverless":
+        driverless_ds(args.padlink, args.engine, args.dll, args.variant, args.report)
     elif args.phase == "browser":
         verify_browser(args.report, args.player, args.variant)
     elif args.phase == "candidate-player":
