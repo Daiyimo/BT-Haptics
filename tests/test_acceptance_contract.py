@@ -175,13 +175,17 @@ class ContractTest(unittest.TestCase):
 
     def test_real_host_fixture_requires_exact_executed_case_and_distinct_engine_evidence(self):
         ok = f"test {gate.HOST_FIXTURE_TEST} ... ok\n"
-        normal = "FLYDIGI_RECEIVER_HOST_IPC_TEST mode=normal hardware=false synthetic_nonzero=8 synthetic_zero=1 lease_revoked=no\n"
-        failure = "FLYDIGI_RECEIVER_HOST_IPC_TEST mode=failure hardware=false synthetic_nonzero=8 synthetic_zero=1 lease_revoked=yes\n"
+        normal = "FLYDIGI_RECEIVER_HOST_IPC_TEST mode=normal hardware=false synthetic_nonzero=8 synthetic_zero=1 lease_revoked=no terminal_zero=1 same_owner=true\n"
+        failure = "FLYDIGI_RECEIVER_HOST_IPC_TEST mode=failure hardware=false synthetic_nonzero=8 synthetic_zero=1 lease_revoked=yes terminal_zero=1 same_owner=true\n"
         with contextlib.redirect_stdout(io.StringIO()):
             gate.verify_host_evidence(ok + normal + failure)
+            gate.verify_host_evidence(ok + normal.replace("synthetic_zero=1","synthetic_zero=2") + failure)
             for wrong in (ok + normal, ok + normal + normal, ok + normal + failure.replace("yes", "no"),
                           ok + normal + failure.replace("hardware=false", "hardware=true"),
-                          ok + normal + failure.replace("synthetic_zero=1", "synthetic_zero=0")):
+                          ok + normal + failure.replace("synthetic_zero=1", "synthetic_zero=0"),
+                          ok + normal + failure.replace("synthetic_zero=1", "synthetic_zero=9"),
+                          ok + normal + failure.replace("terminal_zero=1", "terminal_zero=0"),
+                          ok + normal + failure.replace("same_owner=true", "same_owner=false")):
                 with self.assertRaisesRegex(ValueError, "terminal revocation evidence"):
                     gate.verify_host_evidence(wrong)
             with self.assertRaisesRegex(ValueError, "missing/ignored"):

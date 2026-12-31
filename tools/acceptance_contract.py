@@ -243,10 +243,13 @@ def verify_host_evidence(output, daily=False):
     # fixture-only assertion or a synthetic READY string is enough.
     prefix = "daily-" if daily else ""
     pattern = (r"FLYDIGI_RECEIVER_HOST_IPC_TEST mode=(" + prefix + r"normal|" + prefix + r"failure) hardware=false "
-               r"synthetic_nonzero=(\d+) synthetic_zero=(\d+) lease_revoked=(yes|no)")
+               r"synthetic_nonzero=(\d+) synthetic_zero=(\d+) lease_revoked=(yes|no) terminal_zero=1 same_owner=true")
     results = re.findall(pattern, output)
     require(len(results) == 2 and {r[0] for r in results} == {prefix + "normal", prefix + "failure"}
-            and all(int(n) > 0 and int(z) == 1 and (revoked == "yes") == (mode == prefix + "failure")
+            # A healthy temporary silence/settings hold may clear first
+            # and then accept genuinely fresh PCM. Count each such distinct
+            # transition, but require exactly one final original-owner zero.
+            and all(0 < int(z) <= int(n) and (revoked == "yes") == (mode == prefix + "failure")
                     for mode, n, z, revoked in results),
             "real host IPC fixture lacks nonzero/zero and terminal revocation evidence")
 

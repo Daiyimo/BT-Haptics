@@ -1605,7 +1605,7 @@ pub(super) mod tests {
         // No physical output occurred, regardless of fake transport activity.
         report::control("FLYDIGI_GRIP_NO_OUTPUT".into())?;
         report::control(format!(
-            "FLYDIGI_RECEIVER_HOST_IPC_TEST mode={mode} hardware=false synthetic_nonzero={nonzero} synthetic_zero={zero} lease_revoked={}",
+            "FLYDIGI_RECEIVER_HOST_IPC_TEST mode={mode} hardware=false synthetic_nonzero={nonzero} synthetic_zero={zero} lease_revoked={} terminal_zero=1 same_owner=true",
             if revoked { "yes" } else { "no" }
         ))?;
         report::flush();

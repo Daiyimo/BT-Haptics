@@ -564,7 +564,7 @@ export function sourceModeStartBlocker(profile, device) {
     const unavailable = flydigiReadOnlyOutput(device);
     if (unavailable) return unavailable.reason;
     if (capabilityControls(device).caps.receiverProcessEligible && profile.flydigiInputSource !== "process")
-      return "无线日用候选只支持明确指定进程。请选择播放器或游戏进程，不会回退全电脑声音。";
+      return "无线日用候选只支持明确指定进程。请选择播放器或游戏进程；音源为所选进程及其子进程树，不会回退全电脑声音。";
     if (!["custom", "deep"].includes(sourceModeOf(profile)))
       return "飞智 APEX 5 仅支持自定义/深感双握把连续音频；全感、纯通、适配器输入及其他来源模式不会启动输出。";
   }
