@@ -1,6 +1,6 @@
 [package]
 name = "bt-desktop"
-version = "1.3.0-rc.23"
+version = "1.3.0-rc.24"
 edition = "2024"
 license = "GPL-3.0-only"
 default-run = "BT-Haptics"
