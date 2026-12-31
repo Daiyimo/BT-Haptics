@@ -85,7 +85,7 @@ fn title(v: &Value) -> Option<String> {
     if s.is_empty()||s.len()>512||s.chars().any(|c|c.is_control()||matches!(c,'\u{00ad}'|'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')){return None}
     Some(s.into())
 }
-fn safe_executable(value: &str) -> Option<String> {
+pub(crate) fn safe_executable(value: &str) -> Option<String> {
     let s = value.trim();
     if s.len() < 5
         || s.len() > 128
@@ -118,6 +118,8 @@ fn safe_executable(value: &str) -> Option<String> {
             | "retroarch.exe"
             | "yuzu.exe"
             | "ryujinx.exe"
+            | "ryujinx.ava.exe"
+            | "cemu.exe"
     ) {
         return None;
     }
@@ -192,7 +194,7 @@ pub(crate) fn known_local_catalog_path() -> Result<std::path::PathBuf, &'static 
     };
     Ok(path.join(r"Flydigi Space Station\Configs\Controller\Trigger\adapterTriggerGames.json"))
 }
-fn safe_components(path: &std::path::Path) -> Result<(), &'static str> {
+pub(crate) fn safe_components(path: &std::path::Path) -> Result<(), &'static str> {
     for p in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
         let meta = std::fs::symlink_metadata(p).map_err(|_| "catalog path unavailable")?;
         if super::is_reparse_or_symlink(&meta) {
@@ -201,7 +203,10 @@ fn safe_components(path: &std::path::Path) -> Result<(), &'static str> {
     }
     Ok(())
 }
-fn checked_final_name(file: &std::fs::File, path: &std::path::Path) -> Result<(), &'static str> {
+pub(crate) fn checked_final_name(
+    file: &std::fs::File,
+    path: &std::path::Path,
+) -> Result<(), &'static str> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
@@ -272,8 +277,14 @@ pub(crate) fn load(root: &std::path::Path) -> Result<Vec<GameMetadata>, &'static
         Ok(_) => {}
     }
     let raw = bounded_read(&path)?;
-    let rows: Vec<GameMetadata> =
+    let mut rows: Vec<GameMetadata> =
         serde_json::from_slice(&raw).map_err(|_| "saved catalog invalid")?;
+    // RC17 accepted these shared emulators. Keep the old library readable,
+    // but never treat either process as a specific game.
+    for row in &mut rows {
+        row.matching_executables
+            .retain(|n| !matches!(n.as_str(), "cemu.exe" | "ryujinx.ava.exe"));
+    }
     if !validate_saved(&rows) {
         return Err("saved catalog invalid");
     }

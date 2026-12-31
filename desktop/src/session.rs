@@ -912,6 +912,9 @@ impl Session {
                     _ => return Err(config::invalid("不支持的北通音源。")),
                 }
             }
+            if audio_scope == Some("process") {
+                status["gameTargetIdentity"] = request["audioProcessId"].clone();
+            }
             status["audioSourceScope"] = json!(audio_scope);
             status["engine"] = json!(label(&device, &profile));
             let link = Link::audio(&name)?;
@@ -985,6 +988,7 @@ impl Session {
                 );
                 cmd.arg("--game-process").arg(game);
                 status["dsGameBound"] = json!(true);
+                status["gameTargetIdentity"] = json!(game);
             } else {
                 status["dsGameBound"] = json!(false);
             }
@@ -1516,6 +1520,7 @@ impl Run {
                     "sourceMode",
                     "audioSourceScope",
                     "flydigiRequestedSource",
+                    "gameTargetIdentity",
                 ] {
                     self.status[k] = before[k].clone()
                 }

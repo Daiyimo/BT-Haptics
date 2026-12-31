@@ -184,7 +184,7 @@ pub async fn serve(State(app): State<Arc<App>>, req: Request) -> Response {
         String::new()
     };
     let policy = format!(
-        "default-src 'none'; script-src 'self'{inline}; style-src 'self'{inline}; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        "default-src 'none'; script-src 'self'{inline}; style-src 'self'{inline}; img-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     );
     for (name, value) in [
         ("content-security-policy", policy.as_str()),
@@ -464,6 +464,15 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
         ) => {
             let _audio_list = app.begin_audio_list()?;
             return Ok(Json(probe::list(action)?).into_response());
+        }
+        ("GET", ["games", "running"]) => {
+            return Ok(Json(game_detection::snapshot(root)?).into_response());
+        }
+        ("GET", ["games", "process-icon", key]) => {
+            use base64::Engine;
+            let icon = game_detection::icon(root, key)?
+                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+            return Ok(Json(json!({"ico":icon})).into_response());
         }
         ("GET", ["games", "flydigi-catalog"]) => {
             let rows = flydigi_catalog::load(&app.root).map_err(config::invalid)?;

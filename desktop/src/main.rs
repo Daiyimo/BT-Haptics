@@ -9,6 +9,7 @@ mod config;
 mod flydigi_catalog;
 #[path = "../../engine/src/flydigi_lease.rs"]
 mod flydigi_lease;
+mod game_detection;
 mod hardware;
 mod http;
 mod platform;
