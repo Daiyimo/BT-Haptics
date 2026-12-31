@@ -16,6 +16,7 @@ export function updateFlydigiGripStyleControl(device = editableDevice()) {
   row.hidden = !supported;
   select.disabled = !supported || activeSession() || state.loading || state.saving
     || sourceModeOf(state.profile) === "pure";
+  const receiverProcess=capabilityControls(device).caps.receiverProcessEligible===true;
   const source = $("flydigiInputSource");
   const native = device?.brand!=="flydigi" && device?.nativeRhythm===true && device?.direct===true && ["rhythm","adaptive"].includes($("audioResponse").value) && state.profile?.adapterInput!==true;
   const sourceRow=$("setupSourceRow");
@@ -25,10 +26,10 @@ export function updateFlydigiGripStyleControl(device = editableDevice()) {
     source.disabled=!visible||!!activeSession()||state.loading||state.saving||state.busy;
     for(const key of ["rear","apex-ring","telemetry"]) {
       const option=source.querySelector('[value="'+key+'"]');
-      if(option) option.disabled=sourceModeOf(state.profile)!=="custom"||(key==="telemetry"&&!supported);
+      if(option) option.disabled=receiverProcess||sourceModeOf(state.profile)!=="custom"||(key==="telemetry"&&!supported);
     }
     const system=source.querySelector('[value="system"]');
-    if(system)system.disabled=!supported&&$("audioResponse").value==="adaptive";
+    if(system)system.disabled=receiverProcess||(!supported&&$("audioResponse").value==="adaptive");
   }
   if(source?.value==="telemetry") select.disabled=true;
   select.title = activeSession() ? "先停止当前音频会话，再切换层次风格" : "";
@@ -178,8 +179,8 @@ export function updateAudioResponseControls() {
   const racing = response === "forza";
   const blend = isBlending();
   const adaptive = response === "adaptive" || blend;
-  const directFlydigi = response === "continuous" && controls.caps.directGripEligible === true;
-  const typedTelemetry=directFlydigi&&$("flydigiInputSource")?.value==="telemetry";
+  const directFlydigi = response === "continuous" && (controls.caps.directGripEligible === true || controls.caps.receiverProcessEligible===true);
+  const typedTelemetry=directFlydigi&&!controls.caps.receiverProcessEligible&&$("flydigiInputSource")?.value==="telemetry";
   $("audioBlend").hidden = !["rhythm", "adaptive"].includes(response);
   $("blendControl").hidden = !blend;
   $("blendHint").textContent = !blend ? "用同一份声音同时计算节拍与游戏冲击，按比例合成各通道的反馈。"
@@ -231,7 +232,9 @@ export function updateAudioResponseControls() {
     : response === "rhythm"
     ? "开启音效优先可减弱居中的歌声，保留鼓点。轻击过弱时可关闭。冲刺后仍有余震时，可开启扳机「按住才输出」。"
     : "连续模式仅启用音频握把，需要唯一匹配的 XInput 手柄。切回原生模式时恢复原来的开关。";
-  if (controls.caps.directGripEligible) $("audioResponseHint").textContent =
+  if (controls.caps.receiverProcessEligible) $("audioResponseHint").textContent =
+    "无线日用候选：仅指定进程双握把连续音频，最多15分钟，强度≤26/255；扳机/DS未开放。";
+  else if (controls.caps.directGripEligible) $("audioResponseHint").textContent =
     "飞智 direct HID 双握把：动态包络提取、持续伴奏抑制与短击优先，单侧幅值上限64/255；非真实多轨或独立载波，机械扳机和DS另行验证。";
   if(typedTelemetry) $("audioResponseHint").textContent="公开 Forza UDP 遥测只使用双握把增益；声音滤波、频段和门限不会改变遥测，切回音频仍保留原设置。";
   updateGripControls();

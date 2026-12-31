@@ -145,6 +145,11 @@ export async function saveProfile() {
   const device = selectedDevice();
   const mode = state.mode;
   if (!hasModeProfile(mode) || !device || state.loading || state.saving || state.resetting) return false;
+  if(mode==="audio" && activeSession() && state.activeDevice?.id===device.id &&
+      (state.session?.receiverProcess===true || state.session?.receiverValidation===true)){
+    toast("先停止无线握把会话，再保存触觉设置。",true);
+    return false;
+  }
   const edit = state.editRevision;
   const selection = state.loadRevision;
   const path = `/api/devices/${device.settingsKey ?? device.pid}/${mode === "audio" ? "profile" : "dualsense"}`;

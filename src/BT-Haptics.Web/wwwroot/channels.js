@@ -11,7 +11,7 @@ export const effectFields = ["impact", "tail", "recoil", "damping", "separation"
 export function flydigiGripStyleAvailable(device) {
   const controls = capabilityControls(device);
   return device?.brand === "flydigi" && device?.provider === "flydigi"
-    && controls.trusted && controls.caps.directGripEligible;
+    && controls.trusted && (controls.caps.directGripEligible || controls.caps.receiverProcessEligible);
 }
 
 export function flydigiGripStyle(value) {

@@ -122,7 +122,8 @@ function hasPhysicalInput(device) {
 }
 
 function isFlydigiDirect(device) {
-  return capabilityControls(device).caps.directGripEligible === true;
+  const caps=capabilityControls(device).caps;
+  return caps.directGripEligible === true || caps.receiverProcessEligible === true;
 }
 
 function flydigiGripOnly(profile) {
@@ -539,7 +540,7 @@ export function preserveActiveSourceMode(next, current, device) {
 export function flydigiReadOnlyOutput(device) {
   if (device?.brand !== "flydigi" && device?.provider !== "flydigi") return null;
   const { caps } = capabilityControls(device);
-  if (caps.directGripEligible) return null;
+  if (caps.directGripEligible || caps.receiverProcessEligible) return null;
   const transport = caps.trusted ? caps.evidence?.transport : "unknown";
   if (caps.receiverPulseSample) return {
     label: "无线常规输出未开放",
@@ -562,6 +563,8 @@ export function sourceModeStartBlocker(profile, device) {
   if (device?.brand === "flydigi" || device?.provider === "flydigi") {
     const unavailable = flydigiReadOnlyOutput(device);
     if (unavailable) return unavailable.reason;
+    if (capabilityControls(device).caps.receiverProcessEligible && profile.flydigiInputSource !== "process")
+      return "无线日用候选只支持明确指定进程。请选择播放器或游戏进程，不会回退全电脑声音。";
     if (!["custom", "deep"].includes(sourceModeOf(profile)))
       return "飞智 APEX 5 仅支持自定义/深感双握把连续音频；全感、纯通、适配器输入及其他来源模式不会启动输出。";
   }

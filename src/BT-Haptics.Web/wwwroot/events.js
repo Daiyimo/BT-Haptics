@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Daiyimo
 import { download, request, toast } from "./api.js";
 import { bindReceiverValidation } from "./receiver-validation.js";
+import { prepareReceiverProcess } from "./receiver-process.js";
 import { bindApexProvider } from "./apex-provider.js";
 import { renderBlendRatio, updateAudioResponseControls, updateModeAvailability, renderMixSummary, syncGripRoute, updateResistanceControls } from "./audio-controls.js";
 import { effectFields, commonChannel, loadChannel, readProfileFromForm, sanitizeProfileForDevice, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
@@ -74,10 +75,29 @@ export async function toggleSession() {
       }
       // The service rescans and checks the exact device ID under the start lock.
       const tag = state.profileTags[mode];
+      let receiver = {};
+      if (mode === "audio" && capabilityControls(device).caps.receiverProcessEligible) {
+        if (scope !== "process" || !audioProcessId || !tag) return;
+        const target={deviceId:device.id,audioProcessId,bindingRevision:device.receiverProcessGrip.bindingRevision};
+        const current=()=>!activeSession()&&!document.hidden&&!$("workspace")?.hidden
+          && state.mode===mode && state.loadRevision===selection && state.editRevision===edit
+          && state.profileTags[mode]===tag && selectedDevice()?.id===target.deviceId
+          && selectedDevice()?.receiverProcessGrip?.bindingRevision===target.bindingRevision
+          && capabilityControls(selectedDevice()).caps.receiverProcessEligible
+          && state.audioProcessId===target.audioProcessId && audioSourceScope()==="process" && !sourceTargetBlocked();
+        const grant=await prepareReceiverProcess(target,current,(action,body)=>request("/api/session/receiver-process/"+action,
+          {method:"POST",headers:{"If-Match":tag},body:JSON.stringify(body)}));
+        if (!grant) return;
+        if (!current()) {
+          await request("/api/session/receiver-process/cancel",{method:"POST",body:JSON.stringify({confirmation:grant})}).catch(()=>{});
+          return;
+        }
+        receiver={outputRoute:"receiverProcessV1",receiverBindingRevision:target.bindingRevision,receiverConfirmation:grant};
+      }
       await request("/api/session/start", {
         method: "POST",
         headers: tag ? { "If-Match": tag } : {},
-        body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id, audioSourceScope: scope,
+        body: JSON.stringify({ pid: device.pid, mode, deviceId: device.id, audioSourceScope: scope,...receiver,
           ...(mode === "dualsense" && { isolatePhysical, ...(dsTarget&&dsTarget!=="manual"&&{dsGameProcessId:dsTarget}) }), ...(audioProcessId && { audioProcessId }), ...(rear && { rearEndpointId:rear.id, rearChannelMask:rear.mask }), ...(ring && {apexMappingName:ring.mapping,apexProducerIdentity:ring.identity}),...(telemetry||{}) })
       });
     }

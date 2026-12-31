@@ -81,12 +81,14 @@ export function renderSaveState() {
   const dirty = state.dirty.has(state.mode);
   const ready = hasModeProfile();
   const missingTarget = !state.demo && !selectedDevice() && !!state.selectedId;
+  const receiverRun=activeSession() && state.mode==="audio" && state.activeDevice?.id===state.selectedId &&
+    (state.session?.receiverProcess===true || state.session?.receiverValidation===true);
   const status = $("saveState");
   status.textContent = missingTarget ? "设备已断开 · 草稿已保留"
     : state.demo ? "仅供演示" : state.loading ? "正在读取配置" : !ready ? "配置未加载"
-    : state.saving ? "正在保存" : dirty ? "有未保存修改" : "配置已保存";
+    : receiverRun ? "停止无线会话后再调参或保存" : state.saving ? "正在保存" : dirty ? "有未保存修改" : "配置已保存";
   status.classList.toggle("dirty", dirty);
-  $("saveProfile").disabled = state.demo || missingTarget || !ready || state.loading || state.saving || state.resetting || !dirty;
+  $("saveProfile").disabled = receiverRun || state.demo || missingTarget || !ready || state.loading || state.saving || state.resetting || !dirty;
   $("basicSave").disabled = $("saveProfile").disabled;
   $("resetProfile").disabled = missingTarget || !ready || state.loading || state.saving || state.resetting || activeSession() || state.motorTesting;
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;

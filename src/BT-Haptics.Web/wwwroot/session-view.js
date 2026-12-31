@@ -4,6 +4,7 @@ import { request } from "./api.js";
 import { renderReceiverValidation } from "./receiver-validation.js";
 import { renderApexProvider, managedApexTargetAllowed } from "./apex-provider.js";
 import { syncResponsePicker, updateFlydigiGripStyleControl, updateModeAvailability, updateSourceModeControls } from "./audio-controls.js";
+import { hardwareCapabilities } from "./hardware-capabilities.js";
 import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
 import { runningResult, runningSuggestion, safeGameName } from "./game-detection-model.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
@@ -553,7 +554,7 @@ export function renderSession(session) {
   $("livePanel").classList.toggle("idle", session.state === "stopped" && !state.serviceDisconnected);
   renderSetupPlayback();
   const gain = $("playbackGain");
-  gain.disabled = otherTarget || virtual || racing || !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
+  gain.disabled = session.receiverProcess===true || session.receiverValidation===true || otherTarget || virtual || racing || !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
   $("audioGainWarning").hidden = virtual || racing || !session.running || session.playbackGain <= 6;
   $("resetPlaybackGain").disabled = gain.disabled;
   if (state.gainEditRevision === null || state.gainEditRevision !== session.playbackRevision) {
@@ -643,7 +644,7 @@ export function renderSession(session) {
     : pureSource ? "物理直通 · 无需启动"
     : readOnly ? readOnly.label : sourceBlock ? "来源模式不可用"
     : gameOnly() ? (state.dirty.has("audio") ? "保存原生模式" : "游戏控制震动")
-    : state.mode === "dualsense" ? (dsGameBlocked()?"请先重新选择游戏":dsGameTarget()&&dsGameTarget()!=="manual"?"启动 DualSense（游戏绑定）":"启动 DualSense 兼容") : systemSourceBlocked() ? "请先明确选择音源" : ($("audioResponse").value === "forza" || usesTelemetry()) ? "启动遥测" : audioSourceScope() === "system" ? "开始全电脑音频" : usesLegacyAdapter() ? "启动专用适配器" : usesGameAudio() ? "启动指定进程触觉" : "启动音频震动";
+    : state.mode === "dualsense" ? (dsGameBlocked()?"请先重新选择游戏":dsGameTarget()&&dsGameTarget()!=="manual"?"启动 DualSense（游戏绑定）":"启动 DualSense 兼容") : systemSourceBlocked() ? "请先明确选择音源" : ($("audioResponse").value === "forza" || usesTelemetry()) ? "启动遥测" : audioSourceScope() === "system" ? "开始全电脑音频" : usesLegacyAdapter() ? "启动专用适配器" : usesGameAudio() ? (hardwareCapabilities(editableDevice()).receiverProcessEligible ? "启动无线指定进程 · 15分钟" : "启动指定进程触觉") : "启动音频震动";
   const device = editableDevice();
   const dsState = currentDsDecision(device);
   applyDsDecision(dsState);
