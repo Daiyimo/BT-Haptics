@@ -532,7 +532,11 @@ impl GripDriver {
             Self::Receiver(s) => s.take_successful_writes(),
         }
     }
-    fn finish(self, result: super::Result<()>) -> super::Result<()> {
+    fn finish(
+        self,
+        result: super::Result<()>,
+        #[cfg(feature = "receiver-runtime")] expected_producer_stop: impl FnOnce(&str) -> bool,
+    ) -> super::Result<()> {
         match self {
             Self::Wired(mut grip) => {
                 grip.stop(Instant::now());
@@ -551,7 +555,7 @@ impl GripDriver {
                 result
             }
             #[cfg(feature = "receiver-runtime")]
-            Self::Receiver(mut s) => s.finish(result),
+            Self::Receiver(mut s) => s.finish(result, expected_producer_stop),
         }
     }
 }
@@ -1360,23 +1364,22 @@ fn run_common(
     })();
     // The receiver worker must finish/zero even if this PCM thread is
     // suspended. Only the unique owner reports its real cleanup result.
-    let result = grip.finish(run_result);
-    #[cfg(feature = "receiver-runtime")]
-    if let (Some(policy), Err(error)) = (receiver_policy, &result)
-        && expected_receiver_stop(
-            policy,
-            &error.to_string(),
-            session.explicit_stop_parent_alive(),
-            process_target
-                .as_ref()
-                .is_some_and(|target| !target.exited()),
-        )
-    {
-        // Driver::finish returns an owner failure before the producer's
-        // result, so an unconfirmed zero/other output fault cannot be masked.
-        return Ok(());
-    }
-    result
+    grip.finish(
+        run_result,
+        #[cfg(feature = "receiver-runtime")]
+        |error| {
+            receiver_policy.is_some_and(|policy| {
+                expected_receiver_stop(
+                    policy,
+                    error,
+                    session.explicit_stop_parent_alive(),
+                    process_target
+                        .as_ref()
+                        .is_some_and(|target| !target.exited()),
+                )
+            })
+        },
+    )
 }
 
 #[cfg(test)]

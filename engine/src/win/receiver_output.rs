@@ -494,6 +494,14 @@ fn finish_with<O: OutputTransport>(
             "FLYDIGI_RECEIVER_OUTPUT_FINAL {}",
             grip.dispatch_diagnostic()
         ));
+        if let Some(fault) = grip.terminal_fault() {
+            // A late asynchronous observer failure must reach the host as a
+            // sticky event, independently of stderr and the zero verdict.
+            let _ = super::super::report::control(format!(
+                "FLYDIGI_RECEIVER_TERMINAL_FAULT {}",
+                fault.code()
+            ));
+        }
         shared.report_terminal(marker, error.as_deref());
     }
     shared
@@ -731,14 +739,33 @@ impl Driver {
             let _ = t.join();
         }
     }
-    pub(super) fn finish(&mut self, result: super::super::Result<()>) -> super::super::Result<()> {
+    pub(super) fn finish(
+        &mut self,
+        result: super::super::Result<()>,
+        expected_producer_stop: impl FnOnce(&str) -> bool,
+    ) -> super::super::Result<()> {
         self.stop();
-        if let Some(Finished { error: Some(error) }) = &self.completion {
-            return Err(error.clone().into());
-        }
-        result
+        classify_final_result(self.completion.as_ref(), result, expected_producer_stop)
     }
 }
+/// Only a successful unique owner may allow classification of a producer
+/// racing with the same STOP event. A prior owner fault can never be
+/// reclassified by a STOP event that arrived later on the capture thread.
+fn classify_final_result(
+    owner: Option<&Finished>,
+    producer: super::super::Result<()>,
+    expected_producer_stop: impl FnOnce(&str) -> bool,
+) -> super::super::Result<()> {
+    match owner {
+        Some(Finished { error: Some(error) }) => Err(error.clone().into()),
+        Some(Finished { error: None }) => match producer {
+            Err(error) if expected_producer_stop(&error.to_string()) => Ok(()),
+            other => other,
+        },
+        None => Err("FLYDIGI_RECEIVER_OUTPUT_JOIN_TIMEOUT: no terminal owner result".into()),
+    }
+}
+
 impl Drop for Driver {
     fn drop(&mut self) {
         self.stop();
@@ -815,6 +842,10 @@ pub(super) mod tests {
         // A vendor read-only query may defer a write; no backlog.
         busy: bool,
         notice: Option<mpsc::Sender<GripLevel>>,
+        terminal_fault: Option<ProbeError>,
+        zero_race: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+        after_zero_race: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+        terminal_checks: u32,
     }
     struct Fake(Arc<Mutex<Radio>>);
     impl OutputTransport for Fake {
@@ -841,7 +872,34 @@ pub(super) mod tests {
         fn terminal_stop(&mut self) {
             self.0.lock().unwrap().terminal = true;
         }
+        fn terminal_result(&mut self) -> Result<(), ProbeError> {
+            let race = {
+                let mut radio = self.0.lock().unwrap();
+                assert!(radio.terminal);
+                radio.terminal_checks += 1;
+                radio.after_zero_race.take()
+            };
+            if let Some((start, done)) = race {
+                start.send(()).unwrap();
+                done.recv_timeout(Duration::from_secs(1)).unwrap();
+            }
+            self.0
+                .lock()
+                .unwrap()
+                .terminal_fault
+                .clone()
+                .map_or(Ok(()), Err)
+        }
         fn write_grip(&mut self, level: GripLevel, now: Instant) -> Result<Instant, ProbeError> {
+            let race = if level.is_zero() {
+                self.0.lock().unwrap().zero_race.take()
+            } else {
+                None
+            };
+            if let Some((start, done)) = race {
+                start.send(()).unwrap();
+                done.recv_timeout(Duration::from_secs(1)).unwrap();
+            }
             let mut radio = self.0.lock().unwrap();
             if level.is_zero() {
                 radio.zero_attempts += 1;
@@ -2127,6 +2185,162 @@ pub(super) mod tests {
         }
     }
 
+    #[cfg_attr(test, test)]
+    fn receiver_terminal_stop_concurrent_observer_fault_cannot_be_normalized_and_zero_remains_unique()
+     {
+        // Active owner, explicit live-host stop, actual concurrent synthetic
+        // read-only watcher. Exercise fault before zero, during zero, and
+        // after zero but before the terminal verdict is published.
+        for case in 0..6 {
+            let t = Instant::now();
+            let shared = Shared::default();
+            let radio = Arc::new(Mutex::new(Radio::default()));
+            let mut host = Host::default();
+            let mut grip = session(Arc::clone(&radio), &host, t);
+            let mut scheduler = Scheduler::new(t, 1);
+            assert!(shared.ready(ReadyWindow::new(t, ReceiverPolicy::DailyProcess15m)));
+            if case != 5 {
+                assert!(shared.offer(permit(&host, t, [26, 5])));
+                assert!(tick(&mut scheduler, &shared, &mut grip, &mut host, t).unwrap());
+            }
+            let mut worker = None;
+            let code = match case {
+                0 => None,
+                1 => Some("FLYDIGI_RECEIVER_REPAIRED"),
+                2 => Some("FLYDIGI_RECEIVER_PNP_STALE"),
+                3 => Some("FLYDIGI_RECEIVER_MONITOR_STOP"),
+                4 => Some("FLYDIGI_GRIP_IO_CANCEL_UNCONFIRMED"),
+                5 => Some("FLYDIGI_RECEIVER_UID_STALE"),
+                _ => unreachable!(),
+            };
+            if let Some(code) = code {
+                let (start, go) = mpsc::channel();
+                let (done, ack) = mpsc::channel();
+                let thread_radio = Arc::clone(&radio);
+                worker = Some(thread::spawn(move || {
+                    go.recv().unwrap();
+                    let mut r = thread_radio.lock().unwrap();
+                    if case == 1 {
+                        assert!(!r.terminal);
+                        assert_eq!(r.zero_attempts, 0);
+                    }
+                    if case >= 2 {
+                        assert!(r.terminal);
+                    }
+                    if case == 2 {
+                        assert_eq!(r.zero_attempts, 0);
+                    }
+                    if case == 3 {
+                        assert_eq!(r.writes.last().unwrap().0, GripLevel::ZERO);
+                    }
+                    if case == 4 {
+                        assert_eq!(r.zero_attempts, 1);
+                    }
+                    if case == 5 {
+                        assert!(r.writes.is_empty());
+                    }
+                    r.terminal_fault =
+                        Some(session_error(code, "synthetic asynchronous terminal fault"));
+                    drop(r);
+                    done.send(()).unwrap();
+                }));
+                match case {
+                    1 => {
+                        start.send(()).unwrap();
+                        ack.recv_timeout(Duration::from_secs(1)).unwrap();
+                    }
+                    2 => radio.lock().unwrap().zero_race = Some((start, ack)),
+                    3..=5 => radio.lock().unwrap().after_zero_race = Some((start, ack)),
+                    _ => unreachable!(),
+                }
+                if case == 4 {
+                    radio.lock().unwrap().uncertain = true;
+                }
+            }
+            let end = finish_with(
+                &shared,
+                &mut grip,
+                Err("FLYDIGI_DIRECT_LEASE_REVOKED".into()),
+                false,
+                |e| expected_receiver_stop(ReceiverPolicy::DailyProcess15m, e, true, true),
+            );
+            if let Some(worker) = worker {
+                worker.join().unwrap();
+            }
+            if let Some(code) = code {
+                assert_eq!(grip.terminal_fault().unwrap().code(), code);
+                if case == 4 {
+                    assert!(end.error.unwrap().contains("CLEAR_UNCONFIRMED"));
+                    assert!(grip.zero_uncertain());
+                } else {
+                    assert!(end.error.unwrap().starts_with(code));
+                }
+                assert_eq!(grip.state(), SessionState::Faulted);
+            } else {
+                assert!(end.error.is_none());
+                assert_eq!(grip.state(), SessionState::Stopped);
+            }
+            // Calling stop a second time cannot reopen, re-read or re-zero.
+            grip.stop(t + Duration::from_millis(1));
+            let r = radio.lock().unwrap();
+            assert_eq!(r.terminal_checks, 1);
+            assert_eq!(r.zero_attempts, u32::from(case != 5));
+            if case == 4 {
+                assert_eq!(r.writes.len(), 1);
+            } else if case == 5 {
+                assert!(r.writes.is_empty());
+            } else {
+                assert_eq!(
+                    r.writes.iter().map(|w| w.0).collect::<Vec<_>>(),
+                    [GripLevel::new(26, 5), GripLevel::ZERO]
+                );
+            }
+            assert!(!shared.offer(permit(&host, t + Duration::from_millis(10), [26, 26])));
+        }
+        println!(
+            "receiver_terminal_stop_race_selftest=passed hardware=false zero_priority=true fault_preserved=true"
+        );
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_late_producer_stop_cannot_reclassify_prior_owner_fault() {
+        let owner_err = Finished {
+            error: Some("FLYDIGI_DIRECT_LEASE_REVOKED".into()),
+        };
+        let error = classify_final_result(
+            Some(&owner_err),
+            Err("FLYDIGI_DIRECT_LEASE_REVOKED".into()),
+            |_| panic!("late producer must not classify owner failure"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "FLYDIGI_DIRECT_LEASE_REVOKED");
+        let watchdog = Finished {
+            error: Some("FLYDIGI_RECEIVER_REPAIRED".into()),
+        };
+        assert!(
+            classify_final_result(Some(&watchdog), Ok(()), |_| true)
+                .unwrap_err()
+                .to_string()
+                .contains("REPAIRED")
+        );
+        let owner_ok = Finished { error: None };
+        assert!(
+            classify_final_result(
+                Some(&owner_ok),
+                Err("FLYDIGI_RECEIVER_HOST_STOP".into()),
+                |e| expected_receiver_stop(ReceiverPolicy::DailyProcess15m, e, true, true)
+            )
+            .is_ok()
+        );
+        assert!(
+            classify_final_result(Some(&owner_ok), Err("AUDIO_PROCESS_EXITED".into()), |e| {
+                expected_receiver_stop(ReceiverPolicy::DailyProcess15m, e, true, true)
+            })
+            .is_err()
+        );
+        assert!(classify_final_result(None, Ok(()), |_| true).is_err());
+    }
+
     // Compiled only into the explicitly gated lab executable. This invokes
     // exactly the same synthetic scheduler/transport tests as cargo test,
     // including a real concurrent freeze. It never opens a Windows device.
@@ -2148,5 +2362,7 @@ pub(super) mod tests {
         receiver_daily_owner_after_thirty_seconds_lost_authority_stops_without_rearm();
         receiver_daily_explicit_stop_finishes_only_after_original_zero_and_never_masks_uncertainty(
         );
+        receiver_terminal_stop_concurrent_observer_fault_cannot_be_normalized_and_zero_remains_unique();
+        receiver_late_producer_stop_cannot_reclassify_prior_owner_fault();
     }
 }
