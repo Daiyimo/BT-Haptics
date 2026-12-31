@@ -57,3 +57,6 @@ FLYDIGI-DS-PREVIEW-01：复用同一RawSession/输入owner及ASB反馈预览，�
 FLYDIGI-RAW-LAB-01：RC28 后单独 raw 观察安全修订，原265项全部保留。新增11个精确安全用例，覆盖同原owner/全部flags/holder、6秒绝对观察绝不采用迟到帧、500ms查询截止与真实WriteFile前判断、未决0x10/未知应用0x11永不复投、开启前新鲜单次授权及析构不恢复未确认开启、完整开启后取消必须在同原owner确认并安全恢复一次而不发READY、确认未决则绝不复投；新增两项惰性打包/软件执行负测试与普通、日用、接收器实验的三个真实PE静态拒绝锚，共281定义。源码门禁实际额外用 `--no-default-features --features lab-raw-probe -- --test-threads=1` 执行公共engine契约，receiver-lab也不得跳过公共engine锚；这不是执行raw真实入口。三个包装变体分别要求真实原生x64 PE具有明确raw-disabled字符串，不含raw独占确认、就绪、报告字段；引擎与最终内嵌PE仍由原审计证明同一实际字节。静态标记检查是目前编译分支的验收证据，不是任意二进制的语义证明，不代替源码审查。
 
 独立raw候选仅以 `tools/build-raw-probe.ps1 -ExpectedCommit <clean-40-hex> -OutputRoot <fresh-local-directory-outside-checkout>` 构建（不属于常规玩家发布）：同一冻结源码、离线锁定依赖、两个全新独立release target，/Brepro及路径映射、静态x64和互斥标记、严格软件回归与Clippy、相同SHA和大小后才生成独立raw-engine-build-info.json及日志哈希；任何不一致均拒绝出验收清单。脚本不运行任何raw程序或物理入口，无玩家/驱动/设备权限、没有根EXE替换、不得嵌入普通/日用/接收器实验或GitHub Release；真机需独立用户当前授权。单独raw候选验收不是历史物理通过。
+
+
+FLYDIGI-RAW-EVIDENCE-01：新增一项只读脱敏历史实物合同，保留原281个具名定义，合计282。两次分别授权的固定6秒有线 APEX5 原生输入观察绑定精确固件、独立 lab 候选与 clean 源码 SHA；第一次用户未及按扳机，零变化不能当失败或成功；第二次用户确实分别操作，左右独立/同时及各自0..255已观测。两次均原 owner 恢复并确认原状态，0残留引擎；第一次退出码未取得不得补造0。自动测试只检查历史聚合数据、恢复证据、授权范围及禁止升格结论，绝不执行实体入口或重新授权。见 [有线原生报告历史证据](flydigi-raw-probe.md#2026-12-31-独立有线-raw-only-历史实物验收)。

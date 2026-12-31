@@ -1,0 +1,158 @@
+{
+  "schema": "bt-wired-raw-observation-evidence-v1",
+  "candidate": {
+    "version": "1.3.0-rc.28",
+    "feature": "lab-raw-probe",
+    "sourceCommit": "46671aecd04f8647ff7d557592fa27b041411f85",
+    "dirty": false,
+    "defaultFeatures": false,
+    "lockedOfflineReproducible": true,
+    "engineSha256": "B309638254B1FF3DF36009C2E4CB41BDFB255EFAF683A84B7A7C302A01913763",
+    "engineBytes": 2243072,
+    "eligibleForPlayerOrRelease": false
+  },
+  "scope": {
+    "date": "2026-12-31",
+    "model": "APEX5",
+    "type": 128,
+    "firmware": "7.0.4.5",
+    "firmwareEvidence": "strict live INFO gate passed before READY",
+    "vidPid": "37D7:2501",
+    "transport": "unique wired USB",
+    "interface": "MI_02 COL01 FFA0:0001",
+    "descriptorBytes": [
+      32,
+      32,
+      0
+    ],
+    "observationWindowMs": 6000,
+    "separateExplicitAuthorizationPerRun": true,
+    "recordedRawInput": false,
+    "evidencePurpose": "historical acceptance only"
+  },
+  "runs": [
+    {
+      "name": "first-raw-stream-only",
+      "startedUtc": "2026-12-31T09:19:19.1658184Z",
+      "completedUtc": "2026-12-31T09:19:25.5006610Z",
+      "reportSha256": "937278C8C940E9D1C9B2BC3F331BB10F76821CA802D032865286B497645F33D2",
+      "result": "OK",
+      "exitCode": null,
+      "stderrBytes": 0,
+      "ready": true,
+      "elapsedMs": 6000,
+      "validFrames": 3288,
+      "freshHz": 548.0,
+      "basicButtonsSeen": 0,
+      "leftTriggerChanged": false,
+      "rightTriggerChanged": false,
+      "distinctStateSamples": 7,
+      "leftOnlyFrames": 0,
+      "rightOnlyFrames": 0,
+      "bothTriggerFrames": 0,
+      "leftTriggerMinMax": [
+        0,
+        0
+      ],
+      "rightTriggerMinMax": [
+        0,
+        0
+      ],
+      "neutralSamples": 1167,
+      "axisActiveFrames": [
+        2121,
+        2121,
+        1906,
+        441
+      ],
+      "userPerformedTriggerSequenceAfterReady": false,
+      "userFeedback": "did not have time to operate after READY",
+      "recovery": {
+        "rawAlreadyEnabled": false,
+        "rawChanged": true,
+        "setWriteSubmitted": true,
+        "setWriteUncertain": false,
+        "setWriteOk": true,
+        "readbackOk": true,
+        "restoreAttempted": true,
+        "restoreWriteAttempted": true,
+        "restoreWriteSubmitted": true,
+        "restoreWriteUncertain": false,
+        "restoreWriteOk": true,
+        "restoreReadbackOk": true,
+        "restoreUncertain": false,
+        "finalStateVerified": true,
+        "sameDeviceStartedAfter": true,
+        "remainingEngineProcesses": 0
+      }
+    },
+    {
+      "name": "second-independent-triggers",
+      "startedUtc": "2026-12-31T09:23:05.6265620Z",
+      "completedUtc": "2026-12-31T09:23:11.9319938Z",
+      "reportSha256": "49B3A891F443CADDDE9BFA6E64E0A91E4E08D6C48C33F0AAC53D623F595EA42C",
+      "completionSha256": "33BD86547C7FCB663946323EABA4FEEA82935027A1CC7DCACDAA4F6F4A296EA1",
+      "result": "OK",
+      "exitCode": 0,
+      "stderrBytes": 0,
+      "ready": true,
+      "elapsedMs": 6001,
+      "validFrames": 3194,
+      "freshHz": 532.2,
+      "basicButtonsSeen": 0,
+      "leftTriggerChanged": true,
+      "rightTriggerChanged": true,
+      "distinctStateSamples": 177,
+      "leftOnlyFrames": 827,
+      "rightOnlyFrames": 779,
+      "bothTriggerFrames": 525,
+      "leftTriggerMinMax": [
+        0,
+        255
+      ],
+      "rightTriggerMinMax": [
+        0,
+        255
+      ],
+      "neutralSamples": 208,
+      "axisActiveFrames": [
+        0,
+        0,
+        2029,
+        2942
+      ],
+      "userPerformedTriggerSequenceAfterReady": true,
+      "userFeedback": "confirmed pressing LT, RT and both in sequence",
+      "recovery": {
+        "rawAlreadyEnabled": false,
+        "rawChanged": true,
+        "setWriteSubmitted": true,
+        "setWriteUncertain": false,
+        "setWriteOk": true,
+        "readbackOk": true,
+        "restoreAttempted": true,
+        "restoreWriteAttempted": true,
+        "restoreWriteSubmitted": true,
+        "restoreWriteUncertain": false,
+        "restoreWriteOk": true,
+        "restoreReadbackOk": true,
+        "restoreUncertain": false,
+        "finalStateVerified": true,
+        "sameDeviceStartedAfter": true,
+        "remainingEngineProcesses": 0
+      }
+    }
+  ],
+  "claims": {
+    "wiredRawInputStreamObserved": true,
+    "wiredIndependentTriggerInputAndFullRangeObserved": true,
+    "originalTransportStateVerifiedAfterBothRuns": true,
+    "fullButtonsAndAxisMappingVerified": false,
+    "physicalScanRateMeasured": false,
+    "wirelessRawVerified": false,
+    "mechanicalTriggerOutputVerified": false,
+    "physicalDsAttachOrFeedbackVerified": false,
+    "physicalLightingVerified": false,
+    "hardwareOutputAuthorizedByHistory": false
+  }
+}

@@ -1,6 +1,6 @@
 # 飞智 APEX 5 原始输入观察探针与离线机械/DS 映射
 
-本页记录 `engine/src/win/flydigi_raw.rs`、`engine/src/win/flydigi_force.rs` 与 PadLink 标准 DS 输入映射的离线范围。**本轮没有运行任何真实探针、虚拟设备、驱动或 launcher。**
+本页记录 `engine/src/win/flydigi_raw.rs`、`engine/src/win/flydigi_force.rs` 与 PadLink 标准 DS 输入映射的离线范围。**前述离线修订没有运行实体设备；末节另记录两次经用户明确单独授权的有线 raw-only 观察，不涉及真实虚拟设备、驱动或 launcher。**
 
 ## Raw observation 探针（仅显式确认）
 
@@ -54,4 +54,26 @@ RC28 后 raw-only 安全修订覆盖 Bounded CLI 与 RawSession 同一恢复核�
 
 ## 独立构建与验收（无硬件操作）
 
-先冻结精确提交并使用独立本地源码工作树；在其根执行 `tools/build-raw-probe.ps1 -ExpectedCommit <40位提交SHA> -OutputRoot <独立全新普通本地目录>`。脚本严格离线/locked，唯一 `--no-default-features --features lab-raw-probe`；串行软件测试和strict Clippy，两个独立release target的x64 PE、互斥静态标记及SHA完全相同才生成raw-engine-build-info.json。清单绑定唯一特性、来源commit/clean、锁文件、实际文件名/哈希/大小和无硬件日志证明。该程序本身绝不执行（包括空参数），不复制到任何玩家构建、根EXE、GitHub Release或用户设备记录目录。普通、日用、接收器实验的实际引擎还必须以静态PE门禁验证raw-disabled标记且没有raw独占READY/确认/报告字段。
+先冻结精确提交并使用独立本地源码工作树；在其根执行 `tools/build-raw-probe.ps1 -ExpectedCommit <40位提交SHA> -OutputRoot <独立全新普通本地目录>`。脚本严格离线/locked，唯一 `--no-default-features --features lab-raw-probe`；串行软件测试和strict Clippy，两个独立release target的x64 PE、互斥静态标记及SHA完全相同才生成raw-engine-build-info.json。清单绑定唯一特性、来源commit/clean、锁文件、实际文件名/哈希/大小和无硬件日志证明。构建脚本本身绝不执行所构建的探针（包括空参数），不复制到任何玩家构建、根EXE、GitHub Release或用户设备记录目录。普通、日用、接收器实验的实际引擎还必须以静态PE门禁验证raw-disabled标记且没有raw独占READY/确认/报告字段。
+
+
+## 2026-12-31 独立有线 raw-only 历史实物验收
+
+仅 **APEX5 type 128 / 7.0.4.5 / 37D7:2501 / 唯一 USB 有线**；MI_02 COL01、FFA0:0001、输入/输出/Feature 长度 32/32/0。固件证据来自真实 INFO 守卫通过后才发出的 READY，并非将 Windows 描述符版本当固件。原生探针均使用同一独立 clean 源码 `46671aecd04f8647ff7d557592fa27b041411f85`（1.3.0-rc.28，唯一 `lab-raw-probe`，无默认特性、离线锁定双构建二进制相同）；引擎 2,243,072 bytes，SHA-256 `B309638254B1FF3DF36009C2E4CB41BDFB255EFAF683A84B7A7C302A01913763`。两次分别取得明确单次授权，从独立可见窗口等待 READY；不将第一次前的脚本只读预检故障算作设备尝试。
+
+| 聚合指标 | 第一次：仅原生输入流 | 第二次：独立扳机输入 |
+| --- | --- | --- |
+| 实际启动 → 完成（UTC，包含预检/恢复的进程生命周期） | 09:19:19.1658184 → 09:19:25.5006610 | 09:23:05.6265620 → 09:23:11.9319938 |
+| READY 观察时长 / 有效帧 / 主机报告速率 | 6000ms / 3288 / 548.0 reports/s | 6001ms / 3194 / 532.2 reports/s |
+| 基本键掩码 / 不同状态数 / 中立样本 | 0 / 7 / 1167 | 0 / 177 / 208 |
+| 轴活动帧摘要（不是各轴映射或方向确认） | [2121,2121,1906,441] | [0,0,2029,2942] |
+| LT/RT 各自最小、最大 | 均 0..0 未变 | 均 0..255 变化 |
+| 左 LT 独立 / 右 RT 独立 / 双扳机帧 | 0 / 0 / 0 | 827 / 779 / 525（原始幅度 >8） |
+| 真实用户操作 | 用户说明 READY 后没来得及操作；不判扳机失败 | 用户确认确实依次按下左、右及双扳机 |
+| 终态 / 实际进程退出码 | OK / 未取得退出码，不能写 0 | OK / 实际 exit 0 |
+| 原 raw 未启用、临时启用、读回、恢复、读回 | 全部确认；restore_uncertain=no、final_state_verified=yes | 全部确认；restore_uncertain=no、final_state_verified=yes |
+| 次后复核 | 原枚举同一设备正常 started，无残留引擎进程 | 原枚举同一设备正常 started，无残留引擎进程 |
+
+完整脱敏聚合及确切报告 SHA-256：`tests/fixtures/rc28-wired-raw-evidence.json`。第一次 report 为 `937278C8C940E9D1C9B2BC3F331BB10F76821CA802D032865286B497645F33D2`；第二次 report 为 `49B3A891F443CADDDE9BFA6E64E0A91E4E08D6C48C33F0AAC53D623F595EA42C`、completion 为 `33BD86547C7FCB663946323EABA4FEEA82935027A1CC7DCACDAA4F6F4A296EA1`。两轮 stderr 空。未保存原始输入、单帧数据或设备/用户标识。记录只证明该有线候选读取原生输入报告、独立 LT/RT 0..255、同原 owner 恢复核验成功；不把报告速率当物理扫描率，也不将程序OK当全部按键/轴映射通过。两次均只发必要查询/恢复 raw flag，不发马达、机械、灯光、USB/IP、HidHide 或音频操作，之后原始普通 EXE 未改。本历史证据不会自动开放任何功能或授权重跑。
+
+下一步应先在软件中复用严格 raw 解码和现有 driverless `attach=false` 的 DS 预览：验证合成逐键/逐轴方向、LT/RT 独立、缺帧和断开中性、120ms 到期/新代际拒绝与已确认 neutral barrier；无需再接真设备。实际全键、摇杆各轴与方向的验证需要另一明确单次用户授权，按有限观测窗口分步骤，不将零活动误判功能缺失，预检/恢复原安全合同保持。真实 DS attach、HidHide、无线 raw、机械扳机输出或灯光仍未验证/未开放，各需要独立证据与用户授权；软件 DS 预览和此处真实 raw 输入不是已实现 DS 物理兼容。

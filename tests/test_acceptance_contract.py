@@ -267,6 +267,121 @@ class ContractTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             validate(bad)
 
+    def test_rc28_archived_wired_raw_evidence_proves_only_independent_trigger_input_and_restoration(self):
+        # Two historical one-shot observations, NOT a hardware test or authority
+        # to enable another raw, DS, mechanical or lighting operation.
+        record = json.loads((gate.ROOT / "tests/fixtures/rc28-wired-raw-evidence.json").read_text("utf8"))
+        def validate(evidence):
+            self.assertEqual(set(evidence), {"schema", "candidate", "scope", "runs", "claims"})
+            self.assertEqual(evidence["schema"], "bt-wired-raw-observation-evidence-v1")
+            self.assertEqual(evidence["candidate"], {
+                "version": "1.3.0-rc.28", "feature": "lab-raw-probe",
+                "sourceCommit": "46671aecd04f8647ff7d557592fa27b041411f85",
+                "dirty": False, "defaultFeatures": False, "lockedOfflineReproducible": True,
+                "engineSha256": "B309638254B1FF3DF36009C2E4CB41BDFB255EFAF683A84B7A7C302A01913763",
+                "engineBytes": 2243072, "eligibleForPlayerOrRelease": False})
+            self.assertEqual(evidence["scope"], {
+                "date": "2026-12-31", "model": "APEX5", "type": 128, "firmware": "7.0.4.5",
+                "firmwareEvidence": "strict live INFO gate passed before READY",
+                "vidPid": "37D7:2501", "transport": "unique wired USB",
+                "interface": "MI_02 COL01 FFA0:0001", "descriptorBytes": [32, 32, 0],
+                "observationWindowMs": 6000, "separateExplicitAuthorizationPerRun": True,
+                "recordedRawInput": False, "evidencePurpose": "historical acceptance only"})
+            self.assertEqual(evidence["claims"], {
+                "wiredRawInputStreamObserved": True,
+                "wiredIndependentTriggerInputAndFullRangeObserved": True,
+                "originalTransportStateVerifiedAfterBothRuns": True,
+                **{k: False for k in (
+                    "fullButtonsAndAxisMappingVerified", "physicalScanRateMeasured", "wirelessRawVerified",
+                    "mechanicalTriggerOutputVerified", "physicalDsAttachOrFeedbackVerified",
+                    "physicalLightingVerified", "hardwareOutputAuthorizedByHistory")}})
+            self.assertEqual(len(evidence["runs"]), 2)
+            first, second = evidence["runs"]
+            common = {
+                "result": "OK", "stderrBytes": 0, "ready": True,
+                "basicButtonsSeen": 0,
+                "recovery": {
+                    "rawAlreadyEnabled": False, "rawChanged": True,
+                    "setWriteSubmitted": True, "setWriteUncertain": False, "setWriteOk": True,
+                    "readbackOk": True, "restoreAttempted": True, "restoreWriteAttempted": True,
+                    "restoreWriteSubmitted": True, "restoreWriteUncertain": False,
+                    "restoreWriteOk": True, "restoreReadbackOk": True, "restoreUncertain": False,
+                    "finalStateVerified": True, "sameDeviceStartedAfter": True, "remainingEngineProcesses": 0}}
+            # First run never established a trigger action or exit status.
+            # Do not turn idle values into either failure or successful trigger verification.
+            self.assertEqual(first, {
+                **common, "name": "first-raw-stream-only",
+                "startedUtc": "2026-12-31T09:19:19.1658184Z",
+                "completedUtc": "2026-12-31T09:19:25.5006610Z",
+                "reportSha256": "937278C8C940E9D1C9B2BC3F331BB10F76821CA802D032865286B497645F33D2",
+                "exitCode": None, "elapsedMs": 6000, "validFrames": 3288, "freshHz": 548.0,
+                "leftTriggerChanged": False, "rightTriggerChanged": False,
+                "distinctStateSamples": 7, "leftOnlyFrames": 0, "rightOnlyFrames": 0, "bothTriggerFrames": 0,
+                "leftTriggerMinMax": [0, 0], "rightTriggerMinMax": [0, 0], "neutralSamples": 1167,
+                "axisActiveFrames": [2121, 2121, 1906, 441],
+                "userPerformedTriggerSequenceAfterReady": False,
+                "userFeedback": "did not have time to operate after READY"})
+            # Exact anonymous summaries also forbid adding identities, paths or raw samples.
+            # A 6001ms measured loop exit is not a 6001ms accepted observation window.
+            self.assertEqual(second, {
+                **common, "name": "second-independent-triggers",
+                "startedUtc": "2026-12-31T09:23:05.6265620Z",
+                "completedUtc": "2026-12-31T09:23:11.9319938Z",
+                "reportSha256": "49B3A891F443CADDDE9BFA6E64E0A91E4E08D6C48C33F0AAC53D623F595EA42C",
+                "completionSha256": "33BD86547C7FCB663946323EABA4FEEA82935027A1CC7DCACDAA4F6F4A296EA1",
+                "exitCode": 0, "elapsedMs": 6001, "validFrames": 3194, "freshHz": 532.2,
+                "leftTriggerChanged": True, "rightTriggerChanged": True,
+                "distinctStateSamples": 177, "leftOnlyFrames": 827, "rightOnlyFrames": 779, "bothTriggerFrames": 525,
+                "leftTriggerMinMax": [0, 255], "rightTriggerMinMax": [0, 255], "neutralSamples": 208,
+                "axisActiveFrames": [0, 0, 2029, 2942],
+                "userPerformedTriggerSequenceAfterReady": True,
+                "userFeedback": "confirmed pressing LT, RT and both in sequence"})
+            for run in (first, second):
+                self.assertGreater(run["validFrames"], 0)
+                self.assertAlmostEqual(run["freshHz"], run["validFrames"] * 1000 / run["elapsedMs"], delta=0.1)
+                self.assertLessEqual(run["leftOnlyFrames"] + run["rightOnlyFrames"] + run["bothTriggerFrames"],
+                                     run["validFrames"])
+            self.assertLess(first["completedUtc"], second["startedUtc"])
+
+        with patch.object(gate.subprocess, "run") as run:
+            validate(record)
+            for path, value in (
+                (("candidate", "sourceCommit"), "0"*40),
+                (("candidate", "engineSha256"), "0"*64),
+                (("candidate", "eligibleForPlayerOrRelease"), True),
+                (("scope", "firmware"), "7.0.4.6"),
+                (("scope", "transport"), "wireless receiver"),
+                (("scope", "observationWindowMs"), 12000),
+                (("scope", "separateExplicitAuthorizationPerRun"), False),
+                (("runs", 0, "exitCode"), 0),
+                (("runs", 0, "userPerformedTriggerSequenceAfterReady"), True),
+                (("runs", 1, "leftOnlyFrames"), 0),
+                (("runs", 1, "rightOnlyFrames"), 0),
+                (("runs", 1, "bothTriggerFrames"), 0),
+                (("runs", 1, "rightTriggerMinMax"), [0, 0]),
+                (("runs", 1, "reportSha256"), "0"*64),
+                (("runs", 1, "exitCode"), None),
+                (("runs", 1, "userPerformedTriggerSequenceAfterReady"), False),
+                (("runs", 1, "recovery", "restoreUncertain"), True),
+                (("runs", 1, "recovery", "finalStateVerified"), False),
+                (("runs", 1, "recovery", "remainingEngineProcesses"), 1),
+                (("claims", "fullButtonsAndAxisMappingVerified"), True),
+                (("claims", "wirelessRawVerified"), True),
+                (("claims", "mechanicalTriggerOutputVerified"), True),
+                (("claims", "physicalDsAttachOrFeedbackVerified"), True),
+                (("claims", "hardwareOutputAuthorizedByHistory"), True),
+                (("runs", 1, "containerId"), "synthetic private identifier"),
+                (("runs", 1, "rawSamples"), [1, 2, 3]),
+            ):
+                bad = json.loads(json.dumps(record))
+                holder = bad
+                for key in path[:-1]:
+                    holder = holder[key]
+                holder[path[-1]] = value
+                with self.subTest(path=path), self.assertRaises(AssertionError):
+                    validate(bad)
+            run.assert_not_called()
+
     def test_linked_flydigi_driverless_requires_pinned_dll_nine_oracles_and_terminal_cleanup(self):
         marker = gate.DS_DRIVERLESS_MARKER
         stage = ("FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true "

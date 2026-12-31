@@ -528,6 +528,15 @@
           "exclusive raw CLI disabled; no raw READY/observation/confirmation/report markers; PE x64"
         ]
       }
+    },
+    {
+      "id": "FLYDIGI-RAW-EVIDENCE-01",
+      "requirement": "两次有线原生输入历史实物验收严格绑定已测APEX5 type128/固件7.0.4.5/37D7:2501/独立lab-raw-probe源码与候选SHA；首轮用户未及操作零扳机不表示失败，第二轮经用户确认分别按下且两侧0..255/独立及双侧有效帧；两次均须实际原态恢复核验、无残留引擎，不伪造未取得的退出码，不将原生输入升格全键轴映射、物理扫描率、无线或真实DS/机械/灯光/新硬件授权。CI只读脱敏聚合。",
+      "mustPass": {
+        "packaging": [
+          "__main__.ContractTest.test_rc28_archived_wired_raw_evidence_proves_only_independent_trigger_input_and_restoration"
+        ]
+      }
     }
   ],
   "manual": [

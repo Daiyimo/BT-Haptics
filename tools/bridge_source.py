@@ -15,6 +15,7 @@ EXTRA = (
     "docs/open-bridge.md", "docs/binary-inventory.md", "docs/release.md",
     "docs/architecture.md", "docs/testing.md", "docs/compatibility.md",
     "docs/kp70c-light-preview.md", "docs/flydigi-wireless-grip-lab.md", "docs/flydigi-wireless-evidence.md",
+    "docs/flydigi-raw-probe.md",
     "docs/specs/dualsense-auto-routing.matrix.json", "docs/dualsense-auto-routing-verification.md",
     "docs/bridge-web-loopback-2026-12-14.md", "tools/package-bridge-web-lab.ps1",
     "tools/test-ds-loopback.ps1", "tools/test-desktop-release.ps1", "tools/bridge_source.py", "tools/publish-local.ps1",
