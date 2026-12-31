@@ -445,6 +445,10 @@ fn run_with_factory<F: GripOwnerFactory>(
             // Do not play a frame from before the current output epoch.
             receiver.clear().map_err(|_| "FLYDIGI_DIRECT_TELEMETRY")?;
         }
+        // Desktop pairs the optional experimental engine using an explicit
+        // compiled-in marker. Do not rely on dead-code optimization to hide
+        // that marker from an ordinary release.
+        #[cfg(feature = "lab-receiver-grip")]
         if validation_limit.is_some() {
             super::report::control("FLYDIGI_RECEIVER_VALIDATION_READY".into())?;
         }
