@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""No ACL/zone changes. Check the actual path, optionally exercise only GET /release/."""
+"""No ACL/zone changes. Verify actual path, startup and optional production-negotiation refusals."""
 import argparse
 import ctypes
 from ctypes import wintypes
@@ -87,7 +87,35 @@ def require_idle():
         raise ctypes.WinError(err)
 
 
-def smoke(exe):
+def verify_production_routes(opener, base, token):
+    # Deliberately no device/source/authorization or motor commands.
+    # Ordinary player must expose no validation route, and even the
+    # separate lab rejects these empty payloads before a hardware identity scan.
+    headers = {"X-BT-Haptics-Token": token, "X-BT-Haptics-Request": "1",
+               "Content-Type": "application/json"}
+    def state():
+        with opener.open(urllib.request.Request(base + "/api/session", headers=headers), timeout=2) as res:
+            return json.load(res).get("state")
+    if state() != "stopped":
+        raise RuntimeError("isolated production session is unexpectedly active")
+    for phase in ("prepare", "start", "cancel"):
+        req = urllib.request.Request(base + "/api/session/receiver-validation/" + phase,
+                                     data=b"{}", headers=headers, method="POST")
+        try:
+            with opener.open(req, timeout=2) as res:
+                status = res.status
+        except urllib.error.HTTPError as err:
+            status = err.code
+            err.close()
+        if status != 404:
+            raise RuntimeError(f"ordinary player exposes wireless validation {phase}: HTTP {status}")
+        print(f"PASS ordinary player refuses wireless {phase} (404, no selected target or grant)")
+    if state() != "stopped":
+        raise RuntimeError("invalid validation routes changed the isolated session")
+    print("PASS isolated session stayed stopped")
+
+
+def smoke(exe, production_routes=False):
     require_idle()
     # Distinct ordinary user Temp profile, not a Low staging directory or player data.
     with tempfile.TemporaryDirectory(prefix="bth-ordinary-start-") as tmp:
@@ -114,6 +142,9 @@ def smoke(exe):
                             if (response.status == 200 and b"<title>BT-Haptics" in body
                                     and (data / "api-token.txt").is_file() and proc.poll() is None):
                                 print("PASS isolated ordinary user-data startup: GET /release/ 200; no device APIs")
+                                if production_routes:
+                                    verified = (data / "api-token.txt").read_text("utf8").strip()
+                                    verify_production_routes(opener, f"http://127.0.0.1:{port}", verified)
                                 return
                     except (OSError, urllib.error.URLError):
                         time.sleep(0.12)
@@ -136,6 +167,8 @@ def main():
     parser.add_argument("file", type=Path)
     parser.add_argument("--same-as", type=Path)
     parser.add_argument("--startup", action="store_true")
+    parser.add_argument("--production-routes", action="store_true",
+                        help="Also require the three empty validation requests to be absent on the ordinary player")
     args = parser.parse_args()
     exe = args.file.resolve(strict=True)
     check_label(exe)
@@ -144,7 +177,9 @@ def main():
     if args.startup:
         if not exe.is_file() or exe.name.lower() != "bt-haptics.exe":
             raise ValueError("only the selected BT-Haptics.exe may be started")
-        smoke(exe)
+        smoke(exe, args.production_routes)
+    elif args.production_routes:
+        parser.error("--production-routes needs --startup")
 
 
 if __name__ == "__main__":

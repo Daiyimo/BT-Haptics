@@ -94,7 +94,7 @@ try {
         & $Python -B tools/verify_local_launcher.py $file --same-as $exe
         if ($LASTEXITCODE) { throw "Actual file label/hash rejected: $file." }
         Confirm-LocalOrigin $file
-        & $Python -B tools/verify_local_launcher.py $file --same-as $exe --startup
+        & $Python -B tools/verify_local_launcher.py $file --same-as $exe --startup --production-routes
         if ($LASTEXITCODE) { throw "Actual launcher verification failed: $file. No permissions were changed." }
     }
     Assert-Launchable $exe

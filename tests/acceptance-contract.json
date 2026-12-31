@@ -149,6 +149,42 @@
           "legacy favicon URL also serves the launcher icon"
         ]
       }
+    },
+    {
+      "id": "WIRELESS-01",
+      "requirement": "飞智无线短脉冲实感仅为历史同型固件证据，不自动开放普通版；独立实验须绑定唯一新鲜真实实体、同一连接代次和明确音源，限双握把低幅30秒，撤销、异常、换配对后不可复用。本次 USB 提交与清零不能冒充物理执行。",
+      "mustPass": {
+        "engine": [
+          "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
+          "win::flydigi_direct::source_age_tests::receiver_validation_deadline_is_terminal_at_boundary"
+        ],
+        "engineReceiverLab": [
+          "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
+          "win::flydigi_direct::source_age_tests::receiver_validation_deadline_is_terminal_at_boundary"
+        ],
+        "desktop": [
+          "hardware::flydigi::tests::wireless_receiver_presence_is_independent_of_verified_mapped_input",
+          "http::tests::receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning"
+        ],
+        "desktopReceiverLab": [
+          "session::receiver::tests::receiver_validation_consent_expires_binds_source_paths_and_connection_generation",
+          "session::receiver::tests::receiver_validation_cli_and_profile_are_grip_only_system_or_exact_process",
+          "http::tests::receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning",
+          "session::tests::receiver_validation_ready_and_cleanup_are_not_physical_acceptance"
+        ],
+        "web": [
+          "receiver input activity explains the transport gate, never arms motors",
+          "mapped IG_0x evidence is strict, independent of slot binding and never authorizes output",
+          "receiver historical pulses never unlock ordinary output or wired or force controls",
+          "receiver validation requires fresh confirmation and never starts after navigation cancellation or target change"
+        ],
+        "browser": [
+          "production player exposes no wireless validation prepare route",
+          "production player exposes no wireless validation start route",
+          "unavailable wireless validation routes leave the session stopped",
+          "production player exposes no wireless validation cancel route"
+        ]
+      }
     }
   ],
   "manual": [

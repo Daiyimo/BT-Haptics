@@ -35,9 +35,7 @@ jobs:
           # Compile/lint the optional receiver lab independently, never ship it in the player.
           cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets --features lab-receiver-grip -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path desktop/Cargo.toml --features full
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path desktop/Cargo.toml --features lab
+          cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --features "full,wireless-receiver-lab" -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           . ./tools/cargo.ps1
           $check = Build-WindowsChecks
@@ -57,6 +55,12 @@ jobs:
           python -X utf8 -B tests/test_acceptance_contract.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -X utf8 -B tools/acceptance_contract.py source
+      - name: Link and test the separate wireless validation engine (fake only)
+        run: |
+          $labTarget = "$env:RUNNER_TEMP/engine-receiver-lab"
+          cargo build --locked --release --manifest-path engine/Cargo.toml --features lab-receiver-grip --target-dir $labTarget
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tools/acceptance_contract.py lab-engine "$labTarget/release/bt-haptics-engine.exe"
       - name: Source packaging tests
         run: python tests/test_source_pack.py
       - name: Rebuild and test ASB14 from the vendored sources

@@ -2345,6 +2345,15 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                     data={'pid': '5173', 'mode': 'dualsense', 'deviceId': 'fixture'}).status == 428)
                 check('automatic driver installation stays unavailable', page.request.post(
                     base + '/api/drivers/manage', headers=headers, data={}).status == 404)
+            # Product builds cannot expose the separate wireless experiment.
+            # Send no device, approval, lease or valid source. The CI runner
+            # has no controller; all physical-route checks use doubles.
+            for phase in ('prepare', 'start', 'cancel'):
+                response = page.request.post(base + '/api/session/receiver-validation/' + phase,
+                                             headers=headers, data={})
+                check(f'production player exposes no wireless validation {phase} route', response.status == 404)
+            check('unavailable wireless validation routes leave the session stopped',
+                  page.request.get(base + '/api/session', headers=get_headers).json()['state'] == 'stopped')
             options = page.request.get(base + '/api/options', headers=get_headers)
             check('options return a version', bool(options.headers.get('etag')))
             check('receiver heartbeat defaults on', options.json().get('keepAwake') is True)

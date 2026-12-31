@@ -65,16 +65,67 @@ class ContractTest(unittest.TestCase):
     def test_production_probe_gate_demands_explicit_rejection_not_just_exit_failure(self):
         import subprocess
         exe = Path(__file__)
-        args = [str(exe.resolve()), "--flydigi-receiver-grip-probe-v1", "--software-self-test"]
+        pulse = [str(exe.resolve()), "--flydigi-receiver-grip-probe-v1", "--software-self-test"]
+        continuous = [str(exe.resolve()), "--flydigi-receiver-grip-v1", "--software-self-test"]
         for code, err in ((0, "wireless grip validation is disabled in production"), (1, "invalid path"),
                           (1, "configuration error")):
-            with patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess(args, code, "", err)) as run:
+            with patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess(pulse, code, "", err)) as run:
                 with self.assertRaisesRegex(ValueError, "release engine did not explicitly reject"):
                     gate.production_engine(exe)
-                self.assertEqual(run.call_args.args[0], args)
-        with patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess(args, 1, "",
-                "Wireless grip validation is disabled in production")):
+                self.assertEqual(run.call_args.args[0], pulse)
+        pulse_refusal = subprocess.CompletedProcess(pulse, 1, "", "Wireless grip validation is disabled in production")
+        continuous_refusal = subprocess.CompletedProcess(continuous, 1, "", "Wireless continuous validation is disabled in production")
+        # Correct old-entry behavior is not permission to miss the new continuous entry.
+        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, subprocess.CompletedProcess(
+                continuous, 0, "", "Wireless continuous validation is disabled in production")]):
+            with self.assertRaisesRegex(ValueError, "--flydigi-receiver-grip-v1"):
+                gate.production_engine(exe)
+        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal]) as run:
             gate.production_engine(exe)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [pulse, continuous])
+
+    def test_lab_runtime_must_explicitly_report_software_only(self):
+        import subprocess
+        exe = Path(__file__)
+        pulse = subprocess.CompletedProcess([], 0, "receiver_lab_selftest=passed hardware=false\n", "")
+        invalid = subprocess.CompletedProcess([], 0, "receiver_continuous_selftest=passed hardware=true\n", "")
+        good = subprocess.CompletedProcess([], 0, "receiver_continuous_selftest=passed hardware=false\n", "")
+        with patch.object(gate, "RECEIVER_VALIDATION_MARKER", b"def test_lab_runtime"):
+            with patch.object(gate.subprocess, "run", side_effect=[pulse, invalid]):
+                with self.assertRaisesRegex(ValueError, "software-only runtime did not pass"):
+                    gate.lab_engine(exe)
+            with patch.object(gate.subprocess, "run", side_effect=[pulse, good]) as run:
+                gate.lab_engine(exe)
+                self.assertEqual([c.args[0][1:] for c in run.call_args_list],
+                                 [["--flydigi-receiver-grip-probe-v1", "--software-self-test"],
+                                  ["--flydigi-receiver-grip-v1", "--software-self-test"]])
+            with self.assertRaisesRegex(ValueError, "ordinary engine advertises"):
+                gate.production_engine(exe)
+
+    def test_ordinary_http_gate_sends_no_target_and_rejects_exposed_route(self):
+        from urllib.error import HTTPError
+        class Response(io.BytesIO):
+            status = 200
+        class Local:
+            def __init__(self, exposed=None):
+                self.paths = []
+                self.exposed = exposed
+            def open(self, req, timeout):
+                self.paths.append(req.full_url)
+                assert req.full_url.startswith("http://127.0.0.1:9876/api/")
+                if req.get_method() == "GET":
+                    assert req.full_url.endswith("/session")
+                    return Response(b'{"state":"stopped"}')
+                assert req.get_method() == "POST" and req.data == b"{}"
+                if req.full_url.endswith(self.exposed or "/unreachable"):
+                    return Response(b'{}')
+                raise HTTPError(req.full_url, 404, "synthetic", {}, None)
+        good = Local()
+        launch.verify_production_routes(good, "http://127.0.0.1:9876", "synthetic")
+        self.assertEqual([s.rsplit("/", 1)[-1] for s in good.paths],
+                         ["session", "prepare", "start", "cancel", "session"])
+        with self.assertRaisesRegex(RuntimeError, "exposes wireless validation start"):
+            launch.verify_production_routes(Local("/start"), "http://127.0.0.1:9876", "synthetic")
 
     def test_readonly_low_label_blocks_without_any_attempt_to_repair(self):
         with patch.object(launch, "integrity", return_value=4096), self.assertRaisesRegex(ValueError, "os error 5"):

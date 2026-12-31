@@ -1,14 +1,14 @@
 # 历史需求如何成为发布门禁
 
-[可执行索引](../tests/acceptance-contract.json) 定义八组行为：三处设备图、输入与 M 键、通道/传输、每设备标称 0 dB、显式音源/分组、游戏识别、DS/扳机、开箱教程与图标。它引用**实际执行通过的测试名**。Rust 必须精确匹配 crate 对应的完整模块名；同名短测试不能顶替。删掉、跳过、改名而未同步合同都失败。不单靠总数、正则扫描产品源码、截图文件存在或测试进程返回 0。改名时应证明新断言同样严格。
+[可执行索引](../tests/acceptance-contract.json) 定义九组行为：三处设备图、输入与 M 键、通道/传输、每设备标称 0 dB、显式音源/分组、游戏识别、DS/扳机、开箱教程与图标、独立无线验证授权与边界。它引用**实际执行通过的测试名**。Rust 必须精确匹配 crate 对应的完整模块名；同名短测试不能顶替。删掉、跳过、改名而未同步合同都失败。不单靠总数、正则扫描产品源码、截图文件存在或测试进程返回 0。改名时应证明新断言同样严格。
 
 ## 运行与阻断
 
-- Windows 源码回归：先运行 `./tools/build-engine.ps1`，再 `python -X utf8 -B tools/acceptance_contract.py source`。Rust engine / desktop / padlink 和 Node 全套只运行一次，校验关键用例。单元测试的数据只进临时夹，不等价于安装位置通过。门禁自测：`python -B tests/test_acceptance_contract.py`。
+- Windows 源码回归：先运行 `./tools/build-engine.ps1`，再 `python -X utf8 -B tools/acceptance_contract.py source`。Rust engine / desktop / padlink 和 Node 全套按构建特性分别只运行一次并校验关键用例；普通 desktop default/full/lab 均须保留生产合同，独立 full+wireless-receiver-lab 与 lab-receiver-grip 校验各自的受控制验证边界。单元测试的数据只进临时夹，不等价于安装位置通过。门禁自测：`python -B tests/test_acceptance_contract.py`。
 - 游戏识别独立页：`python -X utf8 tests/e2e/game_detection_static.py`。仅使用浏览器本地拦截及合成进程/ICO，不需要游戏、手柄或网络。三处设备图与有线/接收器回归使用同一套 UI 用例：`python tests/e2e/device_contract_static.py`；有获准本机图片可附加 `--local-photo local-art/apex5.png`，先测缺图再测原图，绝不把图片带入发布包。与 CI 一致使用 Python 3.12、Playwright 1.60.0 及对应 Chromium headless shell；可通过 `BT_CHROME` 指定已有浏览器路径。
 - 单文件完整版：既有 PE 审计必须在成品中发现与源构建逐字节相同的 engine、PadLink、libVIIPER **各一次**；已知厂家 APEX5 原 PNG 的逐字节嵌入会被拒绝（不代表自动判定所有变体或素材授权，来源仍需审核）。RC17 为 12,041,728，RC18 为 12,082,176，RC19 为 12,104,192 字节；上限 12 MiB（12,582,912 字节）。超预算必须明确解释，不靠删功能。完整发行还需 BUILD-INFO、SHA256SUMS 与当前干净提交对上。
 - GitHub Actions 的 `verify` 在无设备 Windows runner 执行源码、游戏识别页、发行包真实 Chromium E2E 和验收用例对账；必须绑定该次实际 EXE 的 SHA-256，任一失败都不会进入现有 tag 草稿发布步骤。公共 runner 明确要求无本地 OEM 图，已安装空间站的用户可用 `--local-apex5-art` 明确要求正确原图；不传时只接受逐字节验证过的图或 404。通过 CI 不等于已在 GitHub 启用“禁止合并”：维护者可将 `verify` 设为分支保护的必需状态检查。
-- 本地打包仍用 `tools/publish-local.ps1 -ViiperDll ... -Python ...`，先跑软件合同、游戏页与实物包审计，再在普通临时数据目录内仅访问该文件的本地启动页。使用新的输出目录与干净签入版本；不覆盖旧的成功记录。默认不动根 EXE；只有主动传 `-InstallRoot` 才在同目录暂存并复验目标。不会去父目录寻找可绕过限制的位置，不改 ACL、完整性标签或系统安全区。
+- 本地打包仍用 `tools/publish-local.ps1 -ViiperDll ... -Python ...`，先跑软件合同、游戏页与实物包审计，再在普通临时数据目录内访问本地启动页，并用空载荷确认普通版不存在准备、启动、取消这三个独立无线验证 API（404、会话仍停，绝不指定设备或源）。使用新的输出目录与干净签入版本；不覆盖旧的成功记录。默认不动根 EXE；只有主动传 `-InstallRoot` 才在同目录暂存并复验目标。不会去父目录寻找可绕过限制的位置，不改 ACL、完整性标签或系统安全区。
 - 诊断已有根 EXE（无浏览器、保活关闭、无手柄接口）：`python tools/verify_local_launcher.py .\BT-Haptics.exe --same-as <已审计候选EXE> --startup`。Zone 0 与“字节相同”都不能排除 Low 文件标签造成的“拒绝访问 (os error 5)”。URLMON 路径映射非 0 本身只是警告；明确的 Zone.Identifier、低完整性或无法安全核实则停止，不自动解除。已运行的实例不会被停止或唤起。检查必须在**最终路径**和非 Low 临时数据上成功；不能拿特殊 Low 数据目录的启动成功当作普通用户可用。发现 Low 时停下报告具体文件，不自动修权限。
 
 ## 不可由绿色 CI 代签
@@ -20,4 +20,4 @@
 | 游戏/DS | 具体游戏版本、音频或专用原生数据来源、独立轨道/模拟效果；游戏内灯光、机械扳机、退游戏清零要分别核实。目录命中、假数据、UI 可点击不算实测。 |
 | 日常体验 | 不插设备、缺图时无假热点；首次教程、基础/高级、按键映射与烟测。触摸右摇杆启用体感只能是用户主动配置，不能擅自设成默认。 |
 
-未验证的格子写“未验证/未开放”，不可冒充支持；飞智无线六个具名实验测试只使用模拟传输，不调用实体探针，也不能解锁生产无线写入。最终普通 engine 接收唯一的模拟自测参数时必须明确拒绝实验模式，之后还核对 EXE 内嵌的正是这份 engine；见 [无线握把边界](flydigi-wireless-grip-lab.md)。已完成的一次左右低幅真机试验见 [无线实物证据](flydigi-wireless-evidence.md)，不自动提高正式版开放等级。验收记录指明候选 SHA、实际机器与测试边界。不提交硬件特征、账号凭证、私有厂家图片、原始音频或绝对用户路径。
+未验证的格子写“未验证/未开放”，不可冒充支持；飞智无线具名实验测试只使用模拟传输，不调用实体探针，也不能解锁生产无线写入。最终普通 engine 接收短脉冲和持续无线的两个入口、分别只提供模拟自测参数时必须明确拒绝实验模式，之后还核对 EXE 内嵌的正是这份 engine；CI 在完全不同的 target 目录编译独立实验 engine，并以两个只进 fake 的 \`--software-self-test\` 调用验证实际链接产物，绝不运行实体入口。见 [无线握把边界](flydigi-wireless-grip-lab.md)。已完成的一次左右低幅真机试验见 [无线实物证据](flydigi-wireless-evidence.md)，不自动提高正式版开放等级。验收记录指明候选 SHA、实际机器与测试边界。不提交硬件特征、账号凭证、私有厂家图片、原始音频或绝对用户路径。

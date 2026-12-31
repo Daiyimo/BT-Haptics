@@ -11,9 +11,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "tests/acceptance-contract.json").read_text("utf-8"))
-SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "web", "browser"}
+SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "desktopReceiverLab", "web", "browser"}
 OEM_HASH = "923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320"
 OEM_LENGTH = 146667
+RECEIVER_VALIDATION_MARKER = b'FLYDIGI_RECEIVER_VALIDATION_READY'
 
 
 def require(condition, message):
@@ -76,6 +77,17 @@ def rust_suites(env):
     for suite in ("engine", "desktop", "padlink"):
         output = run(["cargo", "test", "--locked", "--manifest-path", f"{suite}/Cargo.toml"], env)
         verify(suite, parse_passes(suite, output))
+    # Default tests alone do not prove the full player's gates. Both other
+    # non-wireless-lab build flavors must retain the same desktop contract.
+    for feature in ("full", "lab"):
+        output = run(["cargo", "test", "--locked", "--manifest-path", "desktop/Cargo.toml",
+                      "--features", feature], env)
+        verify("desktop", parse_passes("desktop", output))
+    # Explicit distinct validation feature; false/absent authorization and
+    # typed transport checks belong to software-only tests in this build.
+    output = run(["cargo", "test", "--locked", "--manifest-path", "desktop/Cargo.toml",
+                  "--features", "full,wireless-receiver-lab"], env)
+    verify("desktopReceiverLab", parse_passes("desktopReceiverLab", output))
     # Test doubles only; never invoke the physical receiver-probe CLI.
     output = run(["cargo", "test", "--locked", "--manifest-path", "engine/Cargo.toml",
                   "--features", "lab-receiver-grip", "receiver"], env)
@@ -98,12 +110,33 @@ def image_policy(player):
 def production_engine(engine):
     # Even an accidentally included lab binary can only hit its mock path here.
     # No physical HID paths, identities, pulse flags, or confirmations are supplied.
-    p = subprocess.run([str(engine.resolve(strict=True)), "--flydigi-receiver-grip-probe-v1",
-                        "--software-self-test"], timeout=10, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-    require(p.returncode != 0 and "wireless grip validation is disabled in production" in p.stderr.lower(),
-            "release engine did not explicitly reject the wireless lab capability")
-    print("PASS production engine rejects wireless lab before any physical access")
+    require(RECEIVER_VALIDATION_MARKER not in engine.read_bytes(),
+            "ordinary engine advertises experimental wireless readiness")
+    for cmd, refusal in (
+        ("--flydigi-receiver-grip-probe-v1", "wireless grip validation is disabled in production"),
+        ("--flydigi-receiver-grip-v1", "wireless continuous validation is disabled in production"),
+    ):
+        p = subprocess.run([str(engine.resolve(strict=True)), cmd, "--software-self-test"],
+                           timeout=10, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        require(p.returncode != 0 and refusal in p.stderr.lower(),
+                f"release engine did not explicitly reject the wireless lab capability: {cmd}")
+        print(f"PASS production engine rejects {cmd} before any physical access")
+
+
+def lab_engine(engine):
+    # Link/runtime acceptance of the separate experimental image. Never pass
+    # the selection/lease/confirmation flags of either physical route.
+    require(RECEIVER_VALIDATION_MARKER in engine.read_bytes(),
+            "separate validation engine lacks its readiness marker")
+    for cmd, marker in (
+        ("--flydigi-receiver-grip-probe-v1", "receiver_lab_selftest=passed hardware=false"),
+        ("--flydigi-receiver-grip-v1", "receiver_continuous_selftest=passed hardware=false"),
+    ):
+        p = subprocess.run([str(engine.resolve(strict=True)), cmd, "--software-self-test"],
+                           timeout=15, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        require(p.returncode == 0 and marker in p.stdout.splitlines(),
+                f"separate lab software-only runtime did not pass: {cmd}")
+        print(f"PASS lab runtime {cmd} (software, hardware=false)")
 
 
 def verify_browser(report, player):
@@ -120,6 +153,8 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     subs = cli.add_subparsers(dest="phase", required=True)
     subs.add_parser("source")
+    lab = subs.add_parser("lab-engine")
+    lab.add_argument("engine", type=Path)
     browser = subs.add_parser("browser")
     browser.add_argument("report", type=Path)
     browser.add_argument("player", type=Path)
@@ -130,6 +165,8 @@ def main():
     validate_contract(CONTRACT)
     if args.phase == "source":
         source()
+    elif args.phase == "lab-engine":
+        lab_engine(args.engine)
     elif args.phase == "browser":
         verify_browser(args.report, args.player)
     else:
