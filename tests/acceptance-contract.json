@@ -51,6 +51,14 @@
         ],
         "browser": [
           "standby receiver does not imply a connected controller"
+        ],
+        "engineReceiverLab": [
+          "win::direct_vendor::receiver_grip::tests::exact_receiver_info_uid_ack_and_motion",
+          "win::direct_vendor::receiver_grip::hardware::exact_ig_path_parser_does_not_accept_vendor_or_virtual_collection",
+          "win::direct_vendor::receiver_grip::tests::lease_rejects_stale_identity_and_never_rearms",
+          "win::direct_vendor::receiver_grip::tests::offline_latest_grip_pacing_and_receiver_lease_expiry_neutralize_once",
+          "win::direct_vendor::receiver_grip::tests::same_receiver_lab_flow_handles_both_sides_and_failures",
+          "win::direct_vendor::tests::receiver_chain_requires_unique_exact_nodes_and_does_not_unlock_wired_path"
         ]
       }
     },

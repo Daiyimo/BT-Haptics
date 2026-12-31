@@ -74,7 +74,7 @@ try {
     Build-Desktop $player $bridge $LocalArtDir
     $exe = Join-Path $player 'BT-Haptics.exe'
     $hash = (Get-FileHash -LiteralPath $exe).Hash
-    & $Python -B tools/acceptance_contract.py player $exe
+    & $Python -B tools/acceptance_contract.py player $exe "$ProjectRoot/engine/target/release/bt-haptics-engine.exe"
     if ($LASTEXITCODE) { throw 'Launcher size / OEM byte policy failed.' }
     & $Python -B tools/public_release.py audit $exe (Join-Path $output 'audit') "$ProjectRoot/engine/target/release/bt-haptics-engine.exe" $tool $dll
     if ($LASTEXITCODE) { throw 'Native x64 payload and source-asset audit failed.' }

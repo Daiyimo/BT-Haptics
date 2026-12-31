@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "tests/acceptance-contract.json").read_text("utf-8"))
-SUITES = {"desktop", "engine", "padlink", "web", "browser"}
+SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "web", "browser"}
 OEM_HASH = "923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320"
 OEM_LENGTH = 146667
 
@@ -76,6 +76,10 @@ def rust_suites(env):
     for suite in ("engine", "desktop", "padlink"):
         output = run(["cargo", "test", "--locked", "--manifest-path", f"{suite}/Cargo.toml"], env)
         verify(suite, parse_passes(suite, output))
+    # Test doubles only; never invoke the physical receiver-probe CLI.
+    output = run(["cargo", "test", "--locked", "--manifest-path", "engine/Cargo.toml",
+                  "--features", "lab-receiver-grip", "receiver"], env)
+    verify("engineReceiverLab", parse_passes("engineReceiverLab", output))
 
 
 def image_policy(player):
@@ -89,6 +93,17 @@ def image_policy(player):
                 "private APEX 5 OEM photo embedded in launcher")
         pos += 8
     print(f"PASS player budget/OEM boundary: {len(data)} bytes")
+
+
+def production_engine(engine):
+    # Even an accidentally included lab binary can only hit its mock path here.
+    # No physical HID paths, identities, pulse flags, or confirmations are supplied.
+    p = subprocess.run([str(engine.resolve(strict=True)), "--flydigi-receiver-grip-probe-v1",
+                        "--software-self-test"], timeout=10, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    require(p.returncode != 0 and "wireless grip validation is disabled in production" in p.stderr.lower(),
+            "release engine did not explicitly reject the wireless lab capability")
+    print("PASS production engine rejects wireless lab before any physical access")
 
 
 def verify_browser(report, player):
@@ -110,6 +125,7 @@ def main():
     browser.add_argument("player", type=Path)
     pkg = subs.add_parser("player")
     pkg.add_argument("player", type=Path)
+    pkg.add_argument("engine", type=Path)
     args = cli.parse_args()
     validate_contract(CONTRACT)
     if args.phase == "source":
@@ -118,6 +134,7 @@ def main():
         verify_browser(args.report, args.player)
     else:
         image_policy(args.player)
+        production_engine(args.engine)
 
 
 if __name__ == "__main__":

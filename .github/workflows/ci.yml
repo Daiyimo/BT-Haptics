@@ -32,6 +32,9 @@ jobs:
           }
           cargo check --locked --manifest-path engine/Cargo.toml --features lab-raw-probe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Compile/lint the optional receiver lab independently, never ship it in the player.
+          cargo clippy --locked --manifest-path engine/Cargo.toml --all-targets --features lab-receiver-grip -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path desktop/Cargo.toml --features full
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path desktop/Cargo.toml --features lab
