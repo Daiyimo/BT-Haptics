@@ -62,9 +62,14 @@ def parse_passes(suite, output):
 
 def run(command, env=None, timeout=None):
     print("+", subprocess.list2cmdline(list(map(str, command))), flush=True)
+    # Keep libtest/TAP case output on stdout separate from concurrent
+    # native diagnostic stderr (which can split a real test line if merged).
+    # Neither a log on stderr nor a fragmented line may impersonate a pass.
     p = subprocess.run(command, cwd=ROOT, env={**os.environ, "CARGO_TERM_COLOR": "never",
                        "NO_COLOR": "1", "PYTHONUTF8": "1", **(env or {})}, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=timeout)
+                       stderr=subprocess.PIPE, encoding="utf-8", errors="replace", timeout=timeout)
+    if p.stderr:
+        print(p.stderr, flush=True)
     print(p.stdout, flush=True)
     p.check_returncode()
     return p.stdout

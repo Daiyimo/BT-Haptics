@@ -30,6 +30,12 @@ class ContractTest(unittest.TestCase):
         cargo = "test path::actual ... ok\ntest path::ignored ... ignored, needs hardware\n"
         self.assertEqual(gate.parse_passes("engine", cargo), {"path::actual"})
 
+    def test_case_stream_is_separate_from_concurrent_diagnostics(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = gate.run([sys.executable, "-c",
+                            "import sys; print('test path::forged ... ok', file=sys.stderr); print('test path::actual ... ok')"])
+        self.assertEqual(gate.parse_passes("engine", out), {"path::actual"})
+
     def test_another_module_cannot_impersonate_a_missing_assertion(self):
         fixture = {"contracts": [{"id": "fixture", "mustPass": {"padlink": ["feedback::cleanup"]}}]}
         actual = gate.parse_passes("padlink", "test unrelated::cleanup ... ok\ntest feedback::cleanup ... ignored\n")

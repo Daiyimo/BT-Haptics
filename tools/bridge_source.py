@@ -18,6 +18,7 @@ EXTRA = (
     "docs/specs/dualsense-auto-routing.matrix.json", "docs/dualsense-auto-routing-verification.md",
     "docs/bridge-web-loopback-2026-12-14.md", "tools/package-bridge-web-lab.ps1",
     "tools/test-ds-loopback.ps1", "tools/test-desktop-release.ps1", "tools/bridge_source.py", "tools/publish-local.ps1",
+    "tools/build-wireless-candidates.ps1",
     "src/KunpengBridge.Preview/README.md", "padlink/Cargo.toml", "padlink/Cargo.lock",
     "third_party/libviiper/licenses/COPYING",
     "third_party/libviiper/licenses/COPYING.MinGW-w64-runtime.txt",
