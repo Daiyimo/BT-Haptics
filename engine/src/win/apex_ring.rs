@@ -700,19 +700,67 @@ mod tests {
     fn same_tick_scoped_duplicate_and_partial_overlap_are_not_replayed() {
         let m = Mock::new();
         let mut r = m.open();
-        let tick = qpc_now().unwrap();
+        // Match the production nearest-sample mapping, not a rounded
+        // *interval*: at 10 MHz / 48 kHz the old 208-tick interval
+        // from phase 521 lands on the same sample, not the next sample.
+        let sample_of = |tick: u64, freq: u64| {
+            u64::try_from(
+                (u128::from(tick) * u128::from(RATE) + u128::from(freq / 2)) / u128::from(freq),
+            )
+            .unwrap()
+        };
+        let sample_begin = |sample: u64, freq: u64| {
+            u64::try_from(
+                (u128::from(sample) * u128::from(freq) - u128::from(freq / 2))
+                    .div_ceil(u128::from(RATE)),
+            )
+            .unwrap()
+        };
+        let model_freq = 10_000_000;
+        assert_eq!(sample_begin(3, model_freq), 521);
+        assert_eq!(sample_begin(4, model_freq), 730);
+        assert_eq!(sample_of(521 + 208, model_freq), sample_of(521, model_freq));
+
+        // Select a fresh sample using the machine's actual QPC frequency.
+        // Prefer a window where the old rounded step is still inside the
+        // sample, so the real mapped-ring path exercises that counterexample
+        // without relying on a fixed timing phase on another Windows host.
+        let candidate = sample_of(qpc_now().unwrap(), m.freq) + 1;
+        let old_step = (m.freq + u64::from(RATE) / 2) / u64::from(RATE);
+        let sample = (candidate..candidate + 16)
+            .find(|&s| sample_begin(s, m.freq) + old_step < sample_begin(s + 1, m.freq))
+            .unwrap_or(candidate);
+        let tick = sample_begin(sample, m.freq);
+        let next_tick = sample_begin(sample + 1, m.freq);
+        let replay_tick = (tick + old_step).min(next_tick - 1);
+        assert!(tick < replay_tick && replay_tick < next_tick);
+        assert_eq!(sample_of(tick, m.freq), sample);
+        assert_eq!(sample_of(replay_tick, m.freq), sample);
+        assert_eq!(sample_of(next_tick, m.freq), sample + 1);
+        // All three mapped positions become valid within a bounded fraction
+        // of a millisecond. No 1ms sleep or stale-timestamp substitution.
+        while qpc_now().unwrap() < next_tick {
+            std::hint::spin_loop();
+        }
+        println!(
+            "synthetic overlap fixture qpc_freq={} rounded_step={} duplicate_delta={} next_delta={}",
+            m.freq,
+            old_step,
+            replay_tick - tick,
+            next_tick - tick
+        );
         m.publish(0, tick, [0.1, 0.2]);
         m.publish(1, tick, [0.1, 0.2]);
         m.publish(2, tick, [0.3, 0.4]);
         let first = r.poll_timed().unwrap();
         assert_eq!(first.frames, [[0.1, 0.2]; 2]);
         assert_eq!(first.oldest_tick, Some(tick));
-        std::thread::sleep(Duration::from_millis(1));
-        m.publish(
-            3,
-            tick + (m.freq + u64::from(RATE) / 2) / u64::from(RATE),
-            [0.3, 0.4],
+        m.publish(3, replay_tick, [0.3, 0.4]);
+        assert!(
+            r.poll_timed().unwrap().frames.is_empty(),
+            "a later QPC value mapping to the same sample must still be dropped"
         );
+        m.publish(4, next_tick, [0.3, 0.4]);
         let second = r.poll_timed().unwrap();
         assert_eq!(second.frames, [[0.3, 0.4]; 1]);
         assert!(r.age(second.oldest_tick.unwrap()).unwrap() < Duration::from_millis(75));
