@@ -41,11 +41,61 @@ fn uid_response(f: &[u8; REPORT_BYTES]) -> ProbeResult<ReceiverIdentity> {
     }
     Ok(ReceiverIdentity(uid))
 }
-fn positive_grip_reply(f: &[u8; REPORT_BYTES]) -> bool {
-    // Published ParseAckData single-frame + positive status. No sequence,
-    // motor readback, or RF delivery receipt is documented; never infer these.
-    f[..7] == [4, 0x5a, 0xa5, 0x12, 1, 0, 1]
+// APEX5 receiver zero-only observation: prefix 04 5A A5 12 01 00 00.
+// The generic ParseAckData convention does not establish 0x12 semantics.
+// Payload byte 0 is a receipt observation, never physical execution evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GripReceipt {
+    PayloadZeroUnknown,
+    PayloadOneGenericPositive,
 }
+impl GripReceipt {
+    fn payload(self) -> u8 {
+        match self {
+            Self::PayloadZeroUnknown => 0,
+            Self::PayloadOneGenericPositive => 1,
+        }
+    }
+}
+fn parse_grip_reply(f: &[u8; REPORT_BYTES]) -> ProbeResult<GripReceipt> {
+    if f[..6] != [4, 0x5a, 0xa5, 0x12, 1, 0] {
+        return Err(error(
+            "FLYDIGI_RECEIVER_REPLY_SHAPE",
+            "unexpected grip response header, frame count or index",
+        ));
+    }
+    match f[6] {
+        0 => Ok(GripReceipt::PayloadZeroUnknown),
+        1 => Ok(GripReceipt::PayloadOneGenericPositive),
+        _ => Err(error(
+            "FLYDIGI_RECEIVER_REPLY_PAYLOAD",
+            "unexpected grip reply payload byte 0",
+        )),
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplyPolicy {
+    Strict,
+    ExperimentalUnknown,
+}
+impl ReplyPolicy {
+    fn validate(self, receipt: GripReceipt) -> ProbeResult<GripReceipt> {
+        if self == Self::Strict && receipt != GripReceipt::PayloadOneGenericPositive {
+            return Err(error(
+                "FLYDIGI_RECEIVER_ACK",
+                "matching grip reply payload0=0, execution unknown; strict pulse refused",
+            ));
+        }
+        Ok(receipt)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PulseReceipts {
+    prezero: GripReceipt,
+    pulse: GripReceipt,
+    zero: GripReceipt,
+}
+
 fn changed(a: [u16; 2], b: [u16; 2]) -> bool {
     a.iter().zip(b).any(|(a, b)| a.abs_diff(b) >= 2048)
 }
@@ -98,8 +148,8 @@ trait ReceiverIo {
         &mut self,
         level: GripLevel,
         authorize: &mut dyn FnMut(Instant) -> bool,
-    ) -> ProbeResult<()>;
-    fn zero_original(&mut self) -> ProbeResult<()>;
+    ) -> ProbeResult<GripReceipt>;
+    fn zero_original(&mut self) -> ProbeResult<GripReceipt>;
     fn wait_until(&mut self, deadline: Instant);
 }
 
@@ -134,21 +184,34 @@ fn prepare<T: ReceiverIo>(io: &mut T) -> ProbeResult<ReceiverIdentity> {
 }
 /// Separate zero-only stage to capture an actual receiver acknowledgement
 /// before anyone authorizes a nonzero pulse. Same identity and awake guards.
-fn run_zero_check<T: ReceiverIo>(io: &mut T) -> ProbeResult<()> {
+fn run_zero_check<T: ReceiverIo>(io: &mut T) -> ProbeResult<GripReceipt> {
     let id = prepare(io)?;
-    io.grip(GripLevel::ZERO, &mut |_| true)?;
+    let receipt = io.grip(GripLevel::ZERO, &mut |_| true)?;
     if io.identity()? != id {
         return Err(error(
             "FLYDIGI_RECEIVER_REPAIRED",
             "controller changed during zero check",
         ));
     }
-    Ok(())
+    if io.cancelled() {
+        return Err(error(
+            "FLYDIGI_RECEIVER_CANCELLED",
+            "zero-only check cancelled; physical stop unverified",
+        ));
+    }
+    Ok(receipt)
 }
 
 /// Same orchestration for real lab entry and the offline software replay.
 /// No retry, no alternate handle, no trigger/mod/config writes.
-fn run_probe<T: ReceiverIo>(io: &mut T, level: GripLevel) -> ProbeResult<()> {
+fn run_probe<T: ReceiverIo>(io: &mut T, level: GripLevel) -> ProbeResult<PulseReceipts> {
+    run_probe_with_policy(io, level, ReplyPolicy::Strict)
+}
+fn run_probe_with_policy<T: ReceiverIo>(
+    io: &mut T,
+    level: GripLevel,
+    policy: ReplyPolicy,
+) -> ProbeResult<PulseReceipts> {
     if level.is_zero()
         || level.left > LOW_LEVEL
         || level.right > LOW_LEVEL
@@ -160,7 +223,7 @@ fn run_probe<T: ReceiverIo>(io: &mut T, level: GripLevel) -> ProbeResult<()> {
         ));
     }
     let identity = prepare(io)?;
-    io.grip(GripLevel::ZERO, &mut |_| true)?;
+    let prezero = policy.validate(io.grip(GripLevel::ZERO, &mut |_| true)?)?;
     let current = io.identity()?;
     if current != identity {
         return Err(error(
@@ -177,21 +240,20 @@ fn run_probe<T: ReceiverIo>(io: &mut T, level: GripLevel) -> ProbeResult<()> {
         ));
     }
     let begun = Instant::now();
-    let write = io.grip(level, &mut |now| lease.permits(current, now, level));
+    let write = io
+        .grip(level, &mut |now| lease.permits(current, now, level))
+        .and_then(|receipt| policy.validate(receipt));
     if write.is_ok() {
         io.wait_until(begun + PULSE);
     }
     lease.stop();
     // A failed WriteFile or uncertain/missing ACK can still have actuated.
     // Attempt one neutral command regardless of the nonzero result.
-    let zero = io.zero_original();
-    if zero.is_err() {
-        return Err(error(
-            "FLYDIGI_RECEIVER_ZERO_UNCONFIRMED",
-            "zero reply not confirmed on original handle; stop using device, manually disconnect/power off if still vibrating",
-        ));
-    }
-    write?;
+    let zero=io.zero_original().and_then(|receipt|policy.validate(receipt)).map_err(|reason|error(
+        "FLYDIGI_RECEIVER_ZERO_UNCONFIRMED",
+        format!("zero reply not accepted by mode; physical stop unverified, manually disconnect/power off if still vibrating: {reason}"),
+    ))?;
+    let pulse = write?;
     if io.cancelled() {
         return Err(error(
             "FLYDIGI_RECEIVER_CANCELLED",
@@ -204,7 +266,11 @@ fn run_probe<T: ReceiverIo>(io: &mut T, level: GripLevel) -> ProbeResult<()> {
             "controller changed; do not restart automatically",
         ));
     }
-    Ok(())
+    Ok(PulseReceipts {
+        prezero,
+        pulse,
+        zero,
+    })
 }
 
 #[cfg(feature = "lab-receiver-grip")]
@@ -570,23 +636,16 @@ mod hardware {
             self.last_write = Some(Instant::now());
             r
         }
-        fn grip_ack(&mut self) -> ProbeResult<()> {
+        fn grip_reply(&mut self) -> ProbeResult<GripReceipt> {
             let reply = self.response(CMD_GRIP, MAX_ACK_WAIT)?;
-            // Only frame metadata/status, never UID or controller input bytes.
+            // Only reply frame metadata, never UID or mapped controller input.
             println!(
-                "receiver_grip_reply_frames={} index={} status={}",
+                "receiver_grip_reply_frames={} index={} payload_byte0={} execution_unknown=yes",
                 reply[4], reply[5], reply[6]
             );
-            if positive_grip_reply(&reply) {
-                Ok(())
-            } else {
-                Err(error(
-                    "FLYDIGI_RECEIVER_ACK",
-                    "grip command did not yield the positive single-frame reply",
-                ))
-            }
+            parse_grip_reply(&reply)
         }
-        fn clear_once(&mut self) -> ProbeResult<()> {
+        fn clear_once(&mut self) -> ProbeResult<GripReceipt> {
             if self.zero_attempted {
                 return Err(error("FLYDIGI_RECEIVER_ZERO", "zero already attempted"));
             }
@@ -603,9 +662,13 @@ mod hardware {
                     "zero written, reply correlation unavailable",
                 ));
             }
-            self.grip_ack()?;
-            self.dirty = false;
-            Ok(())
+            let reply = self.grip_reply()?;
+            // No reply proves physical zero, and never retry the original handle.
+            // Dirty stays true for an ambiguous receipt; zero_attempted guards Drop.
+            if reply == GripReceipt::PayloadOneGenericPositive {
+                self.dirty = false;
+            }
+            Ok(reply)
         }
     }
     impl Drop for Owner {
@@ -669,7 +732,7 @@ mod hardware {
             &mut self,
             level: GripLevel,
             authorize: &mut dyn FnMut(Instant) -> bool,
-        ) -> ProbeResult<()> {
+        ) -> ProbeResult<GripReceipt> {
             self.gap();
             self.revalidate()?;
             self.flush_vendor()?;
@@ -688,9 +751,9 @@ mod hardware {
                 self.dirty = true;
             }
             self.transmit(level)?;
-            self.grip_ack()
+            self.grip_reply()
         }
-        fn zero_original(&mut self) -> ProbeResult<()> {
+        fn zero_original(&mut self) -> ProbeResult<GripReceipt> {
             self.clear_once()
         }
         fn wait_until(&mut self, deadline: Instant) {
@@ -711,6 +774,9 @@ struct Fake {
     fail_pre: bool,
     fail_pulse: bool,
     fail_zero: bool,
+    pre_receipt: GripReceipt,
+    pulse_receipt: GripReceipt,
+    zero_receipt: GripReceipt,
     cancelled: bool,
     writes: Vec<GripLevel>,
 }
@@ -725,6 +791,9 @@ impl Default for Fake {
             fail_pre: false,
             fail_pulse: false,
             fail_zero: false,
+            pre_receipt: GripReceipt::PayloadOneGenericPositive,
+            pulse_receipt: GripReceipt::PayloadOneGenericPositive,
+            zero_receipt: GripReceipt::PayloadOneGenericPositive,
             cancelled: false,
             writes: vec![],
         }
@@ -752,7 +821,11 @@ impl ReceiverIo for Fake {
     fn cancelled(&self) -> bool {
         self.cancelled
     }
-    fn grip(&mut self, l: GripLevel, allow: &mut dyn FnMut(Instant) -> bool) -> ProbeResult<()> {
+    fn grip(
+        &mut self,
+        l: GripLevel,
+        allow: &mut dyn FnMut(Instant) -> bool,
+    ) -> ProbeResult<GripReceipt> {
         if !allow(Instant::now()) {
             return Err(error("MOCK_AUTH", ""));
         }
@@ -760,59 +833,122 @@ impl ReceiverIo for Fake {
         if l.is_zero() && self.fail_pre || !l.is_zero() && self.fail_pulse {
             return Err(error("MOCK_ACK", ""));
         }
-        Ok(())
+        Ok(if l.is_zero() {
+            self.pre_receipt
+        } else {
+            self.pulse_receipt
+        })
     }
-    fn zero_original(&mut self) -> ProbeResult<()> {
+    fn zero_original(&mut self) -> ProbeResult<GripReceipt> {
         self.writes.push(GripLevel::ZERO);
         if self.fail_zero {
             Err(error("MOCK_ZERO", ""))
         } else {
-            Ok(())
+            Ok(self.zero_receipt)
         }
     }
     fn wait_until(&mut self, _: Instant) {}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LabAction {
+    Zero,
+    Strict(GripLevel),
+    Experimental(GripLevel),
+}
+fn parse_action(args: &[String]) -> ProbeResult<LabAction> {
+    let action = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["zero", "--confirm-wireless-zero-check"] => LabAction::Zero,
+        ["left", "--confirm-wireless-low-pulse"] => LabAction::Strict(GripLevel::new(LOW_LEVEL, 0)),
+        ["right", "--confirm-wireless-low-pulse"] => {
+            LabAction::Strict(GripLevel::new(0, LOW_LEVEL))
+        }
+        [
+            "experimental-left",
+            "--acknowledge-unknown-reply",
+            "--confirm-wireless-experimental-low-pulse",
+        ] => LabAction::Experimental(GripLevel::new(LOW_LEVEL, 0)),
+        [
+            "experimental-right",
+            "--acknowledge-unknown-reply",
+            "--confirm-wireless-experimental-low-pulse",
+        ] => LabAction::Experimental(GripLevel::new(0, LOW_LEVEL)),
+        _ => {
+            return Err(error(
+                "FLYDIGI_RECEIVER_AUTHORIZATION",
+                "exact zero, strict one-side, or experimental one-side with both independent confirmations required",
+            ));
+        }
+    };
+    Ok(action)
 }
 
 #[cfg(feature = "lab-receiver-grip")]
 pub(in crate::win) fn cli(args: &[String]) -> super::super::Result<()> {
     if args == ["--software-self-test"] {
         let mut io = Fake::default();
-        let result = run_probe(&mut io, GripLevel::new(LOW_LEVEL, 0));
-        if result.is_ok()
-            && io.writes
-                == [
-                    GripLevel::ZERO,
-                    GripLevel::new(LOW_LEVEL, 0),
-                    GripLevel::ZERO,
-                ]
+        let left = GripLevel::new(LOW_LEVEL, 0);
+        let mut unknown = Fake {
+            pre_receipt: GripReceipt::PayloadZeroUnknown,
+            pulse_receipt: GripReceipt::PayloadZeroUnknown,
+            zero_receipt: GripReceipt::PayloadZeroUnknown,
+            ..Default::default()
+        };
+        let mut zero_only = Fake {
+            pre_receipt: GripReceipt::PayloadZeroUnknown,
+            ..Default::default()
+        };
+        if run_probe(&mut io, left).is_ok()
+            && io.writes == [GripLevel::ZERO, left, GripLevel::ZERO]
+            && run_probe_with_policy(&mut unknown, left, ReplyPolicy::ExperimentalUnknown).is_ok()
+            && unknown.writes == [GripLevel::ZERO, left, GripLevel::ZERO]
+            && run_zero_check(&mut zero_only) == Ok(GripReceipt::PayloadZeroUnknown)
+            && zero_only.writes == [GripLevel::ZERO]
         {
             println!("receiver_lab_selftest=passed hardware=false");
             return Ok(());
         }
         return Err("wireless lab self-test failure".into());
     }
-    let [path, ig, container, side, confirm] = args else {
-        return Err("Usage: --flydigi-receiver-grip-probe-v1 <vendor path> <mapped IG path> <container hex> left|right --confirm-wireless-low-pulse OR zero --confirm-wireless-zero-check".into());
+    let [path, ig, container, mode @ ..] = args else {
+        return Err("Usage: --flydigi-receiver-grip-probe-v1 <vendor path> <mapped IG path> <container hex> zero --confirm-wireless-zero-check OR left|right --confirm-wireless-low-pulse OR experimental-left|experimental-right --acknowledge-unknown-reply --confirm-wireless-experimental-low-pulse".into());
     };
-    let level = match (side.as_str(), confirm.as_str()) {
-        ("zero", "--confirm-wireless-zero-check") => GripLevel::ZERO,
-        ("left", "--confirm-wireless-low-pulse") => GripLevel::new(LOW_LEVEL, 0),
-        ("right", "--confirm-wireless-low-pulse") => GripLevel::new(0, LOW_LEVEL),
-        _ => return Err("exact one-side pulse or zero-only authorization required".into()),
-    };
+    let action = parse_action(mode)?;
     let _cancel = CancelGuard::install()?;
     let mut io = hardware::Owner::acquire(path, ig, container)?;
     println!(
         "Wireless lab: move the left stick now and keep moving until this check finishes. No trigger writes."
     );
-    if level.is_zero() {
-        run_zero_check(&mut io)?;
-        println!("receiver_lab_zero_only=yes protocol_reply=yes physical_stop_verified=no");
-    } else {
-        run_probe(&mut io, level)?;
-        println!(
-            "receiver_lab_protocol_replies=yes physical_output_verified=no physical_stop_verified=no automatic_restart=no"
-        );
+    match action {
+        LabAction::Zero => {
+            let r = run_zero_check(&mut io)?;
+            println!(
+                "receiver_lab_zero_only=yes matching_reply=yes reply_payload_byte0={} execution_unknown=yes physical_stop_verified=no nonzero_sent=no",
+                r.payload()
+            );
+        }
+        LabAction::Strict(level) | LabAction::Experimental(level) => {
+            let (receipts, mode) = match action {
+                LabAction::Strict(_) => (run_probe(&mut io, level)?, "strict"),
+                LabAction::Experimental(_) => (
+                    run_probe_with_policy(&mut io, level, ReplyPolicy::ExperimentalUnknown)?,
+                    "experimental_unknown_reply",
+                ),
+                LabAction::Zero => unreachable!(),
+            };
+            println!(
+                "receiver_lab_mode={} matching_replies=yes prezero_payload_byte0={} pulse_payload_byte0={} zero_payload_byte0={} execution_unknown=yes physical_output_verified=no physical_stop_verified=no automatic_restart=no",
+                mode,
+                receipts.prezero.payload(),
+                receipts.pulse.payload(),
+                receipts.zero.payload()
+            );
+        }
     }
     Ok(())
 }
@@ -843,11 +979,51 @@ mod tests {
         assert!(uid_response(&uid).is_ok());
         let mut a = [0u8; 32];
         a[..7].copy_from_slice(&[4, 0x5a, 0xa5, 0x12, 1, 0, 1]);
-        assert!(positive_grip_reply(&a));
+        assert_eq!(
+            parse_grip_reply(&a).unwrap(),
+            GripReceipt::PayloadOneGenericPositive
+        );
         a[6] = 0;
-        assert!(!positive_grip_reply(&a));
-        a[3] = 0xef;
-        assert!(!positive_grip_reply(&a));
+        let unknown = parse_grip_reply(&a).unwrap();
+        assert_eq!(unknown, GripReceipt::PayloadZeroUnknown);
+        assert_eq!(unknown.payload(), 0);
+        assert!(ReplyPolicy::Strict.validate(unknown).is_err());
+        assert_eq!(
+            ReplyPolicy::ExperimentalUnknown.validate(unknown),
+            Ok(unknown)
+        );
+        for (at, value) in [
+            (0, 3),
+            (1, 0),
+            (2, 0),
+            (3, 0xef),
+            (4, 2),
+            (5, 1),
+            (6, 2),
+            (6, 255),
+        ] {
+            let mut wrong = a;
+            wrong[at] = value;
+            assert!(parse_grip_reply(&wrong).is_err());
+        }
+        let to_args = |a: &[&str]| a.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let flags = [
+            "experimental-left",
+            "--acknowledge-unknown-reply",
+            "--confirm-wireless-experimental-low-pulse",
+        ];
+        assert_eq!(
+            parse_action(&to_args(&flags)),
+            Ok(LabAction::Experimental(GripLevel::new(LOW_LEVEL, 0)))
+        );
+        assert!(parse_action(&to_args(&flags[..2])).is_err());
+        assert!(parse_action(&to_args(&[flags[0], flags[2]])).is_err());
+        assert!(parse_action(&to_args(&["left", flags[1], flags[2]])).is_err());
+        assert!(parse_action(&to_args(&["experimental-both", flags[1], flags[2]])).is_err());
+        assert_eq!(
+            parse_action(&to_args(&["zero", "--confirm-wireless-zero-check"])),
+            Ok(LabAction::Zero)
+        );
         assert!(!changed([100, 100], [101, 99]));
         assert!(changed([100, 100], [5000, 100]));
     }
@@ -900,6 +1076,98 @@ mod tests {
         let mut zero_only = Fake::default();
         run_zero_check(&mut zero_only).unwrap();
         assert_eq!(zero_only.writes, [GripLevel::ZERO]);
+        let unknown = GripReceipt::PayloadZeroUnknown;
+        let mut zero_unknown = Fake {
+            pre_receipt: unknown,
+            ..Default::default()
+        };
+        assert_eq!(run_zero_check(&mut zero_unknown), Ok(unknown));
+        assert_eq!(zero_unknown.writes, [GripLevel::ZERO]);
+        let mut strict_pre = Fake {
+            pre_receipt: unknown,
+            ..Default::default()
+        };
+        assert!(run_probe(&mut strict_pre, left).is_err());
+        assert_eq!(
+            strict_pre.writes,
+            [GripLevel::ZERO],
+            "strict path never writes nonzero after ambiguous prezero"
+        );
+        for mut strict in [
+            Fake {
+                pulse_receipt: unknown,
+                ..Default::default()
+            },
+            Fake {
+                zero_receipt: unknown,
+                ..Default::default()
+            },
+        ] {
+            assert!(run_probe(&mut strict, left).is_err());
+            assert_eq!(strict.writes, [GripLevel::ZERO, left, GripLevel::ZERO]);
+        }
+        for level in [left, GripLevel::new(0, LOW_LEVEL)] {
+            let mut experimental = Fake {
+                pre_receipt: unknown,
+                pulse_receipt: unknown,
+                zero_receipt: unknown,
+                ..Default::default()
+            };
+            assert_eq!(
+                run_probe_with_policy(&mut experimental, level, ReplyPolicy::ExperimentalUnknown),
+                Ok(PulseReceipts {
+                    prezero: unknown,
+                    pulse: unknown,
+                    zero: unknown
+                })
+            );
+            assert_eq!(
+                experimental.writes,
+                [GripLevel::ZERO, level, GripLevel::ZERO]
+            );
+        }
+        for mut fail in [
+            Fake {
+                no_motion: true,
+                ..Default::default()
+            },
+            Fake {
+                stale: true,
+                ..Default::default()
+            },
+            Fake {
+                repair: true,
+                ..Default::default()
+            },
+            Fake {
+                cancelled: true,
+                ..Default::default()
+            },
+            Fake {
+                fail_pre: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                run_probe_with_policy(&mut fail, left, ReplyPolicy::ExperimentalUnknown).is_err()
+            );
+            assert!(fail.writes.iter().all(|l| l.is_zero()));
+        }
+        for mut fail in [
+            Fake {
+                fail_pulse: true,
+                ..Default::default()
+            },
+            Fake {
+                fail_zero: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                run_probe_with_policy(&mut fail, left, ReplyPolicy::ExperimentalUnknown).is_err()
+            );
+            assert_eq!(fail.writes, [GripLevel::ZERO, left, GripLevel::ZERO]);
+        }
         let mut repaired = Fake {
             repair: true,
             ..Default::default()
