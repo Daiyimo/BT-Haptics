@@ -4049,7 +4049,15 @@ X","rearChannelMask":0x33}),
             diagnostics["bridge"]["exit"]["cmds_total"],
             "76:0,16:3,56:0,35:0"
         );
-        assert_eq!(status["diagnosticsV1"], diagnostics);
+        // These are two independent reads of a live monotonic snapshot;
+        // a scheduler tick between them is not loss of terminal diagnostics.
+        // Check monotonic time separately, and keep every other field strict.
+        let mut earlier = status["diagnosticsV1"].clone();
+        let mut later = diagnostics;
+        assert!(later["tMonoMs"].as_u64().unwrap() >= earlier["tMonoMs"].as_u64().unwrap());
+        earlier.as_object_mut().unwrap().remove("tMonoMs");
+        later.as_object_mut().unwrap().remove("tMonoMs");
+        assert_eq!(earlier, later);
         fs::remove_dir_all(root).unwrap();
     }
 
