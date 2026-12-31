@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "bt-desktop"
-version = "1.3.0-rc.25"
+version = "1.3.0-rc.26"
 dependencies = [
  "anyhow",
  "axum",
