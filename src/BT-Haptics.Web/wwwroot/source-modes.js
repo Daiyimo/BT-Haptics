@@ -541,6 +541,10 @@ export function flydigiReadOnlyOutput(device) {
   const { caps } = capabilityControls(device);
   if (caps.directGripEligible) return null;
   const transport = caps.trusted ? caps.evidence?.transport : "unknown";
+  if (caps.receiverPulseSample) return {
+    label: "无线常规输出未开放",
+    reason: caps.note + (caps.receiverValidationAvailable ? " 仅可在独立实验区逐次授权限幅验证。" : "")
+  };
   if (transport === "receiver") return {
     label: "无线仅支持输入观察",
     reason: "当前连接为 2.4G 无线接收器，可观察按键和摇杆；本版本尚未验证无线触觉输出。切换音源不会开启震动。使用数据线直连后，仍须通过设备与固件检查才能启用双握把。"

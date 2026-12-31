@@ -549,7 +549,7 @@ function renderDevicePresentation(device, snapshot = null) {
         ? `${group || "HID"} 固件映射只读`
         : `${group ? group + " " : ""}HID 映射未验证`;
       evidenceText.textContent = ["USB 父设备：" + (diag.usbParentPresent ? "有" : "未确认") + "；MI_00：" + (diag.mi00Present ? "有" : "未确认") + "；FFA0：" + (diag.ffa0Collections ?? 0),
-        `连接方式：${transport}；${mapping}；${capabilities.directGripEligible ? "独立有线握把候选；短脉冲已验收，持续音频需主动启动复核固件；XInput 槽未绑定" : "物理绑定未验证；禁止马达输出"}`, "八爪鱼 5 有两只握把马达和两枚机械力反馈扳机。无线接收器可识别；本版未验证无线输出与扳机复位，两者均不发送命令。握把验收不代表扳机已适配。", ...slots, ...collections].join("\n");
+        `连接方式：${transport}；${mapping}；${capabilities.directGripEligible ? "独立有线握把候选；短脉冲已验收，持续音频需主动启动复核固件；XInput 槽未绑定" : "物理绑定未验证；禁止马达输出"}`, "八爪鱼 5 有两只握把马达和两枚机械力反馈扳机。2.4G 的左右短脉冲和停止有历史样本；不代表本机持续输出或扳机复位已验证。", ...slots, ...collections].join("\n");
     } else evidenceText.textContent = "";
   }
   const notice = $("deviceSnapshotNotice");

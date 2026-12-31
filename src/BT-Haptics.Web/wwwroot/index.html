@@ -167,6 +167,14 @@
                   <a class="secondary-button compact-button" id="setupSoundSettings" href="ms-settings:sound" aria-label="打开 Windows 声音设置">声音设置</a>
                   <a class="secondary-button compact-button" id="setupDsSettings" href="#drivers" data-route="drivers" hidden>环境与设置</a>
                 </div>
+                <div id="receiverValidation" hidden>
+                  <strong>无线双握把 · 受控验证</strong>
+                  <p>仅限本次、最多 30 秒、最高 26/255。普通触觉、力反馈扳机和 DS 不会解锁；停止后仍请以手感确认。</p>
+                  <label class="field"><span>本次音源</span><select id="receiverValidationSource"><option value="">先选择来源</option><option value="system">全电脑声音（包含其他应用）</option></select></label>
+                  <button type="button" class="secondary-button compact-button" id="receiverValidationRefresh">列出音乐 / 游戏进程</button>
+                  <button type="button" class="secondary-button compact-button" id="receiverValidationStart">核对并确认本次验证</button>
+                  <small>确认后请立即移动左摇杆，3 秒内需收到新输入。不会自动启动或重连。</small>
+                </div>
                 <label class="field" id="setupSourceRow" hidden><span>来源选择</span><select id="flydigiInputSource" aria-describedby="flydigiInputSourceHint">
                   <option value="process">指定游戏 / 音乐播放器（推荐）</option><option value="system">全电脑声音（主动选择）</option><option value="apex-ring">授权分轨 / 外部 PCM</option><option value="rear">明确四声道后置 PCM</option><option value="telemetry">Forza 公开 UDP 遥测</option>
                 </select><small id="flydigiInputSourceHint">独立来源没有数据时等待；不会回退全电脑声音。真实分轨需要授权提供端。</small></label>

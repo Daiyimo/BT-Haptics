@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { request } from "./api.js";
+import { renderReceiverValidation } from "./receiver-validation.js";
 import { renderApexProvider, managedApexTargetAllowed } from "./apex-provider.js";
 import { syncResponsePicker, updateFlydigiGripStyleControl, updateModeAvailability, updateSourceModeControls } from "./audio-controls.js";
 import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
@@ -457,6 +458,7 @@ export function sessionRateStatus(session, virtual, disconnected = false) {
 }
 
 export function renderSession(session) {
+  renderReceiverValidation();
   if (!session) return;
   const otherTarget = activeSession() && state.activeDevice && state.activeDevice.id !== state.selectedId;
   const sound = !otherTarget && !state.serviceDisconnected && session.sound;

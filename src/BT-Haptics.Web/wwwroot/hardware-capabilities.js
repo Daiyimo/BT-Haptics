@@ -398,6 +398,22 @@ function validDirectGrip(raw, device) {
     diag.transport === "usb";
 }
 
+function receiverGripEvidence(raw, device) {
+  const g=device?.receiverGrip, d=device?.flydigiDiagnostics;
+  return raw.model.brand === "flydigi" && raw.evidence.transport === "receiver" && raw.evidence.receiver === "present" &&
+    raw.evidence.physicalDevice === "present" && raw.evidence.sessionAttached === false && device.sessionAttached === false &&
+    device.brand === "flydigi" && device.provider === "flydigi" && device.pid === "2501" && device.vendorId === "37D7" &&
+    device.modelCode === "APEX5" && device.transport === "receiver" && device.directGripCandidate === false &&
+    device.access === "readonly" && device.outputVerified === false && device.mappedPhysicalBindingVerified === true &&
+    typeof device.containerId === "string" && /^[0-9a-f]{32}$/i.test(device.containerId) && /[1-9a-f]/i.test(device.containerId) &&
+    d?.usbEnumerationComplete === true && d.usbParentCount === 1 && d.mi00Count === 1 && d.igCount === 1 && d.usbIgCount === 1 &&
+    d.ffa0Collections === 1 && d.wiredUsbPresent === false && d.wirelessReceiverPresent === true && d.transport === "receiver" &&
+    /^IG_0[0-9A-F]$/.test(d.interfaceGroup) && d.interfaceGroup === raw.mappedInput?.interfaceGroup &&
+    exactKeys(g,["version","route","identityCandidate","shortPulseEvidence","labAvailable","maxLevel","maxSeconds","continuousVerified"]) &&
+    g.version === 1 && g.route === "receiverGripValidationV1" && g.identityCandidate === true &&
+    g.shortPulseEvidence === "type128-fw7.0.4.5-left-right-stopped" && typeof g.labAvailable === "boolean" &&
+    g.maxLevel === 26 && g.maxSeconds === 30 && g.continuousVerified === false;
+}
 export function hardwareCapabilities(device) {
   const raw = device?.hardwareCapabilities;
   if (raw === undefined || raw === null) return legacy(device, "legacy");
@@ -406,6 +422,7 @@ export function hardwareCapabilities(device) {
 
   const physical = raw.physical.positions;
   const directGrip = validDirectGrip(raw, device);
+  const receiverPulseSample = receiverGripEvidence(raw, device);
   // Effective UI-only start eligibility for the narrowly typed separate route.
   // The raw v1 DTO and DS/physical binding evidence are intentionally unchanged.
   const audio = directGrip ? raw.audio.positions.map(position => position.kind === "grip"
@@ -456,6 +473,7 @@ export function hardwareCapabilities(device) {
   const audioText = raw.model.brand === "flydigi"
     ? directGrip
       ? "可控握把音频 2（已验证短脉冲候选；持续音频待验收；25% 兼容硬上限）"
+      : receiverPulseSample ? "无线历史样本：左右握把短脉冲与停止已确认；常规音频可控 0"
       : "音频候选双握把 2，当前可控 0"
     : sessionAttached
     ? `新会话可用音频 ${counts.available} 位置（当前会话占用，不代表型号无音频；${relationLabel}）`
@@ -464,6 +482,7 @@ export function hardwareCapabilities(device) {
   const note = raw.model.brand === "flydigi"
     ? directGrip
       ? "飞智 APEX 5 有线直接 HID 握把：4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）；可控握把音频 2（已验证短脉冲候选，持续音频待验收，25% 兼容硬上限）；机械扳机、DS 兼容、全感和 4 路马达仍未验证/锁定。"
+      : receiverPulseSample ? "已识别 2.4G 接收器；历史实测样本（type 128 / 固件 7.0.4.5）的左右握把短脉冲与停止已确认。未验证当前手柄持续音频；普通版不开放，扳机及 DS 未解锁。"
       : "飞智 APEX 5：只读候选，禁止应用输出；4 个物理反馈位置：双握把震动、双扳机力反馈（机械阻力）；音频候选双握把 2，当前可控 0；只读表示本项目暂未验证真实输出，不是手柄只有2马达/无力反馈。"
     : raw.output.reason
       ? `${REASON_LABELS[raw.output.reason]}；${pendingText}。`
@@ -480,6 +499,7 @@ export function hardwareCapabilities(device) {
     triggers: raw.triggers, dsp: effectiveDsp, output: effectiveOutput, native: raw.native,
     counts,
     outputEligible: effectiveOutput.applicationEligible === true, directGripEligible: directGrip,
+    receiverPulseSample, receiverValidationAvailable: receiverPulseSample && device.receiverGrip.labAvailable === true,
     hardwareVerified: raw.output.hardwareVerified === true,
     pending: pending.length > 0,
     meta: raw.model.brand === "flydigi"

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 import { download, request, toast } from "./api.js";
+import { bindReceiverValidation } from "./receiver-validation.js";
 import { bindApexProvider } from "./apex-provider.js";
 import { renderBlendRatio, updateAudioResponseControls, updateModeAvailability, renderMixSummary, syncGripRoute, updateResistanceControls } from "./audio-controls.js";
 import { effectFields, commonChannel, loadChannel, readProfileFromForm, sanitizeProfileForDevice, syncGroupChannelField, updateChannelFromForm } from "./channels.js";
@@ -251,6 +252,7 @@ function bindRange(id, outputId, suffix = "%") {
 }
 
 export function bindEvents() {
+  bindReceiverValidation(pollStatus);
   for (const key of effectFields) bindRange("mix-" + key, "mix-" + key + "-value");
   $("mix-dynamic").addEventListener("change", () => markDirty("audio"));
   $("blendEnabled").addEventListener("change", () => {
