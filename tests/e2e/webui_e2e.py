@@ -2,6 +2,7 @@
 """BT-Haptics real-browser E2E smoke (no hardware)."""
 from __future__ import annotations
 import argparse, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -198,7 +199,55 @@ def image_dimensions(page, src):
 def accept_dialog(dialog):
     dialog.accept()
 
+def idle_metadata_fixture(route):
+    """Known read-only background APIs for test fixtures with no provider/game."""
+    req = route.request
+    if req.method != "GET":
+        return False
+    path = urllib.parse.urlsplit(req.url).path
+    data = {
+        "/api/apex-provider/status": {"stage": "idle"},
+        "/api/games/running": {"matches": [], "complete": True, "catalogCount": 0},
+        "/api/games/flydigi-catalog": {"games": [], "evidence": "catalog-metadata-only"},
+    }
+    if path not in data:
+        return False
+    route.fulfill(json=data[path], content_type="application/json")
+    return True
+
+
+def local_safe_mode():
+    return os.environ.get("BT_HAPTICS_E2E_LOCAL_SAFE") == "1"
+
+
+# Full E2E can run on a developer machine without waking controllers.
+# Page-specific fixtures take priority; an unexpected hardware request must
+# fail, not silently escape to the real player. The CI invocation is unchanged.
+def local_safe_route(route, issues):
+    req = route.request
+    url = urllib.parse.urlsplit(req.url)
+    path = url.path
+    safe_metadata = {
+        "/api/health", "/api/status", "/api/options", "/api/session",
+        "/api/session/diagnostics", "/api/drivers", "/api/audio/default-playback",
+        "/api/audio/processes", "/api/audio/render-formats", "/api/audio/rear-endpoints",
+        "/api/games/running", "/api/games/flydigi-catalog", "/api/apex-provider/status"
+    }
+    local = url.scheme == "http" and url.hostname == "127.0.0.1"
+    software_bridge = (path in ("/api/session/bridge-loopback", "/api/session/stop")
+                       and urllib.parse.urlsplit(req.frame.url).path == "/bridge-lab/")
+    if local and ((req.method == "GET" and (not path.startswith("/api/") or path in safe_metadata
+                                           or path.startswith("/api/games/process-icon/")))
+                  or (req.method == "POST" and (path in ("/api/audio/preview", "/api/audio/replay")
+                                                or software_bridge))):
+        return route.continue_()
+    issues.append(f"local safe mode blocked unexpected request: {req.method} {path}")
+    return route.abort()
+
+
 def attach(page, issues):
+    if local_safe_mode():
+        page.context.route("**/*", lambda route: local_safe_route(route, issues))
     if os.environ.get("BT_HAPTICS_E2E_DEMO") == "1":
         # Page-level device fixtures still take priority over this empty scan.
         page.context.route(is_device_scan, lambda route: route.fulfill(json=dict(devices=[], issue=None)))
@@ -326,8 +375,18 @@ def check_browser_rumble(browser, base, token, check, issues):
         if req.method == 'GET' and path == '/api/devices/rumble-fixture/report-rate':
             return route.fulfill(json=dict(supported=False, rateHz=None, message='fixture'),
                                  content_type='application/json')
+        if (req.method == 'GET' and path == '/api/test/input/5174'
+                and urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query) == {'deviceId': ['rumble-fixture']}):
+            # Browser rumble uses a synthetic Gamepad; no backend XInput
+            # observation exists. This truthful exact-ID response is not an
+            # input sample and may never authorize a pulse.
+            return route.fulfill(json={'deviceId': 'rumble-fixture', 'available': False},
+                                 content_type='application/json')
+        if idle_metadata_fixture(route):
+            return
         # Cut off every other API request. The fixture page must never reach
         # the local service for a real scan, write, or motor command.
+        issues.append(f"unmocked browser-rumble fixture: {req.method} {path}")
         return route.fulfill(status=404, json=dict(error='E2E fixture: API blocked'))
     page.route('**/api/**', handle)
     page.add_init_script("""
@@ -531,7 +590,10 @@ def check_apex5_direct_grip_ui(browser, base, token, check, issues, out):
             writes.append((path,req.post_data_json,req.headers.get('if-match')))
             status['session']=stopped.copy(); status['activeDevice']=None
             return route.fulfill(json={})
+        if idle_metadata_fixture(route):
+            return
         if req.method!='GET': writes.append(('blocked:'+path,req.method,None))
+        issues.append(f"unmocked APEX5 direct fixture: {req.method} {path}")
         return route.fulfill(status=404,json=dict(error='Offline fixture blocked'))
     try:
         page.route('**/api/**',handle)
@@ -798,8 +860,6 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
                                  headers={'ETag': '"fixture"'})
         if req.method == 'GET' and path == '/api/status':
             return route.fulfill(json=status, content_type='application/json')
-        if req.method == 'GET' and path == '/api/apex-provider/status':
-            return route.fulfill(json={'phase':'idle','active':False}, content_type='application/json')
         if req.method == 'GET' and path == '/api/options':
             return route.fulfill(json=dict(startAtLogin=False, keepAwake=True),
                                  content_type='application/json',
@@ -822,6 +882,9 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query)
             if query.get('deviceId') == ['apex-fixture']:
                 return route.fulfill(json=data['mapped'], content_type='application/json')
+        if idle_metadata_fixture(route):
+            return
+        issues.append(f"unmocked APEX5 mapped fixture: {req.method} {path}")
         return route.fulfill(status=404, json=dict(error='E2E fixture: API blocked'))
     data = {'mapped': mapped}
     page.route('**/api/**', handle)
@@ -1147,7 +1210,8 @@ def check_706d_ui(page, base, check, out, native):
             return route.fulfill(body='{', content_type='application/json')
         if path in data:
             return route.fulfill(json=data[path], content_type='application/json', headers={'ETag':'"fixture"'})
-        return route.continue_()
+        # In local safe mode the context guard must inspect unmatched GETs.
+        return route.fallback() if local_safe_mode() else route.continue_()
     page.route('**/api/**', handle)
     page.goto(base + '/release/')
     wait_until(page, "document.querySelector('#deviceDetails').textContent.includes('被占用')")
@@ -1942,6 +2006,43 @@ def check_navigation(page, check, out):
     page.set_viewport_size({'width': 1440, 'height': 1000})
 
 
+def check_fh5_idle_telemetry(page, check):
+    """Atomic snapshot of displayed and effective non-audio input authority."""
+    snap = page.evaluate("""async () => {
+        const e = id => document.getElementById(id);
+        const visible = n => !!n && n.getClientRects().length > 0 && getComputedStyle(n).visibility !== 'hidden';
+        const {audioSourceScope, telemetryTarget} = await import('/session-view.js');
+        return {
+            format: e('setupTelemetryFormat').value,
+            port: e('setupTelemetryPort').value,
+            sender: e('setupTelemetrySender').value,
+            selectorVisible: visible(e('setupTelemetryRow')),
+            oldOutputHidden: !visible(e('setupPlaybackRow')),
+            sourceLabel: e('setupPlaybackLabel').innerText,
+            hint: e('setupPlaybackHint').innerText,
+            dashboardVisible: visible(document.querySelector('#raceSlot #raceDashboard')),
+            speed: e('raceSpeed').innerText,
+            processHidden: !visible(e('setupProcessRow')),
+            dampingHidden: !visible(e('mixDampingField')),
+            systemAudioHidden: !visible(e('setupSystemAudioRow')),
+            soundSettingsHidden: !visible(e('setupSoundSettings')),
+            sessionDisabled: e('sessionButton').disabled,
+            scope: audioSourceScope(),
+            target: telemetryTarget()
+        };
+    }""")
+    check('FH5 telemetry is opt-in and independent of audio processes',
+          snap["selectorVisible"] and snap["format"] == "fh5" and snap["port"] == "5300"
+          and snap["sender"] == "0" and snap["oldOutputHidden"]
+          and "非音频" in snap["sourceLabel"] and "127.0.0.1:5300" in snap["hint"]
+          and snap["dashboardVisible"] and snap["speed"] == "—"
+          and snap["processHidden"] and snap["dampingHidden"]
+          and snap["systemAudioHidden"] and snap["soundSettingsHidden"] and snap["sessionDisabled"]
+          and snap["scope"] == "telemetry"
+          and snap["target"] == {"telemetryFormat": "fh5", "telemetryPort": 5300, "telemetrySenderPort": 0},
+          json.dumps(snap, ensure_ascii=False))
+
+
 def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=False, local_apex5_art=None):
     app = app_dir / 'BT-Haptics.exe'
     preview = app_dir / 'KunpengBridge.Preview.exe'
@@ -1953,9 +2054,17 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
         checks.append({'name': name, 'pass': bool(condition), 'detail': detail})
         print(('PASS ' if condition else 'FAIL ') + name + (' — ' + detail if detail else ''))
         if not condition: raise AssertionError(name + ': ' + detail)
+    if local_safe_mode() and os.environ.get("BT_HAPTICS_E2E_DEMO") != "1":
+        raise RuntimeError("Local safe E2E requires BT_HAPTICS_E2E_DEMO=1")
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True, executable_path=os.environ.get('BT_CHROME'))
+        browser = pw.chromium.launch(headless=True, executable_path=os.environ.get('BT_CHROME'),
+            args=["--disable-gamepad-platform", "--disable-background-networking"] if local_safe_mode() else [])
         data_dir = Path(tempfile.mkdtemp(prefix='profile-', dir=out)).resolve()
+        if local_safe_mode():
+            # An unplugged controller is not proof that no receiver is present.
+            # Seed the isolated test profile before the first player process.
+            (data_dir / "app-options.json").write_text(
+                json.dumps({"keepAwake": False, "startAtLogin": False}), encoding="utf8")
         with launch(app, [], out, 'release', data_dir) as (base, token):
             # RC19 may serve exact approved pixels from the installed Space Station even
             # without a sidecar. Do not guess from the OS, filename, or the CSS class.
@@ -2208,13 +2317,7 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                   page.locator('#rackEnabled').is_checked() and page.locator('#fx-gain').input_value() == '85')
             page.locator('[data-response="forza"]').click()
             check('race mode does not expose audio rack', page.locator('#effectRack').is_hidden())
-            check('FH5 telemetry is opt-in and independent of audio processes',
-                  '5300' in page.locator('#setupPlayback').inner_text()
-                  and page.locator('#raceSlot #raceDashboard').is_visible()
-                  and page.locator('#raceSpeed').inner_text() == '—'
-                  and not page.locator('#setupProcessRow').is_visible()
-                  and not page.locator('#mixDampingField').is_visible()
-                  and page.locator('#sessionButton').is_disabled())
+            check_fh5_idle_telemetry(page, check)
             page.locator('#audioResponse').select_option(previous_response)
             page.locator('#gripGain').fill('77')
             check('six-channel slider changes output', page.locator('#gripGainValue').inner_text() == '77%' and page.locator('#gripGain').input_value() == '77', page.locator('#gripGainValue').inner_text())
@@ -2356,7 +2459,11 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                   page.request.get(base + '/api/session', headers=get_headers).json()['state'] == 'stopped')
             options = page.request.get(base + '/api/options', headers=get_headers)
             check('options return a version', bool(options.headers.get('etag')))
-            check('receiver heartbeat defaults on', options.json().get('keepAwake') is True)
+            if local_safe_mode():
+                check('local developer E2E pre-disables the real receiver heartbeat',
+                      options.json().get('keepAwake') is False)
+            else:
+                check('receiver heartbeat defaults on', options.json().get('keepAwake') is True)
             for tag, expected in [(None, 428), ('"stale"', 412)]:
                 h = {**headers, **({'If-Match':tag} if tag else {})}
                 check(f'options reject invalid version with {expected}',
@@ -2471,9 +2578,16 @@ def run(app_dir: Path, out: Path, public_only=False, bundled=False, local_art=Fa
                 check('loopback lab does not expose native route', native404 == 404, str(native404))
                 page.close()
         browser.close()
-    check('no console errors, page errors, or HTTP errors occurred', len(issues) == 0, json.dumps(issues[:10], ensure_ascii=False))
+    # Preserve *every* distinct failure with its count, rather than showing
+    # only the first ten repeated background poll errors.
+    issue_counts = Counter(re.sub(r"http://127\.0\.0\.1:\d+", "http://loopback", item) for item in issues)
+    check('no console errors, page errors, or HTTP errors occurred', len(issues) == 0,
+          json.dumps(issue_counts, ensure_ascii=False))
     report = {'time': datetime.now().isoformat(timespec='seconds'), 'candidate': str(app_dir), 'checks': checks, 'issues': issues, 'asset_observations': notes, 'not_verified': ['profile save/reload requires a connected supported controller; state.demo disables save (no hardware)', 'real HID/visual game compatibility not run'], 'summary': 'PASS' if all(c['pass'] for c in checks) else 'FAIL'}
     report['simulated_empty_scan'] = os.environ.get("BT_HAPTICS_E2E_DEMO") == "1"
+    report['local_safe'] = local_safe_mode()
+    if local_safe_mode():
+        report['not_verified'].append('hardware heartbeat remains disabled from first launch; default-on still asserted by ordinary CI and Rust fake tests')
     report['exe_sha256'] = hashlib.sha256(app.read_bytes()).hexdigest()
     (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print('E2E PASS:', len(checks), 'checks; report', out / 'report.json')
@@ -2488,6 +2602,8 @@ def main():
     variants.add_argument('--public-only', action='store_true', help='Run against the public player without a bridge DLL')
     variants.add_argument('--bundled', action='store_true', help='Run against the single-file local DualSense build')
     ap.add_argument("--local-art", action="store_true", help="Expect private art provided by tools/publish-local.ps1 -LocalArtDir")
+    ap.add_argument("--local-safe", action="store_true",
+                    help="Full developer E2E with isolated heartbeat off and guards against real device/output requests (CI default unchanged)")
     art = ap.add_mutually_exclusive_group()
     art.add_argument("--local-apex5-art", dest="local_apex5_art", action="store_true",
                      help="Require the exact approved sidecar or installed Space Station artwork")
@@ -2495,6 +2611,8 @@ def main():
                      help="Require absence of OEM artwork (clean public CI host)")
     ap.set_defaults(local_apex5_art=None)
     args = ap.parse_args()
+    if args.local_safe:
+        os.environ["BT_HAPTICS_E2E_LOCAL_SAFE"] = "1"
     run(args.candidate.resolve(), args.out.resolve(), args.public_only, args.bundled, args.local_art, args.local_apex5_art)
 
 if __name__ == '__main__': main()

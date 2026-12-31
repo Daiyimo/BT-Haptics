@@ -79,8 +79,11 @@
     },
     {
       "id": "AUDIO-02",
-      "requirement": "系统全量音频必须明确选择；媒体/游戏/遥测/原生分组不丢失来源而暗中回落全系统；仅真实分组可单选/叠加，失效、暂停或断连停止并清零。",
+      "requirement": "系统全量音频必须明确选择；媒体/游戏/遥测/原生分组不丢失来源而暗中回落全系统；仅真实分组可单选/叠加，失效、暂停或断连停止并清零。未启动的FH5选择展示真正的显式遥测格式/本机端口与提示，隐藏旧播放设备输出、系统/进程音源与不适用控件，无设备不能开始；有效来源和目标必须明确为telemetry，不回退音频。",
       "mustPass": {
+        "browser": [
+          "FH5 telemetry is opt-in and independent of audio processes"
+        ],
         "web": [
           "native explicit rear and group sources never authorize a default system mix",
           "two actual DS selector refreshes keep an expired user or suggested target blocked until explicit manual choice"

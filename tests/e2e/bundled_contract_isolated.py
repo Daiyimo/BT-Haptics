@@ -209,6 +209,13 @@ def ordinary_views(browser, base, token, check, issues, out, photo):
           and page.locator("#basicPanel").is_visible() and not page.locator("#audioPanels").is_visible()
           and page.locator(".project-link").get_attribute("href") == "https://github.com/Daiyimo/BT-Haptics")
     isolation_recovery_view(browser, page, check)
+    page.locator("#proView").click()
+    previous_response = page.locator("#audioResponse").input_value()
+    page.locator("[data-response=adaptive]").click()
+    page.locator("[data-response=forza]").click()
+    ui.check_fh5_idle_telemetry(page, check)
+    page.locator("#audioResponse").select_option(previous_response)
+    page.locator("#basicView").click()
     tray = (ui.ROOT / "src/BT-Haptics.Web/tray.ico").read_bytes()
     icons = [page.request.get(base + path) for path in ("/app-icon.ico", "/favicon.ico", "/favicon.svg")]
     check("legacy favicon URL also serves the launcher icon",

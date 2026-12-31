@@ -73,3 +73,5 @@ FLYDIGI-RAW-EVIDENCE-01 延展（仍保留285个具名定义）：在**同一**�
 私有 mock V2 撤鲜强化：再新增4项具名源测试（合计298）：仅合成队列在owner复验后生成fixture且受同一时间预算；每次显式STALE的单调代次跨ACTIVE持久，单槽省略STALE或多个撤鲜场景仍须撤销 held ASB、原owner neutral ACK 以及之后的fresh arrival；旧V1、代回退/耗尽、异常时钟/重放终态。实际固定DLL的attach=false软件报告在现有stage行新增且严格匹配 `typed_stale=verified_fake`；CI manifest另标 `explicitTypedStaleObserved=true`（只证明明确观察到合成撤鲜）。旧历史anchor保留同名，不重复计实际driverless阶段/报告解析，仍不增加真实raw、机械扳机、灯光、震动、DS attach、驱动或任何实体授权。
 
 公开发行图标曾发生CI误拦：用户要求删除通用手柄素材后，旧 favicon.svg URL 已明确兼容返回自有原 tray.ico（image/x-icon），不再是SVG。原历史UX锚保留同名，真实公开玩家版的三条图标URL必须200、正确MIME且逐字节相同，网页仅声明原应用图标；两个通用手柄URL必须404，公开源码包不含两张通用图。实际发行审计不放宽其它API/版本/设备检查；本机 ArtworkOnly 仅用于隔离验证图标资源，不能当完整发行审计通过。
+
+完整发布E2E（CI #68 回归）：旧断言误读已隐藏的旧播放设备字段，未启动FH5必须由可见的遥测格式/本机端口（默认fh5/5300、发送端0）、明确非音频提示和实际typed telemetry目标决定，原仪表盘/速度空值/进程与阻力隐藏/禁止无设备启动要求不减。独立实际成品浏览器加入同名具名锚，累计299。测试背景provider/game读取返回精确的idle/完整空目录DTO，浏览器震动fixture的对应5174后端输入明确不可用；未知请求/错误仍为失败，最终报告全部不同错误及计数，不掩盖404。CI完整bundled入口与默认防休眠开启断言不变；本机使用--local-safe配合DEMO明示隔离新profile从启动前禁真实heartbeat，同时保留全部软件预览/重放/桥接生命周期检查，以本机真实OEM可用性选图断言，另以静态无图fixture覆盖文字回退。默认防休眠和模拟探测/opt-out另由Rust软件测试验证，不能声称本机真的发出心跳或验证了真机。
