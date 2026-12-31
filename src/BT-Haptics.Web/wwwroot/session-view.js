@@ -458,6 +458,14 @@ export function sessionRateStatus(session, virtual, disconnected = false) {
   return { label, unit, state: status, text, value: fresh ? value : null, audioNative };
 }
 
+export function receiverStartupText(session) {
+  if (!session || !(session.receiverProcess === true || session.receiverValidation === true) || session.state !== "starting" || session.receiverStartupPhase !== "motion-window") return null;
+  const ms = session.receiverStartupRemainingMs;
+  if (!Number.isInteger(ms) || ms < 0 || ms > 3000) return "正在等待左摇杆活动确认状态，不会提前开启输出。";
+  if (ms === 0) return "本次左摇杆确认窗口已结束，正在等待核验结果。";
+  return `现在反复转动左摇杆，不要固定在一个方向（剩余 ${(ms / 1000).toFixed(1)} 秒）。`;
+}
+
 export function renderSession(session) {
   renderReceiverValidation();
   if (!session) return;
@@ -551,7 +559,7 @@ export function renderSession(session) {
     ? dsAudioStatus(session) : "Sony DualSense · USB/IP";
   renderDsChecks(session, state.drivers);
   $("dsLiveRate").textContent = virtual ? rateStatus.text : "— Hz";
-  $("liveMessage").textContent = state.serviceDisconnected ? "服务连接中断，无法确认当前会话状态。" : session.message || (virtual
+  $("liveMessage").textContent = state.serviceDisconnected ? "服务连接中断，无法确认当前会话状态。" : receiverStartupText(session) || session.message || (virtual
     ? dsReady ? "桥接报告已就绪。请在手柄测试确认游戏输入，并在游戏内分别测试触觉和扳机。" : "启动兼容后可检查虚拟手柄连接和报告刷新率。"
     : session.running ? "音频触觉输出正在运行。"
     : pureSource ? "纯净模式：游戏物理 XInput 直通，本应用未启动会话。"
@@ -559,6 +567,12 @@ export function renderSession(session) {
   $("engineLabel").textContent = session.engine;
   $("livePanel").classList.toggle("idle", session.state === "stopped" && !state.serviceDisconnected);
   renderSetupPlayback();
+  // The ordinary player sees the countdown beside the source/start controls,
+  // not only in the live diagnostics panel further down the page.
+  if (!otherTarget && !state.serviceDisconnected && ["starting", "error"].includes(session.state)
+      && (session.receiverProcess === true || session.receiverValidation === true)) {
+    $("setupPlaybackHint").textContent = receiverStartupText(session) || session.message || "正在准备无线手柄。";
+  }
   const gain = $("playbackGain");
   gain.disabled = session.receiverProcess===true || session.receiverValidation===true || otherTarget || virtual || racing || !session.playbackGeneration || session.playbackGainPending || state.gainSaving;
   $("audioGainWarning").hidden = virtual || racing || !session.running || session.playbackGain <= 6;

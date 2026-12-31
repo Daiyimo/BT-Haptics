@@ -61,6 +61,7 @@ impl StartKind {
     }
 }
 mod diagnostics;
+mod receiver_startup;
 mod telemetry;
 use diagnostics::Diagnostics;
 use telemetry::Telemetry;
@@ -701,6 +702,9 @@ impl Session {
             return idle();
         };
         let mut s = run.status.clone();
+        if run.start_kind.receiver() {
+            receiver_startup::snapshot(&mut s, unsafe { GetTickCount() });
+        }
         if s["running"] == true {
             run.metrics.snapshot(&mut s);
         }
@@ -986,12 +990,12 @@ impl Session {
                     status["receiverMaxSeconds"] = json!(900);
                     status["receiverRemainingSeconds"] = json!(900);
                     status["message"] = json!(
-                        "无线日用候选：请立即移动左摇杆确认当前手柄，指定进程、最多15分钟、26/255。"
+                        "无线日用候选：正在准备当前音源和手柄；出现活动确认提示后再反复转动左摇杆。最多15分钟、26/255。"
                     );
                 } else if start_kind.receiver() {
                     status["receiverValidation"] = json!(true);
                     status["message"] = json!(
-                        "无线受控验证：请持续移动左摇杆直至就绪（3 秒内）；最多 30 秒，强度不超过 26/255。"
+                        "无线受控验证：正在准备当前音源和手柄；出现活动确认提示后再反复转动左摇杆。最多30秒，强度不超过26/255。"
                     );
                 }
                 status["directGripClear"] = json!("pending");
@@ -1629,6 +1633,10 @@ impl Run {
                 "AUDIO_RECONNECT" | "AUDIO_CAPTURE_ERROR"
             ) {
                 "无线候选音源已中断，请重新授权，不会自动重连。".into()
+            } else if let Some(message) =
+                receiver_startup::failure_message(&self.error, &mut self.status)
+            {
+                message.to_owned()
             } else {
                 telemetry::describe(&self.error).to_owned()
             };
@@ -1656,6 +1664,13 @@ impl Run {
         }
     }
     fn line(&mut self, line: &str) {
+        if self.start_kind.receiver() && line.starts_with("FLYDIGI_RECEIVER_STARTUP_STAGE ") {
+            // Progress only: no READY, no lease extension, no revival after STOP.
+            if self.stop_at.is_none() && self.status["state"] == "starting" {
+                receiver_startup::handle_stage(line, &mut self.status);
+            }
+            return;
+        }
         if self.start_kind.receiver_process() {
             // Exact protocol messages only. A health/metric/ordinary log
             // mentioning a fault code does not become a terminal report.
@@ -1799,6 +1814,8 @@ impl Run {
                 self.status["padBound"] = json!(true);
                 self.status["directGripRuntime"] = json!("ready");
                 self.status["directGripOwnerVerified"] = json!(true);
+                self.status["receiverStartupPhase"] = json!("ready");
+                self.status["receiverStartupTick"] = Value::Null;
                 self.status["flydigiEffectiveSource"] =
                     self.status["flydigiRequestedSource"].clone();
                 self.status["message"] = if self.start_kind.receiver_process() {
@@ -2353,6 +2370,9 @@ impl Run {
                 self.status["receiverValidation"] = json!(true);
             }
             self.status["directGripClear"] = json!(direct_clear);
+            if self.start_kind.receiver() && !ok {
+                self.status["receiverStartupPhase"] = old["receiverStartupPhase"].clone();
+            }
         }
         if ds {
             self.status["dualSenseStage"] = json!(format!(
@@ -4968,6 +4988,45 @@ X","rearChannelMask":0x33}),
         receiver_monitor_fixture(Some(&engine), "failure", true);
     }
 
+    #[test]
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    fn receiver_startup_progress_cannot_publish_ready_or_resume_after_stop() {
+        let (_, shared) = fake_session(&Uuid::new_v4().to_string());
+        let mut r = shared.lock().unwrap();
+        r.start_kind = StartKind::ReceiverProcess;
+        r.status["state"] = json!("starting");
+        r.status["running"] = json!(false);
+        r.status["receiverProcess"] = json!(true);
+        r.status["directGripClear"] = json!("pending");
+        let before = r.pulse;
+        r.line("FLYDIGI_RECEIVER_STARTUP_STAGE source-prepare");
+        r.line(&format!(
+            "FLYDIGI_RECEIVER_STARTUP_STAGE motion-window {} 3000",
+            unsafe { GetTickCount() }
+        ));
+        assert_eq!(r.status["receiverStartupPhase"], "motion-window");
+        assert_ne!(r.status["receiverIdentityChecked"], true);
+        assert_eq!(r.status["running"], false);
+        assert_eq!(
+            r.pulse, before,
+            "progress must not extend the startup deadline"
+        );
+        r.stop_at = Some(Instant::now());
+        r.status["state"] = json!("stopping");
+        r.line("FLYDIGI_RECEIVER_STARTUP_STAGE source-ready");
+        r.line("FLYDIGI_RECEIVER_PROCESS_READY");
+        r.line("READY");
+        assert_eq!(r.status["receiverStartupPhase"], "motion-window");
+        assert_eq!(r.status["running"], false);
+        r.line("FLYDIGI_GRIP_NO_OUTPUT");
+        r.record_error("FLYDIGI_RECEIVER_INPUT_NO_MOTION: startup phase=motion-window; reports=20");
+        assert_eq!(r.status["directGripClear"], "no-output");
+        assert!(r.failure.contains("收到新映射输入"));
+        assert_eq!(r.status["running"], false);
+    }
     #[test]
     #[cfg(all(
         feature = "wireless-receiver-process",

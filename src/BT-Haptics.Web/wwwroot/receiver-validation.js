@@ -68,7 +68,7 @@ export function bindReceiverValidation(refreshStatus) {
         selectedDevice()?.id===device.id && source.value===target && !state.busy && !activeSession(),
         (action,body)=>request("/api/session/receiver-validation/"+action,{method:"POST",body:JSON.stringify(body)}),
         ()=>window.confirm("仅本次允许飞智 APEX 5 无线双握把振动？\\n音源："+label+
-          "。最多 30 秒；强度 ≤26/255。请在确认后 3 秒内移动左摇杆。不会启用扳机或 DS。"));
+          "。最多 30 秒；强度 ≤26/255。请等出现活动确认提示，再反复转动左摇杆（3秒确认窗口，不要固定方向）。不会启用扳机或 DS。"));
     } catch(e) { toast(e.message,true); }
     finally { source.value=""; busy=false; renderReceiverValidation(); await refreshStatus(); }
   });
