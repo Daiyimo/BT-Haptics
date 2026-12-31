@@ -20,6 +20,7 @@ use std::{
 const TICK: Duration = Duration::from_millis(5);
 const PRODUCER_TTL: Duration = WASAPI_MAX_SOURCE_AGE;
 const PCM_GAP: Duration = Duration::from_millis(50);
+const SETTINGS_BUSY_LIMIT: Duration = WASAPI_MAX_SOURCE_AGE;
 const PRE_READY_LIMIT: Duration = Duration::from_secs(5);
 const FINISH_LIMIT: Duration = Duration::from_secs(2);
 
@@ -150,7 +151,7 @@ impl Shared {
 trait Authority {
     /// Every tick uses live host/settings/endpoint generation and process
     /// lifetime, independent of the capture thread. No COM in this owner.
-    fn inspect(&mut self) -> super::super::Result<(Settings, u32)>;
+    fn inspect(&mut self) -> super::super::Result<(Option<Settings>, u32)>;
     fn permits(&mut self, settings: Settings, generation: u32) -> bool;
 }
 struct HostAuthority {
@@ -162,7 +163,7 @@ struct HostAuthority {
     process: Option<super::super::audio::ProcessTarget>,
 }
 impl Authority for HostAuthority {
-    fn inspect(&mut self) -> super::super::Result<(Settings, u32)> {
+    fn inspect(&mut self) -> super::super::Result<(Option<Settings>, u32)> {
         if self.session.wait_for_stop(0)? {
             return Err("FLYDIGI_RECEIVER_HOST_STOP".into());
         }
@@ -174,14 +175,14 @@ impl Authority for HostAuthority {
         else {
             return Err("FLYDIGI_DIRECT_LEASE".into());
         };
-        let Some(settings) = self.session.fresh_settings()? else {
-            return Err("FLYDIGI_RECEIVER_SETTINGS_UNAVAILABLE".into());
-        };
-        Ok((settings, snapshot.endpoint_generation))
+        Ok((
+            self.session.fresh_receiver_settings()?,
+            snapshot.endpoint_generation,
+        ))
     }
     fn permits(&mut self, settings: Settings, generation: u32) -> bool {
         self.inspect()
-            .is_ok_and(|(actual, current)| actual == settings && current == generation)
+            .is_ok_and(|(actual, current)| actual == Some(settings) && current == generation)
             && !self.session.wait_for_stop(0).unwrap_or(true)
     }
 }
@@ -199,6 +200,8 @@ struct Scheduler {
     last_fresh: Option<Instant>,
     last_seen_pcm: Option<Instant>,
     last_publish: Option<Instant>,
+    busy_since: Option<Instant>,
+    require_source_after: Option<Instant>,
     deadline: Option<Instant>,
 }
 impl Scheduler {
@@ -212,6 +215,8 @@ impl Scheduler {
             last_fresh: None,
             last_seen_pcm: None,
             last_publish: None,
+            busy_since: None,
+            require_source_after: None,
             deadline: None,
         }
     }
@@ -239,10 +244,66 @@ impl Scheduler {
         {
             return Err("FLYDIGI_RECEIVER_PRODUCER_PRE_READY_TIMEOUT".into());
         }
+        if self
+            .busy_since
+            .is_some_and(|at| now.saturating_duration_since(at) >= SETTINGS_BUSY_LIMIT)
+        {
+            return Err("FLYDIGI_RECEIVER_SETTINGS_BUSY_TIMEOUT".into());
+        }
         let (settings, generation) = authority.inspect()?;
         if generation != self.initial_gen {
             return Err("FLYDIGI_DIRECT_ENDPOINT".into());
         }
+        let Some(settings) = settings else {
+            // A transient host gain/settings publication cannot grant a
+            // cached output or resurrect the last PCM. The finite busy
+            // window also honors the independent producer/endpoint deadlines.
+            if now.saturating_duration_since(*self.busy_since.get_or_insert(now))
+                >= SETTINGS_BUSY_LIMIT
+            {
+                return Err("FLYDIGI_RECEIVER_SETTINGS_BUSY_TIMEOUT".into());
+            }
+            if let Some(deadline) = self.deadline {
+                if let Some(p) = self.latest.permit {
+                    if !source_fresh(p.produced_at, now, PRODUCER_TTL) {
+                        return Err("FLYDIGI_RECEIVER_PCM_PRODUCER_STALE".into());
+                    }
+                    if !source_fresh(p.endpoint_at, now, super::super::ENDPOINT_CHECK_PERIOD) {
+                        return Err("FLYDIGI_RECEIVER_ENDPOINT_STALE".into());
+                    }
+                    if p.generation != generation {
+                        return Err("FLYDIGI_DIRECT_ENDPOINT".into());
+                    }
+                    self.last_publish = Some(p.produced_at);
+                    if let Some(at) = p.pcm_at
+                        && at <= p.produced_at
+                        && self.last_seen_pcm.is_none_or(|old| old < at)
+                    {
+                        self.last_seen_pcm = Some(at);
+                    }
+                    shared
+                        .consumed
+                        .fetch_max(self.latest.seq, Ordering::Release);
+                } else {
+                    let ready_at = deadline - Duration::from_secs(30);
+                    if now.saturating_duration_since(self.last_publish.unwrap_or(ready_at))
+                        >= PRODUCER_TTL
+                    {
+                        return Err("FLYDIGI_RECEIVER_PCM_PRODUCER_STALE".into());
+                    }
+                }
+            }
+            self.require_source_after = Some(now);
+            self.seen_seq = self.latest.seq;
+            self.seen_barrier = self.latest.barrier;
+            self.last_fresh = None;
+            grip.host_heartbeat(now);
+            // invalidate_quantized drops nonzero desired values before tick.
+            grip.invalidate_quantized(now);
+            grip.tick_authorized(now, &mut || false);
+            return Ok(grip.state() == SessionState::Running);
+        };
+        self.busy_since = None;
         let current_gate = gate(&settings, true, u64::from(generation), true);
         grip.update_gate(now, current_gate);
         if grip.state() != SessionState::Running {
@@ -289,11 +350,17 @@ impl Scheduler {
         // Even a rejected observation cannot be replayed with a renewed
         // producer timestamp after settings change or an expired packet.
         if permit.settings != settings {
+            self.require_source_after = Some(now);
             self.last_fresh = None;
             grip.invalidate_quantized(now);
             return Ok(grip.state() == SessionState::Running);
         }
+        let post_barrier = self.require_source_after.is_none_or(|boundary| {
+            permit.source_at.is_some_and(|at| at > boundary)
+                && permit.pcm_at.is_some_and(|at| at > boundary)
+        });
         let new_pcm = new_observation
+            && post_barrier
             && permit.source_valid(now)
             && permit
                 .pcm_at
@@ -301,7 +368,8 @@ impl Scheduler {
         if new_pcm {
             self.last_fresh = permit.pcm_at;
         }
-        if !permit.source_valid(now)
+        if !post_barrier
+            || !permit.source_valid(now)
             || self
                 .last_fresh
                 .is_none_or(|at| !source_fresh(at, now, PCM_GAP))
@@ -401,6 +469,7 @@ pub(super) struct Start<'a> {
     pub(super) parent_birth: u64,
     pub(super) mapped: &'a str,
     pub(super) process: Option<&'a str>,
+    pub(super) settings_latch: super::super::ipc::ReceiverSettingsLatch,
 }
 pub(super) struct Driver {
     shared: Arc<Shared>,
@@ -424,6 +493,7 @@ impl Driver {
             start.process.map(str::to_owned),
         );
         let (parent, token, parent_birth) = (start.parent, start.token, start.parent_birth);
+        let settings_latch = start.settings_latch;
         let shared = Arc::new(Shared::default());
         let state = Arc::clone(&shared);
         let (opened, open_rx) = mpsc::sync_channel::<Result<(), String>>(1);
@@ -434,8 +504,10 @@ impl Driver {
                 let launch = || -> super::super::Result<_> {
                     // Re-open only same host named views and exact process identity;
                     // original vendor File/ProbeLock are created *here* once.
+                    let mut session = Session::open_for_direct(&name, parent, parent_birth)?;
+                    session.bind_receiver_settings(settings_latch);
                     let mut authority = HostAuthority {
-                        session: Session::open_for_direct(&name, parent, parent_birth)?,
+                        session,
                         lease: LeaseView::open(&lease_name)?,
                         lease_name,
                         token,
@@ -445,12 +517,25 @@ impl Driver {
                             .map(super::super::audio::ProcessTarget::open)
                             .transpose()?,
                     };
-                    let (settings, generation) = authority.inspect()?;
-                    if generation != initial_gate.endpoint_generation as u32
-                        || state.stop.load(Ordering::Acquire)
-                    {
-                        return Err("FLYDIGI_RECEIVER_OUTPUT_START_REVOKED".into());
-                    }
+                    // A short host settings publication can also overlap
+                    // startup. Do not create the physical owner until a fresh
+                    // complete settings snapshot and lease are both available.
+                    let started = Instant::now();
+                    let (settings, generation) = loop {
+                        let (settings, generation) = authority.inspect()?;
+                        if generation != initial_gate.endpoint_generation as u32
+                            || state.stop.load(Ordering::Acquire)
+                        {
+                            return Err("FLYDIGI_RECEIVER_OUTPUT_START_REVOKED".into());
+                        }
+                        if started.elapsed() >= SETTINGS_BUSY_LIMIT {
+                            return Err("FLYDIGI_RECEIVER_SETTINGS_BUSY_TIMEOUT".into());
+                        }
+                        if let Some(settings) = settings {
+                            break (settings, generation);
+                        }
+                        thread::park_timeout(TICK);
+                    };
                     let owner_gate = gate(&settings, true, u64::from(generation), true);
                     let mut factory =
                         super::super::direct_vendor::receiver_grip::ReceiverFactory::new(&mapped);
@@ -580,6 +665,8 @@ pub(super) mod tests {
         lease_valid: bool,
         final_valid: bool,
         process_alive: bool,
+        settings_busy: bool,
+        replace_on_permit: Option<(Arc<Shared>, Permit)>,
     }
     impl Default for Host {
         fn default() -> Self {
@@ -593,11 +680,13 @@ pub(super) mod tests {
                 lease_valid: true,
                 final_valid: true,
                 process_alive: true,
+                settings_busy: false,
+                replace_on_permit: None,
             }
         }
     }
     impl Authority for Host {
-        fn inspect(&mut self) -> super::super::super::Result<(Settings, u32)> {
+        fn inspect(&mut self) -> super::super::super::Result<(Option<Settings>, u32)> {
             if !self.alive {
                 return Err("fake parent exited".into());
             }
@@ -607,10 +696,20 @@ pub(super) mod tests {
             if !self.process_alive {
                 return Err("fake process exited".into());
             }
-            Ok((self.settings, self.generation))
+            Ok((
+                (!self.settings_busy).then_some(self.settings),
+                self.generation,
+            ))
         }
         fn permits(&mut self, settings: Settings, generation: u32) -> bool {
-            self.final_valid && self.inspect().is_ok_and(|v| v == (settings, generation))
+            let valid = self.final_valid
+                && self
+                    .inspect()
+                    .is_ok_and(|v| v == (Some(settings), generation));
+            if let Some((shared, next)) = self.replace_on_permit.take() {
+                assert!(shared.offer(next));
+            }
+            valid
         }
     }
 
@@ -998,6 +1097,121 @@ pub(super) mod tests {
         assert!(levels(&radio).is_empty());
         assert!(finish(&shared, &mut grip, Ok(()), false).error.is_none());
     }
+    #[cfg_attr(test, test)]
+    fn receiver_output_owner_settings_contention_holds_zero_with_fresh_pcm_only_recovery() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let shared = Shared::default();
+        let radio = Arc::new(Mutex::new(Radio::default()));
+        let mut host = Host::default();
+        let mut grip = session(Arc::clone(&radio), &host, t);
+        let mut s = Scheduler::new(t, 1);
+        assert!(shared.ready(at(30_000)));
+        assert!(shared.offer(permit(&host, t, [26, 0])));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
+        host.settings_busy = true;
+        let rejected = permit(&host, at(50), [0, 26]);
+        assert!(shared.offer(rejected));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(50)).unwrap());
+        assert_eq!(levels(&radio), [GripLevel::new(26, 0), GripLevel::ZERO]);
+        host.settings_busy = false;
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(55)).unwrap());
+        let mut replay = rejected;
+        replay.produced_at = at(65);
+        assert!(shared.offer(replay));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(65)).unwrap());
+        assert_eq!(levels(&radio).len(), 2);
+        // An old packet finishing processing after the busy interval is not
+        // genuinely new source PCM even with a newer PCM/producer timestamp.
+        let mut old_source = permit(&host, at(90), [26, 26]);
+        old_source.source_at = Some(at(49));
+        assert!(shared.offer(old_source));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(90)).unwrap());
+        assert_eq!(levels(&radio).len(), 2);
+        assert!(shared.offer(permit(&host, at(105), [3, 9])));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(105)).unwrap());
+        assert_eq!(levels(&radio)[2], GripLevel::new(3, 9));
+
+        host.settings_busy = true;
+        assert!(shared.offer(permit(&host, at(155), [9, 3])));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(155)).unwrap());
+        // An otherwise-live producer cannot extend the original busy limit.
+        assert!(shared.offer(permit(&host, at(250), [26, 26])));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, at(250)).unwrap());
+        host.settings_busy = false;
+        assert!(shared.offer(permit(&host, at(255), [26, 26])));
+        let outcome = tick(&mut s, &shared, &mut grip, &mut host, at(255));
+        assert!(
+            finish(&shared, &mut grip, outcome.map(|_| ()), false)
+                .error
+                .unwrap()
+                .contains("SETTINGS_BUSY_TIMEOUT")
+        );
+        assert_eq!(
+            levels(&radio),
+            [
+                GripLevel::new(26, 0),
+                GripLevel::ZERO,
+                GripLevel::new(3, 9),
+                GripLevel::ZERO
+            ]
+        );
+        assert!(!shared.offer(permit(&host, at(256), [26, 26])));
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_output_owner_high_rate_publication_does_not_starve_paced_latest_output() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let shared = Arc::new(Shared::default());
+        let radio = Arc::new(Mutex::new(Radio::default()));
+        let mut host = Host::default();
+        let mut grip = session(Arc::clone(&radio), &host, t);
+        let mut s = Scheduler::new(t, 1);
+        assert!(shared.ready(at(30_000)));
+        assert!(shared.offer(permit(&host, t, [26, 0])));
+        host.replace_on_permit = Some((Arc::clone(&shared), permit(&host, at(5), [0, 26])));
+        assert!(tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
+        assert!(
+            levels(&radio).is_empty(),
+            "superseded slot must not be written"
+        );
+        // Replacement remains the newest only; 10ms updates while the
+        // read-only vendor transaction is busy must still progress later.
+        for ms in (10..=300).step_by(5) {
+            if ms % 10 == 0 {
+                let value = (ms / 10 % 25 + 1) as u8;
+                assert!(shared.offer(permit(&host, at(ms), [value, 26 - value])));
+            }
+            radio.lock().unwrap().busy = matches!(ms, 0..=25 | 95..=125 | 200..=220);
+            assert!(tick(&mut s, &shared, &mut grip, &mut host, at(ms)).unwrap());
+        }
+        {
+            let r = radio.lock().unwrap();
+            let writes: Vec<_> = r
+                .writes
+                .iter()
+                .filter(|(level, _, _)| !level.is_zero())
+                .collect();
+            assert!(
+                writes.len() >= 4,
+                "live 10ms producer with temporary vendor contention must not starve"
+            );
+            for window in writes.windows(2) {
+                assert!(window[1].1.duration_since(window[0].1) >= Duration::from_millis(50));
+            }
+            for (level, when, _) in writes {
+                let latest = (when.duration_since(t).as_millis() / 10 % 25 + 1) as u8;
+                assert_eq!(*level, GripLevel::new(latest, 26 - latest));
+            }
+        }
+        shared.stop.store(true, Ordering::Release);
+        let result = tick(&mut s, &shared, &mut grip, &mut host, at(305));
+        assert!(!result.unwrap());
+        assert!(finish(&shared, &mut grip, Ok(()), false).error.is_none());
+        assert_eq!(radio.lock().unwrap().zero_attempts, 1);
+    }
+
     // Compiled only into the explicitly gated lab executable. This invokes
     // exactly the same synthetic scheduler/transport tests as cargo test,
     // including a real concurrent freeze. It never opens a Windows device.
@@ -1007,5 +1221,7 @@ pub(super) mod tests {
         receiver_output_owner_latest_slot_never_renews_stale_pcm_or_replays_revoked_settings();
         receiver_output_owner_uncertain_cancel_never_overlaps_zero_or_reopens();
         receiver_output_owner_final_permit_rechecks_absolute_deadline_endpoint_and_host();
+        receiver_output_owner_settings_contention_holds_zero_with_fresh_pcm_only_recovery();
+        receiver_output_owner_high_rate_publication_does_not_starve_paced_latest_output();
     }
 }

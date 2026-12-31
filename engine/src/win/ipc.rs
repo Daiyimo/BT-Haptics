@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 use std::io;
+#[cfg(feature = "lab-receiver-grip")]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use windows::Win32::{
     Foundation::{
@@ -54,6 +59,13 @@ impl Drop for MutexGuard {
     }
 }
 
+/// Two local readers of the same named host settings share any observed
+/// abandonment. Consuming WAIT_ABANDONED in the PCM thread must not leave
+/// the output owner unaware that the prior complete-writer proof was lost.
+#[cfg(feature = "lab-receiver-grip")]
+#[derive(Clone, Default)]
+pub(super) struct ReceiverSettingsLatch(Arc<AtomicBool>);
+
 pub struct Session {
     view: View,
     stop: Handle,
@@ -61,6 +73,8 @@ pub struct Session {
     lock: Handle,
     previous: Option<([u8; SETTINGS_SIZE], Settings)>,
     writable: bool,
+    #[cfg(feature = "lab-receiver-grip")]
+    receiver_latch: Option<ReceiverSettingsLatch>,
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -162,6 +176,8 @@ impl Session {
                 lock,
                 previous: None,
                 writable,
+                #[cfg(feature = "lab-receiver-grip")]
+                receiver_latch: None,
             })
         }
     }
@@ -175,6 +191,57 @@ impl Session {
     /// A final nonzero-output permit must observe complete current settings,
     /// not a cached snapshot while the host still holds the settings lock.
     pub(super) fn fresh_settings(&mut self) -> Result<Option<Settings>> {
+        self.fresh_settings_inner(false)
+    }
+
+    /// Lab receiver can briefly hold zero across a busy settings mutex,
+    /// but an abandoned writer means unknown/incomplete settings and is
+    /// terminal. Keep the existing wired/other readers' behavior unchanged.
+    #[cfg(feature = "lab-receiver-grip")]
+    pub(super) fn bind_receiver_settings(&mut self, latch: ReceiverSettingsLatch) {
+        self.receiver_latch = Some(latch);
+    }
+
+    #[cfg(feature = "lab-receiver-grip")]
+    fn check_receiver_latch(&self) -> Result<()> {
+        let latch = self
+            .receiver_latch
+            .as_ref()
+            .ok_or("receiver settings latch unavailable")?;
+        if latch.0.load(Ordering::Acquire) {
+            return Err("FLYDIGI_RECEIVER_SETTINGS_ABANDONED".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "lab-receiver-grip")]
+    fn mark_receiver_abandoned(&self) {
+        if let Some(latch) = &self.receiver_latch {
+            latch.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[cfg(feature = "lab-receiver-grip")]
+    pub(super) fn fresh_receiver_settings(&mut self) -> Result<Option<Settings>> {
+        self.check_receiver_latch()?;
+        let value = self.fresh_settings_inner(true)?;
+        self.check_receiver_latch()?;
+        Ok(value)
+    }
+
+    /// The PCM thread can decode a frame under a previous complete settings
+    /// snapshot on ordinary lock contention, but may not consume an abandoned
+    /// mutex unnoticed by the independent output owner. Only that owner can
+    /// authorize actual motor writes under a freshly read snapshot.
+    #[cfg(feature = "lab-receiver-grip")]
+    pub(super) fn receiver_capture_settings(&mut self) -> Result<Settings> {
+        match self.fresh_receiver_settings()? {
+            Some(settings) => Ok(settings),
+            None => resolve_settings(&mut self.previous, None),
+        }
+    }
+
+    fn fresh_settings_inner(&mut self, reject_abandoned: bool) -> Result<Option<Settings>> {
         match unsafe { WaitForSingleObject(self.lock.0, 0) } {
             WAIT_OBJECT_0 => {
                 let _guard = MutexGuard(self.lock.0);
@@ -189,7 +256,13 @@ impl Session {
             }
             WAIT_ABANDONED => {
                 let _guard = MutexGuard(self.lock.0);
-                Ok(None)
+                if reject_abandoned {
+                    #[cfg(feature = "lab-receiver-grip")]
+                    self.mark_receiver_abandoned();
+                    Err("FLYDIGI_RECEIVER_SETTINGS_ABANDONED".into())
+                } else {
+                    Ok(None)
+                }
             }
             WAIT_TIMEOUT => Ok(None),
             _ => Err(io::Error::last_os_error().into()),
@@ -201,6 +274,18 @@ impl Session {
     // fallback, and the wait is bounded by STARTUP_SETTINGS_TIMEOUT_MS.
     // Returns Ok(None) when stop or parent exit should end the worker.
     pub fn startup_settings(&mut self) -> Result<Option<Settings>> {
+        self.startup_settings_inner(false)
+    }
+
+    #[cfg(feature = "lab-receiver-grip")]
+    pub(super) fn receiver_startup_settings(&mut self) -> Result<Option<Settings>> {
+        self.check_receiver_latch()?;
+        let value = self.startup_settings_inner(true)?;
+        self.check_receiver_latch()?;
+        Ok(value)
+    }
+
+    fn startup_settings_inner(&mut self, reject_abandoned: bool) -> Result<Option<Settings>> {
         let handles = [self.stop.0, self.parent.0, self.lock.0];
         let result =
             unsafe { WaitForMultipleObjects(&handles, false, STARTUP_SETTINGS_TIMEOUT_MS) };
@@ -209,6 +294,11 @@ impl Session {
         }
         if result.0 == WAIT_OBJECT_0.0 + 2 || result.0 == WAIT_ABANDONED_0.0 + 2 {
             let _guard = MutexGuard(self.lock.0);
+            if reject_abandoned && result.0 == WAIT_ABANDONED_0.0 + 2 {
+                #[cfg(feature = "lab-receiver-grip")]
+                self.mark_receiver_abandoned();
+                return Err("FLYDIGI_RECEIVER_SETTINGS_ABANDONED".into());
+            }
             let bytes = unsafe {
                 self.view
                     .0
@@ -458,6 +548,57 @@ mod tests {
         release.send(()).unwrap();
         host.join().unwrap();
         assert_eq!(session.fresh_settings().unwrap(), Some(previous));
+    }
+
+    #[cfg(feature = "lab-receiver-grip")]
+    #[test]
+    fn receiver_settings_busy_and_abandoned_are_distinct_and_shared_across_readers() {
+        let name = unique_name();
+        let mut bytes = [0u8; SETTINGS_SIZE];
+        bytes[4..8].copy_from_slice(&1_i32.to_le_bytes());
+        let objects = create_host_objects(&name, &bytes);
+        let mut capture = Session::open(&name, std::process::id()).unwrap();
+        let mut owner = Session::open(&name, std::process::id()).unwrap();
+        let latch = ReceiverSettingsLatch::default();
+        capture.bind_receiver_settings(latch.clone());
+        owner.bind_receiver_settings(latch);
+        let previous = capture.receiver_capture_settings().unwrap();
+        assert_eq!(owner.fresh_receiver_settings().unwrap(), Some(previous));
+
+        let (release, acquired, writer) = hold_lock(&objects.lock);
+        acquired.recv().unwrap();
+        assert!(
+            owner.fresh_receiver_settings().unwrap().is_none(),
+            "busy can't grant cached output"
+        );
+        assert_eq!(capture.receiver_capture_settings().unwrap(), previous);
+        release.send(()).unwrap();
+        writer.join().unwrap();
+        assert_eq!(owner.fresh_receiver_settings().unwrap(), Some(previous));
+
+        let lock = objects.lock.0.0 as usize;
+        thread::spawn(move || {
+            let lock = HANDLE(lock as *mut _);
+            assert_eq!(
+                unsafe { WaitForSingleObject(lock, INFINITE) },
+                WAIT_OBJECT_0
+            );
+            // Intentionally exit while owning this synthetic mutex.
+            // No external process or existing mutex participates.
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            capture.receiver_capture_settings().unwrap_err().to_string(),
+            "FLYDIGI_RECEIVER_SETTINGS_ABANDONED"
+        );
+        // Capture consumed WAIT_ABANDONED; the other reader still denies
+        // output through the permanently shared local validity latch.
+        assert_eq!(
+            owner.fresh_receiver_settings().unwrap_err().to_string(),
+            "FLYDIGI_RECEIVER_SETTINGS_ABANDONED"
+        );
+        assert!(owner.receiver_startup_settings().is_err());
     }
 
     #[test]

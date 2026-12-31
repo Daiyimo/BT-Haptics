@@ -162,7 +162,15 @@
           "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
           "win::flydigi_direct::source_age_tests::receiver_validation_deadline_is_terminal_at_boundary",
           "win::direct_vendor::receiver_grip::hardware::receiver_watchdog_zero_priority_is_independent_of_metadata_and_terminal_stop",
-          "win::direct_vendor::receiver_grip::hardware::receiver_output_failure_closes_arbiter_before_releasing_transaction"
+          "win::direct_vendor::receiver_grip::hardware::receiver_output_failure_closes_arbiter_before_releasing_transaction",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_real_thread_zeros_while_producer_frozen_950ms",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_hard_deadline_and_host_device_loss_are_terminal",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_latest_slot_never_renews_stale_pcm_or_replays_revoked_settings",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_uncertain_cancel_never_overlaps_zero_or_reopens",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_final_permit_rechecks_absolute_deadline_endpoint_and_host",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_settings_contention_holds_zero_with_fresh_pcm_only_recovery",
+          "win::flydigi_direct::receiver_output::tests::receiver_output_owner_high_rate_publication_does_not_starve_paced_latest_output",
+          "win::ipc::tests::receiver_settings_busy_and_abandoned_are_distinct_and_shared_across_readers"
         ],
         "desktop": [
           "hardware::flydigi::tests::wireless_receiver_presence_is_independent_of_verified_mapped_input",

@@ -266,6 +266,28 @@ fn validate_active_endpoint(
     Ok(())
 }
 
+fn capture_settings(
+    session: &mut Session,
+    _validation: bool,
+) -> super::Result<crate::protocol::Settings> {
+    #[cfg(feature = "lab-receiver-grip")]
+    if _validation {
+        return session.receiver_capture_settings();
+    }
+    session.settings(0)
+}
+
+fn capture_startup_settings(
+    session: &mut Session,
+    _validation: bool,
+) -> super::Result<Option<crate::protocol::Settings>> {
+    #[cfg(feature = "lab-receiver-grip")]
+    if _validation {
+        return session.receiver_startup_settings();
+    }
+    session.startup_settings()
+}
+
 // Keep the unchanged single wired session inline (336 bytes), no extra heap.
 #[allow(clippy::large_enum_variant)]
 enum GripDriver {
@@ -397,6 +419,8 @@ pub(super) fn run(
         },
         GripSessionConfig::default(),
         None,
+        #[cfg(feature = "lab-receiver-grip")]
+        None,
     )
 }
 
@@ -421,6 +445,7 @@ pub(super) fn run_receiver(
         FlydigiSource::Process(id) => Some(id.clone()),
         _ => None,
     };
+    let latch = super::ipc::ReceiverSettingsLatch::default();
     let config = GripSessionConfig {
         max_level: super::direct_vendor::LOW_LEVEL,
         ..Default::default()
@@ -445,6 +470,7 @@ pub(super) fn run_receiver(
                     parent_birth,
                     mapped,
                     process: process.as_deref(),
+                    settings_latch: latch.clone(),
                 },
                 target,
                 gate,
@@ -453,6 +479,7 @@ pub(super) fn run_receiver(
         },
         config,
         Some(Duration::from_secs(30)),
+        Some(latch.clone()),
     )
 }
 
@@ -470,6 +497,7 @@ fn run_common(
     start: impl FnOnce(GripTarget, SessionGate, GripSessionConfig) -> super::Result<GripDriver>,
     config: GripSessionConfig,
     validation_limit: Option<Duration>,
+    #[cfg(feature = "lab-receiver-grip")] receiver_latch: Option<super::ipc::ReceiverSettingsLatch>,
 ) -> super::Result<()> {
     if product != 0x2501
         || !crate::flydigi_lease::valid_pair(name, lease_name, token)
@@ -478,8 +506,12 @@ fn run_common(
         return Err("FLYDIGI_DIRECT_IDENTITY".into());
     }
     let mut session = Session::open_for_direct(name, parent, parent_birth)?;
+    #[cfg(feature = "lab-receiver-grip")]
+    if let Some(latch) = receiver_latch {
+        session.bind_receiver_settings(latch);
+    }
     let lease = LeaseView::open(lease_name)?;
-    let Some(settings) = session.startup_settings()? else {
+    let Some(settings) = capture_startup_settings(&mut session, validation_limit.is_some())? else {
         return Ok(());
     };
     if settings.needs_compatibility_worker || !settings.grip_enabled {
@@ -531,7 +563,7 @@ fn run_common(
     }
     // Capture startup may take longer than a lease. Re-read after startup
     // before opening the only physical owner.
-    let Some(settings) = session.startup_settings()? else {
+    let Some(settings) = capture_startup_settings(&mut session, validation_limit.is_some())? else {
         return Ok(());
     };
     let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
@@ -570,7 +602,7 @@ fn run_common(
         let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
             return Err("FLYDIGI_DIRECT_LEASE".into());
         };
-        let settings = session.settings(0)?;
+        let settings = capture_settings(&mut session, validation_limit.is_some())?;
         let now = Instant::now();
         let observed_gate = gate(
             &settings,
@@ -626,7 +658,7 @@ fn run_common(
             let mut report_at = Instant::now();
             let mut rate_started = Instant::now();
             while !session.wait_for_stop(super::POLL_MS)? {
-                let settings = session.settings(0)?;
+                let settings = capture_settings(&mut session, validation_limit.is_some())?;
                 let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
                     return Err("FLYDIGI_DIRECT_LEASE".into());
                 };
@@ -657,7 +689,7 @@ fn run_common(
                 let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
                     return Err("FLYDIGI_DIRECT_LEASE".into());
                 };
-                let after = session.settings(0)?;
+                let after = capture_settings(&mut session, validation_limit.is_some())?;
                 let now = Instant::now();
                 grip.update_gate(
                     now,
@@ -741,7 +773,7 @@ fn run_common(
             let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
                 return Err("FLYDIGI_DIRECT_LEASE".into());
             };
-            let settings = session.settings(0)?;
+            let settings = capture_settings(&mut session, validation_limit.is_some())?;
             let now = Instant::now();
             grip.update_gate(
                 now,
@@ -803,7 +835,7 @@ fn run_common(
             if !validation_window_open(validation_deadline, Instant::now()) {
                 break;
             }
-            let settings = session.settings(0)?;
+            let settings = capture_settings(&mut session, validation_limit.is_some())?;
             let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
                 return Err("FLYDIGI_DIRECT_LEASE".into());
             };
@@ -955,7 +987,7 @@ fn run_common(
             let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
                 return Err("FLYDIGI_DIRECT_LEASE".into());
             };
-            let settings = session.settings(0)?;
+            let settings = capture_settings(&mut session, validation_limit.is_some())?;
             let now = Instant::now();
             grip.update_gate(
                 now,
