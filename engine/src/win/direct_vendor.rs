@@ -19,7 +19,11 @@
 //! Force-trigger `0x51`/`0x52`, raw enable/takeover, firmware/configuration
 //! writes, and every other command are intentionally absent.
 
-use super::{Result, ipc::Handle};
+use super::{
+    Result,
+    flydigi_raw::{RawCommandFence, raw_cancel_requested},
+    ipc::Handle,
+};
 use std::{
     fs::{File, OpenOptions},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
@@ -1073,6 +1077,64 @@ fn io_error(code: &'static str, detail: impl Into<String>) -> ProbeError {
     error(code, detail)
 }
 
+enum RawWriteGuard<'a> {
+    Query {
+        deadline: Instant,
+        restoring: bool,
+        fence: &'a mut RawCommandFence,
+    },
+    Set {
+        restoring: bool,
+        fence: &'a mut RawCommandFence,
+    },
+}
+
+impl RawWriteGuard<'_> {
+    fn before_write(
+        self,
+        now: Instant,
+        wait_ms: u32,
+        cancelled: bool,
+    ) -> std::result::Result<Option<Instant>, ProbeError> {
+        let restoring = match &self {
+            Self::Query { restoring, .. } | Self::Set { restoring, .. } => *restoring,
+        };
+        if cancelled && !restoring {
+            return Err(io_error(
+                "FLYDIGI_RAW_CANCELLED",
+                "raw operation cancelled before WriteFile",
+            ));
+        }
+        match self {
+            Self::Query {
+                deadline, fence, ..
+            } => {
+                if raw_query_write_wait(deadline, now, wait_ms) == 0 {
+                    return Err(io_error(
+                        "FLYDIGI_RAW_TRANSPORT_TIMEOUT",
+                        "raw query deadline before WriteFile",
+                    ));
+                }
+                fence.submit_query()?;
+                Ok(Some(deadline))
+            }
+            Self::Set { fence, .. } => {
+                fence.submit_set(now)?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+// Floor the remaining budget: never start a new query if its minimum
+// millisecond wait is already outside the deadline.
+fn raw_query_write_wait(deadline: Instant, now: Instant, maximum: u32) -> u32 {
+    deadline
+        .saturating_duration_since(now)
+        .as_millis()
+        .min(u128::from(maximum)) as u32
+}
+
 impl OverlappedIo {
     fn new() -> std::result::Result<Self, ProbeError> {
         let event = unsafe { CreateEventW(None, true, false, None) }
@@ -1093,6 +1155,16 @@ impl OverlappedIo {
         wait_ms: u32,
         grace_ms: u32,
     ) -> std::result::Result<(), ProbeError> {
+        self.write_with_raw_guard(handle, report, wait_ms, grace_ms, None)
+    }
+    fn write_with_raw_guard(
+        &mut self,
+        handle: HANDLE,
+        report: &[u8; REPORT_BYTES],
+        wait_ms: u32,
+        grace_ms: u32,
+        raw_guard: Option<RawWriteGuard<'_>>,
+    ) -> std::result::Result<(), ProbeError> {
         let Some(transfer) = self.transfer.as_mut() else {
             return Err(io_error(
                 "FLYDIGI_GRIP_IO_POISONED",
@@ -1108,6 +1180,12 @@ impl OverlappedIo {
             ..OVERLAPPED::default()
         };
         let ov = &raw mut transfer.overlapped;
+        // Only raw commands opt in. Check after validation and transfer
+        // preparation, immediately before an actual WriteFile can occur.
+        let query_deadline = match raw_guard {
+            Some(guard) => guard.before_write(Instant::now(), wait_ms, raw_cancel_requested())?,
+            None => None,
+        };
         let submitted = unsafe { WriteFile(handle, Some(&transfer.buffer), None, Some(ov)) };
         if let Err(e) = submitted {
             if !is_win32(&e, windows::Win32::Foundation::ERROR_IO_PENDING) {
@@ -1117,6 +1195,9 @@ impl OverlappedIo {
             let bytes = result.map_err(|e| io_error("FLYDIGI_GRIP_IO_WRITE", e.to_string()))?;
             return exact_write(bytes);
         }
+        let wait_ms = query_deadline.map_or(wait_ms, |deadline| {
+            raw_query_write_wait(deadline, Instant::now(), wait_ms)
+        });
         if unsafe { WaitForSingleObject(event, wait_ms) } == WAIT_OBJECT_0
             && let Some(result) = completion(handle, ov)
         {
@@ -1280,6 +1361,7 @@ pub(super) struct DirectHidOwner {
     _lock: ProbeLock,
     info_verified: bool,
     raw_info_verified: bool,
+    raw_fence: RawCommandFence,
 }
 
 impl DirectHidOwner {
@@ -1325,6 +1407,7 @@ impl DirectHidOwner {
             _lock: lock,
             info_verified: false,
             raw_info_verified: false,
+            raw_fence: RawCommandFence::default(),
         })
     }
 
@@ -1463,16 +1546,25 @@ impl DirectHidOwner {
         }
     }
 
+    pub(super) fn raw_command_fence(&mut self) -> &mut RawCommandFence {
+        &mut self.raw_fence
+    }
     pub(super) fn write_raw_transport_query(
         &mut self,
         restoring: bool,
+        deadline: Instant,
     ) -> std::result::Result<(), ProbeError> {
         self.require_raw_owner(restoring)?;
-        self.io.write(
+        self.io.write_with_raw_guard(
             HANDLE(self.file.as_raw_handle()),
             &build_raw_transport_query(),
             WRITE_WAIT_MS,
             CANCEL_GRACE_MS,
+            Some(RawWriteGuard::Query {
+                deadline,
+                restoring,
+                fence: &mut self.raw_fence,
+            }),
         )
     }
 
@@ -1492,19 +1584,28 @@ impl DirectHidOwner {
         raw: bool,
         restoring: bool,
     ) -> std::result::Result<(), ProbeError> {
-        self.require_raw_owner(restoring)?;
-        if restoring && raw {
-            return Err(error(
-                "FLYDIGI_RAW_RESTORE_MODE",
-                "restore may only clear our previously disabled raw flag",
-            ));
-        }
-        self.io.write(
-            HANDLE(self.file.as_raw_handle()),
-            &build_raw_transport_set(raw),
-            WRITE_WAIT_MS,
-            CANCEL_GRACE_MS,
-        )
+        self.raw_fence.prepare_set()?;
+        let result = (|| {
+            self.require_raw_owner(restoring)?;
+            if restoring && raw {
+                return Err(error(
+                    "FLYDIGI_RAW_RESTORE_MODE",
+                    "restore may only clear our previously disabled raw flag",
+                ));
+            }
+            self.io.write_with_raw_guard(
+                HANDLE(self.file.as_raw_handle()),
+                &build_raw_transport_set(raw),
+                WRITE_WAIT_MS,
+                CANCEL_GRACE_MS,
+                Some(RawWriteGuard::Set {
+                    restoring,
+                    fence: &mut self.raw_fence,
+                }),
+            )
+        })();
+        self.raw_fence.finish_set(result.is_ok());
+        result
     }
 
     pub(super) fn read_raw_transport_report(
@@ -1739,6 +1840,69 @@ pub(super) fn run_cli(path: &str, container_hex: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raw_query_final_writefile_guard_rejects_expired_identity_check_and_bounds_wait() {
+        let t = Instant::now();
+        let deadline = t + Duration::from_millis(500);
+        for (age, allowed) in [(499, true), (500, false), (501, false)] {
+            let mut fence = RawCommandFence::default();
+            fence.prepare_query().unwrap();
+            let result = RawWriteGuard::Query {
+                deadline,
+                restoring: false,
+                fence: &mut fence,
+            }
+            .before_write(t + Duration::from_millis(age), WRITE_WAIT_MS, false);
+            assert_eq!(result.is_ok(), allowed);
+            if allowed {
+                assert_eq!(result.unwrap(), Some(deadline));
+                assert_eq!(
+                    raw_query_write_wait(deadline, t + Duration::from_millis(age), WRITE_WAIT_MS),
+                    1
+                );
+                assert!(
+                    fence.submit_query().is_err(),
+                    "one actual submission was already reserved"
+                );
+            } else {
+                assert_eq!(result.unwrap_err().code(), "FLYDIGI_RAW_TRANSPORT_TIMEOUT");
+                // The checked submission callback did not mark pending.
+                assert!(fence.submit_query().is_ok());
+            }
+        }
+        let mut fence = RawCommandFence::default();
+        fence.prepare_query().unwrap();
+        let cancelled = RawWriteGuard::Query {
+            deadline,
+            restoring: false,
+            fence: &mut fence,
+        }
+        .before_write(t, WRITE_WAIT_MS, true);
+        assert_eq!(cancelled.unwrap_err().code(), "FLYDIGI_RAW_CANCELLED");
+        // No query was submitted. Cancellation alone does not suppress a
+        // permitted cleanup query on the original owner.
+        let restoring = RawWriteGuard::Query {
+            deadline,
+            restoring: true,
+            fence: &mut fence,
+        }
+        .before_write(t, WRITE_WAIT_MS, true);
+        assert!(restoring.is_ok());
+        assert_eq!(
+            raw_query_write_wait(deadline, t, WRITE_WAIT_MS),
+            WRITE_WAIT_MS
+        );
+        assert_eq!(raw_query_write_wait(deadline, deadline, WRITE_WAIT_MS), 0);
+        assert_eq!(
+            raw_query_write_wait(
+                deadline,
+                deadline - Duration::from_micros(500),
+                WRITE_WAIT_MS
+            ),
+            0
+        );
+    }
+
     use super::*;
 
     fn info_frame(model: u8) -> [u8; REPORT_BYTES] {

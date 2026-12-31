@@ -26,6 +26,10 @@ const RAW_QUERY_DEADLINE: Duration = Duration::from_millis(500);
 const RAW_OBSERVE_READ_SLICE: Duration = Duration::from_millis(100);
 static RAW_CANCELLED: AtomicBool = AtomicBool::new(false);
 
+pub(super) fn raw_cancel_requested() -> bool {
+    RAW_CANCELLED.load(Ordering::Acquire)
+}
+
 #[cfg(feature = "lab-raw-probe")]
 unsafe extern "system" fn cancel_raw(event: u32) -> BOOL {
     let recognized = matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT);
@@ -67,16 +71,127 @@ pub(super) struct RawTransportState {
     pub holder: String,
 }
 
+// Command 0x10 has no transaction nonce. One original owner must never
+// begin a new query or set after a submitted command with unresolved effect
+// or reply. Confirmed is single-use and expiring, not a firmware CAS.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RawQueryPhase {
+    #[default]
+    Idle,
+    Prepared,
+    Pending,
+    Confirmed(Instant),
+    Uncertain,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RawSetOutcome {
+    #[default]
+    NotSubmitted,
+    SubmittedUnknown,
+    FullWrite,
+}
+#[derive(Default)]
+pub(super) struct RawCommandFence {
+    query: RawQueryPhase,
+    set: RawSetOutcome,
+}
+impl RawCommandFence {
+    fn uncertain() -> ProbeError {
+        error(
+            "FLYDIGI_RAW_COMMAND_UNCERTAIN",
+            "original owner has an unresolved raw query or set; no additional query or write",
+        )
+    }
+    fn can_query(&self) -> std::result::Result<(), ProbeError> {
+        match self.query {
+            RawQueryPhase::Idle | RawQueryPhase::Confirmed(_) => Ok(()),
+            _ => Err(Self::uncertain()),
+        }
+    }
+    pub(super) fn prepare_query(&mut self) -> std::result::Result<(), ProbeError> {
+        self.can_query()?;
+        // Invalidate the old confirmation before any new preflight I/O.
+        self.query = RawQueryPhase::Prepared;
+        Ok(())
+    }
+    /// Immediately preceding an actual 0x10 WriteFile.
+    pub(super) fn submit_query(&mut self) -> std::result::Result<(), ProbeError> {
+        if self.query != RawQueryPhase::Prepared {
+            return Err(Self::uncertain());
+        }
+        self.query = RawQueryPhase::Pending;
+        Ok(())
+    }
+    fn confirm_query(&mut self, at: Instant) -> std::result::Result<(), ProbeError> {
+        if self.query != RawQueryPhase::Pending {
+            return Err(Self::uncertain());
+        }
+        self.query = RawQueryPhase::Confirmed(at);
+        Ok(())
+    }
+    fn failed_query(&mut self) {
+        self.query = match self.query {
+            RawQueryPhase::Prepared => RawQueryPhase::Idle,
+            RawQueryPhase::Pending => RawQueryPhase::Uncertain,
+            other => other,
+        };
+    }
+    fn lock_uncertain(&mut self) {
+        self.query = RawQueryPhase::Uncertain;
+    }
+    pub(super) fn prepare_set(&mut self) -> std::result::Result<(), ProbeError> {
+        self.set = RawSetOutcome::NotSubmitted;
+        if !matches!(self.query, RawQueryPhase::Confirmed(_)) {
+            return Err(Self::uncertain());
+        }
+        Ok(())
+    }
+    /// Immediately preceding an actual 0x11 WriteFile, after device checks.
+    pub(super) fn submit_set(&mut self, now: Instant) -> std::result::Result<(), ProbeError> {
+        if !matches!(self.query, RawQueryPhase::Confirmed(at)
+            if now.checked_duration_since(at).is_some_and(|age| age < RAW_QUERY_DEADLINE))
+        {
+            if matches!(self.query, RawQueryPhase::Confirmed(_)) {
+                self.query = RawQueryPhase::Idle;
+            }
+            return Err(error(
+                "FLYDIGI_RAW_SET_AUTHORIZATION",
+                "fresh, unused transport-state confirmation required before raw set",
+            ));
+        }
+        self.query = RawQueryPhase::Idle;
+        self.set = RawSetOutcome::SubmittedUnknown;
+        Ok(())
+    }
+    pub(super) fn finish_set(&mut self, complete: bool) {
+        if self.set == RawSetOutcome::SubmittedUnknown {
+            if complete {
+                self.set = RawSetOutcome::FullWrite;
+            } else {
+                // A failed/cancelled write may apply later. Immediate
+                // original-state readback would not resolve that ambiguity.
+                self.lock_uncertain();
+            }
+        } else if matches!(self.query, RawQueryPhase::Confirmed(_)) {
+            self.query = RawQueryPhase::Idle;
+        }
+    }
+    fn set_outcome(&self) -> RawSetOutcome {
+        self.set
+    }
+}
+
 pub(super) trait RawTransport {
+    fn command_fence(&mut self) -> &mut RawCommandFence;
     fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError>;
     fn revalidate(&mut self) -> std::result::Result<(), ProbeError>;
     fn flush_queue(&mut self) -> std::result::Result<(), ProbeError> {
         Ok(())
     }
-    fn write_query(&mut self) -> std::result::Result<(), ProbeError>;
+    fn write_query(&mut self, deadline: Instant) -> std::result::Result<(), ProbeError>;
     fn write_set_raw(&mut self, raw: bool) -> std::result::Result<(), ProbeError>;
-    fn restore_query(&mut self) -> std::result::Result<(), ProbeError> {
-        self.write_query()
+    fn restore_query(&mut self, deadline: Instant) -> std::result::Result<(), ProbeError> {
+        self.write_query(deadline)
     }
     fn restore_raw(&mut self) -> std::result::Result<(), ProbeError> {
         self.write_set_raw(false)
@@ -89,6 +204,9 @@ pub(super) trait RawTransport {
 }
 
 impl RawTransport for DirectHidOwner {
+    fn command_fence(&mut self) -> &mut RawCommandFence {
+        DirectHidOwner::raw_command_fence(self)
+    }
     fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
         DirectHidOwner::verify_info(self)
     }
@@ -101,16 +219,16 @@ impl RawTransport for DirectHidOwner {
         DirectHidOwner::flush_input_queue(self)
     }
 
-    fn write_query(&mut self) -> std::result::Result<(), ProbeError> {
-        DirectHidOwner::write_raw_transport_query(self, false)
+    fn write_query(&mut self, deadline: Instant) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::write_raw_transport_query(self, false, deadline)
     }
 
     fn write_set_raw(&mut self, raw: bool) -> std::result::Result<(), ProbeError> {
         DirectHidOwner::write_raw_transport_set(self, raw, false)
     }
 
-    fn restore_query(&mut self) -> std::result::Result<(), ProbeError> {
-        DirectHidOwner::write_raw_transport_query(self, true)
+    fn restore_query(&mut self, deadline: Instant) -> std::result::Result<(), ProbeError> {
+        DirectHidOwner::write_raw_transport_query(self, true, deadline)
     }
     fn restore_raw(&mut self) -> std::result::Result<(), ProbeError> {
         DirectHidOwner::write_raw_transport_set(self, false, true)
@@ -125,8 +243,34 @@ impl RawTransport for DirectHidOwner {
     }
 
     fn cancelled(&mut self) -> bool {
-        RAW_CANCELLED.load(Ordering::Acquire)
+        raw_cancel_requested()
     }
+}
+
+fn verify_before_enable<T: RawTransport>(
+    transport: &mut T,
+    initial: &RawTransportState,
+) -> std::result::Result<(), ProbeError> {
+    transport.revalidate()?;
+    if transport.cancelled() {
+        return Err(error("FLYDIGI_RAW_CANCELLED", "cancelled before enable"));
+    }
+    // Verify every flag and the holder *again* after explicit identity
+    // validation. In particular, an independently enabled raw flag is not
+    // ours to adopt or clear.
+    let current = query_transport(transport, Instant::now() + RAW_QUERY_DEADLINE, false)?;
+    if current != *initial || current.raw_data || current.third_party || !current.holder.is_empty()
+    {
+        transport.command_fence().lock_uncertain();
+        return Err(error(
+            "FLYDIGI_RAW_TRANSPORT_UNSAFE",
+            "transport changed before enable; no raw set submitted",
+        ));
+    }
+    if transport.cancelled() {
+        return Err(error("FLYDIGI_RAW_CANCELLED", "cancelled before enable"));
+    }
+    Ok(())
 }
 
 #[allow(dead_code)]
@@ -205,38 +349,39 @@ impl<T: RawTransport> RawSession<T> {
             next_identity_check: now + Duration::from_millis(250),
         };
         if !initial.raw_data {
-            s.transport.revalidate()?;
-            if s.transport.cancelled() {
-                return Err(error("FLYDIGI_RAW_CANCELLED", "cancelled before enable"));
-            }
-            // A timeout may still write the flag. Record possible effect
-            // before attempting the one write.
-            s.possibly_changed = true;
+            verify_before_enable(&mut s.transport, &initial)?;
             let set = s.transport.write_set_raw(true);
+            let outcome = s.transport.command_fence().set_outcome();
+            s.possibly_changed = outcome != RawSetOutcome::NotSubmitted;
             if let Err(failure) = set {
-                return Err(s.fail(failure));
+                // Never query our way out of a possibly delayed set. A
+                // failure proven to precede submission did not change raw.
+                return Err(if s.possibly_changed {
+                    s.unconfirmed_enable()
+                } else {
+                    s.terminal = true;
+                    failure
+                });
+            }
+            if outcome != RawSetOutcome::FullWrite {
+                return Err(s.unconfirmed_enable());
             }
             match query_transport(&mut s.transport, Instant::now() + RAW_QUERY_DEADLINE, false) {
                 Ok(state) if state.raw_data && Self::same_other_flags(&state, &initial) => {}
-                Ok(state) if !Self::same_other_flags(&state, &initial) => {
-                    // Explicit non-raw state or competing-owner change.
-                    // Never chase it with another query or raw clear.
-                    s.terminal = true;
-                    s.restore_attempted = true;
-                    s.restore_uncertain = true;
-                    return Err(Self::uncertainty());
-                }
-                Ok(_) => {
-                    return Err(s.fail(error(
-                        "FLYDIGI_RAW_READBACK_MISMATCH",
-                        "raw enable changed other flags",
-                    )));
-                }
-                Err(failure) => return Err(s.fail(failure)),
+                // No verified enable means no verified ownership of the
+                // changed flag, even if immediate readback looks original.
+                _ => return Err(s.unconfirmed_enable()),
             }
         }
         s.transport.observation_ready();
         Ok(s)
+    }
+    fn unconfirmed_enable(&mut self) -> ProbeError {
+        self.terminal = true;
+        self.restore_attempted = true;
+        self.restore_uncertain = true;
+        self.transport.command_fence().lock_uncertain();
+        Self::uncertainty()
     }
     fn fail(&mut self, e: ProbeError) -> ProbeError {
         self.terminal = true;
@@ -364,6 +509,7 @@ impl<T: RawTransport> Drop for RawSession<T> {
 /// driverless software loopback. Cannot open real hardware; it exercises the
 /// same reversible RawSession and exact state parsing as a future owner.
 pub(super) struct SyntheticRawTransport {
+    fence: RawCommandFence,
     raw: bool,
     response: Option<[u8; 32]>,
     pending: Option<[u8; 32]>,
@@ -373,6 +519,7 @@ pub(super) struct SyntheticRawTransport {
 impl SyntheticRawTransport {
     pub(super) fn new() -> Self {
         Self {
+            fence: RawCommandFence::default(),
             raw: false,
             response: None,
             pending: None,
@@ -382,6 +529,9 @@ impl SyntheticRawTransport {
     }
 }
 impl RawTransport for SyntheticRawTransport {
+    fn command_fence(&mut self) -> &mut RawCommandFence {
+        &mut self.fence
+    }
     fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
         Ok(DeviceInfo {
             device_type: 128,
@@ -396,7 +546,8 @@ impl RawTransport for SyntheticRawTransport {
         self.response = None;
         Ok(())
     }
-    fn write_query(&mut self) -> std::result::Result<(), ProbeError> {
+    fn write_query(&mut self, _: Instant) -> std::result::Result<(), ProbeError> {
+        self.fence.submit_query()?;
         let mut p = [0; 32];
         p[..4].copy_from_slice(&[4, 0x5a, 0xa5, 0x10]);
         p[6] = 1;
@@ -405,12 +556,15 @@ impl RawTransport for SyntheticRawTransport {
         Ok(())
     }
     fn write_set_raw(&mut self, raw: bool) -> std::result::Result<(), ProbeError> {
+        self.fence.prepare_set()?;
+        self.fence.submit_set(Instant::now())?;
         self.raw = raw;
         if raw {
             self.enable_count += 1
         } else {
             self.restore_count += 1
         }
+        self.fence.finish_set(true);
         Ok(())
     }
     fn read_report(&mut self, _: Duration) -> std::result::Result<[u8; 32], ProbeError> {
@@ -515,12 +669,17 @@ pub(super) struct RawObservationSummary {
 pub(super) struct RawProbeReport {
     pub ok: bool,
     pub raw_already_enabled: bool,
+    /// A set was submitted, so the flag may have changed; not proof of application.
     pub raw_changed: bool,
+    pub set_write_submitted: bool,
+    pub set_write_uncertain: bool,
     pub set_write_ok: bool,
     pub readback_ok: bool,
     pub observation: RawObservationSummary,
     pub restore_attempted: bool,
     pub restore_write_attempted: bool,
+    pub restore_write_submitted: bool,
+    pub restore_write_uncertain: bool,
     pub restore_write_ok: bool,
     pub restore_readback_ok: bool,
     pub restore_uncertain: bool,
@@ -549,53 +708,62 @@ fn query_transport_with_clock<T: RawTransport>(
     restoring: bool,
     mut now: impl FnMut() -> Instant,
 ) -> std::result::Result<RawTransportState, ProbeError> {
-    if !restoring && transport.cancelled() {
-        return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
-    }
-    if now() >= deadline {
-        return Err(query_timeout());
-    }
-    transport.flush_queue()?;
-    if !restoring && transport.cancelled() {
-        return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
-    }
-    if now() >= deadline {
-        return Err(query_timeout());
-    }
-    if restoring {
-        transport.restore_query()?;
-    } else {
-        transport.write_query()?;
-    }
-    loop {
+    transport.command_fence().prepare_query()?;
+    let result = (|| {
         if !restoring && transport.cancelled() {
             return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
         }
-        let before_read = now();
-        if before_read >= deadline {
+        if now() >= deadline {
             return Err(query_timeout());
         }
-        let wait = deadline
-            .saturating_duration_since(before_read)
-            .min(RAW_OBSERVE_READ_SLICE);
-        let result = transport.read_report(wait);
-        let received = now();
+        transport.flush_queue()?;
         if !restoring && transport.cancelled() {
             return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
         }
-        match result {
-            Err(failure) if failure.code() != "FLYDIGI_GRIP_IO_TIMEOUT" => return Err(failure),
-            _ if received >= deadline => return Err(query_timeout()),
-            Ok(frame) => {
-                if frame[..4] == [0x04, 0x5a, 0xa5, 0x10] {
-                    return parse_transport_reply(&frame);
-                }
-                // Ignore EF input, ACKs and unrelated reports; the absolute
-                // deadline prevents an old/unmatched stream from extending it.
-            }
-            Err(_) => {}
+        if now() >= deadline {
+            return Err(query_timeout());
         }
+        if restoring {
+            transport.restore_query(deadline)?;
+        } else {
+            transport.write_query(deadline)?;
+        }
+        loop {
+            if !restoring && transport.cancelled() {
+                return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
+            }
+            let before_read = now();
+            if before_read >= deadline {
+                return Err(query_timeout());
+            }
+            let wait = deadline
+                .saturating_duration_since(before_read)
+                .min(RAW_OBSERVE_READ_SLICE);
+            let result = transport.read_report(wait);
+            let received = now();
+            if !restoring && transport.cancelled() {
+                return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
+            }
+            match result {
+                Err(failure) if failure.code() != "FLYDIGI_GRIP_IO_TIMEOUT" => return Err(failure),
+                _ if received >= deadline => return Err(query_timeout()),
+                Ok(frame) => {
+                    if frame[..4] == [0x04, 0x5a, 0xa5, 0x10] {
+                        let state = parse_transport_reply(&frame)?;
+                        transport.command_fence().confirm_query(received)?;
+                        return Ok(state);
+                    }
+                    // Ignore EF input, ACKs and unrelated reports; the absolute
+                    // deadline prevents an old/unmatched stream from extending it.
+                }
+                Err(_) => {}
+            }
+        }
+    })();
+    if result.is_err() {
+        transport.command_fence().failed_query();
     }
+    result
 }
 
 #[allow(dead_code)]
@@ -705,6 +873,7 @@ fn read_original_owner<T: RawTransport>(
     // Even cancellation may not suppress a bounded final-state query on the
     // original handle. Never reopen, rebind or use metadata alone to infer a
     // live transport holder.
+    transport.command_fence().can_query()?;
     transport.revalidate()?;
     query_transport(transport, Instant::now() + RAW_QUERY_DEADLINE, true)
 }
@@ -751,15 +920,26 @@ fn restore_original<T: RawTransport>(
         }
     }
 
-    // Only our original raw-off -> raw-on change, with every other flag and
-    // the empty holder verified immediately before clearing it. A timeout
-    // might still apply, so attempt exactly once and read back without
-    // suppressing cleanup due to cancellation.
+    // Only our previously verified raw-off -> raw-on change, with every
+    // other flag and the empty holder freshly verified. At most one clear;
+    // readback is allowed only after a confirmed complete write.
     report.restore_write_attempted = true;
-    match transport.restore_raw() {
-        Ok(()) => report.restore_write_ok = true,
-        Err(failure) if report.failure.is_none() => report.failure = Some(failure),
-        Err(_) => {}
+    let restore = transport.restore_raw();
+    let outcome = transport.command_fence().set_outcome();
+    report.restore_write_submitted = outcome != RawSetOutcome::NotSubmitted;
+    report.restore_write_uncertain = outcome == RawSetOutcome::SubmittedUnknown;
+    report.restore_write_ok = restore.is_ok() && outcome == RawSetOutcome::FullWrite;
+    if !report.restore_write_ok {
+        if let Err(failure) = restore
+            && report.failure.is_none()
+        {
+            report.failure = Some(failure);
+        }
+        // A failed clear may land after a status query. Neither a new query
+        // nor another set can certify its future effect.
+        transport.command_fence().lock_uncertain();
+        mark_restore_uncertain(report);
+        return;
     }
     if read_original_owner(transport).is_ok_and(|state| state == *initial) {
         report.restore_readback_ok = true;
@@ -840,59 +1020,49 @@ fn run_raw_observation_with_clock<T: RawTransport>(
     if initial.raw_data {
         report.readback_ok = true;
     } else {
-        if let Err(failure) = transport.revalidate() {
+        if let Err(failure) = verify_before_enable(transport, &initial) {
             report.failure = Some(failure);
             return report;
         }
-        if transport.cancelled() {
-            report.failure = Some(error(
-                "FLYDIGI_RAW_CANCELLED",
-                "raw probe cancelled before enable",
-            ));
+        let set = transport.write_set_raw(true);
+        let outcome = transport.command_fence().set_outcome();
+        report.set_write_submitted = outcome != RawSetOutcome::NotSubmitted;
+        report.set_write_uncertain = outcome == RawSetOutcome::SubmittedUnknown;
+        report.raw_changed = report.set_write_submitted;
+        report.set_write_ok = set.is_ok() && outcome == RawSetOutcome::FullWrite;
+        if !report.set_write_ok {
+            report.failure = Some(set.err().unwrap_or_else(|| {
+                error(
+                    "FLYDIGI_RAW_SET_AUTHORIZATION",
+                    "complete raw set was not confirmed",
+                )
+            }));
+            if report.raw_changed {
+                transport.command_fence().lock_uncertain();
+                mark_restore_uncertain(&mut report);
+            }
             return report;
         }
-        match transport.write_set_raw(true) {
-            Ok(()) => {
-                report.set_write_ok = true;
-                report.raw_changed = true;
-                match query_transport(transport, Instant::now() + RAW_QUERY_DEADLINE, false) {
-                    Ok(state) => {
-                        let same = state.controller_data == initial.controller_data
-                            && state.raw_data
-                            && state.keyboard == initial.keyboard
-                            && state.mouse == initial.mouse
-                            && state.third_party == initial.third_party
-                            && state.holder.is_empty();
-                        report.readback_ok = same;
-                        if !same {
-                            report.failure = Some(error(
-                                "FLYDIGI_RAW_READBACK_MISMATCH",
-                                "raw-enable readback changed other flags or failed to enable raw",
-                            ));
-                            if !RawSession::<T>::same_other_flags(&state, &initial) {
-                                // A competing holder or a change to another
-                                // transport flag was actually observed. Do
-                                // not chase or modify it; report uncertainty.
-                                report.restore_uncertain = true;
-                            } else {
-                                restore_original(transport, &initial, &mut report);
-                            }
-                            return report;
-                        }
-                    }
-                    Err(failure) => {
-                        report.failure = Some(failure);
-                        restore_original(transport, &initial, &mut report);
-                        return report;
-                    }
-                }
+
+        match query_transport(transport, Instant::now() + RAW_QUERY_DEADLINE, false) {
+            Ok(state) if state.raw_data && RawSession::<T>::same_other_flags(&state, &initial) => {
+                report.readback_ok = true;
             }
-            Err(failure) => {
-                report.failure = Some(failure);
-                report.raw_changed = true;
-                restore_original(transport, &initial, &mut report);
-                return report;
+            Ok(_) => {
+                report.failure = Some(error(
+                    "FLYDIGI_RAW_READBACK_MISMATCH",
+                    "raw enable was not confirmed with original non-raw flags and empty holder",
+                ));
             }
+            Err(failure) => report.failure = Some(failure),
+        }
+        if !report.readback_ok {
+            // We have no confirmed ownership of an enable, and cannot infer
+            // absence of later device application from a single original-
+            // state readback. Do not re-query, clear, or certify restoration.
+            transport.command_fence().lock_uncertain();
+            mark_restore_uncertain(&mut report);
+            return report;
         }
     }
 
@@ -996,6 +1166,8 @@ fn print_report(report: &RawProbeReport) {
     println!("result={}", if report.ok { "OK" } else { "FAILED" });
     println!("raw_already_enabled={}", yes_no(report.raw_already_enabled));
     println!("raw_changed={}", yes_no(report.raw_changed));
+    println!("set_write_submitted={}", yes_no(report.set_write_submitted));
+    println!("set_write_uncertain={}", yes_no(report.set_write_uncertain));
     println!("set_write_ok={}", yes_no(report.set_write_ok));
     println!("readback_ok={}", yes_no(report.readback_ok));
     println!("valid_frames={}", report.observation.valid_frames);
@@ -1041,6 +1213,14 @@ fn print_report(report: &RawProbeReport) {
         "restore_write_attempted={}",
         yes_no(report.restore_write_attempted)
     );
+    println!(
+        "restore_write_submitted={}",
+        yes_no(report.restore_write_submitted)
+    );
+    println!(
+        "restore_write_uncertain={}",
+        yes_no(report.restore_write_uncertain)
+    );
     println!("restore_write_ok={}", yes_no(report.restore_write_ok));
     println!("restore_readback_ok={}", yes_no(report.restore_readback_ok));
     println!("restore_uncertain={}", yes_no(report.restore_uncertain));
@@ -1075,7 +1255,7 @@ pub(super) fn run_cli(path: &str, container: &str) -> super::Result<()> {
 mod tests {
     use super::*;
     use crate::win::direct_vendor::{build_raw_transport_query, build_raw_transport_set};
-    use std::collections::VecDeque;
+    use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
     fn info() -> DeviceInfo {
         DeviceInfo {
@@ -1119,6 +1299,7 @@ mod tests {
     }
 
     struct FakeTransport {
+        fence: RawCommandFence,
         info: DeviceInfo,
         state: RawTransportState,
         queue: VecDeque<[u8; 32]>,
@@ -1139,6 +1320,13 @@ mod tests {
         disappear_on_observation: bool,
         disappeared: bool,
         enable_not_applied: bool,
+        delay_enable_effect: bool,
+        full_write_without_apply: bool,
+        delayed_enable: bool,
+        change_on_query: Option<(usize, RawTransportState)>,
+        reject_query_before_submit: bool,
+        fail_query_after_submit: Option<&'static str>,
+        write_trace: Option<Rc<RefCell<Vec<[u8; 32]>>>>,
         observing: bool,
         observation_waits: Vec<Duration>,
     }
@@ -1146,6 +1334,7 @@ mod tests {
     impl FakeTransport {
         fn new(state: RawTransportState) -> Self {
             Self {
+                fence: RawCommandFence::default(),
                 info: info(),
                 state,
                 queue: VecDeque::new(),
@@ -1166,13 +1355,29 @@ mod tests {
                 disappear_on_observation: false,
                 disappeared: false,
                 enable_not_applied: false,
+                delay_enable_effect: false,
+                full_write_without_apply: false,
+                delayed_enable: false,
+                change_on_query: None,
+                reject_query_before_submit: false,
+                fail_query_after_submit: None,
+                write_trace: None,
                 observing: false,
                 observation_waits: Vec::new(),
+            }
+        }
+        fn record(&mut self, frame: [u8; 32]) {
+            self.writes.push(frame);
+            if let Some(trace) = &self.write_trace {
+                trace.borrow_mut().push(frame);
             }
         }
     }
 
     impl RawTransport for FakeTransport {
+        fn command_fence(&mut self) -> &mut RawCommandFence {
+            &mut self.fence
+        }
         fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError> {
             Ok(self.info)
         }
@@ -1200,8 +1405,26 @@ mod tests {
             }
             Ok(())
         }
-        fn write_query(&mut self) -> std::result::Result<(), ProbeError> {
-            self.writes.push(build_raw_transport_query());
+        fn write_query(&mut self, _: Instant) -> std::result::Result<(), ProbeError> {
+            if self.reject_query_before_submit {
+                return Err(error(
+                    "MOCK_QUERY_EXPIRED_PREWRITE",
+                    "deadline before submission",
+                ));
+            }
+            self.fence.submit_query()?;
+            self.record(build_raw_transport_query());
+            if let Some(code) = self.fail_query_after_submit {
+                return Err(error(code, "query submitted but completion uncertain"));
+            }
+            let count = self.writes.iter().filter(|f| f[3] == 0x10).count();
+            if self
+                .change_on_query
+                .as_ref()
+                .is_some_and(|(at, _)| *at == count)
+            {
+                self.state = self.change_on_query.take().unwrap().1;
+            }
             let frame = self.next_query_override.take().unwrap_or_else(|| {
                 transport_frame(
                     self.state.controller_data,
@@ -1216,30 +1439,47 @@ mod tests {
             Ok(())
         }
         fn write_set_raw(&mut self, raw: bool) -> std::result::Result<(), ProbeError> {
-            self.writes.push(build_raw_transport_set(raw));
-            if raw {
-                if self.enable_not_applied {
-                    return Err(error(
-                        "MOCK_ENABLE_NOT_APPLIED",
-                        "enable failed without applying",
-                    ));
-                }
-                if self.fail_set {
-                    // A timed-out write may still have reached the device.
-                    self.state.raw_data = true;
-                    return Err(error("MOCK_SET_WRITE", "set write timed out"));
-                }
-                self.state.raw_data = true;
-                if self.mismatch_after_set {
-                    self.state.keyboard = !self.state.keyboard;
-                }
-            } else if self.fail_restore {
-                return Err(error("MOCK_RESTORE", "restore write failed"));
-            } else {
-                self.state.raw_data = false;
+            self.fence.prepare_set()?;
+            if raw && self.enable_not_applied {
+                self.fence.finish_set(false);
+                return Err(error(
+                    "MOCK_ENABLE_NOT_SUBMITTED",
+                    "enable rejected before submission",
+                ));
             }
-            Ok(())
+            let result = (|| {
+                self.fence.submit_set(Instant::now())?;
+                self.record(build_raw_transport_set(raw));
+                if raw {
+                    if self.fail_set {
+                        // A timed-out write might already have applied or
+                        // might apply after an immediate original-state query.
+                        if self.delay_enable_effect {
+                            self.delayed_enable = true;
+                        } else {
+                            self.state.raw_data = true;
+                        }
+                        return Err(error("MOCK_SET_WRITE", "set write timed out"));
+                    }
+                    if self.full_write_without_apply {
+                        self.delayed_enable = true;
+                        return Ok(());
+                    }
+                    self.state.raw_data = true;
+                    if self.mismatch_after_set {
+                        self.state.keyboard = !self.state.keyboard;
+                    }
+                } else if self.fail_restore {
+                    return Err(error("MOCK_RESTORE", "restore write failed"));
+                } else {
+                    self.state.raw_data = false;
+                }
+                Ok(())
+            })();
+            self.fence.finish_set(result.is_ok());
+            result
         }
+
         fn read_report(&mut self, wait: Duration) -> std::result::Result<[u8; 32], ProbeError> {
             self.reads += 1;
             if self.disappeared
@@ -1484,9 +1724,11 @@ mod tests {
         assert!(report.final_state_verified && !report.restore_uncertain);
         assert_eq!(
             fake.writes.iter().map(|f| f[3]).collect::<Vec<_>>(),
-            vec![0x10, 0x11, 0x10, 0x10, 0x11, 0x10]
+            vec![0x10, 0x10, 0x11, 0x10, 0x10, 0x11, 0x10]
         );
-        for set in [&fake.writes[1], &fake.writes[4]] {
+        assert!(report.set_write_submitted && !report.set_write_uncertain);
+        assert!(report.restore_write_submitted && !report.restore_write_uncertain);
+        for set in [&fake.writes[2], &fake.writes[5]] {
             assert_eq!(&set[5..10], &[0xff, set[6], 0xff, 0xff, 0xff]);
         }
         assert!(!fake.state.raw_data);
@@ -1539,32 +1781,18 @@ mod tests {
             fake.fail_set = !mismatch;
             fake.mismatch_after_set = mismatch;
             let report = run_raw_observation(&mut fake, Duration::from_millis(2));
-            assert!(!report.ok);
-            assert!(report.raw_changed);
-            assert_eq!(report.restore_attempted, !mismatch);
-            if mismatch {
-                // Another flag changed. Do not blindly clear raw on an
-                // owner whose original transport state can no longer be
-                // confirmed.
-                assert!(!report.restore_write_attempted && !report.restore_write_ok);
-                assert!(!report.restore_readback_ok && report.restore_uncertain);
-                assert!(!report.final_state_verified && fake.state.raw_data);
-            } else {
-                assert!(
-                    report.restore_write_attempted
-                        && report.restore_write_ok
-                        && report.restore_readback_ok
-                );
-                assert!(report.final_state_verified && !report.restore_uncertain);
-                assert!(!fake.state.raw_data);
-            }
-            assert_eq!(
-                fake.writes.iter().filter(|f| f[3] == 0x11).count(),
-                if mismatch { 1 } else { 2 }
-            );
+            assert!(!report.ok && report.raw_changed && report.set_write_submitted);
+            assert_eq!(report.set_write_uncertain, !mismatch);
+            assert_eq!(report.set_write_ok, mismatch);
+            assert!(report.restore_uncertain && !report.final_state_verified);
+            // No clear (or extra query to attempt a clear) can be authorized
+            // after a submitted-but-unconfirmed enable or mismatched flags.
+            assert!(!report.restore_attempted && !report.restore_write_attempted);
+            assert!(fake.state.raw_data);
+            assert_eq!(fake.writes.iter().filter(|f| f[3] == 0x11).count(), 1);
             assert_eq!(
                 fake.writes.iter().filter(|f| f[3] == 0x10).count(),
-                if mismatch { 2 } else { 3 }
+                if mismatch { 3 } else { 2 }
             );
             assert_eq!(report.observation.valid_frames, 0);
         }
@@ -1573,7 +1801,7 @@ mod tests {
     #[test]
     fn cancel_and_disconnect_restore_or_report_uncertain_without_retry_or_rebind() {
         let mut fake = FakeTransport::new(safe_state());
-        fake.cancel_after_reads = Some(3);
+        fake.cancel_after_reads = Some(4);
         let report = run_raw_observation(&mut fake, Duration::from_millis(20));
         assert!(!report.ok);
         assert!(report.raw_changed && report.restore_attempted);
@@ -1589,12 +1817,21 @@ mod tests {
         let report = run_raw_observation(&mut fake, Duration::from_millis(2));
         assert!(!report.ok);
         assert!(report.restore_attempted && !report.restore_write_ok);
-        assert!(report.restore_uncertain);
+        assert!(report.restore_write_submitted && report.restore_write_uncertain);
+        assert!(report.restore_uncertain && !report.final_state_verified);
         assert!(fake.state.raw_data);
-        assert_eq!(fake.writes.iter().filter(|f| f[3] == 0x11).count(), 2);
+        assert_eq!(
+            fake.writes.iter().map(|f| f[3]).collect::<Vec<_>>(),
+            vec![0x10, 0x10, 0x11, 0x10, 0x10, 0x11]
+        );
+        // Even if a failed clear eventually takes effect, this owner no
+        // longer has authority to supersede or verify that operation.
+        fake.state.raw_data = false;
+        assert!(query_transport(&mut fake, Instant::now() + RAW_QUERY_DEADLINE, true).is_err());
+        assert!(fake.write_set_raw(false).is_err());
 
         let mut fake = FakeTransport::new(safe_state());
-        fake.fail_read_after = Some(3);
+        fake.fail_read_after = Some(4);
         let report = run_raw_observation(&mut fake, Duration::from_millis(2));
         assert!(!report.ok);
         assert!(report.restore_attempted && report.restore_uncertain);
@@ -1625,7 +1862,8 @@ mod tests {
         let report = run_raw_observation(&mut fake, Duration::from_millis(2));
         assert!(report.ok, "{:?}", report.failure);
         assert_eq!(fake.writes[0][3], 0x10);
-        assert_eq!(fake.writes[1][3], 0x11);
+        assert_eq!(fake.writes[1][3], 0x10);
+        assert_eq!(fake.writes[2][3], 0x11);
     }
 
     #[test]
@@ -1693,7 +1931,7 @@ mod tests {
         // a potentially replaced device.
         assert_eq!(
             fake.writes.iter().map(|f| f[3]).collect::<Vec<_>>(),
-            vec![0x10, 0x11, 0x10]
+            vec![0x10, 0x10, 0x11, 0x10]
         );
     }
 
@@ -1703,14 +1941,17 @@ mod tests {
         fake.enable_not_applied = true;
         let initial = fake.state.clone();
         let report = run_raw_observation(&mut fake, Duration::from_millis(4));
-        assert!(!report.ok && report.restore_attempted && !report.restore_write_attempted);
+        assert!(!report.ok && !report.raw_changed && !report.set_write_submitted);
         assert!(
-            report.restore_readback_ok && report.final_state_verified && !report.restore_uncertain
+            !report.set_write_uncertain
+                && !report.restore_attempted
+                && !report.restore_write_attempted
         );
+        assert!(!report.final_state_verified && !report.restore_uncertain);
         assert_eq!(fake.state, initial);
         assert_eq!(
             fake.writes.iter().map(|f| f[3]).collect::<Vec<_>>(),
-            vec![0x10, 0x11, 0x10]
+            vec![0x10, 0x10]
         );
 
         let initial = RawTransportState {
@@ -1813,5 +2054,207 @@ mod tests {
         assert!(times.next().is_none());
         assert_eq!(result.unwrap_err().code(), "FLYDIGI_RAW_TRANSPORT_TIMEOUT");
         assert_eq!(fake.writes, [build_raw_transport_query()]);
+    }
+
+    #[test]
+    fn raw_query_unresolved_reply_fences_same_owner_and_never_accepts_late_response() {
+        let t = Instant::now();
+        let mut fake = FakeTransport::new(safe_state());
+        // The actual 0x10 has been submitted; the matching valid reply
+        // arrives exactly at the deadline. It cannot be used or followed by
+        // a new same-type query, even if an old reply remains queued.
+        let mut times = [0, 0, 499, 500].into_iter();
+        let failed =
+            query_transport_with_clock(&mut fake, t + Duration::from_millis(500), false, || {
+                t + Duration::from_millis(times.next().unwrap())
+            });
+        assert_eq!(failed.unwrap_err().code(), "FLYDIGI_RAW_TRANSPORT_TIMEOUT");
+        assert_eq!(fake.writes, [build_raw_transport_query()]);
+        fake.queue
+            .push_back(transport_frame(true, false, true, false, false, ""));
+        assert_eq!(
+            query_transport(&mut fake, Instant::now() + RAW_QUERY_DEADLINE, true)
+                .unwrap_err()
+                .code(),
+            "FLYDIGI_RAW_COMMAND_UNCERTAIN"
+        );
+        assert!(fake.write_set_raw(false).is_err());
+        assert_eq!(fake.writes, [build_raw_transport_query()]);
+        assert_eq!(
+            fake.queue.len(),
+            1,
+            "no flush/re-query consumed the delayed reply"
+        );
+
+        // Malformed matching response and cancellation after submission
+        // also leave the original owner unable to issue more commands.
+        for cancel in [false, true] {
+            let mut f = FakeTransport::new(safe_state());
+            if cancel {
+                f.cancel_after_reads = Some(1);
+            } else {
+                let mut malformed = transport_frame(true, false, true, false, false, "");
+                malformed[6] = 9;
+                f.next_query_override = Some(malformed);
+            }
+            assert!(query_transport(&mut f, Instant::now() + RAW_QUERY_DEADLINE, false).is_err());
+            assert!(query_transport(&mut f, Instant::now() + RAW_QUERY_DEADLINE, true).is_err());
+            assert!(f.write_set_raw(false).is_err());
+            assert_eq!(f.writes, [build_raw_transport_query()]);
+        }
+
+        for code in [
+            "FLYDIGI_GRIP_IO_SHORT_WRITE",
+            "FLYDIGI_GRIP_IO_CANCEL_UNCONFIRMED",
+        ] {
+            let mut f = FakeTransport::new(safe_state());
+            f.fail_query_after_submit = Some(code);
+            assert_eq!(
+                query_transport(&mut f, Instant::now() + RAW_QUERY_DEADLINE, false)
+                    .unwrap_err()
+                    .code(),
+                code
+            );
+            assert!(query_transport(&mut f, Instant::now() + RAW_QUERY_DEADLINE, true).is_err());
+            assert!(f.write_set_raw(false).is_err());
+            assert_eq!(f.writes, [build_raw_transport_query()]);
+        }
+
+        // Rejection before a query was actually submitted is not ambiguous;
+        // it does, however, invalidate an earlier one-shot grant.
+        let mut f = FakeTransport::new(safe_state());
+        assert!(query_transport(&mut f, Instant::now() + RAW_QUERY_DEADLINE, false).is_ok());
+        f.reject_query_before_submit = true;
+        assert!(query_transport(&mut f, Instant::now() + RAW_QUERY_DEADLINE, false).is_err());
+        assert!(f.write_set_raw(true).is_err());
+        assert_eq!(f.writes.len(), 1);
+        f.reject_query_before_submit = false;
+        assert!(query_transport(&mut f, Instant::now() + RAW_QUERY_DEADLINE, false).is_ok());
+        assert_eq!(f.writes.len(), 2);
+    }
+
+    #[test]
+    fn raw_enable_submitted_unknown_and_unconfirmed_delayed_application_never_retry_or_certify() {
+        for complete_write in [false, true] {
+            let mut fake = FakeTransport::new(safe_state());
+            fake.fail_set = !complete_write;
+            fake.delay_enable_effect = !complete_write;
+            fake.full_write_without_apply = complete_write;
+            let report = run_raw_observation(&mut fake, Duration::from_millis(2));
+            assert!(!report.ok && report.raw_changed && report.set_write_submitted);
+            assert_eq!(report.set_write_uncertain, !complete_write);
+            assert_eq!(report.set_write_ok, complete_write);
+            assert!(!report.readback_ok && report.restore_uncertain);
+            assert!(
+                !report.restore_attempted
+                    && !report.restore_write_attempted
+                    && !report.final_state_verified
+            );
+            assert!(!fake.state.raw_data && fake.delayed_enable);
+            let writes = fake.writes.clone();
+            assert_eq!(
+                writes.iter().filter(|f| f[3] == 0x10).count(),
+                if complete_write { 3 } else { 2 }
+            );
+            assert_eq!(writes.iter().filter(|f| f[3] == 0x11).count(), 1);
+            // Reproduce the late application after the failure/original
+            // readback; the owner is permanently fenced and no clear follows.
+            fake.state.raw_data = true;
+            assert!(query_transport(&mut fake, Instant::now() + RAW_QUERY_DEADLINE, true).is_err());
+            assert!(fake.write_set_raw(false).is_err());
+            assert_eq!(fake.writes, writes);
+            assert!(fake.state.raw_data);
+        }
+
+        // A submitted enable which reported complete but never received a
+        // matching status response also cannot start a restoration query.
+        let mut f = FakeTransport::new(safe_state());
+        f.fail_read_after = Some(3);
+        let report = run_raw_observation(&mut f, Duration::from_millis(2));
+        assert!(!report.ok && report.set_write_ok && !report.readback_ok);
+        assert!(report.restore_uncertain && !report.restore_attempted);
+        assert!(!report.final_state_verified);
+        assert_eq!(
+            f.writes.iter().map(|p| p[3]).collect::<Vec<_>>(),
+            vec![0x10, 0x10, 0x11, 0x10]
+        );
+    }
+
+    #[test]
+    fn raw_pre_enable_rechecks_all_flags_and_fresh_grant_is_single_use() {
+        for state in [
+            RawTransportState {
+                raw_data: true,
+                ..safe_state()
+            },
+            RawTransportState {
+                holder: "other".into(),
+                ..safe_state()
+            },
+            RawTransportState {
+                keyboard: false,
+                ..safe_state()
+            },
+            RawTransportState {
+                third_party: true,
+                ..safe_state()
+            },
+        ] {
+            let mut f = FakeTransport::new(safe_state());
+            f.change_on_query = Some((2, state.clone()));
+            let report = run_raw_observation(&mut f, Duration::from_millis(2));
+            assert!(!report.ok && !report.raw_changed && !report.set_write_submitted);
+            assert!(!report.restore_attempted && !report.final_state_verified);
+            assert_eq!(f.writes, [build_raw_transport_query(); 2]);
+            assert_eq!(f.state, state);
+        }
+        let t = Instant::now();
+        for (age, allowed) in [(499, true), (500, false)] {
+            let mut fence = RawCommandFence::default();
+            fence.prepare_query().unwrap();
+            fence.submit_query().unwrap();
+            fence.confirm_query(t).unwrap();
+            fence.prepare_set().unwrap();
+            assert_eq!(
+                fence.submit_set(t + Duration::from_millis(age)).is_ok(),
+                allowed
+            );
+            fence.finish_set(allowed);
+            assert_eq!(
+                fence.set_outcome(),
+                if allowed {
+                    RawSetOutcome::FullWrite
+                } else {
+                    RawSetOutcome::NotSubmitted
+                }
+            );
+            assert!(
+                fence.prepare_set().is_err(),
+                "confirmation is single-use even after a pre-submit expiration"
+            );
+        }
+    }
+
+    #[test]
+    fn reusable_raw_session_unconfirmed_set_drop_never_queries_or_restores() {
+        for full_write in [false, true] {
+            let trace = Rc::new(RefCell::new(Vec::new()));
+            let mut fake = FakeTransport::new(safe_state());
+            fake.write_trace = Some(Rc::clone(&trace));
+            fake.fail_set = !full_write;
+            fake.delay_enable_effect = !full_write;
+            fake.full_write_without_apply = full_write;
+            let result = RawSession::start(fake);
+            assert!(matches!(result, Err(e) if e.code() == "FLYDIGI_RAW_RESTORE_UNCERTAIN"));
+            let commands: Vec<u8> = trace.borrow().iter().map(|f| f[3]).collect();
+            assert_eq!(
+                commands,
+                if full_write {
+                    vec![0x10, 0x10, 0x11, 0x10]
+                } else {
+                    vec![0x10, 0x10, 0x11]
+                }
+            );
+        }
     }
 }
