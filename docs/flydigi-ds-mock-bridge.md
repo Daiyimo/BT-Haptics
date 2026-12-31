@@ -53,3 +53,12 @@ FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true comple
 ```
 
 PadLink 76 单元 + 5 CLI 集成全部通过，另覆盖输入/角色撤销、旧批次与 PCM 重放、实际原始复杂类型拒绝。仍然没有真实 HID/raw 观测、飞智 DS 真机挂载、游戏触觉/灯光、扳机机械力或无线 DS 验证。不能替代这些独立验收。
+
+
+### 原生输入软件 owner / typed snapshot 衔接
+
+本阶段仍只用 `RawSession<SyntheticRawTransport>`，没有真实连续 raw provider 或真实 DS attach。连续 owner 在复验、查询/清队列、读前后核对取消/单调时间/已确认 identity 窗口，迟到成功不能增加 frame sequence 或刷新到达时间；原 raw 已开也须由原 owner 只读确认终态，未知不可重试/清除。此前独立物理6秒 probe 与普通北通、日用路径不变。
+
+固定软件脚本现消费真正的 `RawPoll::Frame { seq, arrived, wire, decoded }`，不将轮询时刻重新赋给旧 sample。私有128B mock snapshot 的 ACTIVE commit seq 取已校验 raw session seq×4（保留中间撤鲜/终态槽，checked 上限），绑定原 token/parent PID+birth，拒绝错 owner、畸形/未来/倒退/无可信时钟余量；使用 monotonic host completion 的向上取整 age 换算共享 GetTickCount 时刻，沿用20ms保守余量。它不是设备采集时间或扫描率。NoFrame不发布/续鲜；新 `STATE_STALE` 仅明确撤鲜并保留旧到达时间，旧reader保守断开，新reader提交原有明确中性ACK，才允许本 epoch 真正新鲜且晚于撤权的输入，错误/停止发布终态后同原 owner 清理。终态不能重新激活；软件 IPC 即使生产者阻塞，也由独立120ms输入时效撤销，不能把这个模型冒称物理硬实时保证。
+
+保留实际已审计 libVIIPER 的 attach=false 九项 ASB oracle 和中性/全部反馈角色/终态证据；现在同一真实 driverless 软件回环还必须观察明确 STALE marker 已撤销输入。未开放实体 raw、虚拟设备/驱动、HidHide、机械/灯/震动。历史真实输入观测及上述软件证明仍按各自候选和边界独立解释。

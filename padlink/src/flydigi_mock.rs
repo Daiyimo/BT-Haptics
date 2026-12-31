@@ -61,7 +61,16 @@ impl SnapshotTracker {
             return FlydigiSample::NoFrame;
         }
         self.last_seq = Some(snapshot.seq);
-        if snapshot.state != abi::STATE_ACTIVE {
+        if snapshot.state == abi::STATE_STALE {
+            // Explicit revocation is not a fresh neutral EF report and
+            // never updates the input arrival watermark.
+            return if abi::Snapshot::stale_sequence(snapshot.seq) && snapshot.frame == [0; 32] {
+                FlydigiSample::Stale
+            } else {
+                self.disconnect()
+            };
+        }
+        if snapshot.state != abi::STATE_ACTIVE || !abi::Snapshot::active_sequence(snapshot.seq) {
             return self.disconnect();
         }
         let age = abi::Snapshot::conservative_age_ms(now_tick, snapshot.arrival_tick);
@@ -158,14 +167,14 @@ mod tests {
         let mut tracker = SnapshotTracker::new(7, 8, 9);
         let now = Instant::now();
         let mut ds = DsInput::default();
-        let first = snapshot(2, 1000, 2);
+        let first = snapshot(4, 1000, 2);
         let FlydigiSample::Frame { decoded, arrived } = tracker.accept(&first, 1000, now) else {
             panic!("missing fresh frame")
         };
         ds.accept(decoded, arrived, now);
         assert_eq!(ds.sample(now, Duration::from_millis(120)).lt, 37);
         let heartbeat = abi::Snapshot {
-            seq: 4,
+            seq: 8,
             host_tick: 1050,
             ..first.clone()
         };
@@ -182,14 +191,14 @@ mod tests {
                 .report(),
             Pad::default().report()
         );
-        let resumed = snapshot(6, 1120, 3);
+        let resumed = snapshot(12, 1120, 3);
         assert!(matches!(
             tracker.accept(&resumed, 1120, now + Duration::from_millis(120)),
             FlydigiSample::Frame { .. }
         ));
         // A newer ABI sequence with an older arrival is also not input.
         let late = abi::Snapshot {
-            seq: 8,
+            seq: 16,
             host_tick: 1130,
             arrival_tick: 1110,
             ..resumed
@@ -201,50 +210,104 @@ mod tests {
     }
 
     #[test]
+    fn explicit_stale_snapshot_revokes_without_renewing_arrival_and_replay() {
+        let now = Instant::now();
+        let mut tracker = SnapshotTracker::new(7, 8, 9);
+        let first = snapshot(4, 1000, 2);
+        assert!(matches!(
+            tracker.accept(&first, 1000, now),
+            FlydigiSample::Frame { .. }
+        ));
+        let stale = abi::Snapshot {
+            seq: 6,
+            state: abi::STATE_STALE,
+            host_tick: 1010,
+            frame: [0; 32],
+            ..first.clone()
+        };
+        assert!(matches!(
+            tracker.accept(&stale, 1010, now + Duration::from_millis(10)),
+            FlydigiSample::Stale
+        ));
+        assert_eq!(tracker.last_arrival_tick, Some(1000));
+        assert!(matches!(
+            tracker.accept(&stale, 1011, now + Duration::from_millis(11)),
+            FlydigiSample::NoFrame
+        ));
+        assert!(matches!(
+            tracker.accept(&first, 1011, now + Duration::from_millis(11)),
+            FlydigiSample::NoFrame
+        ));
+        let fresh = snapshot(8, 1020, 3);
+        assert!(matches!(
+            tracker.accept(&fresh, 1020, now + Duration::from_millis(20)),
+            FlydigiSample::Frame { .. }
+        ));
+        let invalid = abi::Snapshot {
+            seq: 10,
+            state: abi::STATE_STALE,
+            ..fresh
+        };
+        assert!(matches!(
+            tracker.accept(&invalid, 1021, now + Duration::from_millis(21)),
+            FlydigiSample::Disconnected
+        ));
+        assert!(matches!(
+            tracker.accept(
+                &snapshot(12, 1022, 2),
+                1022,
+                now + Duration::from_millis(22)
+            ),
+            FlydigiSample::Disconnected
+        ));
+    }
+
+    #[test]
     fn wrap_future_invalid_and_terminal_states_are_fail_closed() {
         let now = Instant::now();
         let mut tracker = SnapshotTracker::new(7, 8, 9);
         assert!(matches!(
-            tracker.accept(&snapshot(u32::MAX - 1, u32::MAX - 9, 2), u32::MAX - 9, now),
+            tracker.accept(&snapshot(u32::MAX - 3, u32::MAX - 9, 2), u32::MAX - 9, now),
             FlydigiSample::Frame { .. }
         ));
         assert!(matches!(
-            tracker.accept(&snapshot(2, 20, 3), 20, now + Duration::from_millis(30)),
+            tracker.accept(&snapshot(4, 20, 3), 20, now + Duration::from_millis(30)),
             FlydigiSample::Frame { .. }
         ));
-        let mut future = snapshot(4, 21, 2);
+        let mut future = snapshot(8, 21, 2);
         future.arrival_tick = 25;
         assert!(matches!(
             tracker.accept(&future, 21, now),
             FlydigiSample::NoFrame
         ));
-        let mut done = snapshot(6, 40, 0);
+        let mut done = snapshot(10, 40, 0);
         done.state = abi::STATE_DISCONNECTED;
         assert!(matches!(
             tracker.accept(&done, 40, now),
             FlydigiSample::Disconnected
         ));
         assert!(matches!(
-            tracker.accept(&snapshot(8, 41, 2), 41, now),
+            tracker.accept(&snapshot(12, 41, 2), 41, now),
             FlydigiSample::Disconnected
         ));
-        for variant in 0..5 {
+        for variant in 0..6 {
             let mut tracker = SnapshotTracker::new(7, 8, 9);
-            let mut bad = snapshot(2, 1000, 2);
+            let mut bad = snapshot(4, 1000, 2);
             let mut tick = 1000;
             match variant {
                 0 => bad.token = 99,
                 1 => bad.parent_birth = 99,
                 2 => bad.version += 1,
                 3 => bad.frame[3] = 0x42,
-                _ => tick = 2000,
+                4 => tick = 2000,
+                _ => bad.seq = 2,
             }
             assert!(matches!(
                 tracker.accept(&bad, tick, now),
                 FlydigiSample::Disconnected
             ));
             assert!(matches!(
-                tracker.accept(&snapshot(4, 2001, 3), 2001, now),
+                tracker.accept(&snapshot(8, 2001, 3), 2001, now),
                 FlydigiSample::Disconnected
             ));
         }

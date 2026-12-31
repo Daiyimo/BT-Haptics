@@ -14,6 +14,9 @@ pub const VERSION: u32 = 1;
 pub const PREFIX: &str = r"Local\BTHaptics.FlydigiDsMock.v1.";
 pub const STATE_DISCONNECTED: u32 = 0;
 pub const STATE_ACTIVE: u32 = 1;
+// Explicit nonterminal loss of freshness in the private mock snapshot.
+// Older readers conservatively treat this new state as disconnected.
+pub const STATE_STALE: u32 = 2;
 pub const STALE_MS: u32 = 120;
 pub const HOST_LEASE_MS: u32 = 1000;
 pub const CLOCK_ALLOWANCE_MS: u32 = 20;
@@ -100,6 +103,15 @@ impl Snapshot {
         seq != 0 && seq & 1 == 0
     }
 
+    // Private mock publication maps each actual RawPoll sequence to an
+    // active slot, reserving the intervening even slot for revocation.
+    pub fn active_sequence(seq: u32) -> bool {
+        seq != 0 && seq & 3 == 0
+    }
+    pub fn stale_sequence(seq: u32) -> bool {
+        seq & 3 == 2
+    }
+
     pub fn age_ms(now_tick: u32, then_tick: u32) -> u32 {
         now_tick.wrapping_sub(then_tick)
     }
@@ -119,7 +131,7 @@ impl Snapshot {
         self.magic == MAGIC
             && self.version == VERSION
             && self.state == STATE_ACTIVE
-            && Self::even_sequence(self.seq)
+            && Self::active_sequence(self.seq)
             && self.token == token
             && self.parent_pid == parent_pid
             && self.parent_birth == parent_birth
@@ -202,7 +214,7 @@ mod tests {
         bytes[MAGIC_OFFSET..MAGIC_OFFSET + 4].copy_from_slice(&MAGIC.to_le_bytes());
         bytes[VERSION_OFFSET..VERSION_OFFSET + 4].copy_from_slice(&VERSION.to_le_bytes());
         bytes[STATE_OFFSET..STATE_OFFSET + 4].copy_from_slice(&STATE_ACTIVE.to_le_bytes());
-        bytes[SEQ_OFFSET..SEQ_OFFSET + 4].copy_from_slice(&2u32.to_le_bytes());
+        bytes[SEQ_OFFSET..SEQ_OFFSET + 4].copy_from_slice(&4u32.to_le_bytes());
         bytes[TOKEN_OFFSET..TOKEN_OFFSET + 8].copy_from_slice(&7u64.to_le_bytes());
         bytes[PARENT_BIRTH_OFFSET..PARENT_BIRTH_OFFSET + 8].copy_from_slice(&9u64.to_le_bytes());
         let snapshot = Snapshot::decode(&bytes).unwrap();
@@ -211,6 +223,10 @@ mod tests {
         assert!(Snapshot::even_sequence(2));
         assert!(!Snapshot::even_sequence(0));
         assert!(!Snapshot::even_sequence(3));
+        assert!(Snapshot::active_sequence(4));
+        assert!(!Snapshot::active_sequence(2));
+        assert!(Snapshot::stale_sequence(6));
+        assert!(!Snapshot::stale_sequence(4));
         assert_eq!(Snapshot::age_ms(1, u32::MAX), 2);
         let mut snapshot = snapshot;
         snapshot.host_tick = u32::MAX - 10;

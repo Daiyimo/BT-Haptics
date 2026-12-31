@@ -213,6 +213,7 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         let mut native_zero = false;
         let mut independent_roles = false;
         let mut stale_cleared = false;
+        let mut explicit_stale_seen = false;
         let mut resumed_zero = false;
         let mut resumed_fresh = false;
         let start = Instant::now();
@@ -240,7 +241,10 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
                     next += 1;
                 }
             }
-            if next == 6 && matches!(sample, FlydigiSample::NoFrame) && report == neutral {
+            if next == 6
+                && matches!(sample, FlydigiSample::NoFrame | FlydigiSample::Stale)
+                && report == neutral
+            {
                 if !held_arrival.is_some_and(|at| {
                     sampled_at.saturating_duration_since(at) >= Duration::from_millis(120)
                 }) {
@@ -249,6 +253,12 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
                     );
                 }
                 next += 1;
+            }
+            if matches!(sample, FlydigiSample::Stale) {
+                if next != 6 && next != 7 || report != neutral || exchange.armed {
+                    return Err("Typed raw stale marker did not revoke the driverless input".into());
+                }
+                explicit_stale_seen = true;
             }
             if matches!(sample, FlydigiSample::Disconnected) {
                 if next == 8 {
@@ -401,8 +411,14 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         if next != expected.len() || disconnect_polls < 3 {
             return Err(format!("Flydigi mock loopback stages incomplete: {next}/{}; terminal polls={disconnect_polls}",expected.len()).into());
         }
-        if !(native_zero && independent_roles && stale_cleared && resumed_zero && resumed_fresh) {
-            return Err(format!("Flydigi integrated feedback incomplete: native_zero={native_zero} roles={independent_roles} stale={stale_cleared} resume_zero={resumed_zero} resume_fresh={resumed_fresh}").into());
+        if !(native_zero
+            && independent_roles
+            && stale_cleared
+            && explicit_stale_seen
+            && resumed_zero
+            && resumed_fresh)
+        {
+            return Err(format!("Flydigi integrated feedback incomplete: native_zero={native_zero} roles={independent_roles} stale={stale_cleared} typed_stale={explicit_stale_seen} resume_zero={resumed_zero} resume_fresh={resumed_fresh}").into());
         }
         if neutral_confirmations < 3 {
             return Err(

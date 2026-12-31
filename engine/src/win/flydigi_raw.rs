@@ -643,12 +643,9 @@ impl RawSession<SyntheticRawTransport> {
     pub(super) fn inject_synthetic(
         &mut self,
         frame: [u8; 32],
-    ) -> std::result::Result<[u8; 32], ProbeError> {
+    ) -> std::result::Result<RawPoll, ProbeError> {
         self.transport.pending = Some(frame);
-        match self.poll(Duration::ZERO)? {
-            RawPoll::Frame { wire, .. } => Ok(wire),
-            _ => Err(error("FLYDIGI_RAW_MOCK", "synthetic frame did not decode")),
-        }
+        self.poll(Duration::ZERO)
     }
     pub(super) fn synthetic_restored(&self) -> bool {
         !self.transport.raw

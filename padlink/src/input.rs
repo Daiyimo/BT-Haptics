@@ -37,6 +37,7 @@ pub enum FlydigiSample {
         arrived: Instant,
     },
     NoFrame,
+    Stale,
     Disconnected,
 }
 
@@ -85,7 +86,7 @@ impl DsInput {
         match provider.sample() {
             FlydigiSample::Frame { decoded, arrived } => self.accept(decoded, arrived, now),
             FlydigiSample::NoFrame => (),
-            FlydigiSample::Disconnected => self.disconnect(now),
+            FlydigiSample::Stale | FlydigiSample::Disconnected => self.disconnect(now),
         }
         self.sample(now, stale_after)
     }

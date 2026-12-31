@@ -293,6 +293,7 @@ impl FlydigiPreviewSession {
         if !self.terminal {
             match sample {
                 FlydigiSample::Disconnected => self.stop(now, feedback),
+                FlydigiSample::Stale if !self.neutral_pending => self.revoke(now, feedback),
                 FlydigiSample::Frame { decoded, arrived }
                     if !self.neutral_pending
                         && now
@@ -754,6 +755,51 @@ mod tests {
         session.stop(at(203), &mut feedback);
         assert_eq!(
             session.observe(sample(1, at(204)), at(204), &mut feedback),
+            neutral
+        );
+    }
+
+    #[test]
+    fn explicit_provider_stale_revokes_fresh_held_input_until_neutral_ack() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut session = FlydigiPreviewSession::new(7, t);
+        let mut feedback = Feedback::default();
+        let neutral = FlydigiPreviewSession::neutral_report();
+        assert!(session.exchange_complete(&neutral, false, at(1), true, &mut feedback));
+        let old = session.observe(sample(2, at(10)), at(10), &mut feedback);
+        assert_ne!(old, neutral);
+        assert!(session.active(at(20))); // Far below the ordinary 120ms TTL.
+        assert_eq!(
+            session.observe(FlydigiSample::Stale, at(20), &mut feedback),
+            neutral
+        );
+        assert!(session.needs_neutral());
+        assert_eq!(
+            session.feedback(at(20), &mut feedback, None),
+            Preview::zero()
+        );
+        assert_eq!(
+            session.observe(sample(3, at(21)), at(21), &mut feedback),
+            neutral
+        );
+        assert!(session.exchange_complete(&neutral, false, at(22), true, &mut feedback));
+        assert_eq!(
+            session.observe(sample(3, at(21)), at(23), &mut feedback),
+            neutral
+        );
+        assert_ne!(
+            session.observe(sample(3, at(24)), at(24), &mut feedback),
+            neutral
+        );
+        assert!(session.active(at(24)));
+        assert_eq!(
+            session.observe(FlydigiSample::Disconnected, at(25), &mut feedback),
+            neutral
+        );
+        assert!(session.exchange_complete(&neutral, false, at(26), true, &mut feedback));
+        assert_eq!(
+            session.observe(sample(2, at(27)), at(27), &mut feedback),
             neutral
         );
     }
