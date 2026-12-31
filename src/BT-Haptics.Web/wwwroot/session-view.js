@@ -4,6 +4,7 @@ import { request } from "./api.js";
 import { renderApexProvider, managedApexTargetAllowed } from "./apex-provider.js";
 import { syncResponsePicker, updateFlydigiGripStyleControl, updateModeAvailability, updateSourceModeControls } from "./audio-controls.js";
 import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
+import { runningResult, runningSuggestion, safeGameName } from "./game-detection-model.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
 import { sourceModeOf, sourceModeStartBlocker } from "./source-modes.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
@@ -91,31 +92,34 @@ export function dsGameTarget() {
   const s=state.dsGameSelection;
   return state.mode==="dualsense" && s?.deviceId===state.selectedId && s?.revision===state.loadRevision ? s.id : null;
 }
-export function dsGameBlocked() { return state.mode==="dualsense" && state.dsGameSelection?.deviceId===state.selectedId && state.dsGameSelection?.revision===state.loadRevision && state.dsGameSelection.id===""; }
-export function resolvedDsGameId(previous,deviceId,revision,sources,match){
+export function dsGameBlocked() {
+  if(state.mode!=="dualsense")return false;
+  const sel=state.dsGameSelection;
+  return sel?.deviceId===state.selectedId&&sel?.revision===state.loadRevision ? sel.id==="" : !!$("setupDsGame");
+}
+export function resolvedDsGameId(previous,deviceId,revision,sources,match,allowManual=true){
   const same=previous?.deviceId===deviceId&&previous?.revision===revision;
-  if(same){if(previous.id==="manual"||previous.id==="")return previous.id;
-    if(previous.id)return sources.some(x=>x.id===previous.id)?previous.id:"";}
-  return match||"manual";
+  if(same){if(previous.id==="")return "";if(previous.id==="manual")return previous.user?"manual":match||(allowManual?"manual":"");
+    if(previous.id)return sources.some(x=>x.id===previous.id)&&(previous.user||match===previous.id)?previous.id:"";}
+  return match||(allowManual?"manual":"");
 }
 export async function refreshDsGameProcesses() {
   if (state.mode!=="dualsense"||activeSession()||!$("setupDsGame"))return;
-  const seq=++dsGameRequest,deviceId=state.selectedId,revision=state.loadRevision;
-  const current=()=>seq===dsGameRequest&&deviceId===state.selectedId&&revision===state.loadRevision&&state.mode==="dualsense"&&!activeSession();
+  const seq=++dsGameRequest,deviceId=state.selectedId,revision=state.loadRevision,selection=state.dsGameSelection;
+  const current=()=>seq===dsGameRequest&&selection===state.dsGameSelection&&deviceId===state.selectedId&&revision===state.loadRevision&&state.mode==="dualsense"&&!activeSession();
   try {
-    const data=await request("/api/audio/processes",{cache:"no-store"});
+    const [data,snapshot]=await Promise.all([
+      request("/api/audio/processes",{cache:"no-store"}).catch(()=>[]),
+      request("/api/games/running",{cache:"no-store"}).catch(()=>null)
+    ]);
     if(!current())return;
-    const sources=Array.isArray(data)? data.filter(x=>typeof x.id==="string"&&/^\d{1,10}:\d{1,20}$/.test(x.id)&&typeof x.name==="string") : [];
-    const old=dsGameTarget(),previous=state.dsGameSelection;
-    const select=$("setupDsGame");
+    const detected=runningResult(snapshot),sources=Array.isArray(data)?data.filter(x=>typeof x.id==="string"&&/^[1-9]\d{0,9}:[1-9]\d{0,19}$/.test(x.id)&&typeof x.name==="string"):[];
+    for(const p of detected.rows)if(!sources.some(x=>x.id===p.id))sources.push(p);
+    const previous=state.dsGameSelection,select=$("setupDsGame");
     select.replaceChildren(new Option("不绑定游戏 · 手动停止","manual"),new Option("请选择游戏实例",""));
     for(const p of sources)select.add(new Option(p.name+" · PID "+p.pid,p.id));
-    const suggested=previous?.deviceId===deviceId&&previous?.revision===revision&&!previous.user ? suggestedProcess(gameMixes.find(g=>g.id===state.profile?.gamePreset),sources) : !previous||previous.deviceId!==deviceId||previous.revision!==revision ? suggestedProcess(gameMixes.find(g=>g.id===state.profile?.gamePreset),sources) : "";
-    let match=suggested;
-    if(!match && !old && !(previous?.deviceId===deviceId&&previous?.revision===revision&&(previous?.user||previous?.id===""))){
-      const candidate=await catalogMatch(sources);if(!current())return;match=candidate?.id||"";
-    }
-    const id=resolvedDsGameId(previous,deviceId,revision,sources,match);
+    const match=runningSuggestion(snapshot,sources)?.id||"";
+    const id=resolvedDsGameId(previous,deviceId,revision,sources,match,detected.kind==="none");
     state.dsGameSelection={deviceId,revision,id,user:previous?.deviceId===deviceId&&previous?.revision===revision&&previous?.user===true};
     state.dsGameProcesses=sources;
     select.value=id;
@@ -143,27 +147,28 @@ export function refreshSetupAudio() {
 export function uniqueCatalogProcess(rows,sources){
   const pairs=[];
   for(const p of sources||[]){
-    const name=typeof p.name==="string"?p.name.toLowerCase():"";
+    const name=safeGameName(p.name);if(!name)continue;
     const games=(rows||[]).filter(g=>g?.evidence==="catalog-metadata-only"&&Array.isArray(g.matchingExecutables)&&g.matchingExecutables.includes(name));
     if(games.length===1) pairs.push({id:p.id,game:games[0].name});
     else if(games.length>1)return null;
   }
   return pairs.length===1?pairs[0]:null;
 }
-async function catalogMatch(sources){
-  try {const catalog=await request("/api/games/flydigi-catalog",{cache:"no-store"});return uniqueCatalogProcess(catalog.games,sources);}
+async function runningMatch(sources) {
+  try {return runningSuggestion(await request("/api/games/running",{cache:"no-store"}),sources);}
   catch {return null;}
 }
 export async function refreshAudioProcesses() {
   if (activeSession() || !usesGameAudio() || $("workspace").hidden || document.hidden) return;
   const requestId = ++audioProcessRequest;
+  const manualEpoch=state.audioSelectionEpoch??0;
   const revision = state.loadRevision;
   const selectedId = state.selectedId;
   const mode = state.mode;
   const audioResponse = state.profile?.audioResponse;
   const gamePreset = state.profile?.gamePreset;
   const flydigiSelection = flydigiSource();
-  const current = () => !activeSession() && flydigiSelection === flydigiSource() && requestId === audioProcessRequest && revision === state.loadRevision
+  const current = () => manualEpoch===(state.audioSelectionEpoch??0) && !activeSession() && flydigiSelection === flydigiSource() && requestId === audioProcessRequest && revision === state.loadRevision
     && selectedId === state.selectedId && mode === state.mode && audioResponse === state.profile?.audioResponse
     && gamePreset === state.profile?.gamePreset && usesGameAudio();
   state.audioProcessesLoading = true;
@@ -173,23 +178,28 @@ export async function refreshAudioProcesses() {
     const sources = await request("/api/audio/processes", { cache: "no-store" });
     if (!current()) return;
     const previous = state.audioProcessId;
-    const keepSelection = sources.some(process => process.id === previous);
+    let keepSelection = sources.some(process => process.id === previous);
+    const wasAuto=!!previous&&state.audioProcessAutoId===previous;
+    if(keepSelection&&wasAuto){
+      const still=await runningMatch(sources);if(!current())return;
+      keepSelection=still?.id===previous;
+    }
     const game = gameMixes.find(item => item.id === state.profile?.gamePreset);
-    let suggested = state.suggestGame && usesGameAudio() && !previous ? suggestedProcess(game, sources) : "";
-    let catalog=null;
-    if(!game && !previous && state.catalogMatchAllowed!==false && sources.length){
-      catalog=await catalogMatch(sources);
+    let suggested="",catalog=null;
+    if(!previous && sources.length && (game ? state.suggestGame : state.catalogMatchAllowed!==false)) {
+      catalog=await runningMatch(sources);
       if(!current())return;
-      if(catalog)suggested=catalog.id;
+      if(catalog && (!game || suggestedProcess(game,sources)===catalog.id))suggested=catalog.id;
     }
     if (suggested || keepSelection) {state.suggestGame = false;state.catalogMatchAllowed=false;}
     state.audioProcessId = keepSelection ? previous : suggested;
+    state.audioProcessAutoId = suggested || (keepSelection&&wasAuto?previous:"");
     select.replaceChildren(new Option(sources.length ? "请选择游戏或音频播放器进程" : "没有可选的音频进程", ""));
     for (const process of sources) select.add(new Option(`${process.name} · PID ${process.pid}`, process.id));
     select.value = state.audioProcessId;
     state.audioProcessHint = sources.length ? "播放游戏或音乐后选择对应进程；其他应用声音不会被采集。" : "请先让目标游戏或播放器发声，再刷新；不会切到全电脑声音。";
-    if (previous && !keepSelection) state.audioProcessHint = "之前选择的进程已离开列表，请重新选择。";
-    if (suggested) state.audioProcessHint = catalog ? "本地目录唯一匹配："+catalog.game+"。只是进程识别候选，请核对后主动启动。" : "已匹配游戏进程，请核对后启动。";
+    if (previous && !keepSelection) state.audioProcessHint = "之前的进程已离开或不再唯一匹配，请重新选择。";
+    if (suggested) state.audioProcessHint = catalog ? "唯一进程候选："+catalog.game+"。只是进程识别候选，请核对后主动启动。" : "已匹配游戏进程，请核对后启动。";
   } catch (error) {
     if (!current()) return;
     state.audioProcessId = "";

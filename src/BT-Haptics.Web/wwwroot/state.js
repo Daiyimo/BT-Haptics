@@ -40,6 +40,7 @@ export const state = {
   drivers: null,
   defaultPlayback: undefined,
   audioProcessId: "",
+  audioProcessAutoId: "",
   suggestGame: false,
   audioProcessesLoading: false,
   audioProcessHint: "播放游戏声音后刷新并选择进程。",

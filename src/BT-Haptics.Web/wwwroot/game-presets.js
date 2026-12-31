@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+import { safeGameName } from "./game-detection-model.js";
 import { betopLevels } from "./public-game-levels.js";
 import { $, activeSession, state } from "./state.js";
 import { liveMixIssue, selectedDevice } from "./ui.js";
@@ -180,7 +181,7 @@ export function suggestedProcess(game, sources) {
   if (!game) return "";
   // A generic UE executable is not a unique game identity.
   const choices = sources.filter(item => game.exe.some(name =>
-    name !== "Client-Win64-Shipping.exe" && name.toLowerCase() === item.name.toLowerCase()));
+    safeGameName(name) && safeGameName(name) === safeGameName(item.name)));
   return choices.length === 1 ? choices[0].id : "";
 }
 

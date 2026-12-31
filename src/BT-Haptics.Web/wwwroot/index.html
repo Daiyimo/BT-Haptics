@@ -49,6 +49,7 @@
     </a>
     <nav class="topnav" aria-label="页面导航">
       <a href="#workspace" data-route="workspace" data-nav aria-current="page">触觉调节</a>
+      <a href="#game-detection" data-route="game-detection" data-nav>游戏识别</a>
       <a href="#presets" data-route="presets" data-nav>预设管理</a>
       <a href="#gamepad-test" data-route="gamepad-test" data-nav>手柄测试</a>
       <a href="#drivers" data-route="drivers" data-nav>环境与设置</a>
@@ -96,6 +97,7 @@
         <a href="#workspace" data-route="workspace" data-nav aria-current="page">
           <span class="nav-icon"><svg aria-hidden="true"><use href="#i-tune"></use></svg></span><span>触觉调节</span>
         </a>
+        <a href="#game-detection" data-route="game-detection" data-nav><span class="nav-icon"><svg aria-hidden="true"><use href="#i-controller"></use></svg></span><span>游戏识别</span></a>
         <a href="#presets" data-route="presets" data-nav>
           <span class="nav-icon"><svg aria-hidden="true"><use href="#i-presets"></use></svg></span><span>预设管理</span>
         </a>
@@ -746,6 +748,22 @@
           </div>
         </section>
 
+      </section>
+
+      <section id="game-detection" data-page aria-labelledby="gameDetectionTitle" hidden>
+        <header class="page-heading"><h1 id="gameDetectionTitle" tabindex="-1">游戏识别</h1>
+          <p>查看本机运行的已知游戏。按进程名识别候选，不会自动启动震动、启用扳机或改成全电脑音频。</p></header>
+        <div class="panel"><div class="panel-header"><h2 id="gameDetectionStatus" aria-live="polite">等待识别</h2>
+          <button id="gameDetectionRefresh" type="button" class="secondary-button">重新识别</button></div>
+          <div class="game-card"><img id="gameDetectionIcon" alt="" width="32" height="32" hidden><p id="gameDetectionIconState"></p>
+          <ul id="gameDetectionMatches"></ul>
+          <h3>音源</h3><p id="gameDetectionAudio"></p>
+          <h3>工作台选择</h3><p id="gameDetectionSelected"></p>
+          <h3>会话状态</h3><p id="gameDetectionActive"></p>
+          <h3>扳机能力</h3><p id="gameDetectionTrigger"></p>
+          <p>未命中或多个实例时不猜测。可在预设管理导入本机游戏目录；图标只尝试读取该实例的本地 EXE 资源。</p>
+          <a class="serial-link" href="#workspace" data-route="workspace">前往触觉调节</a></div>
+        </div>
       </section>
 
       <section id="presets" data-page aria-labelledby="presetsTitle" hidden>

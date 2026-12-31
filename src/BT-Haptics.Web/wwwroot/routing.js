@@ -6,6 +6,7 @@ import { $ } from "./state.js";
 const routes = {
   workspace: { page: "workspace", focus: "deviceTitle" },
   tuning: { page: "workspace", focus: "tuning" },
+  "game-detection": { page: "game-detection", focus: "gameDetectionTitle" },
   presets: { page: "presets", focus: "presetsTitle" },
   "gamepad-test": { page: "gamepad-test", focus: "gamepadTestTitle" },
   drivers: { page: "drivers", focus: "driversTitle" }

@@ -272,6 +272,9 @@ export function bindEvents() {
   $("setupRefresh").addEventListener("click", refreshDevices);
   $("setupProcessRefresh").addEventListener("click", refreshAudioProcesses);
   $("setupAudioProcess").addEventListener("change", event => {
+    state.audioSelectionEpoch=(state.audioSelectionEpoch??0)+1;
+    state.audioProcessAutoId = "";
+    state.catalogMatchAllowed = false;
     state.audioProcessId = event.target.value;
     renderSession(state.session);
   });

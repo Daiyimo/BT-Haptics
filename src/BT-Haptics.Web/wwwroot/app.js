@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
+import { bindGameDetection } from "./game-detection.js";
 import { getApiToken, toast } from "./api.js";
 import { selectedDevice } from "./ui.js";
 import { dsStartIssue, isolationRequested } from "./dualsense.js";
@@ -93,6 +94,7 @@ if (!getApiToken()) {
   document.body.replaceChildren($("accessHelp").content.cloneNode(true));
 } else {
   bindGamepadMonitor();
+  bindGameDetection();
   bindEvents();
   bindGuide();
   init();
