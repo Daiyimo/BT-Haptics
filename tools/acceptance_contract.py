@@ -36,6 +36,7 @@ RAW_ONLY_MARKERS = (
     b"set_write_submitted=", b"set_write_uncertain=",
     b"restore_write_attempted=", b"restore_write_submitted=", b"restore_write_uncertain=",
     b"final_state_verified=",
+    b"basic_buttons_single_seen=", b"axis_direction_frames_neg_center_pos=",
 )
 NONRAW_SUITES = {"ordinary": "nonrawOrdinary", "daily": "nonrawDaily", "lab": "nonrawReceiverLab"}
 NONRAW_ANCHOR = "exclusive raw CLI disabled; no raw READY/observation/confirmation/report markers; PE x64"

@@ -63,6 +63,9 @@ class SourcePackTests(unittest.TestCase):
         self.assertIn("tests/fixtures/rc28-wired-raw-evidence.json", packed)
         self.assertIn("docs/flydigi-raw-probe.md", packed)
         self.assertFalse(expected - packed, sorted(expected - packed))
+        # A standalone raw build tool and historical anonymous fixture are
+        # source material only; no compiled raw candidate or other PE is packed.
+        self.assertFalse(any(name.lower().endswith((".exe", ".dll")) for name in packed))
         self.assertFalse(any(name.endswith((".cs", ".csproj", ".sln")) for name in tracked))
 
     def test_untracked_source_files_are_not_packed(self):

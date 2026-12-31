@@ -51,6 +51,10 @@ class ContractTest(unittest.TestCase):
         return exe
 
     def test_raw_feature_pe_isolation_refuses_wrong_or_truncated_images_before_execution(self):
+        # These literals are mandatory even if the gate's marker list regresses.
+        aggregate_markers = (b"basic_buttons_single_seen=", b"axis_direction_frames_neg_center_pos=")
+        for marker in aggregate_markers:
+            self.assertIn(marker, gate.RAW_ONLY_MARKERS)
         raw = inert_engine_pe((gate.RAW_CMD_MARKER, *gate.RAW_ONLY_MARKERS))
         with patch.object(gate.subprocess, "run") as run:
             gate.raw_engine_policy(raw)
@@ -372,6 +376,8 @@ class ContractTest(unittest.TestCase):
                 (("claims", "hardwareOutputAuthorizedByHistory"), True),
                 (("runs", 1, "containerId"), "synthetic private identifier"),
                 (("runs", 1, "rawSamples"), [1, 2, 3]),
+                (("runs", 1, "basicButtonsSingleSeen"), 0x3fff),
+                (("runs", 1, "axisDirectionFramesNegCenterPos"), [[1, 3192, 1]] * 4),
             ):
                 bad = json.loads(json.dumps(record))
                 holder = bad

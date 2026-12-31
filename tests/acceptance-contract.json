@@ -463,7 +463,7 @@
     },
     {
       "id": "FLYDIGI-DS-PREVIEW-01",
-      "requirement": "仅合成输入/反馈在同一owner、固定ASB与验证过的VIIPER DLL attach=false桥闭环中测试；保留九个精确33B输入oracle及终态不复活。各独立角色新鲜度、PCM零权威、源水位防重放、真实原0x21/0x22不近似机械wall、颜色黑/释放仅预览；先撤销无效输入后原owner恢复，绝不推导真实DS/机械/灯光/HID输出支持。若ASB交换返回时刚跨过输入120ms期限，必须先成功确认一轮禁止反馈的中性输入交换才可恢复，原非中性last_input、初始化前旧补充或迟到帧不能复活。预览pre-arm中性交换完成后须再次核对120ms当前有效期：119ms允许新鲜输入，120ms仅中性，flush失败终态且不得提交非中性。",
+      "requirement": "仅合成输入/反馈在同一owner、固定ASB与验证过的VIIPER DLL attach=false桥闭环中测试；保留九个精确33B输入oracle及终态不复活。各独立角色新鲜度、PCM零权威、源水位防重放、真实原0x21/0x22不近似机械wall、颜色黑/释放仅预览；先撤销无效输入后原owner恢复，绝不推导真实DS/机械/灯光/HID输出支持。若ASB交换返回时刚跨过输入120ms期限，必须先成功确认一轮禁止反馈的中性输入交换才可恢复，原非中性last_input、初始化前旧补充或迟到帧不能复活。预览pre-arm中性交换完成后须再次核对120ms当前有效期：119ms允许新鲜输入，120ms仅中性，flush失败终态且不得提交非中性。 原生EF逐bit标准键、全部16种方向nibble、四轴逐项符号/量化端点与两侧各0..255的独立模拟扳机须匹配字面33B ASB oracle，扩展键/体感/触摸不得冒充DS标准输入；旧北通路径与缺帧/中性确认合同不变，仍是软件映射而非真实DS attach。",
       "mustPass": {
         "engine": [
           "win::flydigi_raw::tests::reusable_raw_session_stales_on_non_state_and_restores_only_once",
@@ -478,7 +478,9 @@
           "flydigi_fusion::tests::complex_mechanical_modes_are_never_flattened_to_static_wall",
           "flydigi_fusion::tests::exchange_expiry_requires_confirmed_disarmed_neutral_before_again_arming",
           "flydigi_fusion::tests::initial_input_rejects_supplement_received_before_activation",
-          "viiper::tests::flydigi_preview_rechecks_ttl_after_prearm_flush_and_rejects_failed_flush"
+          "viiper::tests::flydigi_preview_rechecks_ttl_after_prearm_flush_and_rejects_failed_flush",
+          "input::flydigi_ds_tests::ef_one_hot_standard_keys_and_all_dpad_states_have_exact_asb_oracles",
+          "input::flydigi_ds_tests::ef_each_axis_sign_quantization_and_independent_triggers_have_exact_asb_oracles"
         ],
         "packaging": [
           "__main__.ContractTest.test_linked_flydigi_driverless_requires_pinned_dll_nine_oracles_and_terminal_cleanup"
@@ -499,7 +501,7 @@
     },
     {
       "id": "FLYDIGI-RAW-LAB-01",
-      "requirement": "独立显式lab-raw-probe的同原owner raw观察只接收READY后6秒内有效帧，查询500ms在实际WriteFile前约束，禁止迟到/未知回复及未确认应用后的复投、抢权、虚假归零或原状态确认。五flags/holder重查并以新鲜一次性许可提交；普通、日用、接收器实验实际x64 PE必须拒绝raw且不含raw独占确认、READY、报表内容。自动门禁只串行运行软件测试、静态读取独立原始输入实验PE及其他三类PE，不启动raw程序或物理设备；独立候选禁止嵌入播放器。 完整开启写后的正常取消若原owner的首个确认仍明确有效，须先确认并仅一次安全恢复、禁止READY；未决确认不再查询、不清除、不假确认。",
+      "requirement": "独立显式lab-raw-probe的同原owner raw观察只接收READY后6秒内有效帧，查询500ms在实际WriteFile前约束，禁止迟到/未知回复及未确认应用后的复投、抢权、虚假归零或原状态确认。五flags/holder重查并以新鲜一次性许可提交；普通、日用、接收器实验实际x64 PE必须拒绝raw且不含raw独占确认、READY、报表内容。自动门禁只串行运行软件测试、静态读取独立原始输入实验PE及其他三类PE，不启动raw程序或物理设备；独立候选禁止嵌入播放器。 完整开启写后的正常取消若原owner的首个确认仍明确有效，须先确认并仅一次安全恢复、禁止READY；未决确认不再查询、不清除、不假确认。 新增仅独立raw报告的标准数字单键并集及四轴负/中心/正累计帧数，恰一解码后标准键才计入，±8192边界、小漂移/组合/扩展独立；6秒绝对截止后的帧不得更新任何新聚合字段，旧实物证据不能追加未采集的新字段。三个非raw实际PE拒绝这两个raw独占报表标记；新独立raw PE静态须同时具备该对标记。",
       "mustPass": {
         "engine": [
           "win::flydigi_raw::tests::real_probe_restore_requires_confirmed_original_holder_and_nonraw_flags",
@@ -512,7 +514,8 @@
           "win::flydigi_raw::tests::reusable_raw_session_unconfirmed_set_drop_never_queries_or_restores",
           "win::direct_vendor::tests::raw_query_final_writefile_guard_rejects_expired_identity_check_and_bounds_wait",
           "win::flydigi_raw::tests::raw_completed_enable_cancel_before_or_during_confirmation_restores_once_without_ready",
-          "win::flydigi_raw::tests::raw_cancelled_completed_enable_unresolved_confirmation_never_requeries_or_clears"
+          "win::flydigi_raw::tests::raw_cancelled_completed_enable_unresolved_confirmation_never_requeries_or_clears",
+          "win::flydigi_raw::tests::aggregate_single_keys_and_axis_direction_bins_distinguish_drift_and_combinations"
         ],
         "packaging": [
           "__main__.ContractTest.test_raw_feature_pe_isolation_refuses_wrong_or_truncated_images_before_execution",
