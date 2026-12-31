@@ -28,9 +28,49 @@ function Build-RustProgram([string]$Project, [string]$Target, [string[]]$Extra =
     } finally { $env:CARGO_ENCODED_RUSTFLAGS = $prior }
     New-Item -ItemType Directory -Path $Target -Force | Out-Null
 }
+# An unpacked source archive has no checkout identity. A successful local
+# compilation may still be recorded, but must not be labelled as a Git commit.
+function Get-BuildSourceState {
+    if (!(Test-Path -LiteralPath "$ProjectRoot/.git")) { return @{Commit=$null;Dirty=$null} }
+    $commit=git -C $ProjectRoot rev-parse --verify HEAD
+    if ($LASTEXITCODE) { throw 'Cannot identify build source.' }
+    $dirty=[bool](git -C $ProjectRoot status --porcelain)
+    if ($LASTEXITCODE) { throw 'Cannot determine source state.' }
+    return @{Commit=$commit;Dirty=$dirty}
+}
+
+function Confirm-PadLinkBuild([string]$Directory,[hashtable]$Source) {
+    $exe=Join-Path $Directory 'KunpengBridge.Preview.exe'
+    $manifest=Join-Path $Directory 'padlink-build-info.json'
+    if (!(Test-Path -LiteralPath $manifest -PathType Leaf) -or !(Test-Path -LiteralPath $exe -PathType Leaf)) {
+        throw 'Missing PadLink actual source-build manifest or binary.'
+    }
+    $info=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    $fields=@('schema','component','commit','dirty','version','feature','executable','sha256','bytes')
+    if ($null -eq $info -or @($fields | Where-Object { $_ -notin $info.PSObject.Properties.Name }).Count) {
+        throw 'Incomplete PadLink source-build manifest.'
+    }
+    $stateMatches=if ($null -eq $Source.Dirty) { $null -eq $info.dirty } else { $info.dirty -is [bool] -and $info.dirty -eq $Source.Dirty }
+    if ($info.schema -ne 1 -or $info.component -cne 'padlink' -or $info.commit -cne $Source.Commit -or !$stateMatches -or
+        $info.version -cne $ProductVersion -or $info.feature -cne 'default' -or
+        $info.executable -cne 'KunpengBridge.Preview.exe' -or $info.bytes -le 0 -or
+        $info.sha256 -ne (Get-FileHash -LiteralPath $exe).Hash -or $info.bytes -ne (Get-Item -LiteralPath $exe).Length) {
+        throw 'PadLink actual source/version/feature/path/hash manifest does not match.'
+    }
+    return $info
+}
+
 function Build-PadLink([string]$Destination) {
+    $source=Get-BuildSourceState
     Build-RustProgram padlink $Destination
-    Copy-Item -LiteralPath "$ProjectRoot/padlink/target/release/padlink.exe" -Destination "$Destination/KunpengBridge.Preview.exe" -Force
+    $exe=Join-Path $Destination 'KunpengBridge.Preview.exe'
+    Copy-Item -LiteralPath "$ProjectRoot/padlink/target/release/padlink.exe" -Destination $exe -Force
+    $end=Get-BuildSourceState
+    if ($end.Commit -cne $source.Commit -or $end.Dirty -ne $source.Dirty) { throw 'PadLink source changed during build.' }
+    [ordered]@{schema=1;component='padlink';commit=$source.Commit;dirty=$source.Dirty;version=$ProductVersion;feature='default';
+        executable='KunpengBridge.Preview.exe';sha256=(Get-FileHash -LiteralPath $exe).Hash;bytes=(Get-Item -LiteralPath $exe).Length
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Destination 'padlink-build-info.json') -Encoding utf8
+    $null=Confirm-PadLinkBuild $Destination $source
 }
 function Build-Desktop([string]$Destination,[string]$BridgeDir,[string]$Art,[switch]$Lab) {
     $before=@{}

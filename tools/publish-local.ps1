@@ -37,15 +37,7 @@ try {
     if (!$OutputRoot) { $OutputRoot = Join-Path $PWD 'artifacts' }
     $output = Join-Path ([IO.Path]::GetFullPath($OutputRoot)) "local-$Version"
     if (Test-Path -LiteralPath $output) { throw "Choose a fresh -OutputRoot. Existing candidate untouched: $output" }
-    function Get-SourceState {
-        if (!(Test-Path .git)) { return @{Commit=$null; Dirty=$null} }
-        $c = git rev-parse --verify HEAD
-        if ($LASTEXITCODE) { throw 'Cannot determine build commit.' }
-        $d = [bool](git status --porcelain)
-        if ($LASTEXITCODE) { throw 'Cannot determine worktree status.' }
-        return @{Commit=$c; Dirty=$d}
-    }
-    $initial = Get-SourceState
+    $initial = Get-BuildSourceState
     if ($initial.Dirty) { throw 'Source worktree is dirty. Commit or create an isolated clean candidate before packaging.' }
     & ./tools/build-engine.ps1
     # A failed contract must stop publication before any existing root launcher is touched.
@@ -81,6 +73,7 @@ try {
     $bridge = Join-Path $output 'bridge'
     $player = Join-Path $output 'player'
     Build-PadLink $bridge
+    $padInfo=Confirm-PadLinkBuild $bridge $initial
     $dll = Join-Path $bridge 'libVIIPER.dll'
     Copy-Item -LiteralPath $source -Destination $dll
     if ((Get-FileHash -LiteralPath $dll).Hash -notin $allowed) { throw 'Expected the Go 1.26.12 rebuilt libVIIPER.dll. See third_party/libviiper/README.md.' }
@@ -135,7 +128,9 @@ try {
     if ($LASTEXITCODE) { throw 'Isolated actual ordinary EXE browser contract failed.' }
     & $Python -X utf8 -B tools/acceptance_contract.py browser (Join-Path $output 'browser-contract/report.json') $exe
     if ($LASTEXITCODE) { throw 'Missing ordinary packaged browser anchors.' }
-    $current = Get-SourceState
+    if ((Confirm-PadLinkBuild $bridge $initial).sha256 -ne $padInfo.sha256) { throw 'PadLink provenance changed during build.' }
+    Copy-Item -LiteralPath (Join-Path $bridge 'padlink-build-info.json') -Destination (Join-Path $output 'audit/padlink-build-info.json')
+    $current = Get-BuildSourceState
     if ($current.Commit -ne $initial.Commit -or $current.Dirty -ne $initial.Dirty) {
         throw 'Source state changed during the build; candidate not accepted.'
     }
@@ -179,6 +174,7 @@ try {
         inventory='audit/bundle-inventory.json'; receiverLabEngineSha256=$labHash; receiverRuntimeEngineSha256=$runtimeHash
         receiverLabEngineBuildInfo='audit/receiver-lab-engine-build-info.json'; receiverRuntimeEngineBuildInfo='audit/receiver-runtime-engine-build-info.json'
         browserContract='browser-contract/report.json'; manualHardware='not verified by software gates'
+        padlinkBuildInfo='audit/padlink-build-info.json'; padlinkSha256=$padInfo.sha256
     } | ConvertTo-Json | Set-Content (Join-Path $output 'BUILD-INFO.json') -Encoding utf8
     Get-FileHash -LiteralPath $exe
 } finally { Pop-Location }

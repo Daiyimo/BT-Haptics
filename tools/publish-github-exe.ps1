@@ -33,6 +33,7 @@ $audit=Join-Path $work 'verification'
 $null=New-Item -ItemType Directory -Path $work
 Push-Location -LiteralPath $root
 try {
+    $initial=Get-BuildSourceState
     $vendor = Join-Path $audit 'rust-vendor'
     $legal = Join-Path $work 'licenses'
     & ./tools/build-engine.ps1
@@ -41,6 +42,7 @@ try {
     $rustVersion = (Get-Content engine/Cargo.toml | Select-String '^version = "([^"]+)"$').Matches.Groups[1].Value
     if ($rustVersion -cne $version) { throw 'Cargo and product versions must match.' }
     Build-PadLink $bridge
+    $padInfo=Confirm-PadLinkBuild $bridge $initial
     $preview=Join-Path $bridge 'KunpengBridge.Preview.exe'
     $library=Join-Path $bridge 'libVIIPER.dll'
     Copy-Item -LiteralPath $viiper -Destination $library
@@ -67,19 +69,17 @@ try {
     foreach ($component in $engine,$preview,$library) {
         $hashes[[IO.Path]::GetFileName($component)] = (Get-FileHash -LiteralPath $component).Hash.ToLowerInvariant()
     }
-    $commit = $null
-    $dirty = $null
-    if (Test-Path -LiteralPath .git) {
-        $commit = git rev-parse --verify HEAD
-        if ($LASTEXITCODE) { throw 'Cannot identify HEAD' }
-        $dirty = [bool](git status --porcelain)
-        if ($LASTEXITCODE) { throw 'Cannot verify source state' }
+    $end=Get-BuildSourceState
+    if ($end.Commit -cne $initial.Commit -or $end.Dirty -ne $initial.Dirty -or
+        (Confirm-PadLinkBuild $bridge $initial).sha256 -ne $padInfo.sha256) {
+        throw 'Release source or rebuilt PadLink provenance changed.'
     }
+    $commit=$initial.Commit; $dirty=$initial.Dirty
     $info = Join-Path $ship 'BUILD-INFO.json'
     [ordered]@{
         variant='full'; version=$version; commit=$commit; dirty=$dirty
         executable=$name; sha256=(Get-FileHash -LiteralPath "$ship/$name").Hash.ToLowerInvariant()
-        embeddedSha256=$hashes; rustPackage=$rustVersion; rustToolchain=(Get-Content engine/rust-toolchain.toml | Select-String '^channel = "([^"]+)"$').Matches.Groups[1].Value
+        embeddedSha256=$hashes; padlinkBuild=$padInfo; rustPackage=$rustVersion; rustToolchain=(Get-Content engine/rust-toolchain.toml | Select-String '^channel = "([^"]+)"$').Matches.Groups[1].Value
         viiper='v0.7.0-asb14'; viiperLogPatchSha256=(Get-FileHash -LiteralPath 'third_party/libviiper/bth-sized-log.patch').Hash.ToLowerInvariant(); go='1.26.12'; llvmMingw='20260826-ucrt-x86_64'
     } | ConvertTo-Json | Set-Content -LiteralPath $info -Encoding utf8NoBOM
     Copy-Item -LiteralPath $info -Destination $legal
