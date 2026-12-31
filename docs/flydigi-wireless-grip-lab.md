@@ -56,6 +56,18 @@
 
 独立验收：实验 Release 引擎 SHA-256 50FEC47A6E4A804A104DDC2FB482667C56A496D5185A0A2F9F9D73823B1F4AC3 由真实 Desktop monitor 启动，正常路径约618.9ms（generation=1、真实 heartbeat、fake 非零8次/零1次、lease 未撤销、stopped）；故障路径约570.49ms（真实 stderr、实际 INVALID、fake 非零8次/零1次、error），两者均 hardware=false。旧版 STARTED 的文本不符合 Desktop cleanup 规则，故 record_error 会设置首个错误，monitor 同轮 tick 就撤销 lease；真正 stderr 的跨进程测试验证了这条故障通路，修正后的同一 STARTED emitter 则在正常实际IPC测试中通过。未运行旧版物理硬件入口。
 
+## RC23 首次真实PCM与短暂震动：捕获故障、空队列竞态及动态软件验收
+
+2026-12-31 用户批准一次网易云选定进程的30s无线实验。真实日志 176.8871ms READY；205.6575ms 首批新鲜441帧、处理441帧、源龄约10ms、双握把请求13/13；第1秒 OUTPUT_RATE 2.0，随后四秒均0.0。同期身份看门狗输入报告89→451、无超时、UID复核4→21轮、PnP约1ms；5.5854851s CLEAR_OK（原 USB 零提交，非RF物理证明），5.5909474s FLYDIGI_DIRECT_CAPTURE。用户确实感到一瞬震动但不足够持久，期望至少5–10秒持续随新鲜音乐变化。该日志不证明持续震动，也不能从0Hz推断实际电机停转：旧 OUTPUT_RATE 是成功变化帧及常规零提交计数，稳定同值会被去重；异常紧急归零不一定计入。
+
+静态审核发现一处确定可复现的 WASAPI 空队列竞态：旧 drain 已观察 GetNextPacketSize=0 退出循环，仍无条件二次查询；下一正常周期的包恰在两次查询间到达就错误抛出 backlog，外层又抹掉实际错误/HRESULT，仅剩 FLYDIGI_DIRECT_CAPTURE。此缺陷与本次表现吻合，但旧日志不能证明这就是实际终止原因。修正为已经观察空队列即结束当轮，下一包由下次 drain 接收；仅确实耗尽16包预算才查询剩余队列，仍有包则维持原终止策略。仍保持50ms单批/源年龄、100ms授权、严格位置/QPC连续性、高水、各类采集flags、身份/主机门禁和独立原句柄归零。微软 [GetBuffer](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudiocaptureclient-getbuffer) 定义设备位置为流相对帧位置、QPC单位100ns，flags 标记数据/时序质量；[GetNextPacketSize](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudiocaptureclient-getnextpacketsize) 和 [官方进程环回样例](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/ApplicationLoopback/cpp/LoopbackCapture.cpp#L1590) 读到观察空队列为止，一周期内包数量不固定。没有依据忽略 process loopback 的设备位置或放宽时序门，保留原校验并由真实诊断确认。
+
+- 实际 drain、软件脚本包及后续 capture-only 诊断复用同一有限算法：记录操作名与准确 HRESULT、包/帧数、SILENT/零位置/零帧/peek帧数差异、discontinuity/timestamp error、高水/position gap/overflow/oversize/stale及丢弃批数、最大源龄/包龄/排空耗时；不记录PCM内容、绝对QPC或原始输入。新增每秒 PCM_STATUS / OUTPUT_STATUS 汇总；OUTPUT_FINAL 区分非零/零成功提交、相同值抑制、50ms节拍等待、vendor交易忙、最后权限丢失及当前是否有非零。不把模拟或USB提交作物理确认。
+- 软件验证：同一 drain 脚本序列441、0、441、0证明旧竞态（第3次查询会把合法后续包误当积压），修复后两批分别正常接收；17包真实积压终止、16包后空允许、50ms批超限丢弃，位置/QPC/flags和HRESULT路径均通过，成功GetBuffer即使时钟/数据失败也释放。10.5秒44.1kHz独立合成双声道信号→原 checked drain→原 FlydigiFront/FlydigiLayers DSP→实际 Scheduler+内存fake owner：1051批新鲜/463491处理帧、207次不同非零提交、79种左右组合、持续变化跨度10460ms、最大间隔80ms（模拟200ms周期的20ms身份查询争用），≤26/255、非零间隔≥50ms、同fake owner终止只归零一次、无重放。实验 Release 软件自检也执行此测试。它是软件模型，不是实际网易云或无线RF的验收。
+- 实验构建另提供严格30秒、仅指定进程树、精确 PID+创建时间的只读捕获诊断入口：--flydigi-process-capture-diagnostic-v1 PID:BIRTH --confirm-process-metadata-only。只能经用户对此次真实进程音频的单独授权后启动，不接受 system、其他源或设备路径；不创建任何 HID/物理输出/模仿的设备owner、不录制/导出/打印PCM，仅瞬时内存原DSP及包元数据/模拟变化次数、第一新鲜延迟、连续时间跨度/末尾无样本时长与终态。普通发行拒绝。代码30s到时停止，Windows COM调用不承诺硬实时，外部进程须有独立壁钟监督以限制潜在阻塞。若真实诊断未通过连续捕获且有新数据的动态计数，不再请求无线物理重试；先看具体位置/时间戳/积压/HRESULT证据。本轮未运行任何真实捕获或硬件操作，先验收软件，再单独取得捕获诊断和实机授权。
+
+独立实验 Release SHA-256 4FE17F866EAD9A371165A7546FDD26834D5DD9C00919CF48889D49EE26B4F470（2,681,856 bytes）已完成真实编译；两条实验软件自检均通过，新动态测试输出上述1051批/207变化/79组合/10.46秒结果；缺少明确捕获确认、非法PID:出生时间均被拒绝，非法身份在打开音频前拒绝。普通引擎262项通过/3忽略，实验274项通过/3忽略，两套严格Clippy与fmt通过。真实30秒进程捕获结果仍待新的明确许可。
+
 ## 可重复无硬件验收
 
     cargo test --locked --manifest-path engine/Cargo.toml receiver_grip::tests
