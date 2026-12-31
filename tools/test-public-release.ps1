@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-param([Parameter(Mandatory)][string]$PlayerDirectory, [string]$ExpectedVersion, [switch]$Bundled)
+param([Parameter(Mandatory)][string]$PlayerDirectory, [string]$ExpectedVersion, [switch]$Bundled, [switch]$ArtworkOnly)
 if (!$ExpectedVersion) {
     . "$PSScriptRoot/cargo.ps1"
     $ExpectedVersion = $ProductVersion
@@ -31,12 +31,36 @@ function Request([string]$path,[string]$json='',[switch]$NoToken) {
             $msg.Headers.Add('X-BT-Haptics-Token',$script:token)
         }
         $res=$client.SendAsync($msg).GetAwaiter().GetResult()
-        try{[pscustomobject]@{Code=[int]$res.StatusCode;Body=$res.Content.ReadAsStringAsync().GetAwaiter().GetResult();Type=[string]$res.Content.Headers.ContentType}}
+        try{[pscustomobject]@{Code=[int]$res.StatusCode;Body=$res.Content.ReadAsStringAsync().GetAwaiter().GetResult();Bytes=$res.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();Type=[string]$res.Content.Headers.ContentType}}
         finally{$res.Dispose()}
     }finally{$msg.Dispose()}
 }
-$dataDir=Join-Path ([IO.Path]::GetTempPath()) ('BT-Haptics-public-release-' + [Guid]::NewGuid().ToString('N'))
+# The .svg alias is intentionally served as the *same ICO* in public
+# builds (no local-art). Never restore a generic controller SVG as an icon.
+function Assert-PublicArtwork {
+    $iconPath=Join-Path $PSScriptRoot '../src/BT-Haptics.Web/tray.ico'
+    $expected=[Convert]::ToBase64String([IO.File]::ReadAllBytes($iconPath))
+    Assert ($expected.Length -gt 0) 'Checked-in launcher/tray icon is empty.'
+    foreach ($path in 'app-icon.ico','favicon.ico','favicon.svg') {
+        $icon=Request $path
+        Assert ($icon.Code -eq 200 -and $icon.Type -ceq 'image/x-icon') "Launcher icon $path missing or incorrect MIME."
+        Assert ([Convert]::ToBase64String([byte[]]$icon.Bytes) -ceq $expected) "Launcher icon $path differs from the checked-in tray.ico."
+        Write-Host "PASS: $path HTTP $($icon.Code), $($icon.Type), $($icon.Bytes.Length) exact tray.ico bytes."
+    }
+    foreach ($path in 'kunpeng706d.png','ds5.png') {
+        $image=Request $path
+        Assert ($image.Code -eq 200 -and $image.Type -like 'image/png*') "Authorized controller image $path missing."
+    }
+    foreach ($path in 'device-kp70c.jpg','public-pad.svg','flydigi-apex5-generic.svg') {
+        Assert ((Request $path).Code -eq 404) "Unverified or generic controller art $path was bundled."
+        Write-Host "PASS: $path HTTP 404 (no generic or unverified controller art)."
+    }
+}
+$tempRoot=(Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath.TrimEnd([char[]]@('\','/'))
+$dataDir=Join-Path $tempRoot ('BT-Haptics-public-release-' + [Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $dataDir
+# This smoke test never needs to wake the real computer/controller.
+[IO.File]::WriteAllText((Join-Path $dataDir 'app-options.json'), '{"keepAwake":false,"startAtLogin":false}', [Text.UTF8Encoding]::new($false))
 $previousDataDir=$env:BT_HAPTICS_DATA_DIR
 $tokenFile=Join-Path $dataDir 'api-token.txt'
 $p=$null
@@ -54,6 +78,13 @@ try{
         Start-Sleep -Milliseconds 125
     }
     Assert $ready 'Candidate did not open its local Web service.'
+    # Optional strictly local software-only check: no status, device/audio
+    # probes, driver or session requests. CI calls the full default audit.
+    if ($ArtworkOnly) {
+        Assert-PublicArtwork
+        Write-Host 'PASS: public artwork only (not the full public release audit; no device/audio or driver checks).'
+        return
+    }
     for($i=0;$i -lt 80;$i++){
         if(Test-Path -LiteralPath $tokenFile){
             try{$candidateToken=(Get-Content -LiteralPath $tokenFile -Raw -ErrorAction Stop).Trim()}catch{$candidateToken=''}
@@ -87,11 +118,7 @@ try{
         Assert (!$drivers.hidHideInstalled -and !$drivers.usbReady) 'Public driver availability was misreported.'
         Assert ((Request 'api/drivers/manage' '{"driver":"usb","action":"install","confirm":true}').Code -eq 404) 'Driver management route should be absent.'
     }
-    Assert ((Request 'kunpeng706d.png').Type -like 'image/png*') 'Authorized native controller image missing.'
-    Assert ((Request 'ds5.png').Type -like 'image/png*') 'Authorized DualSense image missing.'
-    Assert ((Request 'device-kp70c.jpg').Code -eq 404) 'Unverified device image was bundled.'
-    Assert ((Request 'favicon.svg').Type -like 'image/svg+xml*') 'Generic application icon missing.'
-    Assert ((Request 'favicon.ico').Type -like 'image/x-icon*') 'Embedded tray icon missing.'
+    Assert-PublicArtwork
     Assert ((Request 'game-levels.js').Body.Contains('Public community baseline')) 'Imported preset levels were unexpectedly served.'
     Assert ((Request 'api/devices').Code -eq 200) 'Native scanner failed.'
     Assert ((Request 'api/audio/render-formats').Code -eq 200) 'Bundled Rust audio probe failed.'
@@ -100,5 +127,14 @@ try{
     if($p){if(!$p.HasExited){$p.Kill()};$null=$p.WaitForExit(5000);$p.Dispose()}
     $client.Dispose()
     [Environment]::SetEnvironmentVariable('BT_HAPTICS_DATA_DIR',$previousDataDir,'Process')
-    try{Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction Stop}catch{Write-Warning "Could not remove test data directory: $dataDir"}
+    try {
+        $resolved=(Resolve-Path -LiteralPath $dataDir -ErrorAction Stop).ProviderPath
+        $item=Get-Item -LiteralPath $resolved -ErrorAction Stop
+        if ($resolved -ine $dataDir -or [IO.Path]::GetDirectoryName($resolved) -ine $tempRoot -or
+            $item.Name -cnotmatch '^BT-Haptics-public-release-[0-9a-f]{32}$' -or
+            !$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unsafe test data cleanup path.'
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
+    } catch { Write-Warning "Could not remove test data directory: $dataDir" }
 }

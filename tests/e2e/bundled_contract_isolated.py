@@ -209,9 +209,14 @@ def ordinary_views(browser, base, token, check, issues, out, photo):
           and page.locator("#basicPanel").is_visible() and not page.locator("#audioPanels").is_visible()
           and page.locator(".project-link").get_attribute("href") == "https://github.com/Daiyimo/BT-Haptics")
     isolation_recovery_view(browser, page, check)
-    icon = page.request.get(base + "/app-icon.ico")
-    check("legacy favicon URL also serves the launcher icon", icon.status == 200 and
-          page.request.get(base + "/favicon.ico").body() == icon.body() == (ui.ROOT / "src/BT-Haptics.Web/tray.ico").read_bytes())
+    tray = (ui.ROOT / "src/BT-Haptics.Web/tray.ico").read_bytes()
+    icons = [page.request.get(base + path) for path in ("/app-icon.ico", "/favicon.ico", "/favicon.svg")]
+    check("legacy favicon URL also serves the launcher icon",
+          all(icon.status == 200 and icon.headers.get("content-type") == "image/x-icon" and icon.body() == tray
+              for icon in icons)
+          and all(page.request.get(base + path).status == 404 for path in ("/public-pad.svg", "/flydigi-apex5-generic.svg"))
+          and page.locator("link[rel=icon]").count() == 1
+          and page.locator("link[rel=icon]").get_attribute("href") == "/app-icon.ico")
     # Real driver link attributes and browser attachment handling; no internet.
     page.locator("[data-nav][data-route=drivers]:visible").first.click()
     downloads = page.locator("#dsDriverDownloads")

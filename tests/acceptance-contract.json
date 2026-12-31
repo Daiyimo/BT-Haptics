@@ -138,7 +138,7 @@
     },
     {
       "id": "UX-01",
-      "requirement": "首次新手教程、默认基础设置、进阶可自定义、无设备不写、启动器与网页图标一致。",
+      "requirement": "首次新手教程、默认基础设置、进阶可自定义、无设备不写、启动器与网页图标一致。公开玩家版只声明/app-icon.ico；该路径与旧/favicon.ico、/favicon.svg兼容别名均须HTTP 200、image/x-icon且逐字节等于原自有tray.ico；禁止为兼容旧后缀放回通用手柄图，两旧通用图路径必须404。",
       "mustPass": {
         "web": [
           "three useful steps, no automatic output, no unknown or flydigi-only test affordance"

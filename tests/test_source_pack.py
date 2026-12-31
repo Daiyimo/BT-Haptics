@@ -48,6 +48,11 @@ class SourcePackTests(unittest.TestCase):
             ".rs", "Cargo.toml", "Cargo.lock", ".py", ".ps1", ".js", ".mjs", ".html", ".css"
         ))}
         packed = {p.relative_to(ROOT).as_posix() for p in bridge_source.bridge_files(ROOT)}
+        self.assertIn("src/BT-Haptics.Web/tray.ico", packed)
+        public_art = {"src/BT-Haptics.Web/wwwroot/public-pad.svg",
+                      "src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg"}
+        self.assertFalse(public_art & tracked)
+        self.assertFalse(public_art & packed)
         self.assertIn("engine/src/win/pulse.rs", packed)
         self.assertIn("docs/specs/dualsense-auto-routing.matrix.json", packed)
         self.assertIn("docs/dualsense-auto-routing-verification.md", packed)
@@ -74,7 +79,17 @@ class SourcePackTests(unittest.TestCase):
             make_repo(root)
             (root / "desktop/src/LocalOnly.rs").write_text("// local", encoding="utf-8")
             (root / "padlink/src/LocalOnly.rs").write_text("// local", encoding="utf-8")
+            # Even if generic controller art were accidentally tracked,
+            # the source export must not let it back into a public package.
+            generic = ["src/BT-Haptics.Web/wwwroot/public-pad.svg",
+                       "src/BT-Haptics.Web/wwwroot/flydigi-apex5-generic.svg"]
+            for name in generic:
+                p = root / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("<svg/>", encoding="utf8")
+            subprocess.run(["git", "add", *generic], cwd=root, check=True)
             names = {path.relative_to(root).as_posix() for path in public_release.source_files(root)}
+            self.assertFalse(set(generic) & names)
             self.assertIn(SOURCE, names)
             self.assertIn("src/BT-Haptics.Web/tray.ico", names)
             self.assertNotIn("desktop/src/LocalOnly.rs", names)
