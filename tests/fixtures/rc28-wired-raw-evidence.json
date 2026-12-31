@@ -154,5 +154,512 @@
     "physicalDsAttachOrFeedbackVerified": false,
     "physicalLightingVerified": false,
     "hardwareOutputAuthorizedByHistory": false
+  },
+  "digitalCoverage": {
+    "candidate": {
+      "version": "1.3.0-rc.28",
+      "feature": "lab-raw-probe",
+      "sourceCommit": "926d03d7fece0bcb399c98809fcf28e3a20113a5",
+      "dirty": false,
+      "defaultFeatures": false,
+      "lockedOfflineReproducible": true,
+      "engineSha256": "C103170C1D41FECED1CF8EAC3D5AAF5A010689660974D4423CF0DB6D4F227982",
+      "engineBytes": 2245120,
+      "eligibleForPlayerOrRelease": false
+    },
+    "sameObservedScope": true,
+    "runs": [
+      {
+        "name": "abxy-partial",
+        "startedUtc": "2026-12-31T10:01:05.0055641Z",
+        "completedUtc": "2026-12-31T10:01:11.2834673Z",
+        "reportSha256": "B991F7989EDFAFA6831CE83B34D819609CA7988957AAD98534FCDF3B843C3515",
+        "completionSha256": "60F2F24930923908C19C259CC20F2445BC88CB89119C860C0F3A27A7245E21A4",
+        "requestedButtonMask": 15,
+        "userGroupOutcome": "y-probably-outside-window",
+        "result": "OK",
+        "exitCode": 0,
+        "stderrBytes": 0,
+        "ready": true,
+        "elapsedMs": 6000,
+        "validFrames": 3284,
+        "freshHz": 547.3,
+        "basicButtonsSeen": 7,
+        "basicButtonsSingleSeen": 7,
+        "leftTriggerChanged": false,
+        "rightTriggerChanged": false,
+        "distinctStateSamples": 7,
+        "leftOnlyFrames": 0,
+        "rightOnlyFrames": 0,
+        "bothTriggerFrames": 0,
+        "leftTriggerMinMax": [
+          0,
+          0
+        ],
+        "rightTriggerMinMax": [
+          0,
+          0
+        ],
+        "neutralSamples": 1510,
+        "axisActiveFrames": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "axisDirectionFramesNegCenterPos": [
+          [
+            0,
+            3284,
+            0
+          ],
+          [
+            0,
+            3284,
+            0
+          ],
+          [
+            0,
+            3284,
+            0
+          ],
+          [
+            0,
+            3284,
+            0
+          ]
+        ],
+        "recovery": {
+          "rawAlreadyEnabled": false,
+          "rawChanged": true,
+          "setWriteSubmitted": true,
+          "setWriteUncertain": false,
+          "setWriteOk": true,
+          "readbackOk": true,
+          "restoreAttempted": true,
+          "restoreWriteAttempted": true,
+          "restoreWriteSubmitted": true,
+          "restoreWriteUncertain": false,
+          "restoreWriteOk": true,
+          "restoreReadbackOk": true,
+          "restoreUncertain": false,
+          "finalStateVerified": true,
+          "sameDeviceStartedAfter": true,
+          "remainingEngineProcesses": 0
+        }
+      },
+      {
+        "name": "y-only-recheck",
+        "startedUtc": "2026-12-31T10:02:53.0445567Z",
+        "completedUtc": "2026-12-31T10:02:59.2597701Z",
+        "reportSha256": "7F6D62F60AE84B7C817DDC5447C2E7FBD16B19F59AE6EDD214AE6E73579DB99B",
+        "completionSha256": "C794F394C87F3B17C1AB9F8CDFE6F72B1DD26B0B956A6EE35DA3FF94603A61CE",
+        "requestedButtonMask": 8,
+        "userGroupOutcome": "user-reported-y-only-complete-without-timing",
+        "result": "OK",
+        "exitCode": 0,
+        "stderrBytes": 0,
+        "ready": true,
+        "elapsedMs": 6001,
+        "validFrames": 3292,
+        "freshHz": 548.5,
+        "basicButtonsSeen": 8,
+        "basicButtonsSingleSeen": 8,
+        "leftTriggerChanged": false,
+        "rightTriggerChanged": false,
+        "distinctStateSamples": 4,
+        "leftOnlyFrames": 0,
+        "rightOnlyFrames": 0,
+        "bothTriggerFrames": 0,
+        "leftTriggerMinMax": [
+          0,
+          0
+        ],
+        "rightTriggerMinMax": [
+          0,
+          0
+        ],
+        "neutralSamples": 1451,
+        "axisActiveFrames": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "axisDirectionFramesNegCenterPos": [
+          [
+            0,
+            3292,
+            0
+          ],
+          [
+            0,
+            3292,
+            0
+          ],
+          [
+            0,
+            3292,
+            0
+          ],
+          [
+            0,
+            3292,
+            0
+          ]
+        ],
+        "recovery": {
+          "rawAlreadyEnabled": false,
+          "rawChanged": true,
+          "setWriteSubmitted": true,
+          "setWriteUncertain": false,
+          "setWriteOk": true,
+          "readbackOk": true,
+          "restoreAttempted": true,
+          "restoreWriteAttempted": true,
+          "restoreWriteSubmitted": true,
+          "restoreWriteUncertain": false,
+          "restoreWriteOk": true,
+          "restoreReadbackOk": true,
+          "restoreUncertain": false,
+          "finalStateVerified": true,
+          "sameDeviceStartedAfter": true,
+          "remainingEngineProcesses": 0
+        }
+      },
+      {
+        "name": "dpad-initial",
+        "startedUtc": "2026-12-31T10:08:41.9558302Z",
+        "completedUtc": "2026-12-31T10:08:48.2124138Z",
+        "reportSha256": "39317ED093B7857401EB79C500D9EDEAA4EBBB25DCAC1CF710068E40442738E0",
+        "completionSha256": "5632B501695D1B0C2094E4620C1F1A7BF812C727084F18DFDD3958B5BB09D0ED",
+        "requestedButtonMask": 15360,
+        "userGroupOutcome": "user-reported-wrong-operation",
+        "result": "OK",
+        "exitCode": 0,
+        "stderrBytes": 0,
+        "ready": true,
+        "elapsedMs": 6000,
+        "validFrames": 3282,
+        "freshHz": 547.0,
+        "basicButtonsSeen": 15360,
+        "basicButtonsSingleSeen": 15360,
+        "leftTriggerChanged": false,
+        "rightTriggerChanged": false,
+        "distinctStateSamples": 11,
+        "leftOnlyFrames": 0,
+        "rightOnlyFrames": 0,
+        "bothTriggerFrames": 0,
+        "leftTriggerMinMax": [
+          0,
+          0
+        ],
+        "rightTriggerMinMax": [
+          0,
+          0
+        ],
+        "neutralSamples": 1674,
+        "axisActiveFrames": [
+          1250,
+          1250,
+          140,
+          140
+        ],
+        "axisDirectionFramesNegCenterPos": [
+          [
+            0,
+            3282,
+            0
+          ],
+          [
+            0,
+            3282,
+            0
+          ],
+          [
+            0,
+            3282,
+            0
+          ],
+          [
+            0,
+            3282,
+            0
+          ]
+        ],
+        "recovery": {
+          "rawAlreadyEnabled": false,
+          "rawChanged": true,
+          "setWriteSubmitted": true,
+          "setWriteUncertain": false,
+          "setWriteOk": true,
+          "readbackOk": true,
+          "restoreAttempted": true,
+          "restoreWriteAttempted": true,
+          "restoreWriteSubmitted": true,
+          "restoreWriteUncertain": false,
+          "restoreWriteOk": true,
+          "restoreReadbackOk": true,
+          "restoreUncertain": false,
+          "finalStateVerified": true,
+          "sameDeviceStartedAfter": true,
+          "remainingEngineProcesses": 0
+        }
+      },
+      {
+        "name": "dpad-recheck",
+        "startedUtc": "2026-12-31T10:09:57.7645005Z",
+        "completedUtc": "2026-12-31T10:10:03.9886176Z",
+        "reportSha256": "558192219882064DE18E241AEE88646FE165D94D7A461BB931E74B9C5DC9CD85",
+        "completionSha256": "5817D6ECFB6D38AADF88A9E83A8CEB6ED69A42807F8BFA83266B86B4C3D88CDF",
+        "requestedButtonMask": 15360,
+        "userGroupOutcome": "user-confirmed-up-right-down-left",
+        "result": "OK",
+        "exitCode": 0,
+        "stderrBytes": 0,
+        "ready": true,
+        "elapsedMs": 6000,
+        "validFrames": 3285,
+        "freshHz": 547.4,
+        "basicButtonsSeen": 15360,
+        "basicButtonsSingleSeen": 15360,
+        "leftTriggerChanged": false,
+        "rightTriggerChanged": false,
+        "distinctStateSamples": 11,
+        "leftOnlyFrames": 0,
+        "rightOnlyFrames": 0,
+        "bothTriggerFrames": 0,
+        "leftTriggerMinMax": [
+          0,
+          0
+        ],
+        "rightTriggerMinMax": [
+          0,
+          0
+        ],
+        "neutralSamples": 1889,
+        "axisActiveFrames": [
+          1250,
+          1250,
+          0,
+          0
+        ],
+        "axisDirectionFramesNegCenterPos": [
+          [
+            0,
+            3285,
+            0
+          ],
+          [
+            0,
+            3285,
+            0
+          ],
+          [
+            0,
+            3285,
+            0
+          ],
+          [
+            0,
+            3285,
+            0
+          ]
+        ],
+        "recovery": {
+          "rawAlreadyEnabled": false,
+          "rawChanged": true,
+          "setWriteSubmitted": true,
+          "setWriteUncertain": false,
+          "setWriteOk": true,
+          "readbackOk": true,
+          "restoreAttempted": true,
+          "restoreWriteAttempted": true,
+          "restoreWriteSubmitted": true,
+          "restoreWriteUncertain": false,
+          "restoreWriteOk": true,
+          "restoreReadbackOk": true,
+          "restoreUncertain": false,
+          "finalStateVerified": true,
+          "sameDeviceStartedAfter": true,
+          "remainingEngineProcesses": 0
+        }
+      },
+      {
+        "name": "shoulders-and-stick-clicks-partial",
+        "startedUtc": "2026-12-31T10:12:40.3813332Z",
+        "completedUtc": "2026-12-31T10:12:46.5682609Z",
+        "reportSha256": "BAC89890569D350B249E7F97F5591F42899E99276B0E44ED2381768B10DA021D",
+        "completionSha256": "7719B4D8097DB68FFCC7D6AC1C63CF8969092EC609F2FBBF03335986BC5FDB81",
+        "requestedButtonMask": 960,
+        "userGroupOutcome": "user-reported-not-clicking-l3-r3",
+        "result": "OK",
+        "exitCode": 0,
+        "stderrBytes": 0,
+        "ready": true,
+        "elapsedMs": 6000,
+        "validFrames": 3291,
+        "freshHz": 548.5,
+        "basicButtonsSeen": 192,
+        "basicButtonsSingleSeen": 192,
+        "leftTriggerChanged": false,
+        "rightTriggerChanged": false,
+        "distinctStateSamples": 7,
+        "leftOnlyFrames": 0,
+        "rightOnlyFrames": 0,
+        "bothTriggerFrames": 0,
+        "leftTriggerMinMax": [
+          0,
+          0
+        ],
+        "rightTriggerMinMax": [
+          0,
+          0
+        ],
+        "neutralSamples": 2533,
+        "axisActiveFrames": [
+          272,
+          272,
+          361,
+          361
+        ],
+        "axisDirectionFramesNegCenterPos": [
+          [
+            0,
+            3291,
+            0
+          ],
+          [
+            0,
+            3291,
+            0
+          ],
+          [
+            0,
+            3291,
+            0
+          ],
+          [
+            0,
+            3291,
+            0
+          ]
+        ],
+        "recovery": {
+          "rawAlreadyEnabled": false,
+          "rawChanged": true,
+          "setWriteSubmitted": true,
+          "setWriteUncertain": false,
+          "setWriteOk": true,
+          "readbackOk": true,
+          "restoreAttempted": true,
+          "restoreWriteAttempted": true,
+          "restoreWriteSubmitted": true,
+          "restoreWriteUncertain": false,
+          "restoreWriteOk": true,
+          "restoreReadbackOk": true,
+          "restoreUncertain": false,
+          "finalStateVerified": true,
+          "sameDeviceStartedAfter": true,
+          "remainingEngineProcesses": 0
+        }
+      },
+      {
+        "name": "stick-clicks-recheck",
+        "startedUtc": "2026-12-31T10:17:39.0303595Z",
+        "completedUtc": "2026-12-31T10:17:45.2669920Z",
+        "reportSha256": "73351FB1B4087B3EA2D68FAA49CF09DBD6AFE4A7BF1A3D4CC960EBC7C27E0F03",
+        "completionSha256": "C4E5E767E03DD2B583CCA7DAE10DB954B235A1444751F8202D861ACAA223E69F",
+        "requestedButtonMask": 768,
+        "userGroupOutcome": "user-reported-stick-clicks-group-complete",
+        "result": "OK",
+        "exitCode": 0,
+        "stderrBytes": 0,
+        "ready": true,
+        "elapsedMs": 6000,
+        "validFrames": 3261,
+        "freshHz": 543.5,
+        "basicButtonsSeen": 768,
+        "basicButtonsSingleSeen": 768,
+        "leftTriggerChanged": false,
+        "rightTriggerChanged": false,
+        "distinctStateSamples": 329,
+        "leftOnlyFrames": 0,
+        "rightOnlyFrames": 0,
+        "bothTriggerFrames": 0,
+        "leftTriggerMinMax": [
+          0,
+          0
+        ],
+        "rightTriggerMinMax": [
+          0,
+          0
+        ],
+        "neutralSamples": 0,
+        "axisActiveFrames": [
+          3261,
+          2990,
+          3188,
+          3261
+        ],
+        "axisDirectionFramesNegCenterPos": [
+          [
+            0,
+            3261,
+            0
+          ],
+          [
+            0,
+            3261,
+            0
+          ],
+          [
+            0,
+            3261,
+            0
+          ],
+          [
+            0,
+            3261,
+            0
+          ]
+        ],
+        "recovery": {
+          "rawAlreadyEnabled": false,
+          "rawChanged": true,
+          "setWriteSubmitted": true,
+          "setWriteUncertain": false,
+          "setWriteOk": true,
+          "readbackOk": true,
+          "restoreAttempted": true,
+          "restoreWriteAttempted": true,
+          "restoreWriteSubmitted": true,
+          "restoreWriteUncertain": false,
+          "restoreWriteOk": true,
+          "restoreReadbackOk": true,
+          "restoreUncertain": false,
+          "finalStateVerified": true,
+          "sameDeviceStartedAfter": true,
+          "remainingEngineProcesses": 0
+        }
+      }
+    ],
+    "claims": {
+      "observedSingleStandardKeyUnion": 16335,
+      "dpadCorrectGroupConfirmed": true,
+      "stickClicksGroupConfirmed": true,
+      "isolatedYObserved": true,
+      "originalTransportStateVerifiedAfterAllSixRuns": true,
+      "allPhysicalButtonLabelsIndividuallyVerified": false,
+      "viewMenuObserved": false,
+      "fourAxisDirectionsVerified": false,
+      "preciseAxisCalibrationVerified": false,
+      "newCandidateTriggerRangeVerified": false,
+      "physicalDsAttachOrFeedbackVerified": false,
+      "mechanicalTriggerOutputVerified": false,
+      "physicalLightingVerified": false,
+      "wirelessRawVerified": false,
+      "hardwareOutputAuthorizedByHistory": false
+    }
   }
 }

@@ -272,11 +272,12 @@ class ContractTest(unittest.TestCase):
             validate(bad)
 
     def test_rc28_archived_wired_raw_evidence_proves_only_independent_trigger_input_and_restoration(self):
-        # Two historical one-shot observations, NOT a hardware test or authority
-        # to enable another raw, DS, mechanical or lighting operation.
+        # Two immutable trigger observations plus six separately authorized
+        # digital-group observations on a later exact candidate. Historical
+        # aggregates only: NOT authority to enable another raw or DS operation.
         record = json.loads((gate.ROOT / "tests/fixtures/rc28-wired-raw-evidence.json").read_text("utf8"))
         def validate(evidence):
-            self.assertEqual(set(evidence), {"schema", "candidate", "scope", "runs", "claims"})
+            self.assertEqual(set(evidence), {"schema", "candidate", "scope", "runs", "claims", "digitalCoverage"})
             self.assertEqual(evidence["schema"], "bt-wired-raw-observation-evidence-v1")
             self.assertEqual(evidence["candidate"], {
                 "version": "1.3.0-rc.28", "feature": "lab-raw-probe",
@@ -347,6 +348,91 @@ class ContractTest(unittest.TestCase):
                                      run["validFrames"])
             self.assertLess(first["completedUtc"], second["startedUtc"])
 
+            digital = evidence["digitalCoverage"]
+            self.assertEqual(set(digital), {"candidate", "sameObservedScope", "runs", "claims"})
+            self.assertEqual(digital["candidate"], {
+                "version": "1.3.0-rc.28", "feature": "lab-raw-probe",
+                "sourceCommit": "926d03d7fece0bcb399c98809fcf28e3a20113a5",
+                "dirty": False, "defaultFeatures": False, "lockedOfflineReproducible": True,
+                "engineSha256": "C103170C1D41FECED1CF8EAC3D5AAF5A010689660974D4423CF0DB6D4F227982",
+                "engineBytes": 2245120, "eligibleForPlayerOrRelease": False})
+            self.assertIs(digital["sameObservedScope"], True)
+            self.assertEqual(digital["claims"], {
+                "observedSingleStandardKeyUnion": 0x3fcf,
+                "dpadCorrectGroupConfirmed": True, "stickClicksGroupConfirmed": True,
+                "isolatedYObserved": True, "originalTransportStateVerifiedAfterAllSixRuns": True,
+                **{k: False for k in (
+                    "allPhysicalButtonLabelsIndividuallyVerified", "viewMenuObserved",
+                    "fourAxisDirectionsVerified", "preciseAxisCalibrationVerified",
+                    "newCandidateTriggerRangeVerified", "physicalDsAttachOrFeedbackVerified",
+                    "mechanicalTriggerOutputVerified", "physicalLightingVerified",
+                    "wirelessRawVerified", "hardwareOutputAuthorizedByHistory")}})
+            # Exact compact oracles: preserve imperfect attempts as well as the
+            # rechecks. No raw packets, per-action sequence, identity or timing.
+            rows = (
+                ("abxy-partial", "2026-12-31T10:01:05.0055641Z", "2026-12-31T10:01:11.2834673Z",
+                 "B991F7989EDFAFA6831CE83B34D819609CA7988957AAD98534FCDF3B843C3515",
+                 "60F2F24930923908C19C259CC20F2445BC88CB89119C860C0F3A27A7245E21A4",
+                 0x000f, 0x0007, 6000, 3284, 547.3, 7, 1510, [0,0,0,0],
+                 "y-probably-outside-window"),
+                ("y-only-recheck", "2026-12-31T10:02:53.0445567Z", "2026-12-31T10:02:59.2597701Z",
+                 "7F6D62F60AE84B7C817DDC5447C2E7FBD16B19F59AE6EDD214AE6E73579DB99B",
+                 "C794F394C87F3B17C1AB9F8CDFE6F72B1DD26B0B956A6EE35DA3FF94603A61CE",
+                 0x0008, 0x0008, 6001, 3292, 548.5, 4, 1451, [0,0,0,0],
+                 "user-reported-y-only-complete-without-timing"),
+                ("dpad-initial", "2026-12-31T10:08:41.9558302Z", "2026-12-31T10:08:48.2124138Z",
+                 "39317ED093B7857401EB79C500D9EDEAA4EBBB25DCAC1CF710068E40442738E0",
+                 "5632B501695D1B0C2094E4620C1F1A7BF812C727084F18DFDD3958B5BB09D0ED",
+                 0x3c00, 0x3c00, 6000, 3282, 547.0, 11, 1674, [1250,1250,140,140],
+                 "user-reported-wrong-operation"),
+                ("dpad-recheck", "2026-12-31T10:09:57.7645005Z", "2026-12-31T10:10:03.9886176Z",
+                 "558192219882064DE18E241AEE88646FE165D94D7A461BB931E74B9C5DC9CD85",
+                 "5817D6ECFB6D38AADF88A9E83A8CEB6ED69A42807F8BFA83266B86B4C3D88CDF",
+                 0x3c00, 0x3c00, 6000, 3285, 547.4, 11, 1889, [1250,1250,0,0],
+                 "user-confirmed-up-right-down-left"),
+                ("shoulders-and-stick-clicks-partial", "2026-12-31T10:12:40.3813332Z", "2026-12-31T10:12:46.5682609Z",
+                 "BAC89890569D350B249E7F97F5591F42899E99276B0E44ED2381768B10DA021D",
+                 "7719B4D8097DB68FFCC7D6AC1C63CF8969092EC609F2FBBF03335986BC5FDB81",
+                 0x03c0, 0x00c0, 6000, 3291, 548.5, 7, 2533, [272,272,361,361],
+                 "user-reported-not-clicking-l3-r3"),
+                ("stick-clicks-recheck", "2026-12-31T10:17:39.0303595Z", "2026-12-31T10:17:45.2669920Z",
+                 "73351FB1B4087B3EA2D68FAA49CF09DBD6AFE4A7BF1A3D4CC960EBC7C27E0F03",
+                 "C4E5E767E03DD2B583CCA7DAE10DB954B235A1444751F8202D861ACAA223E69F",
+                 0x0300, 0x0300, 6000, 3261, 543.5, 329, 0, [3261,2990,3188,3261],
+                 "user-reported-stick-clicks-group-complete"),
+            )
+            self.assertEqual(len(digital["runs"]), len(rows))
+            union = 0
+            prev = second["completedUtc"]
+            for observed, row in zip(digital["runs"], rows):
+                (name, started, ended, report, completion, requested, seen, elapsed, frames,
+                 hz, distinct, neutral, axis_active, user_outcome) = row
+                self.assertEqual(observed, {
+                    **common, "name": name, "startedUtc": started, "completedUtc": ended,
+                    "reportSha256": report, "completionSha256": completion,
+                    "requestedButtonMask": requested, "userGroupOutcome": user_outcome,
+                    "exitCode": 0, "elapsedMs": elapsed, "validFrames": frames, "freshHz": hz,
+                    "basicButtonsSeen": seen, "basicButtonsSingleSeen": seen,
+                    "leftTriggerChanged": False, "rightTriggerChanged": False,
+                    "distinctStateSamples": distinct, "leftOnlyFrames": 0, "rightOnlyFrames": 0,
+                    "bothTriggerFrames": 0, "leftTriggerMinMax": [0, 0], "rightTriggerMinMax": [0, 0],
+                    "neutralSamples": neutral, "axisActiveFrames": axis_active,
+                    "axisDirectionFramesNegCenterPos": [[0, frames, 0]] * 4})
+                self.assertLess(prev, started)
+                self.assertLess(started, ended)
+                self.assertGreater(frames, 0)
+                # elapsedMs truncates the measured duration; freshHz rounds
+                # the untruncated ratio to one decimal. Validate that interval.
+                self.assertLessEqual(frames * 1000 / (elapsed + 1) - 0.050001, hz)
+                self.assertLessEqual(hz, frames * 1000 / elapsed + 0.050001)
+                self.assertEqual(seen & ~requested, 0)
+                self.assertTrue(all(0 <= a <= frames for a in axis_active))
+                union |= seen
+                prev = ended
+            self.assertEqual(union, digital["claims"]["observedSingleStandardKeyUnion"])
+            self.assertEqual(union & 0x0030, 0, "View/Menu not observed")
+            self.assertNotEqual(evidence["candidate"]["engineSha256"], digital["candidate"]["engineSha256"])
+
         with patch.object(gate.subprocess, "run") as run:
             validate(record)
             for path, value in (
@@ -378,6 +464,28 @@ class ContractTest(unittest.TestCase):
                 (("runs", 1, "rawSamples"), [1, 2, 3]),
                 (("runs", 1, "basicButtonsSingleSeen"), 0x3fff),
                 (("runs", 1, "axisDirectionFramesNegCenterPos"), [[1, 3192, 1]] * 4),
+                (("digitalCoverage", "candidate", "engineSha256"), "0"*64),
+                (("digitalCoverage", "candidate", "sourceCommit"), "0"*40),
+                (("digitalCoverage", "sameObservedScope"), False),
+                (("digitalCoverage", "runs", 0, "basicButtonsSingleSeen"), 0x000f),
+                (("digitalCoverage", "runs", 0, "userGroupOutcome"), "all-keys-confirmed"),
+                (("digitalCoverage", "runs", 1, "basicButtonsSingleSeen"), 0),
+                (("digitalCoverage", "runs", 2, "userGroupOutcome"), "user-confirmed-up-right-down-left"),
+                (("digitalCoverage", "runs", 3, "exitCode"), None),
+                (("digitalCoverage", "runs", 4, "basicButtonsSingleSeen"), 0x03c0),
+                (("digitalCoverage", "runs", 5, "recovery", "restoreUncertain"), True),
+                (("digitalCoverage", "runs", 5, "recovery", "finalStateVerified"), False),
+                (("digitalCoverage", "runs", 5, "recovery", "remainingEngineProcesses"), 1),
+                (("digitalCoverage", "runs", 5, "axisDirectionFramesNegCenterPos"), [[1,3260,0]]*4),
+                (("digitalCoverage", "runs", 5, "leftTriggerMinMax"), [0,255]),
+                (("digitalCoverage", "runs", 5, "rawSamples"), [0,1]),
+                (("digitalCoverage", "runs", 5, "containerId"), "synthetic private identity"),
+                (("digitalCoverage", "claims", "observedSingleStandardKeyUnion"), 0x3fff),
+                (("digitalCoverage", "claims", "allPhysicalButtonLabelsIndividuallyVerified"), True),
+                (("digitalCoverage", "claims", "newCandidateTriggerRangeVerified"), True),
+                (("digitalCoverage", "claims", "fourAxisDirectionsVerified"), True),
+                (("digitalCoverage", "claims", "physicalDsAttachOrFeedbackVerified"), True),
+                (("digitalCoverage", "claims", "hardwareOutputAuthorizedByHistory"), True),
             ):
                 bad = json.loads(json.dumps(record))
                 holder = bad
