@@ -49,8 +49,12 @@ rc.16 本地候选：来源未命中时不选择默认系统混音。具体游�
 
 - Desktop 三套特性 default/full/lab：各243通过、3明确忽略的授权实机/本地试验；Engine225通过、3忽略；PadLink70单元+5集成；Web Node183通过。Rust fmt/clippy 各组件无错误。测试输入是原创合成信号、受控假设备、软件管道；不用受保护音乐或游戏素材。
 - 单独运行本机目录授权只读计数：95通过，不保存厂商原始记录。真实命名管道合成child、共享环真实读侧、同组/父子/时间对齐、受控错误/断连；真实本地UDP回环合成包；严格错误格式、跨epoch、过期和停机归零，均有回归。
-- RELEASE无驱动回环实际输入九阶段 `exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls=3 native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake`，`attach=false`，没有真实HID或XInput写入，没有虚拟设备创建。Web入口由显式测试点击触发，不替代真实硬件验证。
+- 历史 rc.16 RELEASE 无驱动回环实际输入九阶段 `exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls=3 native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake`，`attach=false`，没有真实HID或XInput写入，没有虚拟设备创建。Web入口由显式测试点击触发，不替代真实硬件验证。
 - 静态隔离浏览器使用生产JS/CSS/HTML、合成API、禁真实Gamepad，验证来源、输入、设备图、目录、DS自检声明；完整使用真实播放器与实体设备的E2E暂停。候选打包沿用已核验的桥ABI和干跑输出，构建成功不等于所有新硬件已验证。
 - 本地可选OEM前视图片由用户已安装资源提取，使用独立 `local-art/apex5.png` sidecar，不入Git、不默认嵌入发行包；公开可重建仍使用自主通用图回退。
 
 后续仅在用户主动允许后以同一设备+明确测试范围验证：多曲风/游戏真实0dB、长时间连续输出与左右/尾声停止、2.4G、原始独立扳机/按钮/体感、合法且可逆的机械阻力、USB/IP虚拟DS识别/隔离/恢复以及已授权真实外部provider。缺乏协议/驱动/真实输入的部分明确保持权限门关闭。不将本页作为设备级合规/发行认证。
+
+## RC28 后续本地软件回环合同（不扩大实物权限）
+
+上述历史阶段报告保持原样，不将随后新增字段回填旧产物。新私有 mock V2 的 typed RawPoll 持久撤鲜代次、旧队列清除和跨代中性 ACK 已由具名合成测试覆盖；旧V1、不合法或回退代次及终态不得复活。当前Web与CI仅接受实际子进程成功退出、严格四条完整有序非空stdout（neutral barrier、integrated、stage checks、最终cleanup）；stage checks新尾部必须为 `native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake typed_stale=verified_fake`，exact_asb=9、terminal_polls≥3，至少3次中性ACK。缺失、错误、重复或附加标记/乱序、未知版本、实际attach不得返回成功。实际回环的typed_stale只证明明示合成撤鲜已观察，不是实体采样、RF、虚拟设备创建、灯光或机械力反馈证据；普通/日用/无线实验仍禁独立真实raw入口，本轮不重构三份完整播放器、旧发行产物保持各自源码及SHA。见 [累计强制门禁](acceptance-contract.md) 与 [V2软件路径](flydigi-ds-mock-bridge.md)。
