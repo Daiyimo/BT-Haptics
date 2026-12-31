@@ -86,6 +86,9 @@ jobs:
           $dest = "$root/$version"
           $info = Get-Content "$dest/BUILD-INFO.json" -Raw | ConvertFrom-Json
           if ($info.dirty -ne $false -or $info.commit -ne $env:GITHUB_SHA -or $info.variant -ne 'full') { throw "Candidate does not match the checkout." }
+          if ($info.padlinkBuild.commit -cne $info.commit -or $info.padlinkBuild.dirty -ne $false -or
+              $info.padlinkBuild.version -cne $version -or $info.padlinkBuild.feature -cne 'default' -or
+              $info.padlinkBuild.sha256 -ne $info.embeddedSha256.'KunpengBridge.Preview.exe') { throw 'PadLink release provenance mismatch.' }
           foreach ($line in Get-Content "$dest/SHA256SUMS.txt") {
             $hash, $file = $line -split '  ', 2
             if ((Get-FileHash -LiteralPath "$dest/$file").Hash -ne $hash) { throw "Hash mismatch for $file" }
@@ -117,8 +120,13 @@ jobs:
           python -B tools/acceptance_contract.py browser artifacts/ci-browser-contract/report.json artifacts/ci-player/BT-Haptics.exe
       - name: Build and verify both separate nonrelease wireless candidates
         run: |
-          Copy-Item -LiteralPath "$env:RUNNER_TEMP/viiper/out/libVIIPER.dll" -Destination artifacts/test-link/libVIIPER.dll
-          ./tools/build-wireless-candidates.ps1 -RuntimeEngine "$env:RUNNER_TEMP/engine-receiver-runtime/release/bt-haptics-engine.exe" -LabEngine "$env:RUNNER_TEMP/engine-receiver-lab/release/bt-haptics-engine.exe" -BridgeDir artifacts/test-link -OutputRoot "$env:RUNNER_TEMP/wireless-candidates" -DailyDesktopTarget "$env:RUNNER_TEMP/desktop-receiver-runtime" -LabDesktopTarget "$env:RUNNER_TEMP/desktop-receiver-lab"
+          # Supply an intentionally unrelated, inert EXE next to the pinned DLL.
+          # A successful PE audit must instead embed the newly source-built PadLink.
+          $foreign="$env:RUNNER_TEMP/wireless-bridge-input"
+          New-Item -ItemType Directory -Path $foreign | Out-Null
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/viiper/out/libVIIPER.dll" -Destination $foreign
+          Set-Content -LiteralPath "$foreign/KunpengBridge.Preview.exe" -Value 'inert foreign PadLink fixture; never execute or embed'
+          ./tools/build-wireless-candidates.ps1 -RuntimeEngine "$env:RUNNER_TEMP/engine-receiver-runtime/release/bt-haptics-engine.exe" -LabEngine "$env:RUNNER_TEMP/engine-receiver-lab/release/bt-haptics-engine.exe" -BridgeDir $foreign -OutputRoot "$env:RUNNER_TEMP/wireless-candidates" -DailyDesktopTarget "$env:RUNNER_TEMP/desktop-receiver-runtime" -LabDesktopTarget "$env:RUNNER_TEMP/desktop-receiver-lab"
       - name: Upload software-only wireless candidate test evidence (no launchers)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -127,6 +135,7 @@ jobs:
             ${{ runner.temp }}/wireless-candidates/**/BUILD-INFO.json
             ${{ runner.temp }}/wireless-candidates/**/audit/bundle-inventory.json
             ${{ runner.temp }}/wireless-candidates/**/audit/engine-build-info.json
+            ${{ runner.temp }}/wireless-candidates/**/audit/padlink-build-info.json
             ${{ runner.temp }}/wireless-candidates/**/browser-contract/report.json
           if-no-files-found: error
       - name: Upload tested release files

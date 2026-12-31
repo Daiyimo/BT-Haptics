@@ -4,6 +4,9 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -195,6 +198,79 @@ class ContractTest(unittest.TestCase):
             gate.verify_host_evidence(daily_ok + daily_reports, True)
             with self.assertRaisesRegex(ValueError, "terminal revocation"):
                 gate.verify_host_evidence(daily_ok + normal + failure, True)
+
+    @unittest.skipUnless(os.name == "nt", "Windows packaging producer and verifier")
+    def test_padlink_manifest_is_actual_source_build_and_rejects_foreign_or_changed_bytes(self):
+        # Exercise the PowerShell producer/consumer, never execute the inert
+        # fixture. The final candidate CI independently rebuilds and inspects
+        # the actual PE even when an unrelated EXE exists beside the DLL.
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        self.assertIsNotNone(shell)
+        with tempfile.TemporaryDirectory(prefix="padlink-provenance-") as tmp:
+            root = Path(tmp)
+            binary = root / "padlink/target/release/padlink.exe"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"source-built inert fixture, never executable")
+            script = """$ErrorActionPreference='Stop'
+. $env:BTH_PADLINK_HELPER
+$ProjectRoot=$env:BTH_PADLINK_FIXTURE
+function Build-RustProgram([string]$Project,[string]$Target,[string[]]$Extra=@(),[string]$TargetDir) {
+    if ($Project -cne 'padlink' -or $Extra.Count) { throw 'Unexpected fixture build options.' }
+    New-Item -ItemType Directory -Path $Target -Force | Out-Null
+}
+# Real no-Git source state; the archive producer does not claim any HEAD.
+$archive=Join-Path $ProjectRoot 'archive'
+Build-PadLink $archive
+$state=Get-BuildSourceState
+$archiveInfo=Confirm-PadLinkBuild $archive $state
+if ($null -ne $archiveInfo.commit -or $null -ne $archiveInfo.dirty) { throw 'Archive claims Git identity.' }
+# Mock only the source snapshot and compilation. The real copy, digest,
+# manifest writer and verifier remain unchanged.
+$script:sourceFixture=@{Commit=('a'*40);Dirty=$false}
+function Get-BuildSourceState { return $script:sourceFixture }
+$dest=Join-Path $ProjectRoot 'fresh'
+Build-PadLink $dest
+$built=Confirm-PadLinkBuild $dest $sourceFixture
+if ($built.commit -cne $sourceFixture.Commit -or $built.feature -cne 'default' -or
+    $built.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $ProjectRoot 'padlink/target/release/padlink.exe')).Hash) {
+    throw 'Rebuilt source proof mismatch.'
+}
+$manifest=Join-Path $dest 'padlink-build-info.json'
+$exe=Join-Path $dest 'KunpengBridge.Preview.exe'
+$good=Get-Content -LiteralPath $manifest -Raw
+function Reject([string]$case,[string]$expected) {
+    $failure=$null
+    try { $null=Confirm-PadLinkBuild $dest $sourceFixture }
+    catch { $failure=$_.Exception.Message }
+    if (!$failure -or !$failure.Contains($expected)) { throw "Unexpected acceptance/error for $case : $failure" }
+    Write-Output "REJECT $case"
+}
+$invalid=[ordered]@{commit=('b'*40);dirty=$true;version='0.0.1';feature='foreign';executable='../old.exe';sha256=('0'*64);bytes=1;component='other'}
+foreach ($entry in $invalid.GetEnumerator()) {
+    $bad=$good|ConvertFrom-Json
+    $bad.($entry.Key)=$entry.Value
+    $bad|ConvertTo-Json|Set-Content -LiteralPath $manifest -Encoding utf8
+    Reject $entry.Key 'manifest does not match'
+}
+$bad=$good|ConvertFrom-Json
+$bad.PSObject.Properties.Remove('dirty')
+$bad|ConvertTo-Json|Set-Content -LiteralPath $manifest -Encoding utf8
+Reject 'incomplete' 'Incomplete PadLink'
+Set-Content -LiteralPath $manifest -Value $good -Encoding utf8
+[IO.File]::WriteAllBytes($exe,[Text.Encoding]::UTF8.GetBytes('foreign inert bytes'))
+Reject 'foreign-bytes' 'manifest does not match'
+Remove-Item -LiteralPath $manifest
+Reject 'missing' 'Missing PadLink'
+"""
+            result = subprocess.run(
+                [shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                env={**os.environ, "BTH_PADLINK_HELPER": str(gate.ROOT / "tools/cargo.ps1"),
+                     "BTH_PADLINK_FIXTURE": str(root)},
+                capture_output=True, encoding="utf-8", errors="replace", timeout=45)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for case in ("commit", "dirty", "version", "feature", "executable", "sha256",
+                         "bytes", "component", "incomplete", "foreign-bytes", "missing"):
+                self.assertIn(f"REJECT {case}", result.stdout)
 
     def test_ordinary_http_gate_sends_no_target_and_rejects_exposed_route(self):
         from urllib.error import HTTPError
