@@ -590,13 +590,17 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             }
         }
         ("GET", ["status"]) => {
-            let (active, status) = {
+            let (active, status, recovering) = {
                 let session = app.session();
-                (session.device(), session.status())
+                (
+                    session.device(),
+                    session.status(),
+                    isolation_recovery::status(root, &app.build, app.warning, session.active()),
+                )
             };
             return Ok(Json(json!({"version":VERSION,"port":app.opt.port,"build":app.build,"profileDirectory":root,"logDirectory":root.join("logs"),
     "selectedDevicePid":field(&active,"pid"),"session":status,"activeDevice":public(active),
-    "keepAwake":app.keep_awake.status(),"inputRates":hardware::rates(),"drivers":hardware::drivers(),"configurationWarning":app.warning.clone().or_else(config::warning)})).into_response());
+    "keepAwake":app.keep_awake.status(),"inputRates":hardware::rates(),"drivers":hardware::drivers(),"configurationWarning":config::warning(), "isolationRecovery":recovering})).into_response());
         }
         ("GET", ["session"]) => return Ok(Json(app.session().status()).into_response()),
         ("GET", ["session", "diagnostics"]) => {

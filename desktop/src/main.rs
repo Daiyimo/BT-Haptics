@@ -13,6 +13,7 @@ mod flydigi_lease;
 mod game_detection;
 mod hardware;
 mod http;
+mod isolation_recovery;
 mod platform;
 mod probe;
 mod session;
@@ -283,7 +284,7 @@ struct App {
     opt: Launch,
     build: String,
     secret: String,
-    warning: Option<String>,
+    warning: Option<isolation_recovery::Notice>,
     visits: AtomicUsize,
     studio: Mutex<Studio>,
     operation: Mutex<()>,
@@ -373,7 +374,9 @@ impl App {
 pub(crate) const ISOLATION_RECOVERY_BLOCKED: &str =
     "上次的手柄隔离恢复尚未确认，请先运行恢复工具并重启完整版。";
 pub(crate) fn isolation_pending(root: &Path) -> bool {
-    root.join("isolation.json").exists() || root.join("isolation.json.bak").exists()
+    ["isolation.json", "isolation.json.bak"]
+        .iter()
+        .any(|name| root.join(name).try_exists().unwrap_or(true))
 }
 fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
     // Read exact local artwork only. A standalone launcher can use the installed
@@ -426,17 +429,13 @@ fn launch(mut opt: Launch, exe: &Path) -> Result<i32> {
             .with_context(|| format!("启动阶段：校验或解包桥接 {}", dir.join(PAD.0).display()))?;
         let data_dir = root.to_string_lossy().into_owned();
         if isolation_pending(&root)
-            && probe::execute(
-                &bridge,
-                &["--recover-pending", "--data-dir", &data_dir],
-                vec![],
-                25,
-            )
-            .is_err()
+            && let Err(error) = probe::recover_pending(&bridge, &data_dir)
         {
-            warning = Some(
-                "上次的手柄隔离尚未恢复，请关闭 HidHide 配置窗口并退出其他桥接程序后重启。".into(),
-            );
+            warning = Some(isolation_recovery::Notice::after_failure(
+                &root,
+                &digest(PAD.1),
+                &error,
+            ));
         }
         opt.bridge = Some(bridge);
     }

@@ -5,6 +5,31 @@ use serde_json::json;
 use std::{process::Stdio, thread, time::Instant};
 
 pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Result<String> {
+    execute_with_diagnostics(path, args, input, seconds, |status, errors| {
+        anyhow::anyhow!(
+            "引擎操作失败（{status}）。{}",
+            session::worker_error(errors)
+        )
+    })
+}
+
+pub(crate) fn recover_pending(path: &Path, data_dir: &str) -> Result<String> {
+    execute_with_diagnostics(
+        path,
+        &["--recover-pending", "--data-dir", data_dir],
+        vec![],
+        25,
+        |_, errors| isolation_recovery::Failure::from_stderr(errors).into(),
+    )
+}
+
+fn execute_with_diagnostics(
+    path: &Path,
+    args: &[&str],
+    input: Vec<u8>,
+    seconds: u64,
+    diagnose: impl FnOnce(std::process::ExitStatus, &[u8]) -> anyhow::Error,
+) -> Result<String> {
     let mut child = hidden(path)
         .args(args)
         .stdin(Stdio::piped())
@@ -53,11 +78,9 @@ pub fn execute(path: &Path, args: &[&str], input: Vec<u8>, seconds: u64) -> Resu
         thread::sleep(Duration::from_millis(10));
     };
     let errors = join_before(diagnostics, deadline).context("读取引擎诊断失败")??;
-    ensure!(
-        status.success(),
-        "引擎操作失败（{status}）。{}",
-        session::worker_error(&errors)
-    );
+    if !status.success() {
+        return Err(diagnose(status, &errors));
+    }
     join_before(write, deadline).context("写入引擎失败")??;
     Ok(join_before(read, deadline).context("读取引擎失败")??)
 }

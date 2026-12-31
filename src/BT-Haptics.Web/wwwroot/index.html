@@ -124,6 +124,19 @@
     </aside>
 
     <main class="main" id="mainContent">
+      <section class="panel" id="isolationRecovery" aria-labelledby="isolationRecoveryTitle" hidden>
+        <div class="panel-head"><h2 id="isolationRecoveryTitle">上次的手柄隔离恢复尚未确认</h2></div>
+        <div class="panel-body">
+          <p class="session-target-notice" id="isolationRecoveryReason" role="alert"></p>
+          <p id="isolationRecoveryBuild"></p>
+          <ol>
+            <li>正常停止会话并从托盘退出 BT-Haptics，关闭 HidHide 配置窗口。使用当初启用隔离的可信原完整版及同一 Windows 账号重启，让它自动恢复。</li>
+            <li>仍有提示时再次从托盘退出。原完整版的桥接目录位于 <code>%LOCALAPPDATA%\BT-Haptics-Public\ds-bridge\</code> 下，以原启动器文件 SHA-256 的前 32 位（大写）命名。可在原 EXE 所在目录用 <code>Get-FileHash -LiteralPath ".\BT-Haptics.exe" -Algorithm SHA256</code> 查询（将文件名替换为实际原 EXE 名称）。若曾设置 BT_HAPTICS_DATA_DIR，则使用原来的数据目录。</li>
+            <li>仅在确认对应原构建的桥接目录中打开 PowerShell，执行 <code>.\KunpengBridge.Preview.exe --recover-isolation</code>。看到 <code>HidHide recovery complete.</code> 后重启完整版，并确认游戏中手柄可用。</li>
+          </ol>
+          <p class="panel-hint">恢复未确认时，新的触觉会话、马达测试和回报率写入将被阻止。不要删除 isolation.json 或 isolation.json.bak、清空 HidHide 名单或执行来源不明的桥接程序。若仍失败，请反馈最后一行错误，勿发送含设备标识的记录。</p>
+        </div>
+      </section>
       <section id="workspace" data-page aria-label="触觉调节" class="basic">
         <div class="config-bar">
           <div class="segmented" role="group" aria-label="配置视图">

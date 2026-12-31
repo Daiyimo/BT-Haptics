@@ -136,7 +136,7 @@ function harness({ confirmResult = false } = {}) {
     productImage, artworkIssue, hardwareCapabilities, mappedInput
   };
   const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
-  const workspace = runInContext(source + "\n({ refreshDevices, selectDevice, loadDeviceData, renderDevicePresentation, loadReportRate, bindReportRate })",
+  const workspace = runInContext(source + "\n({ refreshDevices, selectDevice, loadDeviceData, renderDevicePresentation, loadReportRate, bindReportRate, pollStatus })",
     createContext(sandbox), { filename: "workspace.js" });
   return { state, calls, toasts, events, confirmations, elements, element, workspace };
 }
@@ -147,6 +147,28 @@ function statusReply(session = { state: "stopped" }, activeDevice = null) {
     version: "test", port: 18821, profileDirectory: "", logDirectory: "", configurationWarning: ""
   };
 }
+
+test("isolation recovery status survives disconnect and only fresh status clears it", async () => {
+  const h = harness();
+  const pending = h.workspace.pollStatus();
+  h.calls.at(-1).resolve({...statusReply(), isolationRecovery: {
+    reason: "隔离记录未通过校验", buildHint: "请使用开启隔离时的原构建"
+  }});
+  await pending;
+  assert.equal(h.element("isolationRecovery").hidden, false);
+  assert.equal(h.element("isolationRecoveryReason").textContent, "隔离记录未通过校验");
+  assert.equal(h.element("isolationRecoveryBuild").textContent, "请使用开启隔离时的原构建");
+  const disconnected = h.workspace.pollStatus();
+  h.calls.at(-1).reject(new Error("offline"));
+  await disconnected;
+  assert.equal(h.element("isolationRecovery").hidden, false);
+  const restored = h.workspace.pollStatus();
+  h.calls.at(-1).resolve({...statusReply(), isolationRecovery: null});
+  await restored;
+  assert.equal(h.element("isolationRecovery").hidden, true);
+  assert.equal(h.element("isolationRecoveryReason").textContent, "");
+  assert.ok(h.calls.every(c => c.path === "/api/status" && !c.options.method));
+});
 
 async function resolveDeviceLoads(h, profile = profileData) {
   for (let round = 0; round < 8; round++) {

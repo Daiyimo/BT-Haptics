@@ -1046,6 +1046,17 @@ export async function pollStatus() {
       warning.textContent = status.configurationWarning || "";
       warning.hidden = !status.configurationWarning;
     }
+    // A failed poll leaves the last recovery notice visible. Only an
+    // authoritative status may dismiss it; never invoke recovery from the page.
+    const recovery = status.isolationRecovery;
+    const recoveryPanel = $("isolationRecovery");
+    if (recoveryPanel) {
+      recoveryPanel.hidden = !recovery;
+      for (const [id, value] of [["isolationRecoveryReason", recovery?.reason], ["isolationRecoveryBuild", recovery?.buildHint]]) {
+        const node = $(id);
+        if (node && node.textContent !== (value || "")) node.textContent = value || "";
+      }
+    }
     document.dispatchEvent(new CustomEvent("bth:session", { detail: status.session }));
     $("versionChip").textContent = status.version;
     $("versionChip").title = status.build || status.version;
