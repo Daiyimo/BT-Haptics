@@ -528,15 +528,40 @@ pub(super) struct RawProbeReport {
     pub failure: Option<ProbeError>,
 }
 
+fn query_timeout() -> ProbeError {
+    error(
+        "FLYDIGI_RAW_TRANSPORT_TIMEOUT",
+        "no fresh matching command-10 reply within the bounded wait",
+    )
+}
+
 fn query_transport<T: RawTransport>(
     transport: &mut T,
     deadline: Instant,
     restoring: bool,
 ) -> std::result::Result<RawTransportState, ProbeError> {
+    query_transport_with_clock(transport, deadline, restoring, Instant::now)
+}
+
+fn query_transport_with_clock<T: RawTransport>(
+    transport: &mut T,
+    deadline: Instant,
+    restoring: bool,
+    mut now: impl FnMut() -> Instant,
+) -> std::result::Result<RawTransportState, ProbeError> {
     if !restoring && transport.cancelled() {
         return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
     }
+    if now() >= deadline {
+        return Err(query_timeout());
+    }
     transport.flush_queue()?;
+    if !restoring && transport.cancelled() {
+        return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
+    }
+    if now() >= deadline {
+        return Err(query_timeout());
+    }
     if restoring {
         transport.restore_query()?;
     } else {
@@ -546,26 +571,29 @@ fn query_transport<T: RawTransport>(
         if !restoring && transport.cancelled() {
             return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
         }
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(error(
-                "FLYDIGI_RAW_TRANSPORT_TIMEOUT",
-                "no fresh matching command-10 reply within the bounded wait",
-            ));
+        let before_read = now();
+        if before_read >= deadline {
+            return Err(query_timeout());
         }
         let wait = deadline
-            .saturating_duration_since(now)
+            .saturating_duration_since(before_read)
             .min(RAW_OBSERVE_READ_SLICE);
-        match transport.read_report(wait) {
+        let result = transport.read_report(wait);
+        let received = now();
+        if !restoring && transport.cancelled() {
+            return Err(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
+        }
+        match result {
+            Err(failure) if failure.code() != "FLYDIGI_GRIP_IO_TIMEOUT" => return Err(failure),
+            _ if received >= deadline => return Err(query_timeout()),
             Ok(frame) => {
                 if frame[..4] == [0x04, 0x5a, 0xa5, 0x10] {
                     return parse_transport_reply(&frame);
                 }
-                // Ignore EF input, ACKs and unrelated reports; the bounded
+                // Ignore EF input, ACKs and unrelated reports; the absolute
                 // deadline prevents an old/unmatched stream from extending it.
             }
-            Err(failure) if failure.code() == "FLYDIGI_GRIP_IO_TIMEOUT" => continue,
-            Err(failure) => return Err(failure),
+            Err(_) => {}
         }
     }
 }
@@ -763,6 +791,14 @@ pub(super) fn run_raw_observation<T: RawTransport>(
     transport: &mut T,
     observation: Duration,
 ) -> RawProbeReport {
+    run_raw_observation_with_clock(transport, observation, Instant::now)
+}
+
+fn run_raw_observation_with_clock<T: RawTransport>(
+    transport: &mut T,
+    observation: Duration,
+    mut now: impl FnMut() -> Instant,
+) -> RawProbeReport {
     let mut report = RawProbeReport::default();
     if transport.cancelled() {
         report.failure = Some(error(
@@ -861,7 +897,8 @@ pub(super) fn run_raw_observation<T: RawTransport>(
     }
 
     transport.observation_ready();
-    let started = Instant::now();
+    let started = now();
+    let deadline = started + observation;
     let mut recheck = started + Duration::from_millis(250);
     let mut last = None;
     loop {
@@ -869,19 +906,50 @@ pub(super) fn run_raw_observation<T: RawTransport>(
             report.failure = Some(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
             break;
         }
-        let elapsed = started.elapsed();
-        if elapsed >= observation {
+        let current = now();
+        if current >= deadline {
             break;
         }
-        if Instant::now() >= recheck {
+        if current >= recheck {
             if let Err(failure) = transport.revalidate() {
                 report.failure = Some(failure);
                 break;
             }
-            recheck = Instant::now() + Duration::from_millis(250);
+            // Configuration Manager/descriptor verification itself can
+            // consume the remaining observation interval.
+            let checked = now();
+            if checked >= deadline {
+                break;
+            }
+            recheck = checked + Duration::from_millis(250);
         }
-        let wait = (observation - elapsed).min(RAW_OBSERVE_READ_SLICE);
-        match transport.read_report(wait) {
+        if transport.cancelled() {
+            report.failure = Some(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
+            break;
+        }
+        let before_read = now();
+        if before_read >= deadline {
+            break;
+        }
+        let wait = deadline
+            .saturating_duration_since(before_read)
+            .min(RAW_OBSERVE_READ_SLICE);
+        let result = transport.read_report(wait);
+        let received = now();
+        if transport.cancelled() {
+            report.failure = Some(error("FLYDIGI_RAW_CANCELLED", "raw probe was cancelled"));
+            break;
+        }
+        match result {
+            // A hard I/O error is still a failure if Windows returns it
+            // after the deadline; never turn a disconnect into success.
+            Err(failure) if failure.code() != "FLYDIGI_GRIP_IO_TIMEOUT" => {
+                report.failure = Some(failure);
+                break;
+            }
+            // A read may return after its requested wait/cancel boundary.
+            // Do not count that packet or schedule another observation read.
+            _ if received >= deadline => break,
             Ok(frame) => {
                 if frame[..4] == [0x04, 0x5a, 0xa5, 0xef]
                     && let Some(decoded) = decode_v2(&frame)
@@ -889,14 +957,12 @@ pub(super) fn run_raw_observation<T: RawTransport>(
                     update_summary(&mut report.observation, &decoded, &mut last);
                 }
             }
-            Err(failure) if failure.code() == "FLYDIGI_GRIP_IO_TIMEOUT" => continue,
-            Err(failure) => {
-                report.failure = Some(failure);
-                break;
-            }
+            Err(_) => {}
         }
     }
-    let elapsed = started.elapsed();
+    // Report actual elapsed I/O drainage time honestly; the acceptance
+    // window above is fixed, even when Windows cleanup lasts longer.
+    let elapsed = now().saturating_duration_since(started);
     report.observation.elapsed_ms = elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
     report.observation.frames_per_second = if elapsed.is_zero() {
         0.0
@@ -1073,6 +1139,8 @@ mod tests {
         disappear_on_observation: bool,
         disappeared: bool,
         enable_not_applied: bool,
+        observing: bool,
+        observation_waits: Vec<Duration>,
     }
 
     impl FakeTransport {
@@ -1098,6 +1166,8 @@ mod tests {
                 disappear_on_observation: false,
                 disappeared: false,
                 enable_not_applied: false,
+                observing: false,
+                observation_waits: Vec::new(),
             }
         }
     }
@@ -1113,6 +1183,7 @@ mod tests {
             Ok(())
         }
         fn observation_ready(&mut self) {
+            self.observing = true;
             if let Some(state) = self.change_on_observation.take() {
                 self.state = state;
             }
@@ -1169,7 +1240,7 @@ mod tests {
             }
             Ok(())
         }
-        fn read_report(&mut self, _wait: Duration) -> std::result::Result<[u8; 32], ProbeError> {
+        fn read_report(&mut self, wait: Duration) -> std::result::Result<[u8; 32], ProbeError> {
             self.reads += 1;
             if self.disappeared
                 || self.fail_read
@@ -1187,6 +1258,9 @@ mod tests {
             }
             if let Some(frame) = self.queue.pop_front() {
                 return Ok(frame);
+            }
+            if self.observing {
+                self.observation_waits.push(wait);
             }
             if let Some(frame) = self.observation.pop_front() {
                 return Ok(frame);
@@ -1664,5 +1738,80 @@ mod tests {
         );
         assert_eq!(fake.state, changed);
         assert!(fake.writes.iter().all(|f| f[3] == 0x10));
+    }
+
+    #[test]
+    fn real_probe_six_second_deadline_rechecks_after_identity_and_rejects_late_input() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut fake = FakeTransport::new(safe_state());
+        // A valid sample at 5999ms is included, the following sample at
+        // exactly 6000ms is excluded, even when the caller requested 9s.
+        fake.observation.push_back(ds_frame(0, 0, 37, 0, 0));
+        fake.observation.push_back(ds_frame(0, 0, 255, 255, 0));
+        let mut times = [0, 5900, 5998, 5998, 5999, 5999, 5999, 6000, 6000].into_iter();
+        let report = run_raw_observation_with_clock(&mut fake, Duration::from_secs(9), || {
+            at(times.next().expect("unexpected observation clock read"))
+        });
+        assert!(times.next().is_none());
+        assert!(report.ok && report.final_state_verified);
+        assert_eq!(
+            fake.observation_waits,
+            [Duration::from_millis(2), Duration::from_millis(1)]
+        );
+        assert_eq!(report.observation.valid_frames, 1);
+        assert_eq!(report.observation.left_trigger_max, Some(37));
+        assert_eq!(report.observation.right_trigger_max, Some(0));
+        assert_eq!(report.observation.elapsed_ms, 6000);
+
+        // Identity verification itself used up the last 100ms. Not even a
+        // new read is allowed after the 6000ms boundary.
+        let mut fake = FakeTransport::new(safe_state());
+        fake.observation.push_back(ds_frame(0, 0, 1, 1, 0));
+        let mut times = [0, 5900, 6000, 6000].into_iter();
+        let report = run_raw_observation_with_clock(&mut fake, Duration::from_secs(6), || {
+            at(times.next().expect("unexpected observation clock read"))
+        });
+        assert!(times.next().is_none());
+        assert!(!report.ok && report.final_state_verified);
+        assert!(fake.observation_waits.is_empty());
+        assert_eq!(report.observation.valid_frames, 0);
+        assert_eq!(fake.observation.len(), 1);
+        assert_eq!(report.observation.elapsed_ms, 6000);
+        assert_eq!(report.failure.unwrap().code(), "FLYDIGI_RAW_NO_INPUT");
+
+        // A slow read returns after its own wait. We retain neither the
+        // late sample nor a fictional 6-second wall-clock completion.
+        let mut fake = FakeTransport::new(safe_state());
+        fake.observation.push_back(ds_frame(0, 0, 1, 1, 0));
+        let mut times = [0, 5900, 5999, 5999, 6005, 6005].into_iter();
+        let report = run_raw_observation_with_clock(&mut fake, Duration::from_secs(6), || {
+            at(times.next().expect("unexpected observation clock read"))
+        });
+        assert!(times.next().is_none());
+        assert!(!report.ok && report.final_state_verified);
+        assert_eq!(fake.observation_waits, [Duration::from_millis(1)]);
+        assert_eq!(report.observation.valid_frames, 0);
+        assert_eq!(report.observation.elapsed_ms, 6005);
+        assert_eq!(report.failure.unwrap().code(), "FLYDIGI_RAW_NO_INPUT");
+    }
+
+    #[test]
+    fn raw_query_absolute_deadline_rejects_late_reply_and_expired_submission() {
+        let t = Instant::now();
+        let deadline = t + Duration::from_millis(500);
+        let mut fake = FakeTransport::new(safe_state());
+        let result = query_transport_with_clock(&mut fake, deadline, false, || deadline);
+        assert_eq!(result.unwrap_err().code(), "FLYDIGI_RAW_TRANSPORT_TIMEOUT");
+        assert!(fake.writes.is_empty());
+
+        let mut fake = FakeTransport::new(safe_state());
+        let mut times = [0, 0, 499, 500].into_iter();
+        let result = query_transport_with_clock(&mut fake, deadline, true, || {
+            t + Duration::from_millis(times.next().unwrap())
+        });
+        assert!(times.next().is_none());
+        assert_eq!(result.unwrap_err().code(), "FLYDIGI_RAW_TRANSPORT_TIMEOUT");
+        assert_eq!(fake.writes, [build_raw_transport_query()]);
     }
 }
