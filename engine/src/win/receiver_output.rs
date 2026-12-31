@@ -1664,6 +1664,8 @@ pub(super) mod tests {
         let mut samples = 0u64;
         let mut requested = 0u32;
         let mut quiet_batches = 0u32;
+        let mut fresh_pcm_at = Vec::new();
+        let mut fresh_nonquiet_at = Vec::new();
         let amplitudes = [
             0.12, 0.30, 0.95, 0.18, 0.75, 0.45, 0.10, 0.85, 0.55, 0.23, 0.68,
         ];
@@ -1752,6 +1754,10 @@ pub(super) mod tests {
                     fresh_batches += 1;
                     samples += processed as u64;
                     last_capture = Some(now);
+                    fresh_pcm_at.push(now);
+                    if !quiet {
+                        fresh_nonquiet_at.push(now);
+                    }
                 }
                 if let Some(source_at) = source_at {
                     pending = Some(pending.map_or(source_at, |old| old.min(source_at)));
@@ -1806,12 +1812,28 @@ pub(super) mod tests {
             .iter()
             .map(|v| v.1.duration_since(start).as_secs())
             .collect();
+        let quiet_clear = r.writes.iter().position(|w| {
+            w.0.is_zero() && (at(QUIET_START)..=at(QUIET_START + 250)).contains(&w.1)
+        });
+        let has_fresh_pcm =
+            |times: &[Instant], stamp: Instant| {
+                times.iter().rev().find(|&&t| t <= stamp).is_some_and(|&t| {
+                    stamp.saturating_duration_since(t) < Duration::from_millis(50)
+                })
+            };
         let max_gap = writes
             .windows(2)
-            // A declared, genuinely silent PCM window is intentionally not
-            // an active-output starvation interval. All other active gaps
-            // stay subject to the original 250ms maximum.
-            .filter(|w| !(silence_window && w[0].1 < at(QUIET_END) && w[1].1 >= at(QUIET_END)))
+            // Exempt only the exact pair straddling a real quiet clear and
+            // the declared silence window, with fresh accepted PCM at both
+            // ends. A missing early/late active span is not silence.
+            .filter(|w| {
+                !(silence_window
+                    && quiet_clear.is_some_and(|i| w[0].1 <= r.writes[i].1)
+                    && w[0].1 >= at(QUIET_START - 250)
+                    && (at(QUIET_END)..=at(QUIET_END + 250)).contains(&w[1].1)
+                    && has_fresh_pcm(&fresh_pcm_at, w[0].1)
+                    && has_fresh_pcm(&fresh_nonquiet_at, w[1].1))
+            })
             .map(|w| w[1].1.duration_since(w[0].1))
             .max()
             .unwrap_or_default();
@@ -1856,22 +1878,19 @@ pub(super) mod tests {
             // Mirror the accepted real case's quiet interval and later
             // dynamic output, without using any of its recorded PCM.
             assert_eq!(quiet_batches, (QUIET_END - QUIET_START) as u32 / 10);
+            let quiet_zero_index = quiet_clear.expect("silent PCM must clear the original owner");
+            // Once the zero is written, forbid *any* later nonzero through
+            // the entire quiet interval, including the release window.
             assert!(
-                r.writes
+                !r.writes[quiet_zero_index + 1..]
                     .iter()
-                    .any(|w| w.0.is_zero()
-                        && (at(QUIET_START)..=at(QUIET_START + 250)).contains(&w.1))
+                    .any(|w| { !w.0.is_zero() && w.1 < at(QUIET_END) }),
+                "silent owner replayed nonzero after clear"
             );
-            assert!(
-                !writes
-                    .iter()
-                    .any(|w| (at(QUIET_START + 250)..at(QUIET_END)).contains(&w.1))
-            );
-            assert!(
-                writes
-                    .iter()
-                    .any(|w| (at(QUIET_END)..=at(QUIET_END + 250)).contains(&w.1))
-            );
+            assert!(writes.iter().any(|w| {
+                (at(QUIET_END)..=at(QUIET_END + 250)).contains(&w.1)
+                    && has_fresh_pcm(&fresh_nonquiet_at, w.1)
+            }));
             let late_distinct: HashSet<_> = writes
                 .iter()
                 .filter(|w| w.1 >= at(21_000))
