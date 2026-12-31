@@ -17,11 +17,11 @@ bt-haptics-engine --flydigi-ds-mock-v1 <mock-map-name> <parent-pid> <parent-birt
 padlink --flydigi-ds-mock-loopback <verified-libVIIPER.dll> <bt-haptics-engine.exe> --confirm-driverless-software-loopback
 ```
 
-固定校验 DLL SHA256 `6BBB42AD59D633EC48744DBF373DCBFAB323C9A338921BC0CA3D6C92332FB8B3`，明确 `Viiper::start(..., false)`（服务仅本地动态端口，auto-attach disabled），发送 `send_gated(..., false)` 并丢弃反馈，不经过北通原生设备输出。
+固定校验 DLL SHA256 `6BBB42AD59D633EC48744DBF373DCBFAB323C9A338921BC0CA3D6C92332FB8B3`，明确 `Viiper::start(..., false)`（服务仅本地动态端口，auto-attach disabled），不经过北通原生设备输出。早期输入回环仅 `send_gated(..., false)` 并丢弃反馈；下述 E 阶段在同一 attach=false 会话加入受限反馈预览，不授权任何真实机械控制。
 
 固定脚本的九个独立 **33 字节** ASB oracle：中性 → 标准按键/方向（同时注入 M/Home/传感器位，确认不映射）→ LT37 单侧 → RT211 单侧 → 四轴极值及 LT255/RT1 → B+LT119 保持 → 停发直到实际非零状态过期中性 → View+RT173 恢复 → 在仍新鲜时断开并中性、终态连续检查三次。结束前再次提交中性，检查软件 bridge 与 producer 正常结束。
 
-独立验收：engine 197 单元、PadLink 67 单元 + 5 集成；真实本机 driverless 回环输出 `exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls=3` 和 PASS。该结果只证明合成输入至软件桥，**不等同真机 DS5 识别或游戏反馈**。
+早期独立验收：engine 197 单元、PadLink 67 单元 + 5 集成；真实本机 driverless 回环输出 `exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls=3` 和 PASS。该结果只证明合成输入至软件桥，**不等同真机 DS5 识别或游戏反馈**。
 
 ## 后续实际验证
 
@@ -36,3 +36,20 @@ padlink --flydigi-ds-mock-loopback <verified-libVIIPER.dll> <bt-haptics-engine.e
 实际 ASB type1 传统HID、type2 native energy、type3/4 后置感应PCM（speaker尾部排除）分别保留独立 freshness/sequence；Flydigi 预览 native-first，PCM新鲜零也是权威，过期才选energy/HID；明确同epoch补充最多20%幅值，取max非叠加，切来源先50ms软件零屏障且必须新帧，所有输出0..64；同epoch PCM反向/重复过期后也拒绝。静态wall仅提取独立有限机械意图（stroke≤192/resistance≤64），无强制、复杂pulse/触发振动映射，120ms失效，真实机械正常/有限Race仍未验证；已有fake机械生命周期≤400ms清已管理侧，不把预览当硬件。
 
 DSH请求 f9c3e9a9-00ac-4fd3-8746-325eb512a75a 部分软件后，Astra 补齐同owner恢复一次、stale非EF、独立力反馈与源世代，以及实际ASB帧的driverless loopback自测。原北通Feedback::grips/default不变。没有真实raw/0x51/设备、驱动/USBIP attach动作。实际飞智DS输入（独立LT/RT）、虚拟物理设备/游戏回传、机械、体感触摸仍需用户后续单独授权和验收。
+
+## E：同一 owner 的输入、反馈和关闭（仅软件）
+
+复用原 `RawSession<SyntheticRawTransport>`、`DsInput`、ASB14 解析器、`FlydigiNativeFusion` 和原 VIIPER 交换。不是单独运行另一套假反馈 owner：标准输入仍通过实际 33B ASB 软件交换，固定合成 ASB 反馈直接进入这次 bridge 的实际 `Feedback::accept`。该输入和预览共享 `FlydigiPreviewSession` 的单一 epoch。不执行第三方游戏、真实反馈或物理 sink。
+
+- Rear PCM（包含有效零）优先于 native energy，再到传统 HID；每侧独立、握把预览峰值 64/255，显式同 epoch 补充仍独立≤20%，绝不把扳机意图映射到握把。
+- 只有原始 0x01/0x11 明确简单静态阻力请求可显示受限 wall preview。0x21 稀疏/变力 zones、0x22（即使北通 decoder 可近似为 wall）、其他复杂/动态/未知原类型均标为不支持；Off 清除。北通原 Effect 解码和物理输出策略不变。RGB、有效黑色和 release 是虚拟颜色预览，**不发物理灯色/NVM/力反馈报告**。
+- 输入过期 120ms 时中性并撤销所有角色。恢复要有新的有效输入，原 bridge 的 pre-arm flush 使用此前中性输入；首个完整交换全部反馈角色丢弃。之后仍要求新的独立时间戳与 50ms 屏障。来源切换的新握把样本不能续期旧机械、旧灯色或旧补充；同一 owner 的 PCM 序号高水位保留，不重放此前已经接受的帧。断联终态不可恢复，关闭先撤销输入和预览、再次提交中性，再收回原软件 owner；合成 producer 发布断联后才进行同一 RawSession 的 flags 还原，恢复失败仍为错误。
+- ASB14 为 ABI 版本，并非固定 14B 数据包。反馈 envelope 仅含类型/长度及对应 payload（例如 type1 HID 30B）；PCM 有序号但无可信游戏 PID/原始游戏采集时钟。此处只按实际软件交换的接收边界和已验证输入 owner 管理新鲜度；**不能据此证明实际游戏来源身份、USB/无线硬实时归零或真实虚拟 DS 驱动闭环**。后续实际接入需独立验证，保持现有 gate。
+
+RC27 后本阶段真实 release driverless 回环连续 3/3 通过（已固定 DLL SHA256）；九阶段原 oracle 和三次终态检查全部保留，新增 marker：
+
+```text
+FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true fresh_recovery=true terminal_no_rearm=true hardware_output=false
+```
+
+PadLink 76 单元 + 5 CLI 集成全部通过，另覆盖输入/角色撤销、旧批次与 PCM 重放、实际原始复杂类型拒绝。仍然没有真实 HID/raw 观测、飞智 DS 真机挂载、游戏触觉/灯光、扳机机械力或无线 DS 验证。不能替代这些独立验收。

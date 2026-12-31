@@ -326,6 +326,9 @@ pub struct Feedback {
     frames: u64,
     lightbar: Lightbar,
     lightbar_at: Option<Instant>,
+    // Last accepted lightbar request (including identical colors), for the
+    // independent Flydigi preview epoch only. North's change-age is unchanged.
+    flydigi_lightbar_at: Option<Instant>,
     lightbar_conflicts: u64,
     native_priority: bool,
     grip_source: u8,
@@ -346,6 +349,9 @@ pub struct FlydigiFeedbackSources {
     pub at: [Option<Instant>; 3], // PCM, energy, HID, each independent
     pub mechanical: [Option<crate::flydigi_fusion::ForceIntent>; 2],
     pub mechanical_at: [Option<Instant>; 2],
+    pub unsupported_mechanical: [Option<u8>; 2],
+    pub lightbar: Lightbar,
+    pub lightbar_at: Option<Instant>,
 }
 
 impl Default for Feedback {
@@ -369,6 +375,7 @@ impl Default for Feedback {
             frames: 0,
             lightbar: Lightbar::None,
             lightbar_at: None,
+            flydigi_lightbar_at: None,
             lightbar_conflicts: 0,
             native_priority: false,
             grip_source: 0,
@@ -568,6 +575,7 @@ impl Feedback {
                 // Lightbar flags are orthogonal to triggers and rumble: an
                 // invalid flag combination must never overwrite a valid color.
                 if p[1] & 0x08 != 0 {
+                    self.flydigi_lightbar_at = Some(now);
                     if p[1] & 0x04 != 0 {
                         self.lightbar_conflicts += 1;
                     }
@@ -576,6 +584,7 @@ impl Feedback {
                         self.lightbar_at = Some(now);
                     }
                 } else if p[1] & 0x04 != 0 {
+                    self.flydigi_lightbar_at = Some(now);
                     let next = Lightbar::Rgb(p[27], p[28], p[29]);
                     if self.lightbar != next {
                         self.lightbar = next;
@@ -704,6 +713,10 @@ impl Feedback {
                 if !self.gate
                     || !self.armed
                     || self.flush
+                    // A North zone/range approximation is not an APEX5 wall.
+                    // Only the explicit legacy simple resistance requests may
+                    // be shown as a limited static preview, never executed.
+                    || !t.raw.is_some_and(|raw| matches!(raw[0], 1 | 0x11))
                     || cmd[0] != 1
                     || cmd[2] == 0
                     || !t.at.is_some_and(|at| {
@@ -718,6 +731,23 @@ impl Feedback {
                     resistance: cmd[2].min(64),
                 })
             }),
+            unsupported_mechanical: std::array::from_fn(|i| {
+                let t = &self.triggers[i];
+                let raw = t.raw?;
+                // Preserve the request's actual type for diagnosis instead of
+                // silently flattening a sparse/variable/dynamic effect.
+                (self.gate
+                    && self.armed
+                    && !self.flush
+                    && !matches!(raw[0], 0 | 1 | 5 | 0x11)
+                    && t.at.is_some_and(|at| {
+                        now.checked_duration_since(at)
+                            .is_some_and(|age| age < Duration::from_millis(120))
+                    }))
+                .then_some(raw[0])
+            }),
+            lightbar: self.lightbar,
+            lightbar_at: self.flydigi_lightbar_at,
         }
     }
     pub fn levels(

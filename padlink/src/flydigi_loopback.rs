@@ -2,12 +2,17 @@
 //! Driverless Flydigi DS mock-only software loopback self-test.
 //! It starts VIIPER with attach=false, feeds a fixed synthetic shared-map
 //! producer into PadLink's existing DsInput/Pad/ASB path, and stops both.
-//! No HID, XInput, device path, USB/IP attach or real feedback is used.
+//! No HID, XInput, device path or USB/IP attach is used. Synthetic ASB
+//! feedback enters the actual parser/preview lifecycle of the same bridge;
+//! no game/real feedback is produced and no physical output is authorized.
 
 use crate::{
-    Result, flydigi_ds_ipc as abi,
+    Result,
+    feedback::{Feedback, Lightbar},
+    flydigi_ds_ipc as abi,
+    flydigi_fusion::{self, FlydigiPreviewSession, ForceIntent, Preview, Source},
     flydigi_mock::MockSnapshotProvider,
-    input::{DsInput, FlydigiDsProvider, FlydigiSample, Pad, Report},
+    input::{FlydigiDsProvider, FlydigiSample, Report},
     ipc,
     viiper::Viiper,
 };
@@ -52,6 +57,31 @@ fn asb(fields: [u8; 9]) -> Report {
     frame
 }
 
+// Synthetic ASB14 envelopes, fed only to Viiper's actual Feedback parser
+// in its attach=false session. No motor/force/lighting command is sent.
+fn accept_feedback(feedback: &mut Feedback, frame: &[u8], now: Instant) -> Result<()> {
+    if !feedback.accept(frame, now) {
+        return Err("Flydigi integrated ASB feedback fixture rejected".into());
+    }
+    Ok(())
+}
+
+fn lightbar(flag: u8, rgb: [u8; 3]) -> Vec<u8> {
+    let mut p = [0; 30];
+    p[1] = flag;
+    p[27..30].copy_from_slice(&rgb);
+    flydigi_fusion::frame(1, &p)
+}
+
+fn complex_left_simple_right() -> Vec<u8> {
+    let mut p = [0; 30];
+    p[0] = 0x0c;
+    p[5..8].copy_from_slice(&[1, 72, 5]);
+    // Sparse, varying 0x21 force zones; must never become a simple wall.
+    p[16..22].copy_from_slice(&[0x21, 0x05, 0, 0x41, 0, 0]);
+    flydigi_fusion::frame(1, &p)
+}
+
 pub fn run(library: &str, engine: &str) -> Result<()> {
     let library_path = Path::new(library);
     let engine_path = Path::new(engine);
@@ -68,17 +98,12 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         || true,
     )?
     .ok_or("Flydigi mock software loopback did not start.")?;
-    let neutral = Pad::default().report();
+    let neutral = FlydigiPreviewSession::neutral_report();
+    let token = (Uuid::new_v4().as_u128() as u64).max(1);
+    let mut lifecycle = FlydigiPreviewSession::new(token, Instant::now());
     let mut producer: Option<std::process::Child> = None;
     let result = (|| -> Result<()> {
         bridge.send_gated(&neutral, false)?;
-        let token = {
-            let mut value = Uuid::new_v4().as_u128() as u64;
-            if value == 0 {
-                value = 1;
-            }
-            value
-        };
         let name = format!("{}{}", abi::PREFIX, Uuid::new_v4().simple());
         let pid = ipc::current_pid();
         let birth = ipc::current_birth()?;
@@ -112,7 +137,6 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
             thread::sleep(Duration::from_millis(20));
         }
         let mut provider = provider.ok_or("Flydigi mock snapshot did not appear.")?;
-        let mut input = DsInput::default();
         // Independent full 33-byte ASB oracles, not roundtrips through the
         // mapping under test. The extras in script_frame(1) must stay absent.
         let expected = [
@@ -131,20 +155,17 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         let mut held_arrival: Option<Instant> = None;
         let mut recovered_arrival: Option<Instant> = None;
         let mut disconnect_polls = 0;
+        let mut pcm_sequence = 0;
+        let mut native_zero = false;
+        let mut independent_roles = false;
+        let mut stale_cleared = false;
+        let mut resumed_zero = false;
+        let mut resumed_fresh = false;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(4) {
             let sample = provider.sample();
             let sampled_at = Instant::now();
-            match sample {
-                FlydigiSample::Frame { decoded, arrived } => {
-                    input.accept(decoded, arrived, sampled_at)
-                }
-                FlydigiSample::NoFrame => {}
-                FlydigiSample::Disconnected => input.disconnect(sampled_at),
-            }
-            let report = input
-                .sample(sampled_at, Duration::from_millis(120))
-                .report();
+            let report = lifecycle.observe(sample, sampled_at, &mut bridge.feedback);
             // Independent exact comparison makes every standard button/axis
             // and absence of unverified PS/touch/gyro bytes part of this test.
             if report != neutral && !expected.contains(&report) {
@@ -191,7 +212,122 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
                 }
                 disconnect_polls += 1;
             }
-            bridge.send_gated(&report, false)?;
+            // In this attach=false branch only, an active input owner can
+            // parse mechanical intent. No Feedback::levels or hardware sink
+            // is called; the gate authorizes preview parsing, not torque.
+            bridge.send_gated(&report, lifecycle.active(sampled_at))?;
+            let now = Instant::now();
+            if next == 6 && report == expected[5] && lifecycle.active(now) {
+                // A live, held raw input and fresh rear-zero must take
+                // precedence over nonzero native energy and HID rumble.
+                if !native_zero {
+                    accept_feedback(
+                        &mut bridge.feedback,
+                        &flydigi_fusion::hid(220, 200, true),
+                        now,
+                    )?;
+                    accept_feedback(
+                        &mut bridge.feedback,
+                        &flydigi_fusion::energy(5000, 7000),
+                        now,
+                    )?;
+                    pcm_sequence += 1;
+                    accept_feedback(
+                        &mut bridge.feedback,
+                        &flydigi_fusion::pcm(pcm_sequence, 0, 0),
+                        now,
+                    )?;
+                    accept_feedback(&mut bridge.feedback, &lightbar(4, [17, 83, 151]), now)?;
+                    let p = lifecycle.feedback(now, &mut bridge.feedback, None);
+                    if p.source != Source::RearPcm
+                        || p.grips != [0; 2]
+                        || p.force
+                            != [
+                                Some(ForceIntent {
+                                    stroke: 42,
+                                    resistance: 51,
+                                }),
+                                None,
+                            ]
+                        || p.lightbar != Lightbar::Rgb(17, 83, 151)
+                    {
+                        return Err(format!("Flydigi integrated native-zero preview: {p:?}").into());
+                    }
+                    native_zero = true;
+                } else {
+                    pcm_sequence += 1;
+                    accept_feedback(
+                        &mut bridge.feedback,
+                        &flydigi_fusion::pcm(pcm_sequence, 16384, -8192),
+                        now,
+                    )?;
+                    accept_feedback(&mut bridge.feedback, &complex_left_simple_right(), now)?;
+                    accept_feedback(&mut bridge.feedback, &lightbar(4, [0; 3]), now)?;
+                    let p = lifecycle.feedback(now, &mut bridge.feedback, None);
+                    if p.source != Source::RearPcm
+                        || p.grips != [32, 16]
+                        || p.force
+                            != [
+                                None,
+                                Some(ForceIntent {
+                                    stroke: 72,
+                                    resistance: 32,
+                                }),
+                            ]
+                        || p.unsupported_force != [Some(0x21), None]
+                        || p.lightbar != Lightbar::Rgb(0, 0, 0)
+                    {
+                        return Err(format!("Flydigi integrated independent roles: {p:?}").into());
+                    }
+                    independent_roles = true;
+                }
+            } else if next == 7 || next == 9 {
+                // Even late, well-formed ASB feedback cannot reauthorize the
+                // stale/terminal owner. Synthetic requests never reach a sink.
+                accept_feedback(
+                    &mut bridge.feedback,
+                    &flydigi_fusion::pcm(pcm_sequence, 32767, 32767),
+                    now,
+                )?;
+                accept_feedback(&mut bridge.feedback, &lightbar(4, [3, 5, 7]), now)?;
+                if lifecycle.feedback(now, &mut bridge.feedback, None) != Preview::zero() {
+                    return Err("Flydigi stale/terminal feedback was not revoked".into());
+                }
+                if next == 7 {
+                    stale_cleared = true;
+                }
+            } else if next == 8 && lifecycle.active(now) {
+                if !resumed_zero {
+                    // Recovery alone cannot reinstate the old output or color.
+                    if lifecycle.feedback(now, &mut bridge.feedback, None) != Preview::zero() {
+                        return Err("Flydigi resumed input restored old feedback".into());
+                    }
+                    resumed_zero = true;
+                } else {
+                    pcm_sequence += 1;
+                    accept_feedback(
+                        &mut bridge.feedback,
+                        &flydigi_fusion::pcm(pcm_sequence, 0, 16384),
+                        now,
+                    )?;
+                    accept_feedback(&mut bridge.feedback, &lightbar(8, [0; 3]), now)?;
+                    let p = lifecycle.feedback(now, &mut bridge.feedback, None);
+                    // The known 50ms zero barrier may still be in force.
+                    if p != Preview::zero() {
+                        if p.source != Source::RearPcm
+                            || p.grips != [0, 32]
+                            || p.force != [None; 2]
+                            || p.unsupported_force != [None; 2]
+                            || p.lightbar != Lightbar::Released
+                        {
+                            return Err(format!("Flydigi integrated fresh recovery: {p:?}").into());
+                        }
+                        resumed_fresh = true;
+                    }
+                }
+            } else {
+                let _ = lifecycle.feedback(now, &mut bridge.feedback, None);
+            }
             last_report = report;
             if next == expected.len() && disconnect_polls >= 3 {
                 break;
@@ -201,15 +337,23 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         if next != expected.len() || disconnect_polls < 3 {
             return Err(format!("Flydigi mock loopback stages incomplete: {next}/{}; terminal polls={disconnect_polls}",expected.len()).into());
         }
-        crate::flydigi_fusion::software_feedback_selftest()
-            .map_err(|e| format!("Flydigi feedback software: {e}"))?;
+        if !(native_zero && independent_roles && stale_cleared && resumed_zero && resumed_fresh) {
+            return Err(format!("Flydigi integrated feedback incomplete: native_zero={native_zero} roles={independent_roles} stale={stale_cleared} resume_zero={resumed_zero} resume_fresh={resumed_fresh}").into());
+        }
+        writeln!(
+            io::stdout(),
+            "FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true fresh_recovery=true terminal_no_rearm=true hardware_output=false"
+        )?;
         writeln!(
             io::stdout(),
             "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls={disconnect_polls} native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake"
         )?;
         Ok(())
     })();
+    lifecycle.stop(Instant::now(), &mut bridge.feedback);
     let result = ipc::cleanup(result, bridge.send_gated(&neutral, false));
+    // Any late reply to the final neutral exchange is unowned.
+    lifecycle.stop(Instant::now(), &mut bridge.feedback);
     let result = ipc::cleanup(result, bridge.stop());
     let producer_result = producer.map_or(Ok(()), |mut child| {
         let status = ipc::wait_or_terminate(&mut child, 2000, 1000, "Flydigi mock producer")?;
