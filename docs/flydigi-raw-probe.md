@@ -50,3 +50,8 @@ bt-haptics-engine --flydigi-raw-observation-probe-v1 `
 RC28 后 raw-only 安全修订覆盖 Bounded CLI 与 RawSession 同一恢复核验：合成故障注入验证 500ms 查询到期不发送/不采用迟到回复，实际观察 5999ms 样本接受、6000ms 等于截止和 6005ms 迟到样本拒绝，长身份核验后不再读；已知其他 flag/holder 改变、畸形查询及设备消失均不清 raw。原 raw 已开、开启未真正应用时不发送恢复写。**软件回归不等同真实设备验证，独立 lab-raw-probe 候选仍需单独构建、查证来源及用户许可；普通/daily/receiver-lab 不增加此特性。**
 
 后续命令栅栏回归还覆盖真实 WriteFile 前软件 guard（499ms 尚余1ms，500/501ms及不足1ms不提交）、一个已提交0x10的迟到/畸形/短写/未确认取消导致同owner永久禁止重发、0x11失败迟到应用、完整写但无确认效果、启用前完整flags变化、单次新鲜授权及RawSession析构无复投。协议没有 nonce 或原子 compare-and-set；软件只允许一个明确未决查询，不假称能识别固件未声明的重复回包，也不能保证设备在USB事务之间不改变状态。任何不确定结果均不能作为真机功能验证；保持原设备状态并请用户按正常官方流程恢复，不自动执行修复写。
+
+
+## 独立构建与验收（无硬件操作）
+
+先冻结精确提交并使用独立本地源码工作树；在其根执行 `tools/build-raw-probe.ps1 -ExpectedCommit <40位提交SHA> -OutputRoot <独立全新普通本地目录>`。脚本严格离线/locked，唯一 `--no-default-features --features lab-raw-probe`；串行软件测试和strict Clippy，两个独立release target的x64 PE、互斥静态标记及SHA完全相同才生成raw-engine-build-info.json。清单绑定唯一特性、来源commit/clean、锁文件、实际文件名/哈希/大小和无硬件日志证明。该程序本身绝不执行（包括空参数），不复制到任何玩家构建、根EXE、GitHub Release或用户设备记录目录。普通、日用、接收器实验的实际引擎还必须以静态PE门禁验证raw-disabled标记且没有raw独占READY/确认/报告字段。
