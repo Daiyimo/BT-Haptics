@@ -25,6 +25,11 @@ const IDENTITY_RECHECK: Duration = Duration::from_millis(250);
 pub(super) trait OutputTransport {
     fn verify_info(&mut self) -> std::result::Result<DeviceInfo, ProbeError>;
     fn revalidate(&mut self) -> std::result::Result<(), ProbeError>;
+    /// Cheap, nonblocking owner liveness beyond the periodic identity check.
+    /// Wireless monitor failure is terminal even for unchanged/steady output.
+    fn health(&mut self, _now: Instant) -> std::result::Result<(), ProbeError> {
+        Ok(())
+    }
     fn write_grip(
         &mut self,
         level: GripLevel,
@@ -225,7 +230,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
         if info.device_type != 128 || info.firmware != [7, 0, 4, 5] {
             return Err(error(
                 "FLYDIGI_GRIP_SESSION_FIRMWARE",
-                "continuous grip is limited to the verified wired Apex 5 type 128 firmware 7.0.4.5",
+                "continuous grip requires the exact APEX 5 type 128 firmware 7.0.4.5 and its independently verified transport",
             ));
         }
         Ok(Self {
@@ -432,6 +437,10 @@ impl<O: OutputTransport> DirectGripSession<O> {
             self.neutralize(now);
         }
         if self.state != SessionState::Running {
+            return;
+        }
+        if let Err(failure) = self.owner.health(now) {
+            self.fault_and_zero(failure);
             return;
         }
         if now.saturating_duration_since(self.last_validation_at) >= IDENTITY_RECHECK {

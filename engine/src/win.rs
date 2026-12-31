@@ -162,6 +162,32 @@ fn dispatch() -> Result<()> {
     }
     if args
         .first()
+        .is_some_and(|arg| arg == "--flydigi-receiver-grip-v1")
+    {
+        #[cfg(not(feature = "lab-receiver-grip"))]
+        return Err("Wireless continuous validation is disabled in production".into());
+        #[cfg(feature = "lab-receiver-grip")]
+        {
+            if args.get(1).is_some_and(|arg| arg == "--software-self-test") && args.len() == 2 {
+                return direct_vendor::receiver_grip::continuous_software_self_test();
+            }
+            return match args.as_slice(){
+                [_,name,parent,product,path,mapped,container,lease_name,token,parent_birth,confirm,source,rest @ ..]
+                    if confirm=="--confirm-wireless-continuous-validation" => {
+                    let source=match (source.as_str(),rest){
+                        ("system",[])=>flydigi_direct::FlydigiSource::System,
+                        ("process",[id]) if !id.is_empty()=>flydigi_direct::FlydigiSource::Process(id.clone()),
+                        _=>return Err("Wireless validation requires explicit system or process audio".into()),
+                    };
+                    flydigi_direct::run_receiver(name,parent.parse()?,self::product(product)?,path,mapped,container,
+                        lease_name,u64::from_str_radix(token,16)?,parent_birth.parse()?,source)
+                },
+                _=>Err("Usage: --flydigi-receiver-grip-v1 NAME PARENT_PID PRODUCT_ID VENDOR_PATH MAPPED_IG_PATH CONTAINER LEASE_NAME TOKEN_HEX PARENT_BIRTH --confirm-wireless-continuous-validation system|process TARGET".into()),
+            };
+        }
+    }
+    if args
+        .first()
         .is_some_and(|arg| arg == "--flydigi-grip-preflight-v1")
     {
         return match args.as_slice() {

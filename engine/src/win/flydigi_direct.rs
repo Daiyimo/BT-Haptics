@@ -12,8 +12,8 @@
 
 use super::apex_ring::ApexRing;
 use super::direct_grip::{
-    DirectGripOwnerFactory, DirectGripSession, GripSessionConfig, GripTarget, SessionGate,
-    SessionState,
+    DirectGripOwnerFactory, DirectGripSession, GripOwnerFactory, GripSessionConfig, GripTarget,
+    SessionGate, SessionState,
 };
 use super::flydigi_front::FlydigiFront;
 use super::ipc::{Handle, Session};
@@ -45,6 +45,9 @@ fn source_fresh(source_at: Instant, now: Instant, max_age: Duration) -> bool {
         .is_some_and(|age| age < max_age)
 }
 
+fn validation_window_open(deadline: Option<Instant>, now: Instant) -> bool {
+    deadline.is_none_or(|until| now < until)
+}
 enum ActiveCapture {
     Wasapi(super::audio::Capture, u8),
     Ring(ApexRing),
@@ -230,6 +233,75 @@ pub(super) fn run(
     parent_birth: u64,
     source: FlydigiSource,
 ) -> super::Result<()> {
+    run_with_factory(
+        name,
+        parent,
+        product,
+        path,
+        container,
+        lease_name,
+        token,
+        parent_birth,
+        source,
+        &mut DirectGripOwnerFactory,
+        GripSessionConfig::default(),
+        None,
+    )
+}
+
+#[cfg(feature = "lab-receiver-grip")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_receiver(
+    name: &str,
+    parent: u32,
+    product: u16,
+    path: &str,
+    mapped: &str,
+    container: &str,
+    lease_name: &str,
+    token: u64,
+    parent_birth: u64,
+    source: FlydigiSource,
+) -> super::Result<()> {
+    if !matches!(&source, FlydigiSource::System | FlydigiSource::Process(_)) {
+        return Err("Wireless validation permits only explicit system or process audio".into());
+    }
+    let mut factory = super::direct_vendor::receiver_grip::ReceiverFactory::new(mapped);
+    let config = GripSessionConfig {
+        max_level: super::direct_vendor::LOW_LEVEL,
+        ..Default::default()
+    };
+    run_with_factory(
+        name,
+        parent,
+        product,
+        path,
+        container,
+        lease_name,
+        token,
+        parent_birth,
+        source,
+        &mut factory,
+        config,
+        Some(Duration::from_secs(30)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_factory<F: GripOwnerFactory>(
+    name: &str,
+    parent: u32,
+    product: u16,
+    path: &str,
+    container: &str,
+    lease_name: &str,
+    token: u64,
+    parent_birth: u64,
+    source: FlydigiSource,
+    factory: &mut F,
+    config: GripSessionConfig,
+    validation_limit: Option<Duration>,
+) -> super::Result<()> {
     if product != 0x2501
         || !crate::flydigi_lease::valid_pair(name, lease_name, token)
         || parent_birth == 0
@@ -313,13 +385,13 @@ pub(super) fn run(
         true,
     );
     let mut grip = DirectGripSession::start_with_factory(
-        &mut DirectGripOwnerFactory,
+        factory,
         GripTarget {
             path: path.to_owned(),
             container_hex: container.to_owned(),
         },
         initial_gate,
-        GripSessionConfig::default(),
+        config,
         Instant::now(),
     )?;
     let run_result = (|| -> super::Result<()> {
@@ -373,6 +445,10 @@ pub(super) fn run(
             // Do not play a frame from before the current output epoch.
             receiver.clear().map_err(|_| "FLYDIGI_DIRECT_TELEMETRY")?;
         }
+        if validation_limit.is_some() {
+            super::report::control("FLYDIGI_RECEIVER_VALIDATION_READY".into())?;
+        }
+        let validation_deadline = validation_limit.map(|span| Instant::now() + span);
         super::report::control("READY".into())?;
         if let ActiveCapture::Telemetry(receiver) = &mut active {
             let mut last = settings;
@@ -496,6 +572,9 @@ pub(super) fn run(
         let mut report_at = Instant::now();
         let mut rate_started = Instant::now();
         while !session.wait_for_audio_or_stop(active.ready_event(), super::POLL_MS)? {
+            if !validation_window_open(validation_deadline, Instant::now()) {
+                break;
+            }
             let settings = session.settings(0)?;
             let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
                 return Err("FLYDIGI_DIRECT_LEASE".into());
@@ -699,7 +778,7 @@ pub(super) fn run(
             let source_expired = source_at.is_none_or(|at| !source_fresh(at, now, source_budget));
             let levels = layers.output_with_age(
                 after_settings.grip,
-                super::direct_vendor::MAX_SESSION_LEVEL,
+                config.max_level,
                 style,
                 if source_expired {
                     Duration::from_millis(50)
@@ -712,6 +791,9 @@ pub(super) fn run(
             let expected_generation = snapshot.endpoint_generation;
             let expected_settings = after_settings;
             let mut authorize = || {
+                if !validation_window_open(validation_deadline, Instant::now()) {
+                    return false;
+                }
                 if process_target
                     .as_ref()
                     .is_some_and(|target| target.exited())
@@ -735,7 +817,10 @@ pub(super) fn run(
                     expected_generation,
                     expected_settings,
                     false,
-                )
+                ) && validation_window_open(validation_deadline, Instant::now())
+                    && (validation_deadline.is_none()
+                        || source_at
+                            .is_some_and(|at| source_fresh(at, Instant::now(), source_budget)))
             };
             if grip.on_quantized_authorized(now, levels[0], levels[1], fresh, &mut authorize) {
                 layers.consume_peaks();
@@ -810,6 +895,21 @@ mod source_age_tests {
         assert!(!telemetry_controls_equal(&a, &b));
     }
 
+    #[test]
+    fn receiver_validation_deadline_is_terminal_at_boundary() {
+        let start = Instant::now();
+        let end = start + Duration::from_secs(30);
+        assert!(validation_window_open(None, end));
+        assert!(validation_window_open(
+            Some(end),
+            end - Duration::from_millis(1)
+        ));
+        assert!(!validation_window_open(Some(end), end));
+        assert!(!validation_window_open(
+            Some(end),
+            end + Duration::from_millis(1)
+        ));
+    }
     #[test]
     fn absolute_source_window_not_extended_by_latest_arrival() {
         let t = Instant::now();

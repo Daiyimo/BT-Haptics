@@ -5,6 +5,11 @@
 //! SDL release-3.4.0 V2 rumble; ApexSenseBridge #47 actual Windows receiver.
 //! A command reply is not proof of physical output or physical neutralization.
 use super::*;
+use crate::win::direct_grip::{
+    DirectGripSession, GripSessionConfig, OutputTransport, SessionGate, SessionState,
+};
+#[cfg(feature = "lab-receiver-grip")]
+use crate::win::direct_grip::{GripOwnerFactory, GripTarget};
 
 const CMD_UID: u8 = 4;
 const INPUT_TTL: Duration = Duration::from_millis(250);
@@ -48,16 +53,19 @@ fn uid_response(f: &[u8; REPORT_BYTES]) -> ProbeResult<ReceiverIdentity> {
 enum GripReceipt {
     PayloadZeroUnknown,
     PayloadOneGenericPositive,
+    // Observed once for separately tested right-only 26 on this exact receiver.
+    PayloadRight26Candidate,
 }
 impl GripReceipt {
     fn payload(self) -> u8 {
         match self {
             Self::PayloadZeroUnknown => 0,
             Self::PayloadOneGenericPositive => 1,
+            Self::PayloadRight26Candidate => 26,
         }
     }
 }
-fn parse_grip_reply(f: &[u8; REPORT_BYTES]) -> ProbeResult<GripReceipt> {
+fn parse_grip_reply(f: &[u8; REPORT_BYTES], requested: GripLevel) -> ProbeResult<GripReceipt> {
     if f[..6] != [4, 0x5a, 0xa5, 0x12, 1, 0] {
         return Err(error(
             "FLYDIGI_RECEIVER_REPLY_SHAPE",
@@ -67,6 +75,9 @@ fn parse_grip_reply(f: &[u8; REPORT_BYTES]) -> ProbeResult<GripReceipt> {
     match f[6] {
         0 => Ok(GripReceipt::PayloadZeroUnknown),
         1 => Ok(GripReceipt::PayloadOneGenericPositive),
+        26 if requested.left == 0 && requested.right == LOW_LEVEL => {
+            Ok(GripReceipt::PayloadRight26Candidate)
+        }
         _ => Err(error(
             "FLYDIGI_RECEIVER_REPLY_PAYLOAD",
             "unexpected grip reply payload byte 0",
@@ -98,6 +109,63 @@ struct PulseReceipts {
 
 fn changed(a: [u16; 2], b: [u16; 2]) -> bool {
     a.iter().zip(b).any(|(a, b)| a.abs_diff(b) >= 2048)
+}
+
+const RECEIVER_IDENTITY_TTL: Duration = Duration::from_millis(500);
+#[cfg(feature = "lab-receiver-grip")]
+const RECEIVER_IDENTITY_CHECK: Duration = Duration::from_millis(250);
+#[cfg(feature = "lab-receiver-grip")]
+const RECEIVER_PNP_CHECK: Duration = Duration::from_millis(125);
+
+/// The paired UID is session-local. A stale input, expired identity, changed
+/// pairing or revoked monitor permanently closes this session's proof.
+struct ContinuityProof {
+    uid: ReceiverIdentity,
+    identity_at: Instant,
+    live: bool,
+}
+impl ContinuityProof {
+    fn new(uid: ReceiverIdentity, identity_at: Instant) -> Self {
+        Self {
+            uid,
+            identity_at,
+            live: true,
+        }
+    }
+    fn check(&mut self, now: Instant, input_at: Option<Instant>) -> ProbeResult<()> {
+        if !self.live
+            || !now
+                .checked_duration_since(self.identity_at)
+                .is_some_and(|age| age < RECEIVER_IDENTITY_TTL)
+            || !input_at
+                .and_then(|at| now.checked_duration_since(at))
+                .is_some_and(|age| age < INPUT_TTL)
+        {
+            self.live = false;
+            return Err(error(
+                "FLYDIGI_RECEIVER_CONTINUITY",
+                "receiver input or UID proof expired; do not automatically reopen",
+            ));
+        }
+        Ok(())
+    }
+    fn renew(
+        &mut self,
+        uid: ReceiverIdentity,
+        now: Instant,
+        input_at: Option<Instant>,
+    ) -> ProbeResult<()> {
+        self.check(now, input_at)?;
+        if uid != self.uid {
+            self.live = false;
+            return Err(error(
+                "FLYDIGI_RECEIVER_REPAIRED",
+                "same receiver now reports a different physical UID",
+            ));
+        }
+        self.identity_at = now;
+        Ok(())
+    }
 }
 
 /// Session-local, monotonic lease; expired/repaired/stopped sessions can never
@@ -276,6 +344,7 @@ fn run_probe_with_policy<T: ReceiverIo>(
 #[cfg(feature = "lab-receiver-grip")]
 mod hardware {
     use super::*;
+    use std::sync::{Arc, Mutex};
     use windows::Win32::Devices::HumanInterfaceDevice::{
         HIDP_BUTTON_CAPS, HidP_GetButtonCaps, HidP_GetUsageValue, HidP_MaxUsageListLength,
     };
@@ -612,6 +681,13 @@ mod hardware {
             ))
         }
         fn query(&mut self, frame: [u8; REPORT_BYTES]) -> ProbeResult<[u8; REPORT_BYTES]> {
+            self.query_with_budget(frame, Duration::from_millis(500))
+        }
+        fn query_with_budget(
+            &mut self,
+            frame: [u8; REPORT_BYTES],
+            budget: Duration,
+        ) -> ProbeResult<[u8; REPORT_BYTES]> {
             self.flush_vendor()?;
             self.vendor_io.write(
                 HANDLE(self.vendor.as_raw_handle()),
@@ -619,7 +695,7 @@ mod hardware {
                 WRITE_WAIT_MS,
                 CANCEL_GRACE_MS,
             )?;
-            self.response(frame[3], Duration::from_millis(500))
+            self.response(frame[3], budget)
         }
         fn gap(&self) {
             if let Some(at) = self.last_write {
@@ -636,14 +712,14 @@ mod hardware {
             self.last_write = Some(Instant::now());
             r
         }
-        fn grip_reply(&mut self) -> ProbeResult<GripReceipt> {
+        fn grip_reply(&mut self, requested: GripLevel) -> ProbeResult<GripReceipt> {
             let reply = self.response(CMD_GRIP, MAX_ACK_WAIT)?;
             // Only reply frame metadata, never UID or mapped controller input.
             println!(
                 "receiver_grip_reply_frames={} index={} payload_byte0={} execution_unknown=yes",
                 reply[4], reply[5], reply[6]
             );
-            parse_grip_reply(&reply)
+            parse_grip_reply(&reply, requested)
         }
         fn clear_once(&mut self) -> ProbeResult<GripReceipt> {
             if self.zero_attempted {
@@ -662,7 +738,7 @@ mod hardware {
                     "zero written, reply correlation unavailable",
                 ));
             }
-            let reply = self.grip_reply()?;
+            let reply = self.grip_reply(GripLevel::ZERO)?;
             // No reply proves physical zero, and never retry the original handle.
             // Dirty stays true for an ambiguous receipt; zero_attempted guards Drop.
             if reply == GripReceipt::PayloadOneGenericPositive {
@@ -751,7 +827,7 @@ mod hardware {
                 self.dirty = true;
             }
             self.transmit(level)?;
-            self.grip_reply()
+            self.grip_reply(level)
         }
         fn zero_original(&mut self) -> ProbeResult<GripReceipt> {
             self.clear_once()
@@ -760,6 +836,436 @@ mod hardware {
             interruptible_sleep(deadline.saturating_duration_since(Instant::now()))
         }
     }
+    struct InputMonitor {
+        last: Arc<Mutex<Option<Instant>>>,
+        stop: Arc<AtomicBool>,
+        thread: Option<thread::JoinHandle<()>>,
+    }
+    impl InputMonitor {
+        fn start(file: File, initial: Instant) -> ProbeResult<Self> {
+            let last = Arc::new(Mutex::new(Some(initial)));
+            let stop = Arc::new(AtomicBool::new(false));
+            let out = Arc::clone(&last);
+            let finish = Arc::clone(&stop);
+            let t = thread::Builder::new()
+                .name("apex5-wireless-readonly".into())
+                .spawn(move || {
+                    let run = (|| -> ProbeResult<()> {
+                        let caps = MappedCaps::inspect(&file)?;
+                        let mut io = OverlappedIo::new()?;
+                        let h = HANDLE(file.as_raw_handle());
+                        while !finish.load(Ordering::Acquire) {
+                            // Read only one post-flush sample per bounded interval.
+                            // Do not let a cached input backlog renew awake evidence.
+                            if !unsafe { HidD_FlushQueue(h) } {
+                                return Err(error(
+                                    "FLYDIGI_RECEIVER_INPUT",
+                                    "mapped monitor queue unavailable",
+                                ));
+                            }
+                            let sample = io.read_len::<15>(h, 100, CANCEL_GRACE_MS)?;
+                            caps.axes(&sample)?;
+                            if finish.load(Ordering::Acquire) {
+                                break;
+                            }
+                            *out.lock().map_err(|_| {
+                                error("FLYDIGI_RECEIVER_INPUT", "monitor state unavailable")
+                            })? = Some(Instant::now());
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Ok(())
+                    })();
+                    // Terminal, with no reopen/retry even after a new sample.
+                    if let Ok(mut value) = out.lock() {
+                        *value = None;
+                    }
+                    if let Err(e) = run {
+                        eprintln!("FLYDIGI_RECEIVER_MONITOR_STOP: {e}");
+                    }
+                })
+                .map_err(|e| error("FLYDIGI_RECEIVER_MONITOR", e.to_string()))?;
+            Ok(Self {
+                last,
+                stop,
+                thread: Some(t),
+            })
+        }
+        fn latest(&self) -> Option<Instant> {
+            self.last.lock().ok().and_then(|v| *v)
+        }
+    }
+    impl Drop for InputMonitor {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// Same physical receiver owner as the one-pulse lab; audio never waits
+    /// for a per-grip response. Fresh input is monitored on a cloned read-only
+    /// handle, while vendor identity exchanges/timed writes remain serialized.
+    pub(in crate::win) struct ContinuousOwner {
+        owner: Owner,
+        monitor: Option<InputMonitor>,
+        proof: Option<ContinuityProof>,
+        last_pnp: Option<Instant>,
+    }
+    impl ContinuousOwner {
+        pub(super) fn new(owner: Owner) -> Self {
+            Self {
+                owner,
+                monitor: None,
+                proof: None,
+                last_pnp: None,
+            }
+        }
+        fn basic_health(&mut self) -> ProbeResult<()> {
+            let input = self.monitor.as_ref().and_then(InputMonitor::latest);
+            // Capture "now" after sampling the monitor so a concurrent fresh
+            // report cannot look like a time-travel/future sample.
+            let now = Instant::now();
+            self.proof
+                .as_mut()
+                .ok_or_else(|| error("FLYDIGI_RECEIVER_CONTINUITY", "no verified owner lease"))?
+                .check(now, input)
+        }
+        fn verify_periodic(&mut self) -> ProbeResult<()> {
+            self.basic_health()?;
+            let now = Instant::now();
+            if self
+                .last_pnp
+                .is_none_or(|at| now.saturating_duration_since(at) >= RECEIVER_PNP_CHECK)
+            {
+                self.owner.revalidate()?;
+                self.last_pnp = Some(Instant::now());
+            }
+            let proof = self.proof.as_ref().expect("basic health requires proof");
+            if Instant::now().saturating_duration_since(proof.identity_at)
+                >= RECEIVER_IDENTITY_CHECK
+            {
+                // Shorter budget than operator setup, and never retry. A slow
+                // response invalidates source freshness before final auth.
+                receiver_info(
+                    &self
+                        .owner
+                        .query_with_budget(build_info_request(), MAX_ACK_WAIT)?,
+                )?;
+                let uid =
+                    uid_response(&self.owner.query_with_budget(uid_request(), MAX_ACK_WAIT)?)?;
+                let input = self.monitor.as_ref().and_then(InputMonitor::latest);
+                self.proof.as_mut().expect("same verified session").renew(
+                    uid,
+                    Instant::now(),
+                    input,
+                )?;
+            }
+            self.basic_health()
+        }
+        fn zero_original_handle(&mut self) -> ProbeResult<()> {
+            // Exactly one submission attempt after possible nonzero. A
+            // successful USB write does not prove RF delivery or physical stop.
+            if self.owner.zero_attempted {
+                return Err(error(
+                    "FLYDIGI_RECEIVER_ZERO",
+                    "original owner zero already attempted; physical stop unverified",
+                ));
+            }
+            self.owner.zero_attempted = true;
+            self.owner.gap();
+            validate_handle(&self.owner.vendor)?;
+            self.owner.transmit(GripLevel::ZERO)?;
+            self.owner.dirty = false;
+            Ok(())
+        }
+    }
+    impl Drop for ContinuousOwner {
+        fn drop(&mut self) {
+            if self.owner.dirty && !self.owner.zero_attempted {
+                let _ = self.zero_original_handle();
+            }
+        }
+    }
+    impl OutputTransport for ContinuousOwner {
+        fn verify_info(&mut self) -> ProbeResult<DeviceInfo> {
+            if self.proof.is_some() {
+                return Err(error(
+                    "FLYDIGI_RECEIVER_CONTINUITY",
+                    "owner cannot be rearmed",
+                ));
+            }
+            let uid = prepare(&mut self.owner)?;
+            // Use the observed zero-only matching layout to qualify this
+            // initial owner, not an ACK claim of physical motor stop.
+            self.owner.grip(GripLevel::ZERO, &mut |_| true)?;
+            if self.owner.identity()? != uid {
+                return Err(error(
+                    "FLYDIGI_RECEIVER_REPAIRED",
+                    "controller changed after prezero",
+                ));
+            }
+            let identity_at = Instant::now();
+            let fresh = self.owner.awake(false)?;
+            let map = self
+                .owner
+                .mapped
+                .try_clone()
+                .map_err(|e| error("FLYDIGI_RECEIVER_MONITOR", e.to_string()))?;
+            self.monitor = Some(InputMonitor::start(map, fresh)?);
+            self.proof = Some(ContinuityProof::new(uid, identity_at));
+            self.last_pnp = Some(Instant::now());
+            self.basic_health()?;
+            Ok(DeviceInfo {
+                device_type: 128,
+                model: "Apex 5 wireless validation",
+                firmware: [7, 0, 4, 5],
+            })
+        }
+        fn revalidate(&mut self) -> ProbeResult<()> {
+            self.verify_periodic()
+        }
+        fn health(&mut self, _now: Instant) -> ProbeResult<()> {
+            self.basic_health()
+        }
+        fn write_grip(&mut self, level: GripLevel, now: Instant) -> ProbeResult<Instant> {
+            if !level.is_zero() {
+                return Err(error(
+                    "FLYDIGI_GRIP_AUTHORIZATION_REVOKED",
+                    "receiver nonzero requires final source and host authorization",
+                ));
+            }
+            self.zero_original_handle()?;
+            Ok(Instant::now().max(now))
+        }
+        fn write_grip_authorized(
+            &mut self,
+            level: GripLevel,
+            now: Instant,
+            authorize: &mut dyn FnMut() -> bool,
+        ) -> ProbeResult<Instant> {
+            if level.is_zero() {
+                return self.write_grip(level, now);
+            }
+            if level.left > LOW_LEVEL || level.right > LOW_LEVEL {
+                return Err(error(
+                    "FLYDIGI_RECEIVER_LEVEL",
+                    "wireless validation cap exceeded",
+                ));
+            }
+            self.owner.gap();
+            self.verify_periodic()?;
+            // All blocking receiver checks occur before this final callback;
+            // stale source/lease cannot be renewed by a delayed vendor reply.
+            if !authorize() {
+                return Err(error(
+                    "FLYDIGI_GRIP_AUTHORIZATION_REVOKED",
+                    "receiver final source/host authority revoked",
+                ));
+            }
+            // The final host callback can itself wait on shared settings.
+            // Re-check cheap physical freshness without another blocking query.
+            self.basic_health()?;
+            self.owner.dirty = true;
+            self.owner.zero_attempted = false;
+            self.owner.transmit(level)?;
+            Ok(Instant::now().max(now))
+        }
+        fn emergency_zero(&mut self) -> ProbeResult<()> {
+            self.zero_original_handle()
+        }
+    }
+}
+
+#[cfg(feature = "lab-receiver-grip")]
+pub(in crate::win) struct ReceiverFactory<'a> {
+    mapped: &'a str,
+}
+#[cfg(feature = "lab-receiver-grip")]
+impl<'a> ReceiverFactory<'a> {
+    pub(in crate::win) fn new(mapped: &'a str) -> Self {
+        Self { mapped }
+    }
+}
+#[cfg(feature = "lab-receiver-grip")]
+impl GripOwnerFactory for ReceiverFactory<'_> {
+    type Owner = hardware::ContinuousOwner;
+    fn open(&mut self, target: &GripTarget) -> ProbeResult<Self::Owner> {
+        Ok(hardware::ContinuousOwner::new(hardware::Owner::acquire(
+            &target.path,
+            self.mapped,
+            &target.container_hex,
+        )?))
+    }
+}
+
+/// Pure transport underneath the actual production DSP/grip-session state
+/// machine. No Windows HID, audio capture or real host lease is opened here.
+struct MockContinuous {
+    shared: std::sync::Arc<std::sync::Mutex<MockRadio>>,
+}
+struct MockRadio {
+    proof: ContinuityProof,
+    uid: ReceiverIdentity,
+    now: Instant,
+    input_at: Option<Instant>,
+    writes: Vec<GripLevel>,
+    zero_attempts: usize,
+}
+impl MockContinuous {
+    fn new(now: Instant) -> Self {
+        let uid = ReceiverIdentity([42; 13]);
+        Self {
+            shared: std::sync::Arc::new(std::sync::Mutex::new(MockRadio {
+                proof: ContinuityProof::new(uid, now),
+                uid,
+                now,
+                input_at: Some(now),
+                writes: vec![],
+                zero_attempts: 0,
+            })),
+        }
+    }
+}
+impl OutputTransport for MockContinuous {
+    fn verify_info(&mut self) -> ProbeResult<DeviceInfo> {
+        Ok(DeviceInfo {
+            device_type: 128,
+            model: "synthetic receiver",
+            firmware: [7, 0, 4, 5],
+        })
+    }
+    fn health(&mut self, now: Instant) -> ProbeResult<()> {
+        let mut radio = self.shared.lock().expect("fake receiver");
+        radio.now = now;
+        let sample = radio.input_at;
+        radio.proof.check(now, sample)
+    }
+    fn revalidate(&mut self) -> ProbeResult<()> {
+        let mut radio = self.shared.lock().expect("fake receiver");
+        let (now, sample, uid) = (radio.now, radio.input_at, radio.uid);
+        radio.proof.renew(uid, now, sample)
+    }
+    fn write_grip(&mut self, level: GripLevel, now: Instant) -> ProbeResult<Instant> {
+        let mut radio = self.shared.lock().expect("fake receiver");
+        radio.writes.push(level);
+        if level.is_zero() {
+            radio.zero_attempts += 1;
+        }
+        Ok(now)
+    }
+    fn emergency_zero(&mut self) -> ProbeResult<()> {
+        let mut radio = self.shared.lock().expect("fake receiver");
+        radio.zero_attempts += 1;
+        radio.writes.push(GripLevel::ZERO);
+        Ok(())
+    }
+}
+fn offline_continuous_self_test() -> ProbeResult<()> {
+    let fail = || {
+        error(
+            "FLYDIGI_RECEIVER_SELFTEST",
+            "synthetic receiver/session invariant failed",
+        )
+    };
+    let gate = SessionGate {
+        audio_started: true,
+        grip_enabled: true,
+        source_pure: false,
+        session_name_valid: true,
+        parent_alive: true,
+        host_lease_valid: true,
+        endpoint_generation: 1,
+    };
+    let config = GripSessionConfig {
+        max_level: LOW_LEVEL,
+        ..Default::default()
+    };
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let make = || -> ProbeResult<_> {
+        let mock = MockContinuous::new(t);
+        let state = mock.shared.clone();
+        let grip = DirectGripSession::start_with_owner(mock, gate, config, t)?;
+        Ok((grip, state))
+    };
+    let (mut s, radio) = make()?;
+    // Synthetic quantized left/right DSP output reaches the same paced
+    // session as real audio. Cap, overwrite latest, stop priority, no rearm.
+    s.on_quantized_authorized(at(0), 255, 8, true, &mut || true);
+    s.on_quantized_authorized(at(10), 7, 255, true, &mut || true);
+    if radio.lock().unwrap().writes != [GripLevel::new(LOW_LEVEL, 8)] {
+        return Err(fail());
+    }
+    radio.lock().unwrap().input_at = Some(at(50));
+    s.host_heartbeat(at(50));
+    s.on_quantized_authorized(at(50), 5, 100, true, &mut || true);
+    if radio.lock().unwrap().writes != [GripLevel::new(LOW_LEVEL, 8), GripLevel::new(5, LOW_LEVEL)]
+    {
+        return Err(fail());
+    }
+    radio.lock().unwrap().input_at = None;
+    s.on_quantized_authorized(at(51), 255, 255, true, &mut || true);
+    if s.state() != SessionState::Faulted || radio.lock().unwrap().zero_attempts != 1 {
+        return Err(fail());
+    }
+    radio.lock().unwrap().input_at = Some(at(60));
+    s.on_quantized_authorized(at(60), 26, 26, true, &mut || true);
+    s.stop(at(70));
+    if radio.lock().unwrap().writes
+        != [
+            GripLevel::new(LOW_LEVEL, 8),
+            GripLevel::new(5, LOW_LEVEL),
+            GripLevel::ZERO,
+        ]
+    {
+        return Err(fail());
+    }
+
+    let (mut s, radio) = make()?;
+    s.on_quantized_authorized(t, 26, 0, true, &mut || true);
+    radio.lock().unwrap().input_at = Some(at(50));
+    s.on_quantized_authorized(at(50), 0, 26, true, &mut || false);
+    let mut revoked = gate;
+    revoked.host_lease_valid = false;
+    s.update_gate(at(51), revoked);
+    s.on_quantized_authorized(at(60), 26, 26, true, &mut || true);
+    if radio.lock().unwrap().writes != [GripLevel::new(26, 0), GripLevel::ZERO]
+        || s.state() != SessionState::Stopped
+    {
+        return Err(fail());
+    }
+
+    let (mut s, radio) = make()?;
+    s.on_quantized_authorized(t, 0, 26, true, &mut || true);
+    {
+        let mut radio = radio.lock().unwrap();
+        radio.uid = ReceiverIdentity([43; 13]);
+        radio.input_at = Some(at(50));
+    }
+    s.on_quantized_authorized(at(50), 26, 26, true, &mut || true);
+    if s.state() != SessionState::Faulted
+        || radio.lock().unwrap().writes != [GripLevel::new(0, 26), GripLevel::ZERO]
+    {
+        return Err(fail());
+    }
+
+    let (mut s, radio) = make()?;
+    s.on_quantized_authorized(t, 26, 26, true, &mut || true);
+    radio.lock().unwrap().input_at = Some(at(501));
+    s.host_heartbeat(at(501));
+    s.on_quantized_authorized(at(501), 26, 26, true, &mut || true);
+    if s.state() != SessionState::Faulted || radio.lock().unwrap().zero_attempts != 1 {
+        return Err(fail());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lab-receiver-grip")]
+pub(in crate::win) fn continuous_software_self_test() -> super::super::Result<()> {
+    offline_continuous_self_test()?;
+    println!("receiver_continuous_selftest=passed hardware=false");
+    Ok(())
 }
 
 /// Software fake is exercised by the same CLI dispatch and orchestration as
@@ -957,6 +1463,10 @@ pub(in crate::win) fn cli(args: &[String]) -> super::super::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn continuous_receiver_session_latest_only_rejects_loss_and_revocation() {
+        offline_continuous_self_test().unwrap();
+    }
+    #[test]
     fn exact_receiver_info_uid_ack_and_motion() {
         let mut info = [0u8; 32];
         info[..8].copy_from_slice(&[4, 0x5a, 0xa5, 1, 1, 0, 128, 2]);
@@ -980,11 +1490,11 @@ mod tests {
         let mut a = [0u8; 32];
         a[..7].copy_from_slice(&[4, 0x5a, 0xa5, 0x12, 1, 0, 1]);
         assert_eq!(
-            parse_grip_reply(&a).unwrap(),
+            parse_grip_reply(&a, GripLevel::ZERO).unwrap(),
             GripReceipt::PayloadOneGenericPositive
         );
         a[6] = 0;
-        let unknown = parse_grip_reply(&a).unwrap();
+        let unknown = parse_grip_reply(&a, GripLevel::ZERO).unwrap();
         assert_eq!(unknown, GripReceipt::PayloadZeroUnknown);
         assert_eq!(unknown.payload(), 0);
         assert!(ReplyPolicy::Strict.validate(unknown).is_err());
@@ -1004,8 +1514,16 @@ mod tests {
         ] {
             let mut wrong = a;
             wrong[at] = value;
-            assert!(parse_grip_reply(&wrong).is_err());
+            assert!(parse_grip_reply(&wrong, GripLevel::ZERO).is_err());
         }
+        a[6] = 26;
+        assert_eq!(
+            parse_grip_reply(&a, GripLevel::new(0, LOW_LEVEL)),
+            Ok(GripReceipt::PayloadRight26Candidate)
+        );
+        assert!(parse_grip_reply(&a, GripLevel::ZERO).is_err());
+        assert!(parse_grip_reply(&a, GripLevel::new(LOW_LEVEL, 0)).is_err());
+        assert!(parse_grip_reply(&a, GripLevel::new(0, 25)).is_err());
         let to_args = |a: &[&str]| a.iter().map(|v| v.to_string()).collect::<Vec<_>>();
         let flags = [
             "experimental-left",
