@@ -13,6 +13,7 @@ path = "src/main.rs"
 full = []
 lab = []
 local-art = []
+wireless-receiver-lab = []
 
 [dependencies]
 axum = "0.8"
