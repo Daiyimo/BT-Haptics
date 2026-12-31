@@ -533,13 +533,22 @@ export function bindGamepadMonitor() {
     svg.classList.toggle("test-local-apex5-art", art.kind === "apex5-local");
     svg.classList.toggle("test-beitong-art", art.kind === "beitong" || art.kind === "preview");
     svg.classList.toggle("test-preview-art", art.kind === "preview");
-    const image = svg.querySelector("image");
+    let image = svg.querySelector("image");
     const use = svg.querySelector("use");
+    // Keep the SVG and calibrated button nodes stable, replacing only its
+    // image on a URL change. A late error on a detached old image cannot
+    // invalidate the new model's picture or button overlays.
+    if (image && (image.dataset.modelUrl ?? image.getAttribute("href") ?? "") !== (art.src || "")) {
+      const replacement = image.cloneNode(false);
+      replacement.removeAttribute("href");
+      svg.replaceChild(replacement, image);
+      image = replacement;
+    }
+    if (image && image.dataset.modelUrl !== (art.src || "")) { image.dataset.modelUrl = art.src || ""; delete image.dataset.failedArt; }
     const failed = !!art.src && image?.dataset?.failedArt === art.src;
     if (image) {
-      if (image.dataset.modelUrl !== (art.src || "")) { image.dataset.modelUrl = art.src || ""; delete image.dataset.failedArt; }
       image.onerror = () => {
-        if (art.src && image.getAttribute("href") === art.src) { image.dataset.failedArt = art.src; applyNativeArtwork(); }
+        if (svg.querySelector("image") === image && art.src && image.getAttribute("href") === art.src) { image.dataset.failedArt = art.src; applyNativeArtwork(); }
       };
       if (!art.src || failed) image.removeAttribute?.("href");
       else if (image.getAttribute("href") !== art.src) image.setAttribute("href", art.src);

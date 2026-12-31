@@ -8,7 +8,8 @@
       "mustPass": {
         "web": [
           "empty native test restores the original 706D preview without fake input or motor state",
-          "failed exact model image clears src without retries or clearing the newer model"
+          "failed exact model image clears src without retries or clearing the newer model",
+          "native image errors belong to one model node and cannot revoke newer overlays"
         ],
         "browser": [
           "Ambiguous shared PID explicitly diagnosed at home/sidebar/test with no src or overlay",
@@ -18,6 +19,7 @@
           "Known KP50 without a photo is text-only at home, sidebar and native test",
           "A unique KP50 picker selects the same missing-art physical target without borrowing 706D",
           "Stale KP50 photo HTTP 404 clears all three image sources and physical overlays",
+          "Late prior-model image errors cannot remove the new exact 706D picture or overlays",
           "device thumbnail, tuning and native test use the same 50 front view",
           "View moves below the display",
           "switching back restores 706D coordinates and direction pad",

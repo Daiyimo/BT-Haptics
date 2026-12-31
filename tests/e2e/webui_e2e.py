@@ -1340,6 +1340,24 @@ def check_kp50_artwork_matrix(browser, base, token, check, issues, out, require_
         select_screen(page)
         failed = wait_text_only(page, True)
         page.wait_for_timeout(150)
+        # Capture the actual failed nodes. A late event is dispatched to
+        # *those* nodes after switching to the real bundled 706D image.
+        page.evaluate("""()=>{window.__bthPriorArt=[document.querySelector('#deviceImage'),
+          document.querySelector('.test-native-art image')];}""")
+        page.locator("#deviceList .device-row").first.click()
+        wait_until(page, """document.querySelector('#deviceImage').getAttribute('src')==='/kunpeng706d.png'
+          && document.querySelector('#deviceImage').naturalWidth>0
+          && document.querySelector('.test-native-art image').getAttribute('href')==='/kunpeng706d.png'""")
+        prior_event_safe = page.evaluate("""()=>{
+          const [oldHero,oldNative]=window.__bthPriorArt; delete window.__bthPriorArt;
+          const hero=document.querySelector('#deviceImage'), svg=document.querySelector('.test-native-art'),
+                native=svg.querySelector('image');
+          if(oldHero===hero||oldNative===native||oldHero.isConnected||oldNative.isConnected)return false;
+          oldHero.dispatchEvent(new Event('error'));oldNative.dispatchEvent(new Event('error'));
+          return hero.getAttribute('src')==='/kunpeng706d.png'&&!hero.hidden&&hero.naturalWidth>0&&
+            native.getAttribute('href')==='/kunpeng706d.png'&&!svg.classList.contains('test-no-art')&&
+            !svg.querySelector('.test-native-overlay').hasAttribute('hidden');
+        }""")
     finally:
         page.close()
     expected_http = "http 404: " + base + asset
@@ -1352,6 +1370,8 @@ def check_kp50_artwork_matrix(browser, base, token, check, issues, out, require_
           json.dumps({"view":failed, "expectedImage404":len(requests), "observedHTTP404":faults.count(expected_http),
                       "consoleCount":len(console_errors), "unexpected": [f for f in faults
                           if f not in (expected_http,"console.error: "+expected_console)]}, ensure_ascii=False))
+    check("Late prior-model image errors cannot remove the new exact 706D picture or overlays",
+          prior_event_safe, "actual detached HTML/SVG nodes; deterministic modeled event, not a hardware result")
 
     # Always exercise positive geometry with our test-only calibration pixels.
     # Do not copy the optional installed OEM image or make it a generic fallback.
@@ -1380,9 +1400,11 @@ def check_kp50_artwork_matrix(browser, base, token, check, issues, out, require_
         # SVGImageElement is the actual tester image, not a parallel probe.
         svg_pixels = """() => {
           const src=document.querySelector('.test-native-art image'), canvas=document.createElement('canvas');
-          canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');
-          try {ctx.drawImage(src,0,0,1,1);}catch{return false;}
-          const rgba=ctx.getImageData(0,0,1,1).data;
+          // A 1px downsample blends the two calibration marks, rounding a
+          // channel differently per rasterizer. Sample a patch interior.
+          canvas.width=canvas.height=32;const ctx=canvas.getContext('2d');
+          try {ctx.drawImage(src,0,0,32,32);}catch{return false;}
+          const rgba=ctx.getImageData(16,16,1,1).data;
           return rgba[0]===91&&rgba[1]===52&&rgba[2]===173&&rgba[3]===255;
         }"""
         wait_until(page, svg_pixels)

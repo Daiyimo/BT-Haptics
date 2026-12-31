@@ -258,10 +258,9 @@ function renderDevices() {
     button.setAttribute("aria-current", device.id === state.selectedId ? "true" : "false");
     const icon = document.createElement("span");
     icon.className = "device-icon product-art";
-    const image = document.createElement("img");
     const artUrl = productImage(device, undefined, localApex5ArtAvailable());
     const issue = document.createElement("span"); issue.className = "model-art-notice";
-    presentModelImage(image, issue, device, artUrl, true);
+    const image = presentModelImage(document.createElement("img"), issue, device, artUrl, true);
     image.classList.toggle("local-apex5-photo", artUrl === "/apex5-local.png");
     image.alt = "";
     icon.append(image, issue);
@@ -473,9 +472,17 @@ function serialRow(device, name) {
   return row;
 }
 
-// Do not set an empty src: browsers may request the page itself. Re-check the
-// current source on failure so a stale image event cannot remove a newer model.
+// A queued image error belongs to its element, not a URL in the event.
+// Keep the same node for the same model URL, but never reuse a pending node
+// for another URL: an old event must not be delivered to the new handler.
 function presentModelImage(image, notice, device, url, compact = false) {
+  const previousUrl = image.dataset.modelUrl ?? image.getAttribute("src") ?? "";
+  if (previousUrl !== (url || "") && image.parentNode) {
+    const replacement = image.cloneNode(false);
+    replacement.removeAttribute("src");
+    image.replaceWith(replacement);
+    image = replacement;
+  }
   const title = artworkIssue(device);
   const container = image.closest?.(".product-art");
   function showMissing() {
@@ -485,14 +492,16 @@ function presentModelImage(image, notice, device, url, compact = false) {
   }
   image.onerror = null;
   if (image.dataset.modelUrl !== (url || "")) { delete image.dataset.failedArt; image.dataset.modelUrl = url || ""; }
-  if (!url || image.dataset.failedArt === url) { image.removeAttribute?.("src"); showMissing(); return; }
+  // No empty src: browsers may request the current HTML page.
+  if (!url || image.dataset.failedArt === url) { image.removeAttribute?.("src"); showMissing(); return image; }
   container?.classList.remove("art-unavailable");
   if (notice) notice.hidden = true;
   image.hidden = false;
   image.onerror = () => {
-    if (image.getAttribute("src") === url && !image.naturalWidth) { image.dataset.failedArt = url; image.removeAttribute?.("src"); showMissing(); }
+    if (image.isConnected && image.getAttribute("src") === url && !image.naturalWidth) { image.dataset.failedArt = url; image.removeAttribute?.("src"); showMissing(); }
   };
   if (image.getAttribute("src") !== url) image.src = url;
+  return image;
 }
 
 function renderDevicePresentation(device, snapshot = null) {
@@ -565,11 +574,11 @@ function renderDevicePresentation(device, snapshot = null) {
   $("liveProduct").hidden = !shown;
   $("livePanel").hidden = !shown && !activeSession();
   const product = shown ? $("liveProduct") : $("demoProduct");
-  const image = shown ? $("deviceImage") : $("demoProductImage");
+  const currentImage = shown ? $("deviceImage") : $("demoProductImage");
   const url = productImage(shown, undefined, localApex5ArtAvailable());
   let noticeArt = product.querySelector(".model-art-notice");
   if (!noticeArt) { noticeArt = document.createElement("figcaption"); noticeArt.className = "model-art-notice"; product.append(noticeArt); }
-  presentModelImage(image, noticeArt, shown, url);
+  const image = presentModelImage(currentImage, noticeArt, shown, url);
   product.classList.toggle("local-apex5-photo", url === "/apex5-local.png");
   image.classList.toggle("local-apex5-photo", url === "/apex5-local.png");
   product.classList.toggle("illustrated", !!shown?.art?.startsWith("pad/"));

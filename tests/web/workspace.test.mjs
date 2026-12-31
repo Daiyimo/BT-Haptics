@@ -368,38 +368,54 @@ function deviceCardHarness({ request = () => { throw new Error("device card test
 
 test("failed exact model image clears src without retries or clearing the newer model", () => {
   const { workspace } = deviceCardHarness();
-  const requests = [], attrs = new Map();
-  const image = {
-    dataset: {}, hidden: false, naturalWidth: 0, onerror: null,
-    getAttribute: name => attrs.get(name) ?? null,
-    removeAttribute: name => attrs.delete(name),
-    set src(value) { requests.push(value); attrs.set("src", value); }
-  };
+  const requests = [], parent = {};
+  function makeImage(attrs = new Map(), dataset = {}) {
+    return {
+      dataset, hidden: false, naturalWidth: 0, onerror: null, parentNode: parent, isConnected: true,
+      getAttribute: name => attrs.get(name) ?? null,
+      removeAttribute: name => attrs.delete(name),
+      set src(value) { requests.push(value); attrs.set("src", value); },
+      cloneNode() { return makeImage(new Map(attrs), {...this.dataset}); },
+      replaceWith(next) { this.parentNode = null; this.isConnected = false; next.parentNode = parent; }
+    };
+  }
+  let image = makeImage();
   const notice = { hidden: true, textContent: "", title: "" };
   const kp50 = { id: "50", modelCode: "KP50C", name: "鲲鹏50" };
   const kp70 = { id: "70", modelCode: "KP70C", name: "鲲鹏70" };
-  workspace.presentModelImage(image, notice, kp50, "/pad/5149");
-  const late = image.onerror;
-  late();
-  assert.equal(image.getAttribute("src"), null);
-  assert.equal(image.hidden, true);
+  image = workspace.presentModelImage(image, notice, kp50, "/pad/5149");
+  const first = image, firstError = first.onerror;
+  firstError();
+  assert.equal(first.getAttribute("src"), null);
+  assert.equal(first.hidden, true);
   assert.equal(notice.hidden, false);
-  assert.equal(image.dataset.failedArt, "/pad/5149");
-  workspace.presentModelImage(image, notice, kp50, "/pad/5149");
+  assert.equal(first.dataset.failedArt, "/pad/5149");
+  assert.equal(workspace.presentModelImage(first, notice, kp50, "/pad/5149"), first);
   assert.deepEqual(requests, ["/pad/5149"], "same failed image neither retries nor sets empty src");
-  workspace.presentModelImage(image, notice, kp70, "/kunpeng706d.png");
-  late();
-  assert.equal(image.getAttribute("src"), "/kunpeng706d.png", "late old event cannot clear new exact URL");
+  image = workspace.presentModelImage(first, notice, kp70, "/kunpeng706d.png");
+  assert.notEqual(image, first, "different source gets a different event target");
+  assert.equal(first.isConnected, false);
+  firstError();
+  assert.equal(image.getAttribute("src"), "/kunpeng706d.png", "old event cannot reach new pending node");
+  assert.equal(image.naturalWidth, 0);
   assert.equal(image.hidden, false);
   assert.equal(notice.hidden, true);
   assert.equal(image.dataset.failedArt, undefined);
   image.naturalWidth = 738;
   image.onerror();
   assert.equal(image.getAttribute("src"), "/kunpeng706d.png", "decoded current image is retained");
-  workspace.presentModelImage(image, notice, { modelIdentityUncertain: true }, null, true);
+  const second = image;
+  image = workspace.presentModelImage(second, notice, kp50, "/pad/5149");
+  assert.notEqual(image, first, "A→B→A creates a fresh request owner even at the same URL");
+  firstError(); second.onerror?.();
+  assert.equal(image.getAttribute("src"), "/pad/5149");
+  image.onerror();
+  assert.equal(image.getAttribute("src"), null);
+  assert.equal(notice.hidden, false);
+  image = workspace.presentModelImage(image, notice, { modelIdentityUncertain: true }, null, true);
   assert.equal(image.getAttribute("src"), null);
   assert.equal(notice.textContent, "识别异常");
-  assert.deepEqual(requests, ["/pad/5149", "/kunpeng706d.png"], "no guessed or empty path");
+  assert.deepEqual(requests, ["/pad/5149", "/kunpeng706d.png", "/pad/5149"], "no guessed or empty path");
 });
 
 test("device card labels Windows HID receive rate and separates zero, starting, unavailable, stale, disconnected, and waiting", () => {

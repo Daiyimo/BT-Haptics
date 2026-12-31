@@ -130,7 +130,7 @@ function gamepadHarness({ localApex5Art = false } = {}) {
       : selector.includes(".test-native-overlay") ? overlayButtons
       : selector.includes(".test-native-shoulders") ? shoulderButtons
       : selector.includes("[data-test-button]") ? buttons : [];
-    svg.querySelector = selector => selector === "image" ? image : selector === "use" ? use
+    svg.querySelector = selector => selector === "image" ? svg.image : selector === "use" ? use
       : selector === ".test-native-extra" ? extra
       : selector === ".test-native-overlay" ? overlay
       : selector === ".test-native-shoulders" ? shoulders : makeNode("stub");
@@ -139,6 +139,7 @@ function gamepadHarness({ localApex5Art = false } = {}) {
     svg.shoulderButtons = shoulderButtons;
     svg.sticks = sticks;
     svg.image = image;
+    svg.replaceChild = (replacement, old) => { assert.equal(old, svg.image); svg.image = replacement; };
     svg.use = use;
     svg.extra = extra;
     svg.overlay = overlay;
@@ -612,6 +613,53 @@ test("browser rumble fails closed for Flydigi APEX 5 and unverified candidates",
   h.click(h.rumbleButtons[0]);
   await flush();
   assert.equal(pad.effects.length, 0, "a candidate target must not be bound by the browser");
+});
+
+test("native image errors belong to one model node and cannot revoke newer overlays", () => {
+  const h = gamepadHarness();
+  const a = { id:"50", pid:"5149", modelCode:"KP50C", brand:"beitong", name:"鲲鹏50",
+              art:"pad/5149", nativeButtons:false, input:true };
+  const b = { id:"70", pid:"5173", modelCode:"KP70C", brand:"beitong", name:"鲲鹏70",
+              art:"kunpeng706d.png", nativeButtons:true, input:true };
+  const select = target => {
+    h.state.devices = target ? [a,b] : [];
+    h.state.selectedId = target?.id || "";
+    h.dispatch("bth:device", target);
+    h.dispatch("visibilitychange");
+    h.clock.value += 25; h.runFrame();
+  };
+  select(a);
+  const first=h.svg.image, overlay=h.svg.overlay, buttons=h.svg.buttons;
+  assert.equal(first.getAttribute("href"),"/pad/5149");
+  select(b);
+  const second=h.svg.image;
+  assert.notEqual(first,second);
+  first.onerror();
+  assert.equal(second.getAttribute("href"),"/kunpeng706d.png");
+  assert.equal("hidden" in overlay.attrs,false);
+  select(b);
+  assert.equal(h.svg.image,second,"same URL does not replace or re-fetch");
+  select(a);
+  const third=h.svg.image;
+  assert.notEqual(third,first);
+  first.onerror(); second.onerror();
+  assert.equal(third.getAttribute("href"),"/pad/5149");
+  third.onerror();
+  assert.equal(third.getAttribute("href"),"");
+  assert.equal("hidden" in overlay.attrs,true);
+  select(a);
+  assert.equal(h.svg.image,third,"failed current URL stays suppressed");
+  assert.equal(h.svg.image.getAttribute("href"),"");
+  select(b);
+  assert.equal(h.svg.image.getAttribute("href"),"/kunpeng706d.png");
+  const recovered=h.svg.image;
+  third.onerror();
+  assert.equal(recovered.getAttribute("href"),"/kunpeng706d.png");
+  assert.equal(h.svg.overlay,overlay);
+  assert.equal(h.svg.buttons,buttons);
+  select(null);
+  assert.equal(h.svg.image.getAttribute("href"),"/kunpeng706d.png");
+  assert.equal(h.el("testConnectionState").textContent,"未连接预览");
 });
 
 test("native test labels and shared artwork follow the target and return to the 706D preview when it disappears", async () => {
