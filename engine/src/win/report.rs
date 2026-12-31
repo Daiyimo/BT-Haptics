@@ -17,6 +17,20 @@ enum Message {
 static PIPE: OnceLock<Option<Sender<Message>>> = OnceLock::new();
 static QUEUED: AtomicUsize = AtomicUsize::new(0);
 
+// libtest owns stdout for named test results. Background
+// diagnostics can otherwise split that exact line even when the parent
+// already captures stderr separately. Keep all real-build control and
+// telemetry on stdout; only unit-test diagnostics use stderr.
+#[cfg(test)]
+fn write_line(line: &str) -> io::Result<()> {
+    writeln!(io::stderr(), "{line}")
+}
+
+#[cfg(not(test))]
+fn write_line(line: &str) -> io::Result<()> {
+    writeln!(io::stdout(), "{line}")
+}
+
 fn pipe() -> Option<&'static Sender<Message>> {
     PIPE.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
@@ -35,7 +49,7 @@ fn pipe() -> Option<&'static Sender<Message>> {
                             continue;
                         }
                     };
-                    if writeln!(io::stdout(), "{line}").is_err() {
+                    if write_line(&line).is_err() {
                         break;
                     }
                 }
@@ -54,7 +68,7 @@ pub(super) fn level(line: String) {
             QUEUED.fetch_sub(1, Relaxed);
         }
     } else {
-        let _ = writeln!(io::stdout(), "{line}");
+        let _ = write_line(&line);
     }
 }
 
@@ -63,7 +77,7 @@ pub(super) fn control(line: String) -> super::Result<()> {
         tx.send(Message::Control(line))
             .map_err(|_| "Telemetry pipe unavailable.")?;
     } else {
-        writeln!(io::stdout(), "{line}")?;
+        write_line(&line)?;
     }
     Ok(())
 }

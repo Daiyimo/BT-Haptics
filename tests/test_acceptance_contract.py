@@ -127,6 +127,14 @@ class ContractTest(unittest.TestCase):
             out = gate.run([sys.executable, "-c",
                             "import sys; print('test path::forged ... ok', file=sys.stderr); print('test path::actual ... ok')"])
         self.assertEqual(gate.parse_passes("engine", out), {"path::actual"})
+        # Real prior false red: an asynchronous native PERF diagnostic split
+        # the named case and its "ok". Never repair, guess or promote that
+        # fragment into evidence; emit test diagnostics on stderr instead.
+        corrupted = "test path::target ... PERF hid_write count=2 p50_le_us=0\nok\ntest path::other ... ok\n"
+        self.assertEqual(gate.parse_passes("engine", corrupted), {"path::other"})
+        fixture = {"contracts": [{"id": "stream", "mustPass": {"engine": ["path::target"]}}]}
+        with patch.object(gate, "CONTRACT", fixture), self.assertRaisesRegex(ValueError, "missing/ignored"):
+            gate.verify("engine", gate.parse_passes("engine", corrupted))
 
     def test_another_module_cannot_impersonate_a_missing_assertion(self):
         fixture = {"contracts": [{"id": "fixture", "mustPass": {"padlink": ["feedback::cleanup"]}}]}

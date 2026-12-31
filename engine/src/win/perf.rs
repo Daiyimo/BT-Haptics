@@ -82,6 +82,9 @@ mod tests {
         assert_eq!(timing.quantile(99), 50_000);
         assert_eq!(timing.quantile(100), 50_000);
         timing.emit("unit");
+        // Deliver the test diagnostic before the named case exits, so an
+        // actual child-process stream regression can inspect stderr.
+        crate::win::report::flush();
         assert_eq!(timing.count, 0);
         assert_eq!(timing.max_us, 0);
     }
