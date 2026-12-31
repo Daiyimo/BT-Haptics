@@ -20,6 +20,8 @@ pub use catalog::compatible_pids;
 pub(crate) use catalog::mark_session_attached;
 pub use discovery::{scan, scan_display, serial, supported, vendor_running};
 pub(crate) use flydigi::direct_grip_ready;
+#[cfg(feature = "wireless-receiver-lab")]
+pub(crate) use flydigi::scan_receiver;
 pub(crate) use keep_awake::KeepAwake;
 pub use monitor::{note_activity, observe, rates};
 pub(crate) use native::ensure_idle as ensure_device_idle;

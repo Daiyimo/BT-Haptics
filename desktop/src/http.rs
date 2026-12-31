@@ -264,6 +264,7 @@ fn public(mut d: Value) -> Value {
         m.remove("path");
         m.remove("reportPath");
         m.remove("mappedPath");
+        m.remove("receiverArrival");
     }
     d
 }
@@ -430,6 +431,33 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
         ensure!(!app.closing.load(Ordering::Acquire), "程序正在退出。");
     }
     match route {
+        (
+            "POST",
+            [
+                "session",
+                "receiver-validation",
+                action @ ("prepare" | "start" | "cancel"),
+            ],
+        ) => {
+            #[cfg(not(feature = "wireless-receiver-lab"))]
+            {
+                let _ = action;
+                return Ok(missing());
+            }
+            #[cfg(feature = "wireless-receiver-lab")]
+            {
+                let _operation = app.begin_operation()?;
+                let _probe = app.begin_probe()?;
+                let _io = app.claim_device();
+                return Ok(Json(
+                    app.session
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .receiver_request(app, action, body)?,
+                )
+                .into_response());
+            }
+        }
         ("GET", ["status"]) => {
             let (active, status) = {
                 let session = app.session();
@@ -1686,6 +1714,30 @@ mod tests {
         assert!(exposed.get("mappedPath").is_none());
         assert!(!exposed.to_string().contains("secret"));
     }
+    #[test]
+    fn receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning() {
+        let app = test_app(Path::new("synthetic-receiver-test"));
+        let q = Query::new();
+        let bogus = json!({"deviceId":"A".repeat(64),"audioSourceScope":"system","directGripCandidate":true,"labAvailable":true,"path":"supplied"});
+        for action in ["prepare", "start"] {
+            let result = api(
+                &app,
+                "POST",
+                &format!("/api/session/receiver-validation/{action}"),
+                &q,
+                "",
+                bogus.clone(),
+            );
+            #[cfg(not(feature = "wireless-receiver-lab"))]
+            assert_eq!(result.unwrap().status(), StatusCode::NOT_FOUND);
+            #[cfg(feature = "wireless-receiver-lab")]
+            assert!(result.is_err());
+        }
+        let result = api(&app, "POST", "/api/session/start", &q, "", bogus);
+        assert_eq!(result.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert!(!app.session().active());
+    }
+
     fn test_app(root: &Path) -> Arc<App> {
         Arc::new(App {
             root: root.to_path_buf(),

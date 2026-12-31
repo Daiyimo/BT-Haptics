@@ -15,6 +15,19 @@ use std::{
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 pub(crate) const ISOLATED_STOP_SECS: u64 = 105;
+#[cfg(feature = "wireless-receiver-lab")]
+pub(crate) mod receiver;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartKind {
+    Ordinary,
+    #[cfg(feature = "wireless-receiver-lab")]
+    ReceiverValidation,
+}
+impl StartKind {
+    fn receiver(self) -> bool {
+        self != Self::Ordinary
+    }
+}
 mod diagnostics;
 mod telemetry;
 use diagnostics::Diagnostics;
@@ -32,6 +45,8 @@ fn idle() -> Value {
 }
 #[derive(Default)]
 pub struct Session {
+    #[cfg(feature = "wireless-receiver-lab")]
+    receiver_pending: Option<receiver::Pending>,
     run: Option<Arc<Mutex<Run>>>,
     save: Mutex<()>,
 }
@@ -106,6 +121,7 @@ impl Link {
     }
 }
 struct Run {
+    start_kind: StartKind,
     direct_lease: Option<FlydigiLease>,
     mix: Option<Link>,
     mix_audio: Option<Value>,
@@ -730,6 +746,20 @@ impl Session {
         device: Value,
         profile: Value,
     ) -> Result<()> {
+        self.start_inner(app, request, device, profile, StartKind::Ordinary)
+    }
+    fn start_inner(
+        &mut self,
+        app: &App,
+        request: &Value,
+        device: Value,
+        profile: Value,
+        start_kind: StartKind,
+    ) -> Result<()> {
+        #[cfg(feature = "wireless-receiver-lab")]
+        {
+            self.receiver_pending = None;
+        }
         ensure!(!self.active(), "请先停止当前会话。");
         ensure!(
             !crate::isolation_pending(&app.root),
@@ -753,7 +783,24 @@ impl Session {
             Mode::Native
         };
         let audio_scope = if mode == Mode::Audio {
-            config::start_guard(&device, &profile)?;
+            if !start_kind.receiver() {
+                config::start_guard(&device, &profile)?;
+            } else {
+                ensure!(
+                    device["receiverGrip"]["identityCandidate"] == true
+                        && device["directGripCandidate"] == false
+                        && device["gripContinuous"] == true
+                        && config::source_mode(&profile) == "custom"
+                        && matches!(field(&profile, "flydigiInputSource"), "system" | "process")
+                        && profile["grip"] == true
+                        && profile["audioGrip"] == true
+                        && profile["trigger"] == false
+                        && profile["shoulder"] == false
+                        && profile["adapterInput"] != true
+                        && profile["adaptiveTriggers"] != true,
+                    config::invalid("无线实验仅支持本次确认的双握把音源。")
+                );
+            }
             Some(requested_audio_scope(&device, &profile, request)?)
         } else {
             if mode == Mode::Native && profile["audioVibration"] == true {
@@ -819,7 +866,7 @@ impl Session {
                 )
             );
             ensure!(
-                native || hardware::can_grip(&device, &profile),
+                native || start_kind.receiver() || hardware::can_grip(&device, &profile),
                 "连续模式需要唯一匹配的 XInput 手柄。"
             );
             let name = if flydigi {
@@ -833,8 +880,9 @@ impl Session {
                     pid.eq_ignore_ascii_case("2501")
                         && device["provider"] == "flydigi"
                         && device["gripContinuous"] == true
-                        && device["directGripCandidate"] == true
-                        && hardware::direct_grip_ready(&device),
+                        && (start_kind.receiver()
+                            || (device["directGripCandidate"] == true
+                                && hardware::direct_grip_ready(&device))),
                     config::invalid(
                         "飞智 APEX 5 有线直接 HID 候选未通过重新扫描；请重新检测手柄。"
                     )
@@ -842,7 +890,13 @@ impl Session {
                 status["directGripRuntime"] = json!("starting");
                 status["directGripOwnerVerified"] = json!(false);
                 status["directGripContinuousVerified"] = json!(false);
-                status["directGripMaxLevel"] = json!(64);
+                status["directGripMaxLevel"] = json!(if start_kind.receiver() { 26 } else { 64 });
+                if start_kind.receiver() {
+                    status["receiverValidation"] = json!(true);
+                    status["message"] = json!(
+                        "无线受控验证：请持续移动左摇杆直至就绪（3 秒内）；最多 30 秒，强度不超过 26/255。"
+                    );
+                }
                 status["directGripClear"] = json!("pending");
                 let container = device["containerId"]
                     .as_str()
@@ -859,16 +913,27 @@ impl Session {
                 }
                 let parent_birth = platform::start_time()?;
                 direct_lease = Some(FlydigiLease::new(&lease_name, token, parent_birth)?);
-                let mut args = flydigi_worker_args(
-                    &name,
-                    &host,
-                    pid,
-                    path,
-                    container,
-                    &lease_name,
-                    &format!("{token:016x}"),
-                    &parent_birth.to_string(),
-                );
+                let mut args = match start_kind {
+                    StartKind::Ordinary => flydigi_worker_args(
+                        &name,
+                        &host,
+                        pid,
+                        path,
+                        container,
+                        &lease_name,
+                        &format!("{token:016x}"),
+                        &parent_birth.to_string(),
+                    ),
+                    #[cfg(feature = "wireless-receiver-lab")]
+                    StartKind::ReceiverValidation => receiver::worker_args(
+                        &name,
+                        &host,
+                        &device,
+                        &lease_name,
+                        token,
+                        parent_birth,
+                    ),
+                };
                 args.extend(source_args);
                 cmd.args(args);
             } else {
@@ -1031,6 +1096,7 @@ impl Session {
             Default::default()
         };
         let run = Run {
+            start_kind,
             direct_lease,
             mix_gain: None,
             mix,
@@ -1145,6 +1211,10 @@ impl Session {
                 drop(current);
                 return config::write(root, d, kind, body);
             }
+            ensure!(
+                !r.start_kind.receiver(),
+                "受控无线验证期间不允许修改配置，请先停止。"
+            );
             ensure!(r.stop_at.is_none(), "会话正在停止。");
             if r.mode == Mode::Native {
                 ensure!(
@@ -1276,6 +1346,7 @@ impl Session {
             let link = r.link.as_ref().context("会话已结束。")?;
             ensure!(
                 r.mode == Mode::Audio
+                    && !r.start_kind.receiver()
                     && r.status["flydigiRequestedSource"] != "telemetry"
                     && r.stop_at.is_none()
                     && r.status["playbackRevision"] == revision.to_string(),
@@ -1387,6 +1458,25 @@ impl Run {
         }
     }
     fn line(&mut self, line: &str) {
+        // Wired / DS ready signals are not evidence of a live receiver. Only the
+        // dedicated readiness pair can publish running; ordinary telemetry is
+        // displayed after that point but cannot select a different pipeline.
+        if self.start_kind.receiver() && (line.starts_with("BTH_") || line == "XBOX_MIX_READY") {
+            return;
+        }
+        if self.start_kind.receiver() && matches!(line, "AUDIO_RECONNECT" | "AUDIO_CAPTURE_ERROR") {
+            self.failure = "无线验证的音源已中断，请重新授权，不会自动重连。".into();
+            if let Some(lease) = &self.direct_lease {
+                lease.invalidate(unsafe { GetTickCount() });
+            }
+            if let Some(stop) = self.link.as_ref().and_then(|l| l.stop.as_ref()) {
+                stop.signal();
+            }
+            self.stop_at.get_or_insert_with(Instant::now);
+            self.status["running"] = json!(false);
+            self.status["state"] = json!("stopping");
+            return;
+        }
         self.observe(line);
         if line == "BTH_LOOPBACK_GAME_EXITED v1" && self.status["dsGameBound"] == true {
             self.status["dsGameExited"] = json!(true);
@@ -1395,7 +1485,7 @@ impl Run {
             self.closed = true;
             return;
         }
-        if self.device["directGripCandidate"] == true {
+        if self.start_kind.receiver() || self.device["directGripCandidate"] == true {
             match line {
                 "FLYDIGI_GRIP_CLEAR_OK" => {
                     self.status["directGripClear"] = json!("written");
@@ -1449,6 +1539,25 @@ impl Run {
                 {
                     self.status["flydigiTelemetry"] = json!({"phase":phase,"accepted":ok,"rejected":bad,"localOnly":true,"processAuthenticated":false});
                 }
+            }
+            "FLYDIGI_RECEIVER_VALIDATION_READY" if self.start_kind.receiver() => {
+                self.status["receiverIdentityChecked"] = json!(true);
+            }
+            "READY" if self.start_kind.receiver() => {
+                if self.status["receiverIdentityChecked"] != true || !self.failure.is_empty() {
+                    self.failure = "无线握把引擎未提供当前会话的独立接收器就绪证据。".into();
+                    return;
+                }
+                self.status["state"] = json!("running");
+                self.status["running"] = json!(true);
+                self.status["padBound"] = json!(true);
+                self.status["directGripRuntime"] = json!("ready");
+                self.status["directGripOwnerVerified"] = json!(true);
+                self.status["flydigiEffectiveSource"] =
+                    self.status["flydigiRequestedSource"].clone();
+                self.status["message"] =
+                    json!("无线双握把限幅验证中：最多 30 秒、26/255。非持续触觉实感验收。");
+                self.pulse = Instant::now();
             }
             "READY" if self.device["directGripCandidate"] == true => {
                 self.status["state"] = json!("running");
@@ -1813,7 +1922,13 @@ impl Run {
         if let Some(lease) = &self.direct_lease {
             let route_ok = self.mode == Mode::Audio
                 && self.device["brand"] == "flydigi"
-                && self.device["directGripCandidate"] == true
+                && (self.device["directGripCandidate"] == true
+                    || self.start_kind.receiver()
+                        && self.device["receiverGrip"]["identityCandidate"] == true
+                        && matches!(
+                            field(&self.profile, "flydigiInputSource"),
+                            "system" | "process"
+                        ))
                 && self.device["gripContinuous"] == true
                 && matches!(config::source_mode(&self.profile), "custom" | "deep")
                 && self.profile["audioResponse"] == "continuous"
@@ -1837,6 +1952,20 @@ impl Run {
             } else {
                 lease.invalidate(tick);
             }
+        }
+        if self.start_kind.receiver()
+            && self.stop_at.is_none()
+            && start.elapsed() >= Duration::from_secs(30)
+        {
+            if let Some(lease) = &self.direct_lease {
+                lease.invalidate(unsafe { GetTickCount() });
+            }
+            if let Some(stop) = &link.stop {
+                stop.signal();
+            }
+            self.stop_at = Some(Instant::now());
+            self.status["running"] = json!(false);
+            self.status["state"] = json!("stopping");
         }
         let isolated = self.status["dualSenseIsolation"] == true;
         if let Some(at) = self.stop_at {
@@ -1897,7 +2026,7 @@ impl Run {
         self.diag.reset();
         self.diag_rises = [0; 6];
         self.diag_feedback = [(0, "none", false); 2];
-        let direct = self.device["directGripCandidate"] == true;
+        let direct = self.start_kind.receiver() || self.device["directGripCandidate"] == true;
         let pending = self.status["dualSenseIsolation"] == true && crate::isolation_pending(root);
         let ds = self.mode != Mode::Audio;
         let direct_clear = self.status["directGripClear"]
@@ -1906,7 +2035,7 @@ impl Run {
             .to_owned();
         let direct_ready = self.status["directGripOwnerVerified"] == true;
         if direct
-            && direct_ready
+            && (self.start_kind.receiver() || direct_ready)
             && !matches!(direct_clear.as_str(), "written" | "no-output")
             && self.failure.is_empty()
         {
@@ -1928,7 +2057,11 @@ impl Run {
             self.status["directGripRuntime"] = json!(if ok { "stopped" } else { "error" });
             self.status["directGripOwnerVerified"] = json!(false);
             self.status["directGripContinuousVerified"] = json!(false);
-            self.status["directGripMaxLevel"] = json!(64);
+            self.status["directGripMaxLevel"] =
+                json!(if self.start_kind.receiver() { 26 } else { 64 });
+            if self.start_kind.receiver() {
+                self.status["receiverValidation"] = json!(true);
+            }
             self.status["directGripClear"] = json!(direct_clear);
         }
         if ds {
@@ -1943,6 +2076,8 @@ impl Run {
         } else if ok {
             match self.mode {
                 Mode::Software => "已确认软件回环退出。未操作任何手柄。".to_owned(),
+                Mode::Audio if self.start_kind.receiver() && direct_clear == "written" =>
+                    "无线实验已结束：USB 已提交归零指令；无线传输和机械停止无回执（非物理实感确认）。".to_owned(),
                 Mode::Audio if direct => match direct_clear.as_str() {
                     "written" => {
                         "已停止飞智 APEX 5 双握把音频；归零指令成功写入（非物理实感确认）。"
@@ -2233,6 +2368,7 @@ mod tests {
         status["running"] = json!(true);
         status["padBound"] = json!(true);
         let run = Run {
+            start_kind: StartKind::Ordinary,
             direct_lease: None,
             mix_gain: None,
             mix: None,
@@ -2265,7 +2401,7 @@ mod tests {
         let shared = Arc::new(Mutex::new(run));
         let session = Session {
             run: Some(shared.clone()),
-            save: Mutex::new(()),
+            ..Default::default()
         };
         (session, shared)
     }
@@ -3114,7 +3250,7 @@ X","rearChannelMask":0x33}),
         }
         let session = Session {
             run: Some(shared.clone()),
-            save: Mutex::new(()),
+            ..Default::default()
         };
         let status = session.status();
         let diag = &status["diagnosticsV1"];
@@ -4007,6 +4143,42 @@ X","rearChannelMask":0x33}),
         let flydigi = flydigi_device();
         assert_eq!(ds_policy(&flydigi), None);
         assert!(ds_device_error(&flydigi, false).is_some());
+    }
+
+    #[test]
+    #[cfg(feature = "wireless-receiver-lab")]
+    fn receiver_validation_ready_and_cleanup_are_not_physical_acceptance() {
+        for (identity, marker, state) in [
+            (false, "FLYDIGI_GRIP_CLEAR_OK", "error"),
+            (true, "", "error"),
+            (true, "FLYDIGI_GRIP_CLEAR_UNCONFIRMED", "error"),
+            (true, "FLYDIGI_GRIP_CLEAR_OK", "stopped"),
+        ] {
+            let (_, shared) = fake_session("receiver-no-hardware");
+            let mut r = shared.lock().unwrap();
+            r.mode = Mode::Audio;
+            r.start_kind = StartKind::ReceiverValidation;
+            r.device = flydigi_device();
+            r.status["state"] = json!("starting");
+            r.status["running"] = json!(false);
+            r.status["directGripClear"] = json!("pending");
+            r.status["directGripContinuousVerified"] = json!(false);
+            if identity {
+                r.line("FLYDIGI_RECEIVER_VALIDATION_READY");
+            }
+            r.line("READY");
+            assert_eq!(r.status["running"], identity);
+            if !marker.is_empty() {
+                r.line(marker);
+            }
+            r.finish(true, Path::new("nonexistent-root"));
+            assert_eq!(r.status["state"], state);
+            assert_eq!(r.status["directGripMaxLevel"], 26);
+            assert_eq!(r.status["directGripContinuousVerified"], false);
+            if state == "stopped" {
+                assert!(field(&r.status, "message").contains("非物理实感确认"));
+            }
+        }
     }
 
     #[test]

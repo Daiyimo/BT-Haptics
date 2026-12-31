@@ -343,6 +343,25 @@ fn direct_chain_ok(
     mi02_id: &str,
     usb_id: &str,
 ) -> bool {
+    grip_chain_nodes_ok(
+        hid,
+        mi02,
+        usb,
+        container,
+        [hid_id, mi02_id, usb_id],
+        WIRED_BUS_DESCRIPTION,
+    )
+}
+
+fn grip_chain_nodes_ok(
+    hid: &discovery::PnpNode,
+    mi02: &discovery::PnpNode,
+    usb: &discovery::PnpNode,
+    container: Container,
+    ids: [&str; 3],
+    expected_bus: &str,
+) -> bool {
+    let [hid_id, mi02_id, usb_id] = ids;
     hid.id.eq_ignore_ascii_case(hid_id)
         && mi02.id.eq_ignore_ascii_case(mi02_id)
         && usb.id.eq_ignore_ascii_case(usb_id)
@@ -357,10 +376,19 @@ fn direct_chain_ok(
         && [hid, mi02, usb]
             .iter()
             .all(|node| node.container == Some(container) && node.present && node.started)
-        && usb.bus_description.as_deref().map(str::trim) == Some(WIRED_BUS_DESCRIPTION)
+        && usb.bus_description.as_deref().map(str::trim) == Some(expected_bus)
 }
 
 fn direct_chain_valid(path: &str, container: Container, nodes: &UsbNodes) -> bool {
+    grip_chain_valid(path, container, nodes, capabilities::FlydigiBus::Wired)
+}
+
+fn grip_chain_valid(
+    path: &str,
+    container: Container,
+    nodes: &UsbNodes,
+    bus: capabilities::FlydigiBus,
+) -> bool {
     let Some(hid_id) = direct_hid_pnp_id(path) else {
         return false;
     };
@@ -389,13 +417,26 @@ fn direct_chain_valid(path: &str, container: Container, nodes: &UsbNodes) -> boo
         && nodes.parents.len() == 1
         && nodes.parents[0].0 == container
         && nodes.parents[0].1.eq_ignore_ascii_case(usb_id)
-        && nodes
-            .wired_parents
-            .iter()
-            .filter(|(c, _)| *c == container)
-            .count()
-            == 1
-        && direct_chain_ok(&hid, &mi02, &usb, container, &hid_id, mi02_id, usb_id)
+        && match bus {
+            capabilities::FlydigiBus::Wired => {
+                nodes.wired_parents == nodes.parents
+                    && nodes.wireless_parents.is_empty()
+                    && direct_chain_ok(&hid, &mi02, &usb, container, &hid_id, mi02_id, usb_id)
+            }
+            capabilities::FlydigiBus::Wireless => {
+                nodes.wireless_parents == nodes.parents
+                    && nodes.wired_parents.is_empty()
+                    && grip_chain_nodes_ok(
+                        &hid,
+                        &mi02,
+                        &usb,
+                        container,
+                        [&hid_id, mi02_id, usb_id],
+                        WIRELESS_BUS_DESCRIPTION,
+                    )
+            }
+            capabilities::FlydigiBus::Unknown => false,
+        }
 }
 
 pub(crate) fn direct_grip_ready(device: &Value) -> bool {
@@ -724,6 +765,16 @@ struct Interface {
     // Historical field name; now holds verified typed IG_00..IG_0F evidence.
     ig00: Option<VerifiedIg>,
 }
+fn wireless_validation_compiled() -> bool {
+    #[cfg(feature = "wireless-receiver-lab")]
+    {
+        crate::session::receiver::embedded_engine_supports_validation()
+    }
+    #[cfg(not(feature = "wireless-receiver-lab"))]
+    {
+        false
+    }
+}
 impl Interface {
     fn vendor_identity(&self) -> bool {
         self.mi == 2
@@ -758,6 +809,14 @@ fn decide(
     interfaces: &[Interface],
     nodes: Option<&UsbNodes>,
     slots: &[xinput::SlotProbe],
+) -> Vec<Value> {
+    decide_with_chain(interfaces, nodes, slots, grip_chain_valid)
+}
+fn decide_with_chain(
+    interfaces: &[Interface],
+    nodes: Option<&UsbNodes>,
+    slots: &[xinput::SlotProbe],
+    chain: impl Fn(&str, Container, &UsbNodes, capabilities::FlydigiBus) -> bool,
 ) -> Vec<Value> {
     let mut grouped: BTreeMap<Container, Vec<&Interface>> = BTreeMap::new();
     let mut containers = BTreeSet::new();
@@ -870,18 +929,31 @@ fn decide(
             .iter()
             .filter(|interface| is_direct_ffa0_path(&interface.path))
             .collect();
-        let direct_ok = direct_interfaces.len() == 1
+        let exact_ffa0 = direct_interfaces.len() == 1
             && direct_interfaces[0].container == Some(*container)
             && direct_interfaces[0].attributes == Some((VENDOR, PRODUCT))
             && direct_interfaces[0]
                 .caps
                 .is_some_and(HidCaps::vendor_identity)
             && direct_interfaces[0].direct_ffa0
-            && bus == capabilities::FlydigiBus::Wired
-            && parent_count == 1
-            && nodes.is_some_and(|nodes| {
-                direct_chain_valid(&direct_interfaces[0].path, *container, nodes)
-            });
+            && parent_count == 1;
+        let direct_ok = exact_ffa0
+            && wired
+            && nodes.is_some_and(|nodes| chain(&direct_interfaces[0].path, *container, nodes, bus));
+        // This is identity evidence, never a writable wired candidate. The lab
+        // owner still needs a fresh receiver INFO + live mapped stick challenge.
+        let receiver_candidate = receiver
+            && mapped
+            && containers.len() == 1
+            && vendor.len() == 1
+            && interfaces
+                .iter()
+                .filter(|i| ig_group_of_path(&i.path).is_some())
+                .count()
+                == 1
+            && nodes.is_some_and(|n| n.parents.len() == 1 && n.mi00.len() == 1 && n.ig.len() == 1)
+            && exact_ffa0
+            && nodes.is_some_and(|nodes| chain(&direct_interfaces[0].path, *container, nodes, bus));
         // Only a unique online XInput slot is legacy `input/inputObserved`.
         // Verified IG_0x evidence is deliberately separate and never implies
         // that a wireless controller is awake or that a slot is bound.
@@ -892,7 +964,7 @@ fn decide(
             descriptor: mapped.then(|| ig00_verified[0].descriptor.clone()),
             interface_group: mapped.then(|| ig00_verified[0].identity.interface_group.as_str()),
         };
-        let path = if direct_ok {
+        let path = if direct_ok || receiver_candidate {
             direct_interfaces[0].path.as_str()
         } else {
             vendor.first().map(|i| i.path.as_str()).unwrap_or("")
@@ -918,6 +990,17 @@ fn decide(
             bus,
         );
         device["mappedPath"] = json!(if mapped { ig00_path } else { "" });
+        #[cfg(feature = "wireless-receiver-lab")]
+        if receiver_candidate {
+            let identity = &ig00_verified[0].identity;
+            device["receiverArrival"] = json!([identity.arrival, identity.usb_arrival]);
+        }
+        device["receiverGrip"] = json!({
+            "version":1, "route":"receiverGripValidationV1", "identityCandidate":receiver_candidate,
+            "shortPulseEvidence": if receiver_candidate {"type128-fw7.0.4.5-left-right-stopped"} else {"none"},
+            "continuousVerified":false, "labAvailable":receiver_candidate && wireless_validation_compiled(),
+            "maxLevel":26, "maxSeconds":30
+        });
         device["directGripCandidate"] = json!(direct_ok);
         device["directGrip"] = json!({
             "version": 1,
@@ -937,6 +1020,11 @@ fn decide(
         if direct_ok {
             device["status"] = json!(
                 "有线直接 HID 双握把候选；短脉冲左右已真机验收，连续音频需主动启动校验固件。"
+            );
+        }
+        if receiver_candidate {
+            device["status"] = json!(
+                "2.4G 接收器：已在实测固件上分别确认左右握把短脉冲与停止；普通版未开放连续输出，扳机及 DS 仍锁定。"
             );
         }
         let ffa0_count = vendor.len();
@@ -1032,6 +1120,25 @@ pub(super) fn scan() -> Result<(Vec<Value>, Option<String>)> {
             .any(|s| s.online && s.vendor == Some(VENDOR) && s.product == Some(PRODUCT));
     let issue = seen.then(|| "飞智 APEX 5（37D7:2501）只读诊断：IG0x 固件映射不等同 XInput 槽位绑定，禁止软件马达输出。".to_owned());
     Ok((devices, issue))
+}
+
+#[cfg(feature = "wireless-receiver-lab")]
+pub(crate) fn scan_receiver(id: &str) -> Result<Value> {
+    let (devices, _) = scan()?;
+    anyhow::ensure!(devices.len() == 1, "无线实验仅支持唯一的已识别 APEX 5。");
+    let d = devices.into_iter().next().unwrap();
+    anyhow::ensure!(
+        d["id"] == id
+            && d["receiverGrip"]["identityCandidate"] == true
+            && d["receiverArrival"]
+                .as_array()
+                .is_some_and(|stamps| stamps.len() == 2
+                    && stamps
+                        .iter()
+                        .all(|val| val.as_u64().is_some_and(|n| n != 0))),
+        "接收器身份、连接代次或唯一物理路径未确认，禁止输出。"
+    );
+    Ok(d)
 }
 
 #[cfg(test)]
@@ -1743,6 +1850,62 @@ mod tests {
             unknown[0]["hardwareCapabilities"]["evidence"]["transport"],
             "unknown"
         );
+    }
+
+    #[test]
+    fn receiver_validation_scanner_separates_transport_uniqueness_and_pulse_history() {
+        let a = c(1);
+        let bus = capabilities::FlydigiBus::Wireless;
+        let group = IgGroup::parse("IG_01").unwrap();
+        let graph = wireless(nodes_group(a, group));
+        let mut vendor = iface(2, a, 0xffa0, 1);
+        vendor.direct_ffa0 = true;
+        let mapped = mapped_iface_with(a, "one", group, bus, mapped_input::expected_descriptor());
+        let evidence = |items: &[Interface], graph: &UsbNodes, chain_pass| {
+            decide_with_chain(items, Some(graph), &[], |_, _, _, bus| {
+                bus == capabilities::FlydigiBus::Wireless && chain_pass
+            })[0]
+                .clone()
+        };
+        let devices = [mapped.clone(), vendor.clone()];
+        let d = evidence(&devices, &graph, true);
+        assert_eq!(d["receiverGrip"]["identityCandidate"], true);
+        assert_eq!(d["directGripCandidate"], false);
+        assert_eq!(
+            d["hardwareCapabilities"]["output"]["applicationEligible"],
+            false
+        );
+        assert_eq!(d["receiverGrip"]["continuousVerified"], false);
+        assert_eq!(d["channelCount"], 0);
+        assert_eq!(
+            d["receiverGrip"]["shortPulseEvidence"],
+            "type128-fw7.0.4.5-left-right-stopped"
+        );
+        let mut broken = vendor.clone();
+        broken.direct_ffa0 = false;
+        let mut unidentified = mapped.clone();
+        unidentified.container = None;
+        let mut spoofed = graph.clone();
+        spoofed.wired_parents = spoofed.parents.clone();
+        for x in [
+            evidence(&devices, &graph, false),
+            evidence(&devices, &spoofed, true),
+            evidence(&[mapped.clone(), broken], &graph, true),
+            evidence(
+                &[mapped.clone(), vendor.clone(), vendor.clone()],
+                &graph,
+                true,
+            ),
+            evidence(
+                &[mapped.clone(), vendor.clone(), unidentified],
+                &graph,
+                true,
+            ),
+            evidence(&[mapped, vendor], &wired(nodes_group(a, group)), true),
+        ] {
+            assert_eq!(x["receiverGrip"]["identityCandidate"], false);
+            assert_eq!(x["receiverGrip"]["labAvailable"], false);
+        }
     }
 
     #[test]

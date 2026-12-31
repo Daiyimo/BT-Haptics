@@ -107,6 +107,11 @@ impl Telemetry {
         if s["running"] != true {
             return;
         }
+        if s["receiverValidation"] == true {
+            // Keep the limited-run verification message. XInput binding and
+            // ordinary "running" text do not describe this independent route.
+            return;
+        }
         let (requires_binding, blending, dialogue) = flags;
         let waiting = requires_binding && s["padBound"] != true;
         let forza = p["audioResponse"] == "forza";
