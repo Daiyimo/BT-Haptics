@@ -990,7 +990,13 @@ fn decide_with_chain(
             bus,
         );
         device["mappedPath"] = json!(if mapped { ig00_path } else { "" });
-        #[cfg(feature = "wireless-receiver-lab")]
+        // A matching vendor/PID alone is not a uniquely identified model;
+        // unknown/ambiguous USB ancestry must not receive a guessed photo.
+        device["modelIdentityUncertain"] = json!(bus == capabilities::FlydigiBus::Unknown);
+        #[cfg(any(
+            feature = "wireless-receiver-lab",
+            feature = "wireless-receiver-process"
+        ))]
         if receiver_candidate {
             let identity = &ig00_verified[0].identity;
             device["receiverArrival"] = json!([identity.arrival, identity.usb_arrival]);
@@ -1001,6 +1007,17 @@ fn decide_with_chain(
             "continuousVerified":false, "labAvailable":receiver_candidate && wireless_validation_compiled(),
             "maxLevel":26, "maxSeconds":30
         });
+        #[cfg(all(
+            feature = "wireless-receiver-process",
+            not(feature = "wireless-receiver-lab")
+        ))]
+        if let Some(dto) = receiver_process_dto(
+            &device,
+            receiver_candidate,
+            crate::session::receiver::embedded_engine_supports_process(),
+        ) {
+            device["receiverProcessGrip"] = dto;
+        }
         device["directGripCandidate"] = json!(direct_ok);
         device["directGrip"] = json!({
             "version": 1,
@@ -1023,9 +1040,11 @@ fn decide_with_chain(
             );
         }
         if receiver_candidate {
-            device["status"] = json!(
-                "2.4G 接收器：已在实测固件上分别确认左右握把短脉冲与停止；普通版未开放连续输出，扳机及 DS 仍锁定。"
-            );
+            device["status"] = json!(if device["receiverProcessGrip"]["candidate"] == true {
+                "2.4G 无线双握把 · 指定进程日用候选，15 分钟 / 26 限幅；启动时验证当前手柄，长期与扳机、DS 尚待验证。"
+            } else {
+                "2.4G 接收器：历史 RC24 同型固件已确认 30 秒指定进程双握把与停止；普通版未开放连续输出，扳机及 DS 仍锁定。"
+            });
         }
         let ffa0_count = vendor.len();
         let ffee_count = group.iter().filter(|i| i.ffee_diagnostic()).count();
@@ -1122,7 +1141,49 @@ pub(super) fn scan() -> Result<(Vec<Value>, Option<String>)> {
     Ok((devices, issue))
 }
 
-#[cfg(feature = "wireless-receiver-lab")]
+#[cfg(all(
+    feature = "wireless-receiver-process",
+    not(feature = "wireless-receiver-lab")
+))]
+fn receiver_process_dto(d: &Value, candidate: bool, compiled: bool) -> Option<Value> {
+    if !candidate || !compiled || !valid_receiver_arrival(d) {
+        return None;
+    }
+    let revision = crate::digest(
+        json!([
+            d["id"],
+            d["containerId"],
+            d["path"],
+            d["mappedPath"],
+            d["receiverArrival"]
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    Some(
+        json!({"version":1,"route":"receiverProcessV1","candidate":true,"transport":"receiver","source":"process",
+        "bindingRevision":revision,"maxLevel":26,"maxSeconds":crate::flydigi_lease::RECEIVER_PROCESS_MAX_SECS,
+        "requiresFreshGesture":true,"sampleEvidence":"rc24-30s-process-left-right-stop","dailyVerified":false}),
+    )
+}
+
+#[cfg(any(
+    feature = "wireless-receiver-lab",
+    feature = "wireless-receiver-process"
+))]
+fn valid_receiver_arrival(d: &Value) -> bool {
+    d["receiverArrival"].as_array().is_some_and(|stamps| {
+        stamps.len() == 2
+            && stamps
+                .iter()
+                .all(|val| val.as_u64().is_some_and(|n| n != 0))
+    })
+}
+
+#[cfg(any(
+    feature = "wireless-receiver-lab",
+    feature = "wireless-receiver-process"
+))]
 pub(crate) fn scan_receiver(id: &str) -> Result<Value> {
     let (devices, _) = scan()?;
     anyhow::ensure!(devices.len() == 1, "无线实验仅支持唯一的已识别 APEX 5。");
@@ -1130,12 +1191,7 @@ pub(crate) fn scan_receiver(id: &str) -> Result<Value> {
     anyhow::ensure!(
         d["id"] == id
             && d["receiverGrip"]["identityCandidate"] == true
-            && d["receiverArrival"]
-                .as_array()
-                .is_some_and(|stamps| stamps.len() == 2
-                    && stamps
-                        .iter()
-                        .all(|val| val.as_u64().is_some_and(|n| n != 0))),
+            && valid_receiver_arrival(&d),
         "接收器身份、连接代次或唯一物理路径未确认，禁止输出。"
     );
     Ok(d)
@@ -1905,6 +1961,52 @@ mod tests {
         ] {
             assert_eq!(x["receiverGrip"]["identityCandidate"], false);
             assert_eq!(x["receiverGrip"]["labAvailable"], false);
+        }
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    fn receiver_daily_dto_requires_real_scanner_proof_and_nonzero_arrival() {
+        let a = c(1);
+        let group = IgGroup::parse("IG_01").unwrap();
+        let mut vendor = iface(2, a, 0xffa0, 1);
+        vendor.direct_ffa0 = true;
+        let mapped = mapped_iface_with(
+            a,
+            "one",
+            group,
+            capabilities::FlydigiBus::Wireless,
+            mapped_input::expected_descriptor(),
+        );
+        let graph = wireless(nodes_group(a, group));
+        let d = decide_with_chain(&[mapped, vendor], Some(&graph), &[], |_, _, _, bus| {
+            bus == capabilities::FlydigiBus::Wireless
+        })[0]
+            .clone();
+        assert_eq!(d["receiverGrip"]["identityCandidate"], true);
+        let candidate = receiver_process_dto(&d, true, true).unwrap();
+        assert_eq!(candidate["source"], "process");
+        assert_eq!(candidate["maxSeconds"], 900);
+        assert_eq!(candidate["dailyVerified"], false);
+        assert!(receiver_process_dto(&d, true, false).is_none());
+        assert!(receiver_process_dto(&d, false, true).is_none());
+        let mut bad = d.clone();
+        bad["receiverArrival"] = json!([1, 0]);
+        assert!(receiver_process_dto(&bad, true, true).is_none());
+        for key in ["containerId", "path", "mappedPath", "receiverArrival"] {
+            let mut changed = d.clone();
+            changed[key] = if key == "receiverArrival" {
+                json!([2, 3])
+            } else {
+                json!("different")
+            };
+            assert_ne!(
+                receiver_process_dto(&changed, true, true).unwrap()["bindingRevision"],
+                candidate["bindingRevision"]
+            );
         }
     }
 

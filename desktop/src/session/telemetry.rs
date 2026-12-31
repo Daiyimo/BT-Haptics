@@ -107,7 +107,7 @@ impl Telemetry {
         if s["running"] != true {
             return;
         }
-        if s["receiverValidation"] == true {
+        if s["receiverValidation"] == true || s["receiverProcess"] == true {
             // Keep the limited-run verification message. XInput binding and
             // ordinary "running" text do not describe this independent route.
             return;

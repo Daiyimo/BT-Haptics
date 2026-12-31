@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Lab-only: a one-use confirmation is bound to the actual scanned receiver,
+//! Receiver-only: a one-use confirmation is bound to the actual scanned receiver,
 //! its arrival generation, the source and (when relevant) the process birth.
-//! Nothing in this module is built into the ordinary launcher.
+//! Lab and process-session grants are separately stored and typed.
 use super::*;
 
 #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
@@ -70,6 +70,7 @@ impl Pending {
     }
 }
 
+#[cfg(feature = "wireless-receiver-lab")]
 impl Session {
     // Sources, paths, deadlines and amplitude may NEVER be taken from an arbitrary client DTO.
     pub(crate) fn receiver_request(
@@ -146,6 +147,7 @@ impl Session {
     }
 }
 
+#[cfg(feature = "wireless-receiver-lab")]
 pub(crate) fn embedded_engine_supports_validation() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| {
@@ -154,6 +156,7 @@ pub(crate) fn embedded_engine_supports_validation() -> bool {
     })
 }
 
+#[cfg(feature = "wireless-receiver-lab")]
 fn validation_profile(d: &Value, scope: &str) -> Value {
     let mut p = config::defaults(d)["profile"].clone();
     p["sourceMode"] = json!("custom");
@@ -162,6 +165,7 @@ fn validation_profile(d: &Value, scope: &str) -> Value {
     p
 }
 
+#[cfg(feature = "wireless-receiver-lab")]
 pub(super) fn worker_args(
     name: &str,
     host: &str,
@@ -188,7 +192,21 @@ pub(super) fn worker_args(
     .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(
+    feature = "wireless-receiver-process",
+    not(feature = "wireless-receiver-lab")
+))]
+mod process;
+#[cfg(all(
+    feature = "wireless-receiver-process",
+    not(feature = "wireless-receiver-lab")
+))]
+pub(crate) use process::{
+    ProcessGrant, ProcessPrepare, embedded_engine_supports_process, process_profile_guard,
+    process_worker_args,
+};
+
+#[cfg(all(test, feature = "wireless-receiver-lab"))]
 mod tests {
     use super::*;
     fn sel() -> Selection {

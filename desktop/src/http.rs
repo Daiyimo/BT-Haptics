@@ -44,6 +44,54 @@ struct StartRequest {
     telemetry_sender_port: Option<u16>,
     #[serde(default)]
     isolate_physical: bool,
+    #[serde(default)]
+    output_route: Option<OutputRoute>,
+    #[serde(default)]
+    receiver_confirmation: Option<String>,
+    #[serde(default)]
+    receiver_binding_revision: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+enum OutputRoute {
+    #[serde(rename = "receiverProcessV1")]
+    ReceiverProcess,
+}
+fn daily_route_enabled() -> bool {
+    cfg!(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))
+}
+fn valid_daily_request(request: &StartRequest) -> bool {
+    if request.output_route.is_none() {
+        return request.receiver_confirmation.is_none()
+            && request.receiver_binding_revision.is_none();
+    }
+    daily_route_enabled()
+        && request.mode.as_deref() == Some("audio")
+        && request.pid.as_deref() == Some("2501")
+        && request.audio_source_scope.as_deref() == Some("process")
+        && request
+            .audio_process_id
+            .as_deref()
+            .is_some_and(|v| session::parse_game_identity(v).is_some())
+        && request
+            .receiver_binding_revision
+            .as_deref()
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        && request
+            .receiver_confirmation
+            .as_deref()
+            .is_some_and(|s| Uuid::parse_str(s).is_ok_and(|v| !v.is_nil()))
+        && request.rear_endpoint_id.is_none()
+        && request.rear_channel_mask.is_none()
+        && request.apex_mapping_name.is_none()
+        && request.apex_producer_identity.is_none()
+        && request.telemetry_format.is_none()
+        && request.telemetry_port.is_none()
+        && request.telemetry_sender_port.is_none()
+        && request.ds_game_process_id.is_none()
+        && !request.isolate_physical
 }
 
 fn error(code: u16, msg: &str) -> Response {
@@ -304,8 +352,23 @@ impl Studio {
             .cloned()
             .unwrap_or_default();
         if display {
-            let mut active = app.session().device();
-            if !active.is_null() && !devices.iter().any(|d| d["id"] == active["id"]) {
+            let (mut active, receiver_process) = {
+                let session = app.session();
+                (session.device(), session.receiver_process_active())
+            };
+            if !active.is_null() && receiver_process {
+                // The exact session owner can hold the mapped IG/vendor
+                // interfaces exclusively. Preserve its identified model for
+                // display, not a fresh start grant; no second reader is opened.
+                active["status"] = json!("无线双握把会话已占用；当前输出以会话状态为准。");
+                active["receiverProcessAttached"] = json!(true);
+                hardware::mark_session_attached(&mut active);
+                if let Some(index) = devices.iter().position(|d| d["id"] == active["id"]) {
+                    devices[index] = active;
+                } else {
+                    devices.push(active);
+                }
+            } else if !active.is_null() && !devices.iter().any(|d| d["id"] == active["id"]) {
                 active["status"] = json!("当前会话使用中，设备可能暂时隐藏");
                 hardware::mark_session_attached(&mut active);
                 devices.push(active);
@@ -431,6 +494,74 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
         ensure!(!app.closing.load(Ordering::Acquire), "程序正在退出。");
     }
     match route {
+        (
+            "POST",
+            [
+                "session",
+                "receiver-process",
+                action @ ("prepare" | "cancel"),
+            ],
+        ) => {
+            #[cfg(not(all(
+                feature = "wireless-receiver-process",
+                not(feature = "wireless-receiver-lab")
+            )))]
+            {
+                let _ = action;
+                return Ok(missing());
+            }
+            #[cfg(all(
+                feature = "wireless-receiver-process",
+                not(feature = "wireless-receiver-lab")
+            ))]
+            {
+                let _operation = app.begin_operation()?;
+                if *action == "cancel" {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Cancel {
+                        confirmation: String,
+                    }
+                    let cancel: Cancel = serde_json::from_value(body)?;
+                    app.session
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .cancel_receiver_process_grant(&cancel.confirmation);
+                    return Ok(Json(json!({"cancelled":true})).into_response());
+                }
+                ensure!(
+                    !app.session().active() && !crate::isolation_pending(root),
+                    config::conflict("当前已有会话或隔离未恢复。")
+                );
+                app.session
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .drop_receiver_process_grant();
+                let request: session::receiver::ProcessPrepare = serde_json::from_value(body)?;
+                request.validate()?;
+                if tag.is_empty() {
+                    return Ok(need());
+                }
+                let _probe = app.begin_probe()?;
+                let _device_io = app.claim_device();
+                ensure!(
+                    session::receiver::embedded_engine_supports_process(),
+                    config::conflict("缺少独立日用引擎，无法开始无线候选。")
+                );
+                let d = hardware::scan_receiver(&request.device_id)?;
+                let profile = config::read(root, &d, "profile")?;
+                if tag != etag(&profile) {
+                    return Ok(stale());
+                }
+                return Ok(Json(
+                    app.session
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .issue_receiver_process_grant(request, &d, &profile, tag)?,
+                )
+                .into_response());
+            }
+        }
         (
             "POST",
             [
@@ -655,7 +786,8 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 return Ok(invalid());
             };
             let mode = request.mode.as_deref().unwrap_or_default();
-            if !matches!(mode, "audio" | "dualsense")
+            if !valid_daily_request(&request)
+                || !matches!(mode, "audio" | "dualsense")
                 || (request.isolate_physical && mode != "dualsense")
                 || (mode != "audio"
                     && (request.audio_process_id.is_some()
@@ -848,6 +980,24 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             );
             let _probe = app.begin_probe()?;
             let request = start_request.context("启动请求未校验。")?;
+            #[cfg(all(
+                feature = "wireless-receiver-process",
+                not(feature = "wireless-receiver-lab")
+            ))]
+            let daily_grant = if request.output_route == Some(OutputRoute::ReceiverProcess) {
+                Some(
+                    app.session
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take_receiver_process_grant()?,
+                )
+            } else {
+                app.session
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .drop_receiver_process_grant();
+                None
+            };
             ensure!(!hardware::vendor_running(), "请先从托盘退出北通智控。");
             let _device_io = app.claim_device();
             hardware::ensure_device_idle(request.device_id.as_deref().unwrap_or_default())?;
@@ -887,6 +1037,17 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
             let profile = config::read(root, &d, if ds { "dualsense" } else { "profile" })?;
             if tag != etag(&profile) {
                 return Ok(stale());
+            }
+            #[cfg(all(
+                feature = "wireless-receiver-process",
+                not(feature = "wireless-receiver-lab")
+            ))]
+            if let Some(grant) = daily_grant {
+                app.session
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .start_receiver_process(app, &body, d, profile, tag, grant)?;
+                return Ok(Json(app.session().status()).into_response());
             }
             session_start_guard(&d, ds, &profile)?;
             if !ds {
@@ -1714,6 +1875,52 @@ mod tests {
         assert!(exposed.get("mappedPath").is_none());
         assert!(!exposed.to_string().contains("secret"));
     }
+    #[test]
+    fn receiver_daily_api_never_scans_with_forged_scope_or_unissued_grant() {
+        let app = test_app(Path::new("synthetic-receiver-process"));
+        let q = Query::new();
+        let body = json!({"pid":"2501","deviceId":"A".repeat(64),"mode":"audio","audioSourceScope":"process","audioProcessId":"12:34",
+          "outputRoute":"receiverProcessV1","receiverBindingRevision":"B".repeat(64),"receiverConfirmation":"00000000-0000-4000-8000-000000000001"});
+        for (key, value) in [
+            ("audioSourceScope", json!("system")),
+            ("audioProcessId", Value::Null),
+            ("telemetryPort", json!(1234)),
+            ("rearEndpointId", json!("forged")),
+            ("mode", json!("dualsense")),
+            ("receiverBindingRevision", json!("bad")),
+        ] {
+            let mut bad = body.clone();
+            bad[key] = value;
+            assert_eq!(
+                api(&app, "POST", "/api/session/start", &q, "etag", bad)
+                    .unwrap()
+                    .status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let result = api(&app, "POST", "/api/session/start", &q, "etag", body);
+        if daily_route_enabled() {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+        let malformed = json!({"path":"forged","deviceId":"A".repeat(64)});
+        let result = api(
+            &app,
+            "POST",
+            "/api/session/receiver-process/prepare",
+            &q,
+            "etag",
+            malformed,
+        );
+        if daily_route_enabled() {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().status(), StatusCode::NOT_FOUND);
+        }
+        assert!(!app.session().active());
+    }
+
     #[test]
     fn receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning() {
         let app = test_app(Path::new("synthetic-receiver-test"));

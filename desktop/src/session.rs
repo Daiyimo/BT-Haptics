@@ -15,17 +15,49 @@ use std::{
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 pub(crate) const ISOLATED_STOP_SECS: u64 = 105;
-#[cfg(feature = "wireless-receiver-lab")]
+#[cfg(any(
+    feature = "wireless-receiver-lab",
+    feature = "wireless-receiver-process"
+))]
 pub(crate) mod receiver;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartKind {
     Ordinary,
     #[cfg(feature = "wireless-receiver-lab")]
     ReceiverValidation,
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    ReceiverProcess,
 }
 impl StartKind {
     fn receiver(self) -> bool {
         self != Self::Ordinary
+    }
+    fn receiver_process(self) -> bool {
+        #[cfg(all(
+            feature = "wireless-receiver-process",
+            not(feature = "wireless-receiver-lab")
+        ))]
+        {
+            self == Self::ReceiverProcess
+        }
+        #[cfg(not(all(
+            feature = "wireless-receiver-process",
+            not(feature = "wireless-receiver-lab")
+        )))]
+        {
+            let _ = self;
+            false
+        }
+    }
+    fn receiver_limit(self) -> Duration {
+        Duration::from_secs(if self.receiver_process() {
+            crate::flydigi_lease::RECEIVER_PROCESS_MAX_SECS
+        } else {
+            crate::flydigi_lease::RECEIVER_VALIDATION_MAX_SECS
+        })
     }
 }
 mod diagnostics;
@@ -47,6 +79,11 @@ fn idle() -> Value {
 pub struct Session {
     #[cfg(feature = "wireless-receiver-lab")]
     receiver_pending: Option<receiver::Pending>,
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    receiver_process_pending: Option<receiver::ProcessGrant>,
     run: Option<Arc<Mutex<Run>>>,
     save: Mutex<()>,
 }
@@ -66,9 +103,35 @@ struct FlydigiLease {
 }
 impl FlydigiLease {
     fn new(name: &str, token: u64, parent_birth: u64) -> Result<Self> {
+        Self::new_for_route(name, token, parent_birth, false)
+    }
+    fn new_for_route(
+        name: &str,
+        token: u64,
+        parent_birth: u64,
+        receiver_process: bool,
+    ) -> Result<Self> {
         use crate::flydigi_lease as schema;
+        let valid = if receiver_process {
+            #[cfg(all(
+                feature = "wireless-receiver-process",
+                not(feature = "wireless-receiver-lab")
+            ))]
+            {
+                schema::valid_receiver_process_name(name)
+            }
+            #[cfg(not(all(
+                feature = "wireless-receiver-process",
+                not(feature = "wireless-receiver-lab")
+            )))]
+            {
+                false
+            }
+        } else {
+            schema::valid_name(name)
+        };
         ensure!(
-            schema::valid_name(name) && token != 0 && parent_birth != 0,
+            valid && token != 0 && parent_birth != 0,
             "飞智直接握把 lease 标识无效。"
         );
         let lease = Self {
@@ -624,6 +687,10 @@ impl Session {
     pub fn active(&self) -> bool {
         self.current().is_some_and(|r| r.link.is_some())
     }
+    pub(crate) fn receiver_process_active(&self) -> bool {
+        self.current()
+            .is_some_and(|r| r.link.is_some() && r.start_kind.receiver_process())
+    }
     pub fn device(&self) -> Value {
         self.current()
             .filter(|r| r.link.is_some())
@@ -760,6 +827,13 @@ impl Session {
         {
             self.receiver_pending = None;
         }
+        #[cfg(all(
+            feature = "wireless-receiver-process",
+            not(feature = "wireless-receiver-lab")
+        ))]
+        {
+            self.receiver_process_pending = None;
+        }
         ensure!(!self.active(), "请先停止当前会话。");
         ensure!(
             !crate::isolation_pending(&app.root),
@@ -785,6 +859,16 @@ impl Session {
         let audio_scope = if mode == Mode::Audio {
             if !start_kind.receiver() {
                 config::start_guard(&device, &profile)?;
+            } else if start_kind.receiver_process() {
+                #[cfg(all(
+                    feature = "wireless-receiver-process",
+                    not(feature = "wireless-receiver-lab")
+                ))]
+                receiver::process_profile_guard(&device, &profile)?;
+                ensure!(
+                    field(request, "audioSourceScope") == "process",
+                    config::invalid("无线日用候选仅支持选定进程。")
+                );
             } else {
                 ensure!(
                     device["receiverGrip"]["identityCandidate"] == true
@@ -869,7 +953,13 @@ impl Session {
                 native || start_kind.receiver() || hardware::can_grip(&device, &profile),
                 "连续模式需要唯一匹配的 XInput 手柄。"
             );
-            let name = if flydigi {
+            let name = if start_kind.receiver_process() {
+                format!(
+                    "{}{}",
+                    crate::flydigi_lease::RECEIVER_PROCESS_SESSION_PREFIX,
+                    id.simple()
+                )
+            } else if flydigi {
                 format!("APEX5Studio_{}", id.simple())
             } else {
                 format!("KP70Studio_{}", id.simple())
@@ -891,7 +981,13 @@ impl Session {
                 status["directGripOwnerVerified"] = json!(false);
                 status["directGripContinuousVerified"] = json!(false);
                 status["directGripMaxLevel"] = json!(if start_kind.receiver() { 26 } else { 64 });
-                if start_kind.receiver() {
+                if start_kind.receiver_process() {
+                    status["receiverProcess"] = json!(true);
+                    status["receiverMaxSeconds"] = json!(900);
+                    status["message"] = json!(
+                        "无线日用候选：请立即移动左摇杆确认当前手柄，指定进程、最多15分钟、26/255。"
+                    );
+                } else if start_kind.receiver() {
                     status["receiverValidation"] = json!(true);
                     status["message"] = json!(
                         "无线受控验证：请持续移动左摇杆直至就绪（3 秒内）；最多 30 秒，强度不超过 26/255。"
@@ -906,13 +1002,35 @@ impl Session {
                     .context("飞智 APEX 5 缺少稳定的物理容器标识，已拒绝启动。")?;
                 let source_args = flydigi_source_args(&profile, request)?;
                 status["flydigiRequestedSource"] = json!(&source_args[0]);
-                let lease_name = format!("{}{}", crate::flydigi_lease::PREFIX, id.simple());
+                let lease_prefix = if start_kind.receiver_process() {
+                    #[cfg(all(
+                        feature = "wireless-receiver-process",
+                        not(feature = "wireless-receiver-lab")
+                    ))]
+                    {
+                        crate::flydigi_lease::RECEIVER_PROCESS_LEASE_PREFIX
+                    }
+                    #[cfg(not(all(
+                        feature = "wireless-receiver-process",
+                        not(feature = "wireless-receiver-lab")
+                    )))]
+                    {
+                        unreachable!()
+                    }
+                } else {
+                    crate::flydigi_lease::PREFIX
+                };
+                let lease_name = format!("{lease_prefix}{}", id.simple());
                 let mut token = id.as_u128() as u64;
                 if token == 0 {
                     token = 1;
                 }
                 let parent_birth = platform::start_time()?;
-                direct_lease = Some(FlydigiLease::new(&lease_name, token, parent_birth)?);
+                direct_lease = Some(if start_kind.receiver_process() {
+                    FlydigiLease::new_for_route(&lease_name, token, parent_birth, true)?
+                } else {
+                    FlydigiLease::new(&lease_name, token, parent_birth)?
+                });
                 let mut args = match start_kind {
                     StartKind::Ordinary => flydigi_worker_args(
                         &name,
@@ -933,8 +1051,23 @@ impl Session {
                         token,
                         parent_birth,
                     ),
+                    #[cfg(all(
+                        feature = "wireless-receiver-process",
+                        not(feature = "wireless-receiver-lab")
+                    ))]
+                    StartKind::ReceiverProcess => receiver::process_worker_args(
+                        &name,
+                        &host,
+                        &device,
+                        &lease_name,
+                        token,
+                        parent_birth,
+                        field(request, "audioProcessId"),
+                    ),
                 };
-                args.extend(source_args);
+                if !start_kind.receiver_process() {
+                    args.extend(source_args);
+                }
                 cmd.args(args);
             } else {
                 cmd.args(["--studio-calibration", &name, &host, pid, path]);
@@ -1540,7 +1673,12 @@ impl Run {
                     self.status["flydigiTelemetry"] = json!({"phase":phase,"accepted":ok,"rejected":bad,"localOnly":true,"processAuthenticated":false});
                 }
             }
-            "FLYDIGI_RECEIVER_VALIDATION_READY" if self.start_kind.receiver() => {
+            "FLYDIGI_RECEIVER_VALIDATION_READY"
+                if self.start_kind.receiver() && !self.start_kind.receiver_process() =>
+            {
+                self.status["receiverIdentityChecked"] = json!(true);
+            }
+            "FLYDIGI_RECEIVER_PROCESS_READY" if self.start_kind.receiver_process() => {
                 self.status["receiverIdentityChecked"] = json!(true);
             }
             "READY" if self.start_kind.receiver() => {
@@ -1555,8 +1693,13 @@ impl Run {
                 self.status["directGripOwnerVerified"] = json!(true);
                 self.status["flydigiEffectiveSource"] =
                     self.status["flydigiRequestedSource"].clone();
-                self.status["message"] =
-                    json!("无线双握把限幅验证中：最多 30 秒、26/255。非持续触觉实感验收。");
+                self.status["message"] = if self.start_kind.receiver_process() {
+                    json!(
+                        "无线双握把日用候选 · 仅指定进程 · 最多15分钟 · 26/255；长时实机验收待完成。"
+                    )
+                } else {
+                    json!("无线双握把限幅验证中：最多 30 秒、26/255。非持续触觉实感验收。")
+                };
                 self.pulse = Instant::now();
             }
             "READY" if self.device["directGripCandidate"] == true => {
@@ -1929,6 +2072,9 @@ impl Run {
                             field(&self.profile, "flydigiInputSource"),
                             "system" | "process"
                         ))
+                && (!self.start_kind.receiver_process()
+                    || self.device["receiverProcessGrip"]["candidate"] == true
+                        && field(&self.profile, "flydigiInputSource") == "process")
                 && self.device["gripContinuous"] == true
                 && matches!(config::source_mode(&self.profile), "custom" | "deep")
                 && self.profile["audioResponse"] == "continuous"
@@ -1951,11 +2097,26 @@ impl Run {
                 lease.refresh(tick);
             } else {
                 lease.invalidate(tick);
+                if self.start_kind.receiver_process() && self.stop_at.is_none() {
+                    if self.failure.is_empty() {
+                        self.failure = if self.error.is_empty() {
+                            "无线候选输出授权已撤销，请重新确认。".into()
+                        } else {
+                            telemetry::describe(&self.error).to_owned()
+                        };
+                    }
+                    if let Some(stop) = &link.stop {
+                        stop.signal();
+                    }
+                    self.stop_at = Some(Instant::now());
+                    self.status["running"] = json!(false);
+                    self.status["state"] = json!("stopping");
+                }
             }
         }
         if self.start_kind.receiver()
             && self.stop_at.is_none()
-            && start.elapsed() >= Duration::from_secs(30)
+            && start.elapsed() >= self.start_kind.receiver_limit()
         {
             if let Some(lease) = &self.direct_lease {
                 lease.invalidate(unsafe { GetTickCount() });
@@ -2059,7 +2220,10 @@ impl Run {
             self.status["directGripContinuousVerified"] = json!(false);
             self.status["directGripMaxLevel"] =
                 json!(if self.start_kind.receiver() { 26 } else { 64 });
-            if self.start_kind.receiver() {
+            if self.start_kind.receiver_process() {
+                self.status["receiverProcess"] = json!(true);
+                self.status["receiverMaxSeconds"] = json!(900);
+            } else if self.start_kind.receiver() {
                 self.status["receiverValidation"] = json!(true);
             }
             self.status["directGripClear"] = json!(direct_clear);
@@ -2076,6 +2240,8 @@ impl Run {
         } else if ok {
             match self.mode {
                 Mode::Software => "已确认软件回环退出。未操作任何手柄。".to_owned(),
+                Mode::Audio if self.start_kind.receiver_process() && direct_clear == "written" =>
+                    "无线双握把会话已结束：USB 已提交归零指令；无线传输和机械停止无回执（非物理实感确认）。".to_owned(),
                 Mode::Audio if self.start_kind.receiver() && direct_clear == "written" =>
                     "无线实验已结束：USB 已提交归零指令；无线传输和机械停止无回执（非物理实感确认）。".to_owned(),
                 Mode::Audio if direct => match direct_clear.as_str() {
@@ -4192,12 +4358,40 @@ X","rearChannelMask":0x33}),
     // Exercise the actual monitor's two pipe readers, real lease map and
     // endpoint settings publication. The mock producer never opens a HID
     // device, WASAPI, or an application profile directory.
-    #[cfg(feature = "wireless-receiver-lab")]
+    #[cfg(any(
+        feature = "wireless-receiver-lab",
+        feature = "wireless-receiver-process"
+    ))]
     fn receiver_monitor_fixture(engine: Option<&Path>, scenario: &str, revoked: bool) {
         let root = sandbox();
         let id = Uuid::new_v4();
-        let name = format!("APEX5Studio_{}", id.simple());
-        let lease_name = format!("{}{}", crate::flydigi_lease::PREFIX, id.simple());
+        let daily = scenario.starts_with("daily-");
+        #[cfg(all(
+            feature = "wireless-receiver-process",
+            not(feature = "wireless-receiver-lab")
+        ))]
+        let kind = StartKind::ReceiverProcess;
+        #[cfg(feature = "wireless-receiver-lab")]
+        let kind = StartKind::ReceiverValidation;
+        assert_eq!(kind.receiver_process(), daily);
+        let name = format!(
+            "{}{}",
+            if daily {
+                crate::flydigi_lease::RECEIVER_PROCESS_SESSION_PREFIX
+            } else {
+                "APEX5Studio_"
+            },
+            id.simple()
+        );
+        let lease_name = format!(
+            "{}{}",
+            if daily {
+                crate::flydigi_lease::RECEIVER_PROCESS_LEASE_PREFIX
+            } else {
+                crate::flydigi_lease::PREFIX
+            },
+            id.simple()
+        );
         let token = id.as_u128() as u64;
         assert_ne!(token, 0);
         let birth = platform::start_time().unwrap();
@@ -4205,9 +4399,12 @@ X","rearChannelMask":0x33}),
         {
             let mut r = shared.lock().unwrap();
             r.mode = Mode::Audio;
-            r.start_kind = StartKind::ReceiverValidation;
+            r.start_kind = kind;
             r.device = flydigi_device();
             r.device["receiverGrip"] = json!({"identityCandidate":true});
+            if daily {
+                r.device["receiverProcessGrip"] = json!({"candidate":true});
+            }
             r.device["directGripCandidate"] = json!(false);
             r.device["channelCount"] = json!(0);
             r.profile = config::defaults(&r.device)["profile"].clone();
@@ -4217,12 +4414,17 @@ X","rearChannelMask":0x33}),
             r.gains = json!({});
             r.flags = config::audio_flags(&r.device, &r.profile).unwrap();
             r.link = Some(Link::audio(&name).unwrap());
-            r.direct_lease = Some(FlydigiLease::new(&lease_name, token, birth).unwrap());
+            r.direct_lease =
+                Some(FlydigiLease::new_for_route(&lease_name, token, birth, daily).unwrap());
             r.status = idle();
             r.status["state"] = json!("starting");
             r.status["workerActive"] = json!(true);
             r.status["sessionId"] = json!(id.to_string());
-            r.status["receiverValidation"] = json!(true);
+            r.status[if daily {
+                "receiverProcess"
+            } else {
+                "receiverValidation"
+            }] = json!(true);
             r.status["directGripClear"] = json!("pending");
             r.status["directGripOwnerVerified"] = json!(false);
             r.status["directGripContinuousVerified"] = json!(false);
@@ -4277,7 +4479,7 @@ X","rearChannelMask":0x33}),
                     wrong_generation |= lease.map.get(schema::ENDPOINT_GENERATION_OFFSET) != 1;
                     let live = r.status["running"] == true;
                     ready_active |= live && state == schema::STATE_ACTIVE;
-                    invalid_while_running |= live && state == schema::STATE_INVALID;
+                    invalid_while_running |= (live || daily) && state == schema::STATE_INVALID;
                     normal_lease_lost |= !revoked && state == schema::STATE_INVALID;
                     if let Some(link) = &r.link {
                         published |= live
@@ -4355,7 +4557,11 @@ X","rearChannelMask":0x33}),
             log.contains("FLYDIGI_RECEIVER_WATCHDOG_STARTED")
                 && log.contains("AUDIO_ENDPOINT 1")
                 && log.contains("AUDIO_WAKE event")
-                && log.contains("FLYDIGI_RECEIVER_VALIDATION_READY"),
+                && log.contains(if daily {
+                    "FLYDIGI_RECEIVER_PROCESS_READY"
+                } else {
+                    "FLYDIGI_RECEIVER_VALIDATION_READY"
+                }),
             "{scenario}: fixture did not exercise the startup report sequence\n{log}"
         );
         // The uniquely allocated temp directory is not a user profile or repo.
@@ -4399,6 +4605,32 @@ X","rearChannelMask":0x33}),
         receiver_monitor_fixture(None, "failure", true);
     }
 
+    #[test]
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    #[ignore = "explicit isolated lab Release engine path required; mock transport only"]
+    fn receiver_daily_host_monitor_real_engine_fixture() {
+        let engine = PathBuf::from(
+            env::var_os("BT_RECEIVER_HOST_FIXTURE_ENGINE")
+                .expect("provide freshly built isolated lab fixture"),
+        );
+        assert!(engine.is_absolute() && engine.is_file());
+        assert!(
+            engine
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("bt-haptics-engine.exe")
+                    || n.eq_ignore_ascii_case("bt-haptics-engine-lab.exe"))
+        );
+        let data = fs::read(&engine).unwrap();
+        let marker = b"--self-test-wireless-host-monitor-v1";
+        assert!(data.windows(marker.len()).any(|w| w == marker));
+        receiver_monitor_fixture(Some(&engine), "daily-normal", false);
+        receiver_monitor_fixture(Some(&engine), "daily-failure", true);
+    }
+
     // Stronger integration: launched against the freshly built lab engine,
     // not a fake console line generator. That separate executable uses the
     // real report pump, scheduler, IPC readers and a mock transport only.
@@ -4425,6 +4657,100 @@ X","rearChannelMask":0x33}),
         );
         receiver_monitor_fixture(Some(&engine), "normal", false);
         receiver_monitor_fixture(Some(&engine), "failure", true);
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "wireless-receiver-process",
+        not(feature = "wireless-receiver-lab")
+    ))]
+    fn receiver_daily_host_deadline_and_wrong_marker_reject_rearming() {
+        use crate::flydigi_lease as schema;
+        for scenario in ["deadline", "fault", "wrong-marker"] {
+            let id = Uuid::new_v4();
+            let (_, shared) = fake_session(&id.to_string());
+            let mut r = shared.lock().unwrap();
+            r.mode = Mode::Audio;
+            r.start_kind = StartKind::ReceiverProcess;
+            r.device = flydigi_device();
+            r.device["directGripCandidate"] = json!(false);
+            r.device["receiverGrip"] = json!({"identityCandidate":true});
+            r.device["receiverProcessGrip"] = json!({"candidate":true});
+            r.profile = config::defaults(&r.device)["profile"].clone();
+            r.link = Some(
+                Link::audio(&format!(
+                    "{}{}",
+                    schema::RECEIVER_PROCESS_SESSION_PREFIX,
+                    id.simple()
+                ))
+                .unwrap(),
+            );
+            r.direct_lease = Some(
+                FlydigiLease::new_for_route(
+                    &format!("{}{}", schema::RECEIVER_PROCESS_LEASE_PREFIX, id.simple()),
+                    id.as_u128() as u64,
+                    platform::start_time().unwrap(),
+                    true,
+                )
+                .unwrap(),
+            );
+            r.status["state"] = json!("starting");
+            r.status["running"] = json!(false);
+            r.status["receiverProcess"] = json!(true);
+            r.status["directGripClear"] = json!("pending");
+            r.line(if scenario == "wrong-marker" {
+                "FLYDIGI_RECEIVER_VALIDATION_READY"
+            } else {
+                "FLYDIGI_RECEIVER_PROCESS_READY"
+            });
+            r.line("READY");
+            assert_eq!(r.status["running"], scenario != "wrong-marker");
+            if scenario == "fault" {
+                r.record_error("synthetic process owner fault");
+            }
+            let now = Instant::now();
+            if scenario == "deadline" {
+                assert_eq!(r.tick(now - Duration::from_secs(899)), None);
+                assert_eq!(
+                    r.direct_lease
+                        .as_ref()
+                        .unwrap()
+                        .map
+                        .get(schema::STATE_OFFSET),
+                    schema::STATE_ACTIVE as i32
+                );
+            }
+            assert_eq!(
+                r.tick(if scenario == "deadline" {
+                    now - Duration::from_secs(900)
+                } else {
+                    now
+                }),
+                None
+            );
+            assert_eq!(r.status["state"], "stopping");
+            assert_eq!(
+                r.direct_lease
+                    .as_ref()
+                    .unwrap()
+                    .map
+                    .get(schema::STATE_OFFSET),
+                schema::STATE_INVALID as i32
+            );
+            // Host tick and a late old READY cannot resurrect an invalid lease.
+            r.line("FLYDIGI_RECEIVER_PROCESS_READY");
+            r.line("READY");
+            r.tick(now);
+            assert_eq!(
+                r.direct_lease
+                    .as_ref()
+                    .unwrap()
+                    .map
+                    .get(schema::STATE_OFFSET),
+                schema::STATE_INVALID as i32
+            );
+            assert_eq!(r.status["running"], false);
+        }
     }
 
     #[test]
