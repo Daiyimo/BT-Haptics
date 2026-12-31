@@ -1204,7 +1204,7 @@ impl OverlappedIo {
         }
         Err(io_error(
             "FLYDIGI_GRIP_IO_TIMEOUT",
-            "info read did not complete within the bounded wait",
+            "HID read did not complete within the bounded wait",
         ))
     }
 }

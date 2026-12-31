@@ -635,8 +635,33 @@ impl Driver {
                         thread::park_timeout(TICK);
                     };
                     let owner_gate = gate(&settings, true, u64::from(generation), true);
+                    // Recheck the exact, already granted physical+source
+                    // authority before each *new* startup operation. No COM
+                    // is opened here, no source/owner is ever rebound.
+                    let mut check = || -> super::super::Result<()> {
+                        let start = Instant::now();
+                        loop {
+                            if state.stop.load(Ordering::Acquire) {
+                                return Err("FLYDIGI_RECEIVER_HOST_STOP".into());
+                            }
+                            let (actual, current) = authority.inspect()?;
+                            if current != generation {
+                                return Err("FLYDIGI_DIRECT_ENDPOINT".into());
+                            }
+                            match actual {
+                                Some(actual) if actual == settings => return Ok(()),
+                                Some(_) => return Err("FLYDIGI_RECEIVER_PROCESS_SETTINGS".into()),
+                                None if start.elapsed() >= SETTINGS_BUSY_LIMIT => {
+                                    return Err("FLYDIGI_RECEIVER_SETTINGS_BUSY_TIMEOUT".into());
+                                }
+                                None => thread::park_timeout(TICK),
+                            }
+                        }
+                    };
                     let mut factory =
-                        super::super::direct_vendor::receiver_grip::ReceiverFactory::new(&mapped);
+                        super::super::direct_vendor::receiver_grip::ReceiverFactory::new(
+                            &mapped, &mut check,
+                        );
                     let grip = DirectGripSession::start_with_factory(
                         &mut factory,
                         target,
@@ -658,6 +683,11 @@ impl Driver {
                         state.stop.store(true, Ordering::Release);
                         state.state.store(2, Ordering::Release);
                         let message = error.to_string();
+                        // This branch never entered owner_loop: the only
+                        // possible motor report was the initial ZERO. Report
+                        // no nonzero output for this session, not CLEAR_OK or
+                        // RF/physical-stop evidence for any earlier session.
+                        state.report_terminal("FLYDIGI_GRIP_NO_OUTPUT", Some(&message));
                         let _ = opened.send(Err(message.clone()));
                         let _ = finished.send(Finished {
                             error: Some(message),

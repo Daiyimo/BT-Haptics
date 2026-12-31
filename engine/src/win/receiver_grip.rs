@@ -14,6 +14,8 @@ use crate::win::direct_grip::{GripOwnerFactory, GripTarget};
 const CMD_UID: u8 = 4;
 const INPUT_TTL: Duration = Duration::from_millis(250);
 #[cfg(feature = "receiver-runtime")]
+const STARTUP_MOTION_WINDOW: Duration = Duration::from_secs(3);
+#[cfg(feature = "receiver-runtime")]
 const MAX_ACK_WAIT: Duration = Duration::from_millis(65);
 type Uid = [u8; 13];
 type ProbeResult<T> = std::result::Result<T, ProbeError>;
@@ -113,6 +115,77 @@ struct PulseReceipts {
 
 fn changed(a: [u16; 2], b: [u16; 2]) -> bool {
     a.iter().zip(b).any(|(a, b)| a.abs_diff(b) >= 2048)
+}
+
+#[cfg(feature = "receiver-runtime")]
+#[derive(Default)]
+struct MotionEvidence {
+    first: Option<[u16; 2]>,
+    reports: u32,
+    timeouts: u32,
+}
+#[cfg(feature = "receiver-runtime")]
+impl MotionEvidence {
+    fn observed(&mut self, xy: [u16; 2]) -> bool {
+        self.reports = self.reports.saturating_add(1);
+        let moved = self.first.is_some_and(|first| changed(first, xy));
+        self.first.get_or_insert(xy);
+        moved
+    }
+    fn failure(&self) -> ProbeError {
+        error(
+            if self.reports == 0 {
+                "FLYDIGI_RECEIVER_INPUT_NO_REPORT"
+            } else {
+                "FLYDIGI_RECEIVER_INPUT_NO_MOTION"
+            },
+            format!(
+                "post-flush mapped reports={} timeouts={}; left-stick movement not verified",
+                self.reports, self.timeouts
+            ),
+        )
+    }
+}
+
+// Only the host's already authorized session can supply this callback. It is
+// borrowed for the initial proof; the running owner retains no callback or new
+// authority. The laboratory one-shot path remains independently bounded.
+#[cfg(feature = "receiver-runtime")]
+type StartupGuard<'a> = dyn FnMut() -> super::super::Result<()> + 'a;
+#[cfg(feature = "receiver-runtime")]
+fn startup_guard(check: &mut StartupGuard<'_>) -> ProbeResult<()> {
+    check().map_err(|e| error("FLYDIGI_RECEIVER_STARTUP_REVOKED", e.to_string()))
+}
+#[cfg(feature = "receiver-runtime")]
+pub(in crate::win) fn startup_stage(phase: &'static str) -> ProbeResult<()> {
+    super::super::report::control(format!("FLYDIGI_RECEIVER_STARTUP_STAGE {phase}")).map_err(|_| {
+        error(
+            "FLYDIGI_RECEIVER_STARTUP_REPORT",
+            "stage reporting unavailable",
+        )
+    })
+}
+#[cfg(feature = "receiver-runtime")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    #[link_name = "GetTickCount"]
+    fn receiver_startup_tick() -> u32;
+}
+#[cfg(feature = "receiver-runtime")]
+fn startup_motion_stage(tick: u32) -> ProbeResult<()> {
+    super::super::report::control(format!(
+        "FLYDIGI_RECEIVER_STARTUP_STAGE motion-window {tick} 3000"
+    ))
+    .map_err(|_| {
+        error(
+            "FLYDIGI_RECEIVER_STARTUP_REPORT",
+            "motion-window reporting unavailable",
+        )
+    })
+}
+#[cfg(feature = "receiver-runtime")]
+fn startup_context(phase: &'static str, e: ProbeError) -> ProbeError {
+    error(e.code(), format!("startup phase={phase}; {}", e.detail))
 }
 
 const RECEIVER_IDENTITY_TTL: Duration = Duration::from_millis(500);
@@ -386,6 +459,7 @@ impl Lease {
     }
 }
 
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 trait ReceiverIo {
     fn identity(&mut self) -> ProbeResult<ReceiverIdentity>;
     fn awake(&mut self, need_motion: bool) -> ProbeResult<Instant>;
@@ -404,6 +478,7 @@ trait ReceiverIo {
 
 /// Fresh, independently observed physical controller. Never assume the
 /// receiver's presence or cached data is proof that its pad is awake.
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 fn prepare<T: ReceiverIo>(io: &mut T) -> ProbeResult<ReceiverIdentity> {
     let id = io.identity()?;
     io.awake(true)?;
@@ -523,6 +598,209 @@ fn run_probe_with_policy<T: ReceiverIo>(
         pulse,
         zero,
     })
+}
+
+#[cfg(feature = "receiver-runtime")]
+trait StartupTransport {
+    fn identity_checked(
+        &mut self,
+        info: &'static str,
+        uid: &'static str,
+        check: &mut StartupGuard<'_>,
+    ) -> ProbeResult<ReceiverIdentity>;
+    fn awake_checked(
+        &mut self,
+        movement: bool,
+        phase: &'static str,
+        check: &mut StartupGuard<'_>,
+    ) -> ProbeResult<Instant>;
+    fn prezero_checked(&mut self, check: &mut StartupGuard<'_>) -> ProbeResult<()>;
+}
+
+#[cfg(feature = "receiver-runtime")]
+fn qualify_continuous_startup<T: StartupTransport>(
+    owner: &mut T,
+    check: &mut StartupGuard<'_>,
+) -> ProbeResult<(ReceiverIdentity, Instant, Instant)> {
+    startup_guard(check)?;
+    let uid = owner.identity_checked("info-initial", "uid-initial", check)?;
+    startup_guard(check)?;
+    owner.awake_checked(true, "motion-window", check)?;
+    startup_guard(check)?;
+    if owner.identity_checked("info-after-motion", "uid-after-motion", check)? != uid {
+        return Err(error(
+            "FLYDIGI_RECEIVER_REPAIRED",
+            "controller changed during wake check",
+        ));
+    }
+    startup_guard(check)?;
+    let fresh = owner.awake_checked(false, "fresh-after-motion", check)?;
+    if Instant::now().saturating_duration_since(fresh) >= INPUT_TTL {
+        return Err(error("FLYDIGI_RECEIVER_STALE", "mapped input is too old"));
+    }
+    startup_guard(check)?;
+    owner.prezero_checked(check)?;
+    startup_guard(check)?;
+    if owner.identity_checked("info-after-zero", "uid-after-zero", check)? != uid {
+        return Err(error(
+            "FLYDIGI_RECEIVER_REPAIRED",
+            "controller changed after prezero",
+        ));
+    }
+    let identity_at = Instant::now();
+    startup_guard(check)?;
+    let fresh = owner.awake_checked(false, "fresh-after-zero", check)?;
+    startup_guard(check)?;
+    Ok((uid, identity_at, fresh))
+}
+
+#[cfg(all(test, feature = "receiver-runtime"))]
+mod startup_tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+    struct Fixture {
+        trace: Vec<&'static str>,
+        revoked: Rc<Cell<bool>>,
+        revoke_after: Option<&'static str>,
+        fail: Option<&'static str>,
+        re_pair: bool,
+        identities: usize,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                trace: vec![],
+                revoked: Rc::new(Cell::new(false)),
+                revoke_after: None,
+                fail: None,
+                re_pair: false,
+                identities: 0,
+            }
+        }
+        fn step(&mut self, name: &'static str, check: &mut StartupGuard<'_>) -> ProbeResult<()> {
+            startup_guard(check)?;
+            self.trace.push(name);
+            if self.revoke_after == Some(name) {
+                self.revoked.set(true);
+            }
+            if self.fail == Some(name) {
+                return Err(startup_context(
+                    name,
+                    error("FLYDIGI_GRIP_IO_TIMEOUT", "synthetic timeout"),
+                ));
+            }
+            Ok(())
+        }
+    }
+    impl StartupTransport for Fixture {
+        fn identity_checked(
+            &mut self,
+            info: &'static str,
+            uid: &'static str,
+            check: &mut StartupGuard<'_>,
+        ) -> ProbeResult<ReceiverIdentity> {
+            self.step(info, check)?;
+            self.step(uid, check)?;
+            self.identities += 1;
+            Ok(ReceiverIdentity(if self.re_pair && self.identities > 1 {
+                [8; 13]
+            } else {
+                [7; 13]
+            }))
+        }
+        fn awake_checked(
+            &mut self,
+            _movement: bool,
+            phase: &'static str,
+            check: &mut StartupGuard<'_>,
+        ) -> ProbeResult<Instant> {
+            self.step(phase, check)?;
+            Ok(Instant::now())
+        }
+        fn prezero_checked(&mut self, check: &mut StartupGuard<'_>) -> ProbeResult<()> {
+            self.step("prezero", check)
+        }
+    }
+    const ORDER: [&str; 10] = [
+        "info-initial",
+        "uid-initial",
+        "motion-window",
+        "info-after-motion",
+        "uid-after-motion",
+        "fresh-after-motion",
+        "prezero",
+        "info-after-zero",
+        "uid-after-zero",
+        "fresh-after-zero",
+    ];
+    #[test]
+    fn real_startup_orchestration_keeps_order_single_zero_and_no_future_operations_on_revocation() {
+        let mut f = Fixture::new();
+        qualify_continuous_startup(&mut f, &mut || Ok(())).unwrap();
+        assert_eq!(f.trace, ORDER);
+        for (i, phase) in ORDER.into_iter().enumerate() {
+            let mut f = Fixture::new();
+            f.revoke_after = Some(phase);
+            let stop = Rc::clone(&f.revoked);
+            let err = qualify_continuous_startup(&mut f, &mut || {
+                if stop.get() {
+                    Err("FLYDIGI_RECEIVER_HOST_STOP".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .err()
+            .unwrap();
+            assert_eq!(err.code(), "FLYDIGI_RECEIVER_STARTUP_REVOKED");
+            assert_eq!(f.trace, &ORDER[..=i]);
+        }
+        let mut f = Fixture::new();
+        assert!(
+            qualify_continuous_startup(&mut f, &mut || Err("AUDIO_PROCESS_EXITED".into())).is_err()
+        );
+        assert!(f.trace.is_empty());
+    }
+    #[test]
+    fn startup_failure_labels_exact_info_uid_and_mapped_phase_never_attempts_following_operation() {
+        for (i, phase) in ORDER.into_iter().enumerate() {
+            let mut f = Fixture::new();
+            f.fail = Some(phase);
+            let err = qualify_continuous_startup(&mut f, &mut || Ok(()))
+                .err()
+                .unwrap();
+            assert_eq!(err.code(), "FLYDIGI_GRIP_IO_TIMEOUT");
+            assert!(err.to_string().contains(&format!("phase={phase}")));
+            assert_eq!(f.trace, &ORDER[..=i]);
+        }
+        let mut f = Fixture::new();
+        f.re_pair = true;
+        assert_eq!(
+            qualify_continuous_startup(&mut f, &mut || Ok(()))
+                .err()
+                .unwrap()
+                .code(),
+            "FLYDIGI_RECEIVER_REPAIRED"
+        );
+        assert!(!f.trace.contains(&"prezero"));
+    }
+    #[test]
+    fn actual_window_evidence_distinguishes_no_report_fixed_push_and_threshold() {
+        let mut sample = MotionEvidence {
+            timeouts: 2,
+            ..Default::default()
+        };
+        assert_eq!(sample.failure().code(), "FLYDIGI_RECEIVER_INPUT_NO_REPORT");
+        // Prior movement is outside the new post-flush window. First report
+        // already at an extreme is the new fixed baseline, not an authorization.
+        assert!(!sample.observed([60000, 32000]));
+        for _ in 0..100 {
+            assert!(!sample.observed([60000, 32000]));
+        }
+        assert_eq!(sample.failure().code(), "FLYDIGI_RECEIVER_INPUT_NO_MOTION");
+        assert!(!sample.observed([57953, 32000]));
+        assert!(sample.observed([57952, 32000]));
+        assert_eq!(STARTUP_MOTION_WINDOW, Duration::from_secs(3));
+    }
 }
 
 #[cfg(feature = "receiver-runtime")]
@@ -843,9 +1121,15 @@ mod hardware {
                 ))
             }
         }
-        fn response(&mut self, cmd: u8, wait: Duration) -> ProbeResult<[u8; REPORT_BYTES]> {
+        fn response_checked(
+            &mut self,
+            cmd: u8,
+            wait: Duration,
+            check: &mut StartupGuard<'_>,
+        ) -> ProbeResult<[u8; REPORT_BYTES]> {
             let start = Instant::now();
             for _ in 0..256 {
+                startup_guard(check)?;
                 let remaining = wait.saturating_sub(start.elapsed());
                 if remaining.is_zero() {
                     break;
@@ -864,22 +1148,34 @@ mod hardware {
                 "no matching command reply in bounded window",
             ))
         }
+        #[cfg(any(test, feature = "lab-receiver-grip"))]
         fn query(&mut self, frame: [u8; REPORT_BYTES]) -> ProbeResult<[u8; REPORT_BYTES]> {
             self.query_with_budget(frame, Duration::from_millis(500))
         }
+        #[cfg(any(test, feature = "lab-receiver-grip"))]
         fn query_with_budget(
             &mut self,
             frame: [u8; REPORT_BYTES],
             budget: Duration,
         ) -> ProbeResult<[u8; REPORT_BYTES]> {
+            self.query_checked(frame, budget, &mut || Ok(()))
+        }
+        fn query_checked(
+            &mut self,
+            frame: [u8; REPORT_BYTES],
+            budget: Duration,
+            check: &mut StartupGuard<'_>,
+        ) -> ProbeResult<[u8; REPORT_BYTES]> {
+            startup_guard(check)?;
             self.flush_vendor()?;
+            startup_guard(check)?;
             self.vendor_io.write(
                 HANDLE(self.vendor.as_raw_handle()),
                 &frame,
                 WRITE_WAIT_MS,
                 CANCEL_GRACE_MS,
             )?;
-            self.response(frame[3], budget)
+            self.response_checked(frame[3], budget, check)
         }
         fn gap(&self) {
             if let Some(at) = self.last_write {
@@ -897,13 +1193,129 @@ mod hardware {
             r
         }
         fn grip_reply(&mut self, requested: GripLevel) -> ProbeResult<GripReceipt> {
-            let reply = self.response(CMD_GRIP, MAX_ACK_WAIT)?;
+            self.grip_reply_checked(requested, &mut || Ok(()))
+        }
+        fn grip_reply_checked(
+            &mut self,
+            requested: GripLevel,
+            check: &mut StartupGuard<'_>,
+        ) -> ProbeResult<GripReceipt> {
+            let reply = self.response_checked(CMD_GRIP, MAX_ACK_WAIT, check)?;
             // Only reply frame metadata, never UID or mapped controller input.
             println!(
                 "receiver_grip_reply_frames={} index={} payload_byte0={} execution_unknown=yes",
                 reply[4], reply[5], reply[6]
             );
             parse_grip_reply(&reply, requested)
+        }
+        fn identity_checked(
+            &mut self,
+            info_phase: &'static str,
+            uid_phase: &'static str,
+            check: &mut StartupGuard<'_>,
+        ) -> ProbeResult<ReceiverIdentity> {
+            startup_stage(info_phase)?;
+            (|| {
+                startup_guard(check)?;
+                self.revalidate()?;
+                receiver_info(&self.query_checked(
+                    build_info_request(),
+                    Duration::from_millis(500),
+                    check,
+                )?)
+            })()
+            .map_err(|e| startup_context(info_phase, e))?;
+            startup_stage(uid_phase)?;
+            (|| {
+                startup_guard(check)?;
+                uid_response(&self.query_checked(
+                    uid_request(),
+                    Duration::from_millis(500),
+                    check,
+                )?)
+            })()
+            .map_err(|e| startup_context(uid_phase, e))
+        }
+        fn awake_checked(
+            &mut self,
+            need_motion: bool,
+            phase: &'static str,
+            check: &mut StartupGuard<'_>,
+        ) -> ProbeResult<Instant> {
+            // Do not show the gesture timer during PnP/caps/flush work.
+            let preparing = if need_motion { "motion-prepare" } else { phase };
+            startup_stage(preparing)?;
+            let (caps, h) = (|| {
+                startup_guard(check)?;
+                self.revalidate()?;
+                let caps = MappedCaps::inspect(&self.mapped)?;
+                let h = HANDLE(self.mapped.as_raw_handle());
+                startup_guard(check)?;
+                if !unsafe { HidD_FlushQueue(h) } {
+                    return Err(error(
+                        "FLYDIGI_RECEIVER_INPUT",
+                        "cannot clear old mapped samples",
+                    ));
+                }
+                Ok((caps, h))
+            })()
+            .map_err(|e| startup_context(preparing, e))?;
+            (|| {
+                // Earlier *real* movement does not count. Start the original
+                // monotonic 3s window after flush; first fresh report is baseline.
+                let start = Instant::now();
+                let timeout = if need_motion { STARTUP_MOTION_WINDOW } else { Duration::from_millis(150) };
+                if need_motion {
+                    startup_motion_stage(unsafe { receiver_startup_tick() })?;
+                }
+                let mut evidence = MotionEvidence::default();
+                for _ in 0..4096 {
+                    startup_guard(check)?;
+                    let remaining = timeout.saturating_sub(start.elapsed());
+                    if remaining.is_zero() { break; }
+                    // Read slices within the *same* original deadline. A
+                    // confirmed timeout is not evidence or an automatic retry
+                    // of an INFO/UID/zero command or entire session.
+                    let wait = remaining.min(Duration::from_millis(100));
+                    match self.mapped_io.read_len::<15>(h, wait.as_millis().max(1) as u32, CANCEL_GRACE_MS) {
+                        Ok(report) => {
+                            let arrived = Instant::now();
+                            startup_guard(check)?;
+                            if arrived.saturating_duration_since(start) >= timeout || start.elapsed() >= timeout { break; }
+                            let xy = caps.axes(&report)?;
+                            if !need_motion || evidence.observed(xy) {
+                                if need_motion {
+                                    super::super::super::report::control(format!(
+                                        "FLYDIGI_RECEIVER_STARTUP_MOTION reports={} timeouts={} moved=yes", evidence.reports, evidence.timeouts
+                                    )).map_err(|_| error("FLYDIGI_RECEIVER_STARTUP_REPORT", "motion reporting unavailable"))?;
+                                }
+                                return Ok(arrived);
+                            }
+                        }
+                        Err(e) if e.code() == "FLYDIGI_GRIP_IO_TIMEOUT" => evidence.timeouts = evidence.timeouts.saturating_add(1),
+                        Err(e) => return Err(e),
+                    }
+                }
+                startup_guard(check)?;
+                Err(evidence.failure())
+            })().map_err(|e| startup_context(phase, e))
+        }
+        fn prezero_checked(&mut self, check: &mut StartupGuard<'_>) -> ProbeResult<()> {
+            startup_stage("prezero")?;
+            (|| {
+                startup_guard(check)?;
+                self.gap();
+                self.revalidate()?;
+                startup_guard(check)?;
+                self.flush_vendor()?;
+                startup_guard(check)?;
+                self.transmit(GripLevel::ZERO)?;
+                // One original zero only. A positive receipt does not prove
+                // physical RF stop; cancellation prevents any follow-up query.
+                self.grip_reply_checked(GripLevel::ZERO, check)?;
+                Ok(())
+            })()
+            .map_err(|e| startup_context("prezero", e))
         }
         fn clear_once(&mut self) -> ProbeResult<GripReceipt> {
             if self.zero_attempted {
@@ -931,6 +1343,27 @@ mod hardware {
             Ok(reply)
         }
     }
+    impl StartupTransport for Owner {
+        fn identity_checked(
+            &mut self,
+            info: &'static str,
+            uid: &'static str,
+            check: &mut StartupGuard<'_>,
+        ) -> ProbeResult<ReceiverIdentity> {
+            Owner::identity_checked(self, info, uid, check)
+        }
+        fn awake_checked(
+            &mut self,
+            movement: bool,
+            phase: &'static str,
+            check: &mut StartupGuard<'_>,
+        ) -> ProbeResult<Instant> {
+            Owner::awake_checked(self, movement, phase, check)
+        }
+        fn prezero_checked(&mut self, check: &mut StartupGuard<'_>) -> ProbeResult<()> {
+            Owner::prezero_checked(self, check)
+        }
+    }
     impl Drop for Owner {
         fn drop(&mut self) {
             if self.dirty && !self.zero_attempted {
@@ -938,6 +1371,7 @@ mod hardware {
             }
         }
     }
+    #[cfg(any(test, feature = "lab-receiver-grip"))]
     impl ReceiverIo for Owner {
         fn identity(&mut self) -> ProbeResult<ReceiverIdentity> {
             self.revalidate()?;
@@ -1777,6 +2211,7 @@ mod hardware {
         monitor: Option<InputMonitor>,
         watch: Option<IdentityWatchdog>,
         cutoff: Arc<OnceLock<Instant>>,
+        startup_verified: bool,
     }
     impl ContinuousOwner {
         pub(super) fn new(owner: Owner) -> Self {
@@ -1785,6 +2220,7 @@ mod hardware {
                 monitor: None,
                 watch: None,
                 cutoff: Arc::new(OnceLock::new()),
+                startup_verified: false,
             }
         }
         fn basic_health(&self) -> ProbeResult<()> {
@@ -1906,31 +2342,23 @@ mod hardware {
             }
         }
     }
-    impl OutputTransport for ContinuousOwner {
-        fn verify_info(&mut self) -> ProbeResult<DeviceInfo> {
+    impl ContinuousOwner {
+        pub(super) fn prepare_startup(&mut self, check: &mut StartupGuard<'_>) -> ProbeResult<()> {
             if self.watch.is_some() {
                 return Err(error(
                     "FLYDIGI_RECEIVER_CONTINUITY",
                     "owner cannot be rearmed",
                 ));
             }
-            let uid = prepare(&mut self.owner)?;
-            // Use the observed zero-only matching layout to qualify this
-            // initial owner, not an ACK claim of physical motor stop.
-            self.owner.grip(GripLevel::ZERO, &mut |_| true)?;
-            if self.owner.identity()? != uid {
-                return Err(error(
-                    "FLYDIGI_RECEIVER_REPAIRED",
-                    "controller changed after prezero",
-                ));
-            }
-            let identity_at = Instant::now();
-            let fresh = self.owner.awake(false)?;
+            let (uid, identity_at, fresh) = qualify_continuous_startup(&mut self.owner, check)?;
+            startup_guard(check)?;
+            startup_stage("observers")?;
             let map = self
                 .owner
                 .mapped
                 .try_clone()
                 .map_err(|e| error("FLYDIGI_RECEIVER_MONITOR", e.to_string()))?;
+            startup_guard(check)?;
             let input = InputMonitor::start(map, fresh, Arc::clone(&self.cutoff))?;
             let vendor_watch = self
                 .owner
@@ -1942,6 +2370,7 @@ mod hardware {
                 .mapped
                 .try_clone()
                 .map_err(|e| error("FLYDIGI_RECEIVER_WATCHDOG", e.to_string()))?;
+            startup_guard(check)?;
             let watch = IdentityWatchdog::start(
                 vendor_watch,
                 mapped_watch,
@@ -1957,6 +2386,20 @@ mod hardware {
             )?;
             self.monitor = Some(input);
             self.watch = Some(watch);
+            startup_guard(check)?;
+            self.basic_health()?;
+            self.startup_verified = true;
+            Ok(())
+        }
+    }
+    impl OutputTransport for ContinuousOwner {
+        fn verify_info(&mut self) -> ProbeResult<DeviceInfo> {
+            if !std::mem::take(&mut self.startup_verified) {
+                return Err(error(
+                    "FLYDIGI_RECEIVER_CONTINUITY",
+                    "owner has no single-use startup proof",
+                ));
+            }
             self.basic_health()?;
             Ok(DeviceInfo {
                 device_type: 128,
@@ -2068,22 +2511,29 @@ mod hardware {
 #[cfg(feature = "receiver-runtime")]
 pub(in crate::win) struct ReceiverFactory<'a> {
     mapped: &'a str,
+    check: &'a mut StartupGuard<'a>,
 }
 #[cfg(feature = "receiver-runtime")]
 impl<'a> ReceiverFactory<'a> {
-    pub(in crate::win) fn new(mapped: &'a str) -> Self {
-        Self { mapped }
+    pub(in crate::win) fn new(mapped: &'a str, check: &'a mut StartupGuard<'a>) -> Self {
+        Self { mapped, check }
     }
 }
 #[cfg(feature = "receiver-runtime")]
 impl GripOwnerFactory for ReceiverFactory<'_> {
     type Owner = hardware::ContinuousOwner;
     fn open(&mut self, target: &GripTarget) -> ProbeResult<Self::Owner> {
-        Ok(hardware::ContinuousOwner::new(hardware::Owner::acquire(
+        startup_guard(self.check)?;
+        startup_stage("owner")?;
+        let mut owner = hardware::ContinuousOwner::new(hardware::Owner::acquire(
             &target.path,
             self.mapped,
             &target.container_hex,
-        )?))
+        )?);
+        startup_guard(self.check)?;
+        owner.prepare_startup(self.check)?;
+        startup_guard(self.check)?;
+        Ok(owner)
     }
 }
 

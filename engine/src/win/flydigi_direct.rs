@@ -695,6 +695,10 @@ fn run_common(
         return Err("FLYDIGI_DIRECT_SETTINGS".into());
     }
     lease_checked(&lease, lease_name, token, parent_birth)?;
+    #[cfg(feature = "receiver-runtime")]
+    if receiver_policy.is_some() {
+        super::direct_vendor::receiver_grip::startup_stage("source-prepare")?;
+    }
     let _com = if matches!(&source, FlydigiSource::Telemetry(..)) {
         None
     } else {
@@ -716,8 +720,18 @@ fn run_common(
         FlydigiSource::Process(_) => {
             let target = process_target.as_ref().ok_or("AUDIO_PROCESS_EXITED")?;
             ActiveCapture::Wasapi(
-                super::audio::Capture::start_process(target)
-                    .map_err(|_| "FLYDIGI_DIRECT_PROCESS")?,
+                super::audio::Capture::start_process(target).map_err(|failure| {
+                    if receiver_policy.is_some()
+                        && matches!(
+                            failure.to_string().as_str(),
+                            "AUDIO_PROCESS_ACTIVATION_TIMEOUT" | "AUDIO_PROCESS_EXITED"
+                        )
+                    {
+                        failure
+                    } else {
+                        "FLYDIGI_DIRECT_PROCESS".into()
+                    }
+                })?,
                 1,
             )
         }
@@ -965,6 +979,7 @@ fn run_common(
                 validate_active_endpoint(&source, &active, process_target.as_ref())?;
                 endpoint_verified_at = Instant::now();
             }
+            super::direct_vendor::receiver_grip::startup_stage("source-ready")?;
             super::report::control(format!(
                 "FLYDIGI_RECEIVER_PCM_INITIALIZED ms={}",
                 init_started.elapsed().as_millis()
