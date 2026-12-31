@@ -502,6 +502,131 @@ mod flydigi_ds_tests {
         );
     }
 
+    fn asb_oracle() -> Report {
+        // Literal ASB neutral bytes, not Pad::report() or another mapping
+        // under test. All nonstandard/touch/motion bytes stay zero.
+        let mut expected = [0; 33];
+        expected[..4].copy_from_slice(&[128, 128, 128, 128]);
+        expected[32] = 0xc0;
+        expected
+    }
+
+    #[test]
+    fn ef_one_hot_standard_keys_and_all_dpad_states_have_exact_asb_oracles() {
+        // SDL V2 offsets include the report ID in our 32-byte EF frame.
+        // Verify each raw bit independently: the previous all-keys fixture
+        // could not distinguish two keys that were accidentally swapped.
+        for offset in 12..=15 {
+            for bit in 0..8 {
+                let raw_bit = 1u8 << bit;
+                let mut raw = frame(0, 0, 0, 0, 0, 0, [0; 4]);
+                raw[offset] = raw_bit;
+                let mut expected = asb_oracle();
+                match (offset, raw_bit) {
+                    (12, 0x01) => expected[6] = 0x01, // Up
+                    (12, 0x02) => expected[6] = 0x08, // Right
+                    (12, 0x04) => expected[6] = 0x02, // Down
+                    (12, 0x08) => expected[6] = 0x04, // Left
+                    (12, 0x10) => expected[7] = 0x20, // A / Cross
+                    (12, 0x20) => expected[7] = 0x40, // B / Circle
+                    (12, 0x40) => expected[8] = 0x10, // View / Create
+                    (12, 0x80) => expected[7] = 0x10, // X / Square
+                    (13, 0x01) => expected[7] = 0x80, // Y / Triangle
+                    (13, 0x02) => expected[8] = 0x20, // Menu / Options
+                    (13, 0x04) => expected[8] = 0x01, // LB / L1
+                    (13, 0x08) => expected[8] = 0x02, // RB / R1
+                    (13, 0x40) => expected[8] = 0x40, // L3
+                    (13, 0x80) => expected[8] = 0x80, // R3
+                    _ => (), // M/extra/Home/unknown do not become PS inputs
+                }
+                assert_eq!(
+                    Pad::from_ds_v2(&raw, true).unwrap().report(),
+                    expected,
+                    "EF byte {offset} bit {bit}"
+                );
+                assert_eq!(
+                    Pad::from_ds_v2(&raw, false).unwrap().report(),
+                    asb_oracle(),
+                    "stale EF byte {offset} bit {bit}"
+                );
+            }
+        }
+        // Eight valid directions, neutral, and every contradictory nibble.
+        let dpad_oracle = [0, 1, 8, 9, 2, 0, 10, 0, 4, 5, 0, 0, 6, 0, 0, 0];
+        for (nibble, expected_dpad) in dpad_oracle.into_iter().enumerate() {
+            // A must survive even a malformed/contradictory D-pad nibble.
+            let raw = frame(0x10 | nibble as u8, 0, 0, 0, 0, 0, [0; 4]);
+            let mut expected = asb_oracle();
+            expected[6] = expected_dpad;
+            expected[7] = 0x20;
+            assert_eq!(Pad::from_ds_v2(&raw, true).unwrap().report(), expected);
+        }
+    }
+
+    #[test]
+    fn ef_each_axis_sign_quantization_and_independent_triggers_have_exact_asb_oracles() {
+        // EF axes are signed LE; ASB neutral is 128, X right and Y down
+        // increase. The XInput-derived Y inversion must cancel exactly
+        // once in Pad::report(), including i16::MIN and small negatives.
+        let axis_oracle = [
+            (i16::MIN, 0),
+            (-32767, 0),
+            (-16384, 64),
+            (-256, 127),
+            (-1, 127),
+            (0, 128),
+            (1, 128),
+            (255, 128),
+            (256, 129),
+            (16384, 192),
+            (i16::MAX, 255),
+        ];
+        for axis in 0..4 {
+            for (raw_value, asb_value) in axis_oracle {
+                let mut axes = [0; 4];
+                axes[axis] = raw_value;
+                let raw = frame(0, 0, 0, 0, 0, 0, axes);
+                let mut expected = asb_oracle();
+                expected[axis] = asb_value;
+                assert_eq!(
+                    Pad::from_ds_v2(&raw, true).unwrap().report(),
+                    expected,
+                    "EF axis {axis}, value {raw_value}"
+                );
+            }
+        }
+        // Independent analog values, each possible 0..255; digital trigger
+        // flags are distinct and change only above the existing ASB threshold.
+        for trigger in 0..=1 {
+            for level in 0..=255u8 {
+                let (lt, rt) = if trigger == 0 { (level, 0) } else { (0, level) };
+                let raw = frame(0, 0, 0, 0, lt, rt, [0; 4]);
+                let mut expected = asb_oracle();
+                expected[4 + trigger] = level;
+                if level > 30 {
+                    expected[8] = if trigger == 0 { 0x04 } else { 0x08 };
+                }
+                assert_eq!(Pad::from_ds_v2(&raw, true).unwrap().report(), expected);
+            }
+        }
+        // Mixed axes, unequal triggers, and extras cannot bleed between
+        // standard channels or create touch/motion/PS input.
+        let mut raw = frame(
+            0,
+            0,
+            0xff,
+            0xff,
+            31,
+            230,
+            [i16::MIN, -16384, 16384, i16::MAX],
+        );
+        raw[18..30].fill(0xff);
+        let mut expected = asb_oracle();
+        expected[..6].copy_from_slice(&[0, 64, 192, 255, 31, 230]);
+        expected[8] = 0x0c;
+        assert_eq!(Pad::from_ds_v2(&raw, true).unwrap().report(), expected);
+    }
+
     #[test]
     fn m_keys_home_and_unknown_extras_are_not_mapped_to_ps_buttons() {
         let decoded = crate::flydigi_ds::decode_v2(&frame(
