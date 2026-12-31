@@ -94,6 +94,39 @@ fn valid_daily_request(request: &StartRequest) -> bool {
         && !request.isolate_physical
 }
 
+/// The audited child must already have exited successfully. Its fixed
+/// attach=false driverless loopback then emits these four complete stdout
+/// lines in this order, with cleanup last. Do not accept old substrings,
+/// duplicate/conflicting markers, or a partial oracle as Web success.
+fn valid_flydigi_ds_software_report(report: &str) -> bool {
+    let lines: Vec<_> = report.lines().filter(|line| !line.is_empty()).collect();
+    let [neutral, integrated, stages, cleanup] = lines.as_slice() else {
+        return false;
+    };
+    let count_at_least_three = |line: &str, prefix: &str, suffix: &str| {
+        line.strip_prefix(prefix)
+            .and_then(|value| value.strip_suffix(suffix))
+            .is_some_and(|value| {
+                !value.is_empty()
+                    && value.bytes().all(|byte| byte.is_ascii_digit())
+                    && value.parse::<u32>().is_ok_and(|count| count >= 3)
+            })
+    };
+    count_at_least_three(
+        neutral,
+        "FLYDIGI_DS_NEUTRAL_BARRIER disarmed_confirmations=",
+        " require_ack_before_arm=true hardware_output=false",
+    ) && *integrated
+        == "FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true fresh_recovery=true terminal_no_rearm=true hardware_output=false"
+        && count_at_least_three(
+            stages,
+            "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls=",
+            " native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake",
+        )
+        && *cleanup
+            == "PASS: Flydigi mock-only DS software loopback (attach=false, no HID/XInput/device)"
+}
+
 fn error(code: u16, msg: &str) -> Response {
     (
         StatusCode::from_u16(code).unwrap(),
@@ -706,11 +739,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 12,
             )?;
             ensure!(
-                report.contains("exact_asb=9")
-                    && report.contains("native_feedback_roles=verified_fake")
-                    && report.contains("zero_barriers=verified_fake")
-                    && report.contains("raw_lifecycle=verified_fake")
-                    && report.contains("PASS: Flydigi mock-only DS software loopback"),
+                valid_flydigi_ds_software_report(&report),
                 "驱动无关软件自检没有通过。"
             );
             return Ok(Json(json!({"softwareValidated":true,"exactInputStages":9,"feedbackRoles":true,"zeroBarriers":true,"realHardwareValidated":false,"deviceTouched":false,"virtualDeviceAttached":false})).into_response());
@@ -1261,6 +1290,59 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flydigi_ds_software_report_demands_exact_integrated_neutral_and_final_cleanup() {
+        // Literal actual driverless stdout, not composed by the parser.
+        let neutral = "FLYDIGI_DS_NEUTRAL_BARRIER disarmed_confirmations=4 require_ack_before_arm=true hardware_output=false";
+        let integrated = "FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true fresh_recovery=true terminal_no_rearm=true hardware_output=false";
+        let stages = "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls=3 native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake";
+        let cleanup =
+            "PASS: Flydigi mock-only DS software loopback (attach=false, no HID/XInput/device)";
+        let pass = [neutral, integrated, stages, cleanup].join("\n");
+        assert!(valid_flydigi_ds_software_report(&pass));
+        assert!(valid_flydigi_ds_software_report(
+            &pass.replace("\n", "\r\n")
+        ));
+        assert!(valid_flydigi_ds_software_report(&pass.replace(
+            "disarmed_confirmations=4",
+            "disarmed_confirmations=3"
+        )));
+        assert!(valid_flydigi_ds_software_report(
+            &pass.replace("terminal_polls=3", "terminal_polls=5")
+        ));
+
+        for bad in [
+            // The former substring gate would accept this single message.
+            "exact_asb=9 native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake PASS: Flydigi mock-only DS software loopback".to_string(),
+            [integrated, stages, cleanup].join("\n"),
+            [neutral, stages, cleanup].join("\n"),
+            [neutral, integrated, cleanup].join("\n"),
+            [neutral, integrated, stages].join("\n"),
+            [neutral, integrated, integrated, stages, cleanup].join("\n"),
+            [neutral, neutral, integrated, stages, cleanup].join("\n"),
+            [neutral, integrated, stages, stages, cleanup].join("\n"),
+            [neutral, integrated, stages, cleanup, cleanup].join("\n"),
+            [neutral, integrated, cleanup, stages].join("\n"),
+            pass.replace("exact_asb=9", "exact_asb=90"),
+            pass.replace("terminal_polls=3", "terminal_polls=2"),
+            pass.replace("terminal_polls=3", "terminal_polls=+3"),
+            pass.replace("disarmed_confirmations=4", "disarmed_confirmations=2"),
+            pass.replace("disarmed_confirmations=4", "disarmed_confirmations=42949672960"),
+            pass.replace("require_ack_before_arm=true", "require_ack_before_arm=false"),
+            pass.replace("hardware_output=false", "hardware_output=true"),
+            pass.replace("terminal_no_rearm=true", "terminal_no_rearm=false"),
+            pass.replace("rear_zero=true ", ""),
+            pass.replace("raw_lifecycle=verified_fake", "raw_lifecycle=unverified"),
+            pass.replace("attach=false", "attach=true"),
+            pass.replace("no HID/XInput/device", "attached device"),
+            format!("{pass}\nextra output after cleanup"),
+            pass.replace(neutral, &format!("untrusted prefix {neutral}")),
+        ] {
+            assert!(!valid_flydigi_ds_software_report(&bad), "accepted: {bad}");
+        }
+    }
+
     #[test]
     fn generic_controller_assets_are_absent() {
         let app = test_app(&env::temp_dir());

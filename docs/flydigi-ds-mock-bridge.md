@@ -62,3 +62,5 @@ PadLink 76 单元 + 5 CLI 集成全部通过，另覆盖输入/角色撤销、�
 固定软件脚本现消费真正的 `RawPoll::Frame { seq, arrived, wire, decoded }`，不将轮询时刻重新赋给旧 sample。私有128B mock snapshot 的 ACTIVE commit seq 取已校验 raw session seq×4（保留中间撤鲜/终态槽，checked 上限），绑定原 token/parent PID+birth，拒绝错 owner、畸形/未来/倒退/无可信时钟余量；使用 monotonic host completion 的向上取整 age 换算共享 GetTickCount 时刻，沿用20ms保守余量。它不是设备采集时间或扫描率。NoFrame不发布/续鲜；新 `STATE_STALE` 仅明确撤鲜并保留旧到达时间，旧reader保守断开，新reader提交原有明确中性ACK，才允许本 epoch 真正新鲜且晚于撤权的输入，错误/停止发布终态后同原 owner 清理。终态不能重新激活；软件 IPC 即使生产者阻塞，也由独立120ms输入时效撤销，不能把这个模型冒称物理硬实时保证。
 
 保留实际已审计 libVIIPER 的 attach=false 九项 ASB oracle 和中性/全部反馈角色/终态证据；现在同一真实 driverless 软件回环还必须观察明确 STALE marker 已撤销输入。未开放实体 raw、虚拟设备/驱动、HidHide、机械/灯/震动。历史真实输入观测及上述软件证明仍按各自候选和边界独立解释。
+
+Web 的现成软件自检仍只执行本构建内嵌且校验一致的 bridge/engine、被固定哈希校验的 DLL、原 driverless CLI。Desktop 要求子进程成功退出后收到实际四条完整唯一 stdout：neutral ACK（至少3次）、integrated 角色与 hardware_output=false、exact_asb=9/terminal polls≥3/三 fake 证据、最终 attach=false/no HID/XInput/device cleanup；旧关键字子串、重复/冲突/乱序/缺失、非法计数或实际 attach 标记均不返回 softwareValidated=true。UI DTO及真实能力门禁不变。
