@@ -463,7 +463,7 @@
     },
     {
       "id": "FLYDIGI-DS-PREVIEW-01",
-      "requirement": "仅合成输入/反馈在同一owner、固定ASB与验证过的VIIPER DLL attach=false桥闭环中测试；保留九个精确33B输入oracle及终态不复活。各独立角色新鲜度、PCM零权威、源水位防重放、真实原0x21/0x22不近似机械wall、颜色黑/释放仅预览；先撤销无效输入后原owner恢复，绝不推导真实DS/机械/灯光/HID输出支持。若ASB交换返回时刚跨过输入120ms期限，必须先成功确认一轮禁止反馈的中性输入交换才可恢复，原非中性last_input、初始化前旧补充或迟到帧不能复活。",
+      "requirement": "仅合成输入/反馈在同一owner、固定ASB与验证过的VIIPER DLL attach=false桥闭环中测试；保留九个精确33B输入oracle及终态不复活。各独立角色新鲜度、PCM零权威、源水位防重放、真实原0x21/0x22不近似机械wall、颜色黑/释放仅预览；先撤销无效输入后原owner恢复，绝不推导真实DS/机械/灯光/HID输出支持。若ASB交换返回时刚跨过输入120ms期限，必须先成功确认一轮禁止反馈的中性输入交换才可恢复，原非中性last_input、初始化前旧补充或迟到帧不能复活。预览pre-arm中性交换完成后须再次核对120ms当前有效期：119ms允许新鲜输入，120ms仅中性，flush失败终态且不得提交非中性。",
       "mustPass": {
         "engine": [
           "win::flydigi_raw::tests::reusable_raw_session_stales_on_non_state_and_restores_only_once",
@@ -477,7 +477,8 @@
           "flydigi_fusion::tests::source_change_requires_new_independent_role_stamps",
           "flydigi_fusion::tests::complex_mechanical_modes_are_never_flattened_to_static_wall",
           "flydigi_fusion::tests::exchange_expiry_requires_confirmed_disarmed_neutral_before_again_arming",
-          "flydigi_fusion::tests::initial_input_rejects_supplement_received_before_activation"
+          "flydigi_fusion::tests::initial_input_rejects_supplement_received_before_activation",
+          "viiper::tests::flydigi_preview_rechecks_ttl_after_prearm_flush_and_rejects_failed_flush"
         ],
         "packaging": [
           "__main__.ContractTest.test_linked_flydigi_driverless_requires_pinned_dll_nine_oracles_and_terminal_cleanup"
