@@ -11,6 +11,10 @@ pub const STATE_INVALID: u32 = 0;
 pub const STATE_ACTIVE: u32 = 1;
 pub const PREFIX: &str = r"Local\BTHaptics.FlydigiDirectGripLease.";
 pub const MAX_AGE_MS: u32 = 1000;
+pub const RECEIVER_PROCESS_SESSION_PREFIX: &str = "APEX5ReceiverProcess_";
+pub const RECEIVER_PROCESS_LEASE_PREFIX: &str = r"Local\BTHaptics.FlydigiReceiverProcessLease.";
+pub const RECEIVER_PROCESS_MAX_SECS: u64 = 900;
+pub const RECEIVER_VALIDATION_MAX_SECS: u64 = 30;
 
 pub const MAGIC_OFFSET: usize = 0;
 pub const VERSION_OFFSET: usize = 4;
@@ -82,6 +86,22 @@ pub fn valid_pair(session_name: &str, lease_name: &str, token: u64) -> bool {
         && u64::from_str_radix(&suffix[16..], 16).is_ok_and(|n| token == n.max(1))
 }
 
+/// The daily receiver grant cannot open the wired/30s-lab authority and
+/// vice versa. The underlying immutable header and freshness ABI are shared.
+pub fn valid_receiver_process_name(name: &str) -> bool {
+    name.strip_prefix(RECEIVER_PROCESS_LEASE_PREFIX)
+        .is_some_and(valid_suffix)
+}
+
+pub fn valid_receiver_process_pair(session_name: &str, lease_name: &str, token: u64) -> bool {
+    let Some(suffix) = session_name.strip_prefix(RECEIVER_PROCESS_SESSION_PREFIX) else {
+        return false;
+    };
+    valid_suffix(suffix)
+        && lease_name.strip_prefix(RECEIVER_PROCESS_LEASE_PREFIX) == Some(suffix)
+        && u64::from_str_radix(&suffix[16..], 16).is_ok_and(|n| token == n.max(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +146,33 @@ mod tests {
         ] {
             assert!(!valid_name(name), "{name}");
         }
+    }
+    #[test]
+    fn receiver_process_lease_names_are_disjoint_and_bound_to_exact_pair() {
+        let suffix = "11223344556677880123456789abcdef";
+        let session = format!("{RECEIVER_PROCESS_SESSION_PREFIX}{suffix}");
+        let lease = format!("{RECEIVER_PROCESS_LEASE_PREFIX}{suffix}");
+        let legacy_session = format!("APEX5Studio_{suffix}");
+        let legacy_lease = format!("{PREFIX}{suffix}");
+        let token = 0x0123456789abcdef;
+        assert!(valid_receiver_process_name(&lease));
+        assert!(valid_receiver_process_pair(&session, &lease, token));
+        assert!(!valid_name(&lease));
+        assert!(!valid_pair(&session, &lease, token));
+        assert!(!valid_receiver_process_name(&legacy_lease));
+        assert!(!valid_receiver_process_pair(&legacy_session, &lease, token));
+        assert!(!valid_receiver_process_pair(&session, &legacy_lease, token));
+        assert!(!valid_receiver_process_pair(&session, &lease, token + 1));
+        assert!(!valid_receiver_process_pair(
+            &session,
+            &format!("{RECEIVER_PROCESS_LEASE_PREFIX}{}", "1".repeat(32)),
+            token
+        ));
+        assert!(!valid_receiver_process_name(&format!(
+            "{RECEIVER_PROCESS_LEASE_PREFIX}{}",
+            "0".repeat(32)
+        )));
+        assert_eq!(RECEIVER_PROCESS_MAX_SECS, 900);
+        assert_eq!(RECEIVER_VALIDATION_MAX_SECS, 30);
     }
 }
