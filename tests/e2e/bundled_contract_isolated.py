@@ -34,7 +34,7 @@ directGripCandidate:false,gripContinuous:variant==='daily',transport:'receiver',
 receiverGrip:{version:1,route:'receiverGripValidationV1',identityCandidate:true,
 shortPulseEvidence:'type128-fw7.0.4.5-left-right-stopped',continuousVerified:false,
 labAvailable:variant==='lab',maxLevel:26,maxSeconds:30},
-flydigiDiagnostics:{usbEnumerationComplete:true,usbParentCount:1,mi00Count:1,igCount:1,usbIgCount:1,
+flydigiDiagnostics:{usbEnumerationComplete:true,usbParentCount:1,mi00Count:1,igCount:1,usbIgCount:1,ffa0Collections:1,
 wiredUsbPresent:false,wirelessReceiverPresent:true,transport:'receiver',interfaceGroup:'IG_01'}});
 if(variant==='daily') d.receiverProcessGrip={version:1,route:'receiverProcessV1',candidate:true,transport:'receiver',
 source:'process',bindingRevision:'C'.repeat(64),maxLevel:26,maxSeconds:900,requiresFreshGesture:true,
