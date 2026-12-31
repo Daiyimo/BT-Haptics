@@ -536,13 +536,28 @@ export function preserveActiveSourceMode(next, current, device) {
 
 // Pure mode never starts an application worker. This helper is shared by the
 // page renderer and the start handler so the button and network action agree.
+export function flydigiReadOnlyOutput(device) {
+  if (device?.brand !== "flydigi" && device?.provider !== "flydigi") return null;
+  const { caps } = capabilityControls(device);
+  if (caps.directGripEligible) return null;
+  const transport = caps.trusted ? caps.evidence?.transport : "unknown";
+  if (transport === "receiver") return {
+    label: "无线仅支持输入观察",
+    reason: "当前连接为 2.4G 无线接收器，可观察按键和摇杆；本版本尚未验证无线触觉输出。切换音源不会开启震动。使用数据线直连后，仍须通过设备与固件检查才能启用双握把。"
+  };
+  return {
+    label: transport === "usb" ? "有线输出未就绪" : "设备输出未确认",
+    reason: "飞智设备的有线直接 HID 候选未通过严格扫描：仅保留只读诊断，禁止应用马达输出。"
+  };
+}
+
 export function sourceModeStartBlocker(profile, device) {
   if (!profile) return "配置尚未加载。";
   if (sourceModeOf(profile) === "pure")
     return "纯净模式仅使用游戏物理 XInput 直通；请在游戏内开启震动，本应用不会启动音频或输出工作线程，也不会主动向马达发送测试指令。全局「手柄防休眠」心跳与只读状态/电量查询独立于本模式，且不会被纯净模式自动关闭。";
   if (device?.brand === "flydigi" || device?.provider === "flydigi") {
-    if (!isFlydigiDirect(device))
-      return "飞智 APEX 5 有线直接 HID 候选未通过严格扫描：仅保留只读诊断，禁止应用马达输出。";
+    const unavailable = flydigiReadOnlyOutput(device);
+    if (unavailable) return unavailable.reason;
     if (!["custom", "deep"].includes(sourceModeOf(profile)))
       return "飞智 APEX 5 仅支持自定义/深感双握把连续音频；全感、纯通、适配器输入及其他来源模式不会启动输出。";
   }

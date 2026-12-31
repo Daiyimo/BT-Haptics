@@ -6,6 +6,7 @@ import {
   adapterInputSwitchNotice,
   applyReplacementSourceMode,
   applySourceMode,
+  flydigiReadOnlyOutput,
   hasAudioOutput,
   hasIndependentAccent,
   isSourceCriticalField,
@@ -27,7 +28,7 @@ import { useGameMix } from "../../src/BT-Haptics.Web/wwwroot/game-library.js";
 import { resetProfile } from "../../src/BT-Haptics.Web/wwwroot/profile.js";
 import { state } from "../../src/BT-Haptics.Web/wwwroot/state.js";
 import { setApiToken } from "../../src/BT-Haptics.Web/wwwroot/token.js";
-import { s6 as s6Capabilities, f4 as f4Capabilities, r4 as r4Capabilities, g4 as g4Capabilities, deviceFor, apexDirect } from "./hardware-capabilities-fixtures.mjs";
+import { s6 as s6Capabilities, f4 as f4Capabilities, r4 as r4Capabilities, g4 as g4Capabilities, deviceFor, apexDirect, apexMapped } from "./hardware-capabilities-fixtures.mjs";
 
 const bridge = (policy, shoulders, triggerKind = "force") => ({
   version: 1, policy, eligible: true, reason: null, shoulders, triggerKind
@@ -673,6 +674,22 @@ test("restoring defaults asks before leaving pure mode", async () => {
     setApiToken("");
     Object.assign(state, saved);
   }
+});
+
+test("receiver input activity explains the transport gate, never arms motors", () => {
+  const profile = { sourceMode: "custom" };
+  for (const input of [false, true]) {
+    const wireless = deviceFor(apexMapped({ input }));
+    const usb = deviceFor(apexMapped({ receiver: false, input }));
+    assert.equal(flydigiReadOnlyOutput(wireless).label, "无线仅支持输入观察");
+    assert.match(sourceModeStartBlocker(profile, wireless), /无线接收器.*尚未验证无线触觉输出/);
+    assert.equal(flydigiReadOnlyOutput(usb).label, "有线输出未就绪");
+    assert.match(sourceModeStartBlocker(profile, usb), /直接 HID 候选/);
+    assert.match(sourceModeStartBlocker({sourceMode:"pure"}, wireless), /物理 XInput 直通/);
+    assert.equal(flydigiReadOnlyOutput({...wireless, hardwareCapabilities:null}).label, "设备输出未确认");
+  }
+  assert.equal(flydigiReadOnlyOutput(apexDirect()), null);
+  assert.equal(flydigiReadOnlyOutput(s6), null);
 });
 
 test("Flydigi direct grip candidate is custom/deep grip-only while legacy, pure and full stay blocked", () => {

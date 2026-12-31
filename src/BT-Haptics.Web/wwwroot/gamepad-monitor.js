@@ -127,7 +127,7 @@ export function bindGamepadMonitor() {
     return { sampleAt, fresh, retryAt: Math.max(receivedAt, requestStartedAt + retryAfter) };
   }
   function mappedStateText(state, group = "HID") {
-    return state === "valid" ? `${group} 样本新鲜`
+    return state === "valid" ? `${group} 按键输入已更新（只读）`
       : state === "waiting" ? `${group} 等待控制器样本`
       : state === "busy" ? `${group} 只读读取忙`
       : state === "timeout" ? `${group} 读取超时`

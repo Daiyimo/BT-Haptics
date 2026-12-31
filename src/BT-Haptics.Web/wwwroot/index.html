@@ -230,9 +230,10 @@
                 <button class="secondary-button" id="previewOpen" type="button" aria-haspopup="dialog" aria-controls="offlinePreview"><svg aria-hidden="true"><use href="#i-controller"></use></svg>预览模式</button>
                 <button class="secondary-button" id="setupMotorTest" type="button" title="通过左握把发出两次短脉冲" disabled><svg aria-hidden="true"><use href="#i-tune"></use></svg><span>测试震动</span></button>
                 <a class="secondary-button" id="setupGamepadTest" href="#gamepad-test" data-route="gamepad-test" hidden><svg aria-hidden="true"><use href="#i-controller"></use></svg>手柄测试</a>
-                <button class="primary-button" id="sessionButton" type="button" disabled><svg aria-hidden="true"><use href="#i-play"></use></svg><span>启动音频震动</span></button>
+                <button class="primary-button" id="sessionButton" aria-describedby="setupOutputBlockReason" type="button" disabled><svg aria-hidden="true"><use href="#i-play"></use></svg><span>启动音频震动</span></button>
               </div>
             </div>
+            <p id="setupOutputBlockReason" role="status" hidden></p>
             <div class="ds-option" id="dsAudioRow" hidden>
               <svg aria-hidden="true"><use href="#i-tune"></use></svg>
               <div>

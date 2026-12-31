@@ -832,7 +832,7 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
     wait_until(page, f"document.querySelector('#testModeLabel')?.textContent === "
                      f"{json.dumps('FLYDIGI · ' + group + ' MAPPED READ-ONLY')}")
     wait_until(page, f"document.querySelector('#testConnectionState')?.textContent === "
-                     f"{json.dumps(group + ' 样本新鲜')}")
+                     f"{json.dumps(group + ' 按键输入已更新（只读）')}")
     snapshot = page.evaluate("""() => {
         const text = id => document.getElementById(id)?.textContent ?? '';
         return {
@@ -987,6 +987,10 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
     page.locator('[data-nav][data-route=workspace]:visible').first.click()
     wait_until(page, "!document.querySelector('#workspace').hidden "
                      "&& (document.querySelector('#deviceImage').naturalWidth > 0 || document.querySelector('#deviceImage').hidden)")
+    expected_gate = '无线仅支持输入观察' if receiver else '有线输出未就绪'
+    check('Fresh mapped input does not unlock hardware; visible reason names transport',
+          page.locator('#sessionButton').is_disabled() and expected_gate in page.locator('#sessionButton').inner_text()
+          and page.locator('#setupOutputBlockReason').is_visible(), expected_gate)
     page.locator('#liveProduct').screenshot(path=str(out / 'apex5-home.png'))
     page.locator('[data-nav][data-route=gamepad-test]:visible').first.click()
     wait_until(page, "!document.querySelector('#gamepad-test').hidden")
@@ -1043,7 +1047,7 @@ def check_apex5_mapped_ui(browser, base, token, check, issues, out, local_apex5_
     # Reconnect first consumes a fresh valid report; waiting can otherwise
     # match the initial placeholder before the newly requested status arrives.
     wait_until(page, f"document.querySelector('#testConnectionState')?.textContent === "
-                     f"{json.dumps(group + ' 样本新鲜')} "
+                     f"{json.dumps(group + ' 按键输入已更新（只读）')} "
                      "&& !document.querySelector('#testZTrigger')?.hidden "
                      "&& document.querySelector('#testController .test-native-art [data-test-button=\"0\"].pressed')")
     for report_state, label, marker in [

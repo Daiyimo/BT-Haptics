@@ -762,7 +762,7 @@ test("fresh strictly bound IG00 sample lights only the mapped APEX 5 diagram and
   assert.match(h.el("testLayoutHint").textContent, /固件映射/);
   assert.match(h.el("testLayoutHint").textContent, /独立 LT\/RT、M、Home、体感不可读取/);
   assert.equal(h.el("testMapping").textContent, "IG_00 固件映射（只读）");
-  assert.equal(h.el("testConnectionState").textContent, "IG_00 样本新鲜");
+  assert.equal(h.el("testConnectionState").textContent, "IG_00 按键输入已更新（只读）");
   assert.match(h.el("testDeviceName").textContent, /IG_00 固件映射只读样本/);
   assert.equal(h.rumbleButtons[0].disabled, true);
   assert.equal(h.rumbleButtons[1].disabled, true);
@@ -1406,7 +1406,7 @@ test("mapped IG_02 labels use the actual group and explicit browser observation 
   h.runFrame();
   assert.equal(h.svg.image.getAttribute("href"), "");
   assert.equal(h.el("testMapping").textContent, "IG_02 固件映射（只读）");
-  assert.equal(h.el("testConnectionState").textContent, "IG_02 样本新鲜");
+  assert.equal(h.el("testConnectionState").textContent, "IG_02 按键输入已更新（只读）");
   assert.match(h.el("testDeviceName").textContent, /IG_02 固件映射只读样本/);
   assert.match(h.el("testModeLabel").textContent, /IG_02 MAPPED READ-ONLY/);
   assert.match(h.el("testLayoutHint").textContent, /IG_02 HID/);
@@ -1447,7 +1447,7 @@ test("mapped IG_02 labels use the actual group and explicit browser observation 
   h.dispatch("visibilitychange");
   paint();
   assert.equal(h.el("testMapping").textContent, "IG_02 固件映射（只读）");
-  assert.equal(h.el("testConnectionState").textContent, "IG_02 样本新鲜");
+  assert.equal(h.el("testConnectionState").textContent, "IG_02 按键输入已更新（只读）");
   assert.equal(h.svg.buttons[4].classList.contains("pressed"), true);
   assert.equal(h.el("testZTrigger").hidden, false);
 });

@@ -6,7 +6,7 @@ import { syncResponsePicker, updateFlydigiGripStyleControl, updateModeAvailabili
 import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
 import { runningResult, runningSuggestion, safeGameName } from "./game-detection-model.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
-import { sourceModeOf, sourceModeStartBlocker } from "./source-modes.js";
+import { flydigiReadOnlyOutput, sourceModeOf, sourceModeStartBlocker } from "./source-modes.js";
 import { $, activeSession, hasModeProfile, state } from "./state.js";
 import { renderTriggerOutput } from "./trigger-tuning.js";
 import { editableDevice, renderSaveState, savedMixLocked, selectedDevice } from "./ui.js";
@@ -625,7 +625,13 @@ export function renderSession(session) {
   const retryStop = session.state === "error" && session.workerActive;
   $("topbarStopLabel").textContent = retryStop ? "重试停止" : virtual ? "停止 DS 兼容" : racing ? "停止遥测" : "停止音频震动";
   const bridgeIssue = ds && !running ? dsStartIssue(target, state.devices, state.drivers, isolationRequested()) : "";
-  button.title = bridgeIssue || (!running ? sourceBlock : "");
+  const readOnly = !running && !virtual && !pureSource && target ? flydigiReadOnlyOutput(target) : null;
+  const reasonEl = $("setupOutputBlockReason");
+  if (reasonEl) {
+    reasonEl.textContent = readOnly?.reason || "";
+    reasonEl.hidden = !readOnly;
+  }
+  button.title = bridgeIssue || readOnly?.reason || (!running ? sourceBlock : "");
   button.disabled = running ? stopUnavailable : state.busy || state.motorTesting || !target || !hasModeProfile() || state.loading || state.saving || state.resetting || !!bridgeIssue
     || (!running && dsGameBlocked()) || (!running && !!sourceBlock) || (gameOnly() && !state.dirty.has("audio")) || (!running && sourceTargetBlocked());
   button.classList.toggle("stop", running);
@@ -633,7 +639,7 @@ export function renderSession(session) {
   button.querySelector("span").textContent = running
     ? retryStop ? "重试停止" : session.state === "restoring" ? "正在恢复实体手柄…" : session.state === "stopping" ? "正在停止…" : virtual ? "停止 DualSense 兼容" : racing ? "停止遥测" : "停止音频震动"
     : pureSource ? "物理直通 · 无需启动"
-    : sourceBlock ? "来源模式不可用"
+    : readOnly ? readOnly.label : sourceBlock ? "来源模式不可用"
     : gameOnly() ? (state.dirty.has("audio") ? "保存原生模式" : "游戏控制震动")
     : state.mode === "dualsense" ? (dsGameBlocked()?"请先重新选择游戏":dsGameTarget()&&dsGameTarget()!=="manual"?"启动 DualSense（游戏绑定）":"启动 DualSense 兼容") : systemSourceBlocked() ? "请先明确选择音源" : ($("audioResponse").value === "forza" || usesTelemetry()) ? "启动遥测" : audioSourceScope() === "system" ? "开始全电脑音频" : usesLegacyAdapter() ? "启动专用适配器" : usesGameAudio() ? "启动指定进程触觉" : "启动音频震动";
   const device = editableDevice();
