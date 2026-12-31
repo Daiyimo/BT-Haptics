@@ -182,12 +182,12 @@ fn dispatch() -> Result<()> {
         return Err("Wireless host IPC software fixture is disabled in production".into());
         #[cfg(feature="lab-receiver-grip")]
         return match args.as_slice(){
-            [_,name,parent,lease_name,token,parent_birth,mode] if matches!(mode.as_str(),"normal"|"failure")=>{
+            [_,name,parent,lease_name,token,parent_birth,mode] if matches!(mode.as_str(),"normal"|"failure"|"daily-normal"|"daily-failure")=>{
                 // Only the synthetic route, no product/path/transport/audio
                 // argument exists here. Real hardware entry is separate.
                 flydigi_direct::receiver_host_ipc_software_test(name,parent.parse()?,lease_name,u64::from_str_radix(token,16)?,parent_birth.parse()?,mode)
             },
-            _=>Err("Usage: --self-test-wireless-host-monitor-v1 NAME PARENT_PID LEASE_NAME TOKEN_HEX PARENT_BIRTH normal|failure (software only)".into()),
+            _=>Err("Usage: --self-test-wireless-host-monitor-v1 NAME PARENT_PID LEASE_NAME TOKEN_HEX PARENT_BIRTH normal|failure|daily-normal|daily-failure (software only)".into()),
         };
     }
     if args
@@ -210,11 +210,35 @@ fn dispatch() -> Result<()> {
                         _=>return Err("Wireless validation requires explicit system or process audio".into()),
                     };
                     flydigi_direct::run_receiver(name,parent.parse()?,self::product(product)?,path,mapped,container,
-                        lease_name,u64::from_str_radix(token,16)?,parent_birth.parse()?,source)
+                        lease_name,u64::from_str_radix(token,16)?,parent_birth.parse()?,source,flydigi_direct::ReceiverPolicy::Validation30s)
                 },
                 _=>Err("Usage: --flydigi-receiver-grip-v1 NAME PARENT_PID PRODUCT_ID VENDOR_PATH MAPPED_IG_PATH CONTAINER LEASE_NAME TOKEN_HEX PARENT_BIRTH --confirm-wireless-continuous-validation system|process TARGET".into()),
             };
         }
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--flydigi-receiver-process-grip-v1")
+    {
+        #[cfg(not(all(feature = "receiver-runtime", not(feature = "lab-receiver-grip"))))]
+        return Err("Wireless daily process output is disabled in this build; only the separate receiver-runtime candidate enables it".into());
+        #[cfg(all(feature = "receiver-runtime", not(feature = "lab-receiver-grip")))]
+        return match args.as_slice() {
+            [_, name, parent, product, path, mapped, container, lease_name, token, parent_birth, confirm, identity]
+                if confirm == "--confirm-wireless-process-session-v1" =>
+            {
+                // Marker is compiled exclusively into the daily candidate.
+                // The exact process/lease guard below precedes any hardware IO.
+                report::control("FLYDIGI_RECEIVER_PROCESS_RUNTIME_BUILD_V1".into())?;
+                flydigi_direct::run_receiver(
+                    name, parent.parse()?, self::product(product)?, path, mapped, container,
+                    lease_name, u64::from_str_radix(token, 16)?, parent_birth.parse()?,
+                    flydigi_direct::FlydigiSource::Process(identity.clone()),
+                    flydigi_direct::ReceiverPolicy::DailyProcess15m,
+                )
+            }
+            _ => Err("Usage: --flydigi-receiver-process-grip-v1 NAME PARENT_PID PRODUCT_ID VENDOR_PATH MAPPED_IG_PATH CONTAINER LEASE_NAME TOKEN_HEX PARENT_BIRTH --confirm-wireless-process-session-v1 PID:BIRTH".into()),
+        };
     }
     if args
         .first()

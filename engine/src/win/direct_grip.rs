@@ -175,7 +175,7 @@ pub(super) enum SessionState {
 
 /// Aggregate laboratory observations only; these never change pacing,
 /// permissions, USB submission or cleanup behavior.
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 #[derive(Default)]
 struct DispatchStats {
     paced_wait: u64,
@@ -198,7 +198,7 @@ pub(super) struct DirectGripSession<O: OutputTransport> {
     last_validation_at: Instant,
     last_confirmed_output: GripLevel,
     successful_writes: u64,
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     dispatch_stats: DispatchStats,
     possible_dirty: bool,
     last_audio_at: Option<Instant>,
@@ -264,7 +264,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
             last_validation_at: now,
             last_confirmed_output: GripLevel::ZERO,
             successful_writes: 0,
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             dispatch_stats: DispatchStats::default(),
             possible_dirty: false,
             last_audio_at: None,
@@ -294,7 +294,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
     pub(super) fn take_successful_writes(&mut self) -> u64 {
         std::mem::take(&mut self.successful_writes)
     }
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     pub(super) fn dispatch_diagnostic(&mut self) -> String {
         let d = std::mem::take(&mut self.dispatch_stats);
         format!(
@@ -502,14 +502,14 @@ impl<O: OutputTransport> DirectGripSession<O> {
             .is_some_and(|at| now.saturating_duration_since(at) < self.config.effective_gap())
         {
             // Latest desired remains single-slot; there is no backlog.
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             {
                 self.dispatch_stats.paced_wait += 1;
             }
             return;
         }
         if desired == self.last_confirmed_output {
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             {
                 self.dispatch_stats.same_value += 1;
             }
@@ -546,7 +546,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
             .write_grip_authorized(desired, now, &mut before_submit);
         match result {
             Ok(completed) => {
-                #[cfg(feature = "lab-receiver-grip")]
+                #[cfg(feature = "receiver-runtime")]
                 {
                     if desired.is_zero() {
                         self.dispatch_stats.zero_writes += 1;
@@ -570,7 +570,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
                 }
             }
             Err(failure) if nonzero && failure.code() == "FLYDIGI_GRIP_WRITE_DEFERRED" => {
-                #[cfg(feature = "lab-receiver-grip")]
+                #[cfg(feature = "receiver-runtime")]
                 {
                     self.dispatch_stats.deferred += 1;
                 }
@@ -582,7 +582,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
                 self.zero_write_success = previous_zero_success;
             }
             Err(failure) if failure.code() == "FLYDIGI_GRIP_AUTHORIZATION_REVOKED" => {
-                #[cfg(feature = "lab-receiver-grip")]
+                #[cfg(feature = "receiver-runtime")]
                 {
                     self.dispatch_stats.revoked += 1;
                 }
@@ -631,7 +631,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
         };
         match result {
             Ok(completed) => {
-                #[cfg(feature = "lab-receiver-grip")]
+                #[cfg(feature = "receiver-runtime")]
                 {
                     self.dispatch_stats.zero_writes += 1;
                 }
@@ -669,7 +669,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
         // do not fall back to another path or handle.
         match self.owner.emergency_zero() {
             Ok(()) => {
-                #[cfg(feature = "lab-receiver-grip")]
+                #[cfg(feature = "receiver-runtime")]
                 {
                     self.dispatch_stats.zero_writes += 1;
                 }

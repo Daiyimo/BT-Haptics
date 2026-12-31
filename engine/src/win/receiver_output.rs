@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
-//! Wireless validation only: the output thread owns the original exclusive
+//! Opt-in wireless receiver owner (shared by validation and daily process candidate): the output thread owns the original exclusive
 //! receiver handle/session. The WASAPI thread only replaces one timestamped
 //! PCM permit. No COM operation, DSP, or producer lock is allowed to hold up
 //! this owner. Windows scheduling/USB/RF are not hard real-time guarantees.
@@ -50,9 +50,26 @@ impl Permit {
             })
     }
 }
+/// Immutable READY origin and deadline. The producer cannot renew either,
+/// and no-slot expiry is derived from origin, never from a hardcoded length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReadyWindow {
+    started_at: Instant,
+    pub(super) deadline: Instant,
+    policy: ReceiverPolicy,
+}
+impl ReadyWindow {
+    pub(super) fn new(started_at: Instant, policy: ReceiverPolicy) -> Self {
+        Self {
+            started_at,
+            deadline: started_at + policy.duration(),
+            policy,
+        }
+    }
+}
 #[derive(Clone, Copy, Default)]
 struct Mailbox {
-    ready: Option<Instant>, // absolute 30s deadline; never extended
+    ready: Option<ReadyWindow>, // immutable start and deadline; never extended
     seq: u64,
     barrier: u64,
     permit: Option<Permit>,
@@ -85,25 +102,25 @@ impl Shared {
         // TTL still expires. Never wait for its lock, even for final stop.
         self.mailbox.try_lock().ok().map(|m| *m)
     }
-    fn current(&self, seq: u64, barrier: u64, deadline: Instant, now: Instant) -> bool {
+    fn current(&self, seq: u64, barrier: u64, window: ReadyWindow, now: Instant) -> bool {
         !self.stop.load(Ordering::Acquire)
-            && now < deadline
+            && now < window.deadline
             && self.snapshot().is_some_and(|m| {
                 m.seq == seq
                     && m.barrier == barrier
-                    && m.ready == Some(deadline)
+                    && m.ready == Some(window)
                     && m.permit.is_some_and(|p| p.source_valid(now))
             })
             && !self.stop.load(Ordering::Acquire)
     }
-    fn ready(&self, deadline: Instant) -> bool {
+    fn ready(&self, window: ReadyWindow) -> bool {
         let Ok(mut m) = self.mailbox.lock() else {
             return false;
         };
         if self.stop.load(Ordering::Acquire) || m.ready.is_some() {
             return false;
         }
-        m.ready = Some(deadline);
+        m.ready = Some(window);
         true
     }
     fn offer(&self, permit: Permit) -> bool {
@@ -161,6 +178,7 @@ struct HostAuthority {
     token: u64,
     parent_birth: u64,
     process: Option<super::super::audio::ProcessTarget>,
+    policy: ReceiverPolicy,
 }
 impl Authority for HostAuthority {
     fn inspect(&mut self) -> super::super::Result<(Option<Settings>, u32)> {
@@ -171,10 +189,14 @@ impl Authority for HostAuthority {
             return Err("AUDIO_PROCESS_EXITED".into());
         }
         let snapshot = lease_checked(&self.lease, &self.lease_name, self.token, self.parent_birth)?;
-        Ok((
-            self.session.fresh_receiver_settings()?,
-            snapshot.endpoint_generation,
-        ))
+        let settings = self.session.fresh_receiver_settings()?;
+        if self.policy == ReceiverPolicy::DailyProcess15m && self.process.is_none() {
+            return Err("FLYDIGI_RECEIVER_PROCESS_REQUIRED".into());
+        }
+        if settings.is_some_and(|s| !self.policy.permits_settings(&s)) {
+            return Err("FLYDIGI_RECEIVER_PROCESS_SETTINGS".into());
+        }
+        Ok((settings, snapshot.endpoint_generation))
     }
     fn permits(&mut self, settings: Settings, generation: u32) -> bool {
         self.inspect()
@@ -207,7 +229,7 @@ struct Scheduler {
     last_publish: Option<Instant>,
     busy_since: Option<Instant>,
     require_source_after: Option<Instant>,
-    deadline: Option<Instant>,
+    window: Option<ReadyWindow>,
 }
 impl Scheduler {
     fn new(now: Instant, generation: u32) -> Self {
@@ -223,7 +245,7 @@ impl Scheduler {
             last_publish: None,
             busy_since: None,
             require_source_after: None,
-            deadline: None,
+            window: None,
         }
     }
     fn tick<O: OutputTransport, A: Authority>(
@@ -240,14 +262,13 @@ impl Scheduler {
         if let Some(snapshot) = shared.snapshot() {
             self.latest = snapshot;
         }
-        if self.deadline.is_none() {
-            self.deadline = self.latest.ready;
+        if self.window.is_none() {
+            self.window = self.latest.ready;
         }
-        if self.deadline.is_some_and(|end| now >= end) {
+        if self.window.is_some_and(|window| now >= window.deadline) {
             return Ok(false);
         }
-        if self.deadline.is_none() && now.saturating_duration_since(self.opened) >= PRE_READY_LIMIT
-        {
+        if self.window.is_none() && now.saturating_duration_since(self.opened) >= PRE_READY_LIMIT {
             return Err("FLYDIGI_RECEIVER_PRODUCER_PRE_READY_TIMEOUT".into());
         }
         if self
@@ -270,7 +291,7 @@ impl Scheduler {
             {
                 return Err("FLYDIGI_RECEIVER_SETTINGS_BUSY_TIMEOUT".into());
             }
-            if let Some(deadline) = self.deadline {
+            if let Some(window) = self.window {
                 if let Some(p) = self.latest.permit {
                     if !source_fresh(p.produced_at, now, PRODUCER_TTL) {
                         return Err("FLYDIGI_RECEIVER_PCM_PRODUCER_STALE".into());
@@ -292,7 +313,7 @@ impl Scheduler {
                         .consumed
                         .fetch_max(self.latest.seq, Ordering::Release);
                 } else {
-                    let ready_at = deadline - Duration::from_secs(30);
+                    let ready_at = window.started_at;
                     if now.saturating_duration_since(self.last_publish.unwrap_or(ready_at))
                         >= PRODUCER_TTL
                     {
@@ -322,13 +343,13 @@ impl Scheduler {
             self.last_fresh = None;
             grip.invalidate_quantized(now);
         }
-        let Some(deadline) = self.deadline else {
+        let Some(window) = self.window else {
             grip.tick_authorized(now, &mut || false);
             return Ok(grip.state() == SessionState::Running);
         };
         let Some(permit) = self.latest.permit else {
             self.stats.no_slot += 1;
-            let ready_at = deadline - Duration::from_secs(30);
+            let ready_at = window.started_at;
             if now.saturating_duration_since(self.last_publish.unwrap_or(ready_at)) >= PRODUCER_TTL
             {
                 return Err("FLYDIGI_RECEIVER_PCM_PRODUCER_STALE".into());
@@ -395,9 +416,9 @@ impl Scheduler {
         let seq = self.latest.seq;
         let barrier = self.latest.barrier;
         let mut final_permit = || {
-            shared.current(seq, barrier, deadline, clock())
+            shared.current(seq, barrier, window, clock())
                 && authority.permits(permit.settings, permit.generation)
-                && shared.current(seq, barrier, deadline, clock())
+                && shared.current(seq, barrier, window, clock())
                 && self
                     .last_fresh
                     .is_some_and(|at| source_fresh(at, clock(), PCM_GAP))
@@ -498,9 +519,11 @@ pub(super) struct Start<'a> {
     pub(super) parent_birth: u64,
     pub(super) mapped: &'a str,
     pub(super) process: Option<&'a str>,
+    pub(super) policy: ReceiverPolicy,
     pub(super) settings_latch: super::super::ipc::ReceiverSettingsLatch,
 }
 pub(super) struct Driver {
+    policy: ReceiverPolicy,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     done: Receiver<Finished>,
@@ -522,6 +545,16 @@ impl Driver {
             start.process.map(str::to_owned),
         );
         let (parent, token, parent_birth) = (start.parent, start.token, start.parent_birth);
+        let policy = start.policy;
+        let purpose = policy.lease_purpose();
+        if !purpose.valid_pair(&name, &lease_name, token)
+            || (policy == ReceiverPolicy::DailyProcess15m
+                && process
+                    .as_deref()
+                    .is_none_or(|id| !valid_process_identity(id)))
+        {
+            return Err("FLYDIGI_RECEIVER_OUTPUT_IDENTITY".into());
+        }
         let settings_latch = start.settings_latch;
         let shared = Arc::new(Shared::default());
         let state = Arc::clone(&shared);
@@ -537,7 +570,8 @@ impl Driver {
                     session.bind_receiver_settings(settings_latch);
                     let mut authority = HostAuthority {
                         session,
-                        lease: LeaseView::open(&lease_name)?,
+                        lease: LeaseView::open(&lease_name, purpose)?,
+                        policy,
                         lease_name,
                         token,
                         parent_birth,
@@ -597,6 +631,7 @@ impl Driver {
                 }
             })?;
         let mut driver = Self {
+            policy,
             shared,
             thread: Some(worker),
             done,
@@ -615,8 +650,8 @@ impl Driver {
             }
         }
     }
-    pub(super) fn ready(&self, deadline: Instant) -> bool {
-        self.shared.ready(deadline)
+    pub(super) fn ready(&self, window: ReadyWindow) -> bool {
+        window.policy == self.policy && self.shared.ready(window)
     }
     pub(super) fn state(&self) -> SessionState {
         match self.shared.state.load(Ordering::Acquire) {
@@ -683,6 +718,7 @@ impl Drop for Driver {
     }
 }
 
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 pub(super) mod tests {
     use super::*;
     use crate::win::direct_vendor::{DeviceInfo, LOW_LEVEL, ProbeError, session_error};
@@ -868,13 +904,22 @@ pub(super) mod tests {
 
     #[cfg_attr(test, test)]
     fn receiver_output_owner_real_thread_zeros_while_producer_frozen_950ms() {
+        owner_freeze(ReceiverPolicy::Validation30s);
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_daily_owner_real_thread_zeros_while_producer_frozen_950ms() {
+        owner_freeze(ReceiverPolicy::DailyProcess15m);
+    }
+
+    fn owner_freeze(policy: ReceiverPolicy) {
         let shared = Arc::new(Shared::default());
         let radio = Arc::new(Mutex::new(Radio::default()));
         let (writes, rx) = mpsc::channel();
         radio.lock().unwrap().notice = Some(writes);
         let now = Instant::now();
         let host = Host::default();
-        assert!(shared.ready(now + Duration::from_secs(30)));
+        assert!(shared.ready(ReadyWindow::new(now, policy)));
         assert!(shared.offer(permit(&host, now, [26, 3])));
         let (worker_shared, worker_radio) = (Arc::clone(&shared), Arc::clone(&radio));
         let (done, completed) = mpsc::sync_channel(1);
@@ -905,7 +950,10 @@ pub(super) mod tests {
         owner.join().unwrap();
         let host = Host::default();
         assert!(!shared.offer(permit(&host, Instant::now(), [26, 26])));
-        assert!(!shared.ready(Instant::now() + Duration::from_secs(30)));
+        assert!(!shared.ready(ReadyWindow::new(
+            Instant::now(),
+            ReceiverPolicy::Validation30s
+        )));
         let r = radio.lock().unwrap();
         assert_eq!(r.writes.len(), 2);
         assert_eq!(r.writes[0].2, r.writes[1].2);
@@ -925,7 +973,7 @@ pub(super) mod tests {
             let now = at(29_900);
             let mut grip = session(Arc::clone(&radio), &host, now);
             let mut s = Scheduler::new(now, 1);
-            assert!(shared.ready(at(30_000)));
+            assert!(shared.ready(ReadyWindow::new(at(0), ReceiverPolicy::Validation30s)));
             assert!(shared.offer(permit(&host, now, [9, 26])));
             assert!(tick(&mut s, &shared, &mut grip, &mut host, now).unwrap());
             assert_eq!(levels(&radio), [GripLevel::new(9, 26)]);
@@ -967,7 +1015,7 @@ pub(super) mod tests {
         let mut host = Host::default();
         let mut grip = session(Arc::clone(&radio), &host, t);
         let mut s = Scheduler::new(t, 1);
-        assert!(shared.ready(t + Duration::from_secs(30)));
+        assert!(shared.ready(ReadyWindow::new(t, ReceiverPolicy::Validation30s)));
         radio.lock().unwrap().busy = true;
         assert!(shared.offer(permit(&host, t, [26, 1])));
         assert!(tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
@@ -1046,7 +1094,7 @@ pub(super) mod tests {
         let mut host = Host::default();
         let mut grip = session(Arc::clone(&radio), &host, t);
         let mut s = Scheduler::new(t, 1);
-        assert!(shared.ready(t + Duration::from_secs(30)));
+        assert!(shared.ready(ReadyWindow::new(t, ReceiverPolicy::Validation30s)));
         assert!(shared.offer(permit(&host, t, [26, 0])));
         assert!(!tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
         let end = finish(&shared, &mut grip, Ok(()), false);
@@ -1066,7 +1114,7 @@ pub(super) mod tests {
         let mut grip = session(Arc::clone(&radio), &host, t);
         let mut s = Scheduler::new(t, 1);
         let deadline = t + Duration::from_secs(30);
-        assert!(shared.ready(deadline));
+        assert!(shared.ready(ReadyWindow::new(t, ReceiverPolicy::Validation30s)));
         let now = deadline - Duration::from_millis(5);
         assert!(shared.offer(permit(&host, now, [26, 26])));
         // A clock jump across the boundary during final auth never sends.
@@ -1084,7 +1132,7 @@ pub(super) mod tests {
         let shared = Shared::default();
         let mut grip = session(Arc::clone(&radio), &host, t);
         let mut s = Scheduler::new(t, 1);
-        assert!(shared.ready(deadline));
+        assert!(shared.ready(ReadyWindow::new(t, ReceiverPolicy::Validation30s)));
         let mut p = permit(&host, t + Duration::from_secs(1), [26, 26]);
         p.endpoint_at = t;
         assert!(shared.offer(p));
@@ -1107,7 +1155,7 @@ pub(super) mod tests {
         let shared = Shared::default();
         let mut grip = session(Arc::clone(&radio), &host, t);
         let mut s = Scheduler::new(t, 1);
-        assert!(shared.ready(deadline));
+        assert!(shared.ready(ReadyWindow::new(t, ReceiverPolicy::Validation30s)));
         assert!(shared.offer(permit(&host, t, [26, 26])));
         host.final_valid = false;
         assert!(tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
@@ -1135,7 +1183,7 @@ pub(super) mod tests {
         let mut host = Host::default();
         let mut grip = session(Arc::clone(&radio), &host, t);
         let mut s = Scheduler::new(t, 1);
-        assert!(shared.ready(at(30_000)));
+        assert!(shared.ready(ReadyWindow::new(at(0), ReceiverPolicy::Validation30s)));
         assert!(shared.offer(permit(&host, t, [26, 0])));
         assert!(tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
         host.settings_busy = true;
@@ -1197,7 +1245,7 @@ pub(super) mod tests {
         let mut host = Host::default();
         let mut grip = session(Arc::clone(&radio), &host, t);
         let mut s = Scheduler::new(t, 1);
-        assert!(shared.ready(at(30_000)));
+        assert!(shared.ready(ReadyWindow::new(at(0), ReceiverPolicy::Validation30s)));
         assert!(shared.offer(permit(&host, t, [26, 0])));
         host.replace_on_permit = Some((Arc::clone(&shared), permit(&host, at(5), [0, 26])));
         assert!(tick(&mut s, &shared, &mut grip, &mut host, t).unwrap());
@@ -1245,6 +1293,7 @@ pub(super) mod tests {
     /// receiver paths, vendor/IG handles, or real hardware factory appear in
     /// this route. The only transport is Fake; both host IPC readers, the
     /// scheduler, DSP, reporting pipe and lease checks are production code.
+    #[cfg(feature = "lab-receiver-grip")]
     #[allow(clippy::too_many_arguments)]
     pub(in crate::win::flydigi_direct) fn host_ipc_test(
         name: &str,
@@ -1255,17 +1304,21 @@ pub(super) mod tests {
         mode: &str,
     ) -> super::super::super::Result<()> {
         use super::super::super::{ipc::ReceiverSettingsLatch, report};
-        if !crate::flydigi_lease::valid_pair(name, lease_name, token)
-            || parent_birth == 0
-            || !matches!(mode, "normal" | "failure")
-        {
+        let (policy, failure) = match mode {
+            "normal" => (ReceiverPolicy::Validation30s, false),
+            "failure" => (ReceiverPolicy::Validation30s, true),
+            "daily-normal" => (ReceiverPolicy::DailyProcess15m, false),
+            "daily-failure" => (ReceiverPolicy::DailyProcess15m, true),
+            _ => return Err("FLYDIGI_RECEIVER_HOST_IPC_TEST_INVALID_ARGS".into()),
+        };
+        let purpose = policy.lease_purpose();
+        if !purpose.valid_pair(name, lease_name, token) || parent_birth == 0 {
             return Err("FLYDIGI_RECEIVER_HOST_IPC_TEST_INVALID_ARGS".into());
         }
-        let failure = mode == "failure";
         let latch = ReceiverSettingsLatch::default();
         let mut producer = Session::open_for_direct(name, parent, parent_birth)?;
         producer.bind_receiver_settings(latch.clone());
-        let lease = LeaseView::open(lease_name)?;
+        let lease = LeaseView::open(lease_name, purpose)?;
         let first = lease_checked(&lease, lease_name, token, parent_birth)?;
         let Some(_) = producer.startup_settings()? else {
             return Err("host IPC fixture stopped before startup".into());
@@ -1286,7 +1339,8 @@ pub(super) mod tests {
                     session.bind_receiver_settings(latch);
                     let mut authority = HostAuthority {
                         session,
-                        lease: LeaseView::open(&worker_lease_name)?,
+                        lease: LeaseView::open(&worker_lease_name, purpose)?,
+                        policy,
                         lease_name: worker_lease_name,
                         token,
                         parent_birth,
@@ -1356,10 +1410,10 @@ pub(super) mod tests {
             report::control("AUDIO_ENDPOINT 1\tsynthetic-process:test.exe\tSynthetic".into())?;
             report::control("AUDIO_WAKE event".into())?;
             let start = Instant::now();
-            if !shared.ready(start + Duration::from_secs(30)) {
+            if !shared.ready(ReadyWindow::new(start, policy)) {
                 return Err("host IPC fixture ready revoked".into());
             }
-            report::control("FLYDIGI_RECEIVER_VALIDATION_READY".into())?;
+            report::control(policy.ready_marker().into())?;
             report::control("READY".into())?;
             report::flush();
             // No input/capture APIs: deterministic synthetic 92Hz stereo
@@ -1384,6 +1438,18 @@ pub(super) mod tests {
                 }
                 heartbeat |= snapshot.host_tick != first.host_tick;
                 if producer.wait_for_stop(0)? {
+                    // Daily host invalidates lease before signaling stop.
+                    // Observe actual revocation even when the event wins the
+                    // scheduling race; a stop by itself is not this evidence.
+                    if failure
+                        && sent_failure
+                        && matches!(
+                            lease_checked(&lease, lease_name, token, parent_birth),
+                            Err("FLYDIGI_DIRECT_LEASE_REVOKED")
+                        )
+                    {
+                        break Ok((true, heartbeat));
+                    }
                     return Err("host IPC fixture unexpected host stop".into());
                 }
                 if start.elapsed() >= Duration::from_secs(2) {
@@ -1496,7 +1562,13 @@ pub(super) mod tests {
                 .any(|v| v[0].2 != v[1].2 || v[0].0.is_zero() && v[1].0.is_zero())
             || r.zero_attempts as usize != zero
             || if revoked {
-                outcome.error.as_deref() != Some("FLYDIGI_DIRECT_LEASE_REVOKED")
+                // The producer independently observed INVALID above. Daily
+                // host can signal its stop event before the owner's next
+                // inspect; both terminal paths clear the original fake radio.
+                let error = outcome.error.as_deref();
+                error != Some("FLYDIGI_DIRECT_LEASE_REVOKED")
+                    && !(policy == ReceiverPolicy::DailyProcess15m
+                        && error == Some("FLYDIGI_RECEIVER_HOST_STOP"))
             } else {
                 outcome.error.is_some()
             }
@@ -1546,7 +1618,7 @@ pub(super) mod tests {
         host.settings.playback_generation = 1;
         let mut grip = session(Arc::clone(&radio), &host, start);
         let mut scheduler = Scheduler::new(start, 1);
-        assert!(shared.ready(start + Duration::from_secs(30)));
+        assert!(shared.ready(ReadyWindow::new(start, ReceiverPolicy::Validation30s)));
         let mut timeline = if zero_position {
             CaptureTimeline::for_process_loopback()
         } else {
@@ -1824,9 +1896,158 @@ pub(super) mod tests {
         }
     }
 
+    #[cfg_attr(test, test)]
+    fn receiver_daily_ready_origin_never_delays_no_producer_timeout_or_renews() {
+        let t = Instant::now();
+        for busy in [false, true] {
+            let shared = Shared::default();
+            let radio = Arc::new(Mutex::new(Radio::default()));
+            let mut host = Host::default();
+            let mut grip = session(Arc::clone(&radio), &host, t);
+            let mut scheduler = Scheduler::new(t, 1);
+            let window =
+                ReadyWindow::new(t + Duration::from_secs(2), ReceiverPolicy::DailyProcess15m);
+            assert_eq!(
+                window.deadline - window.started_at,
+                Duration::from_secs(900)
+            );
+            assert!(shared.ready(window));
+            assert!(!shared.ready(ReadyWindow::new(
+                t + Duration::from_secs(3),
+                ReceiverPolicy::DailyProcess15m
+            )));
+            assert!(!shared.ready(ReadyWindow::new(t, ReceiverPolicy::Validation30s)));
+            let at = |ms| window.started_at + Duration::from_millis(ms);
+            assert!(tick(&mut scheduler, &shared, &mut grip, &mut host, at(0)).unwrap());
+            // Busy can arise after READY; it must never permit old PCM.
+            host.settings_busy = busy;
+            assert!(tick(&mut scheduler, &shared, &mut grip, &mut host, at(99)).unwrap());
+            let result = tick(&mut scheduler, &shared, &mut grip, &mut host, at(100));
+            assert!(matches!(&result,Err(e) if e.to_string().contains("PCM_PRODUCER_STALE")));
+            let done = finish(&shared, &mut grip, result.map(|_| ()), false);
+            assert!(done.error.is_some());
+            assert!(levels(&radio).is_empty());
+            assert_eq!(radio.lock().unwrap().zero_attempts, 0);
+            assert!(!shared.offer(permit(&host, at(101), [26, 26])));
+        }
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_daily_owner_virtual_full_fifteen_minutes_preserves_pacing_cap_and_terminal_zero() {
+        let t = Instant::now();
+        let shared = Shared::default();
+        let radio = Arc::new(Mutex::new(Radio::default()));
+        let mut host = Host::default();
+        let mut grip = session(Arc::clone(&radio), &host, t);
+        let mut scheduler = Scheduler::new(t, 1);
+        let window = ReadyWindow::new(t, ReceiverPolicy::DailyProcess15m);
+        assert!(shared.ready(window));
+        // Fresh synthetic producer permits at the actual 10ms PCM cadence.
+        // The same 50ms completion-paced scheduler covers the whole 900s.
+        // Deliberately include >26 requested levels and changing L/R output.
+        for ms in (0u64..900_000).step_by(10) {
+            let now = t + Duration::from_millis(ms);
+            let k = (ms / 50) % 24;
+            let levels = [(3 + k * 3) as u8, (73 - k * 3) as u8];
+            assert!(shared.offer(permit(&host, now, levels)));
+            assert!(
+                tick(&mut scheduler, &shared, &mut grip, &mut host, now).unwrap(),
+                "{ms}ms"
+            );
+            if ms == 31_000 {
+                assert!(grip.last_confirmed_output().left > 0);
+                assert!(!shared.ready(ReadyWindow::new(now, ReceiverPolicy::DailyProcess15m)));
+            }
+        }
+        // Even a perfectly fresh host/PCM cannot renew the absolute owner boundary.
+        assert!(shared.offer(permit(&host, window.deadline, [26, 26])));
+        assert!(
+            !tick(
+                &mut scheduler,
+                &shared,
+                &mut grip,
+                &mut host,
+                window.deadline
+            )
+            .unwrap()
+        );
+        assert!(finish(&shared, &mut grip, Ok(()), false).error.is_none());
+        let r = radio.lock().unwrap();
+        let nonzero = &r.writes[..r.writes.len() - 1];
+        assert!(nonzero.len() > 8000);
+        assert!(nonzero.last().unwrap().1 > t + Duration::from_secs(899));
+        assert!(
+            nonzero
+                .iter()
+                .all(|w| !w.0.is_zero() && w.0.left <= LOW_LEVEL && w.0.right <= LOW_LEVEL)
+        );
+        assert!(
+            nonzero
+                .windows(2)
+                .all(|w| w[1].1 - w[0].1 >= Duration::from_millis(50))
+        );
+        assert!(r.writes.iter().all(|w| w.2 == r.writes[0].2));
+        assert_eq!(r.writes.last().unwrap().0, GripLevel::ZERO);
+        assert_eq!(r.zero_attempts, 1);
+        assert!(r.terminal);
+        assert!(!shared.offer(permit(
+            &host,
+            window.deadline + Duration::from_millis(10),
+            [26, 26]
+        )));
+        assert!(!shared.ready(ReadyWindow::new(
+            window.deadline,
+            ReceiverPolicy::DailyProcess15m
+        )));
+        println!(
+            "receiver_daily_virtual_fifteen_minute_selftest=passed hardware=false nonzero_writes={} max_level={} hard_deadline_secs=900 terminal_zero=1",
+            nonzero.len(),
+            LOW_LEVEL
+        );
+    }
+
+    #[cfg_attr(test, test)]
+    fn receiver_daily_owner_after_thirty_seconds_lost_authority_stops_without_rearm() {
+        let t = Instant::now();
+        for reason in 0..7 {
+            let shared = Shared::default();
+            let radio = Arc::new(Mutex::new(Radio::default()));
+            let mut host = Host::default();
+            let now = t + Duration::from_secs(31);
+            let mut grip = session(Arc::clone(&radio), &host, now);
+            let mut scheduler = Scheduler::new(now, 1);
+            assert!(shared.ready(ReadyWindow::new(t, ReceiverPolicy::DailyProcess15m)));
+            assert!(shared.offer(permit(&host, now, [26, 5])));
+            assert!(tick(&mut scheduler, &shared, &mut grip, &mut host, now).unwrap());
+            let next = now + Duration::from_millis(50);
+            assert!(shared.offer(permit(&host, next, [5, 26])));
+            match reason {
+                0 => host.alive = false,
+                1 => host.lease_valid = false,
+                2 => host.process_alive = false,
+                3 => host.generation = 2,
+                4 => radio.lock().unwrap().expire_at = Some(next),
+                5 => shared.stop.store(true, Ordering::Release),
+                6 => host.settings.grip_enabled = false,
+                _ => unreachable!(),
+            }
+            let result = tick(&mut scheduler, &shared, &mut grip, &mut host, next);
+            assert!(!matches!(result, Ok(true)), "{reason}");
+            let _ = finish(&shared, &mut grip, result.map(|_| ()), false);
+            assert_eq!(levels(&radio), [GripLevel::new(26, 5), GripLevel::ZERO]);
+            assert_eq!(radio.lock().unwrap().zero_attempts, 1);
+            assert!(!shared.offer(permit(
+                &Host::default(),
+                next + Duration::from_millis(50),
+                [26, 26]
+            )));
+        }
+    }
+
     // Compiled only into the explicitly gated lab executable. This invokes
     // exactly the same synthetic scheduler/transport tests as cargo test,
     // including a real concurrent freeze. It never opens a Windows device.
+    #[cfg(feature = "lab-receiver-grip")]
     pub(in crate::win::flydigi_direct) fn software_self_test() {
         receiver_output_owner_real_thread_zeros_while_producer_frozen_950ms();
         receiver_output_owner_hard_deadline_and_host_device_loss_are_terminal();
@@ -1838,5 +2059,9 @@ pub(super) mod tests {
         receiver_checked_process_pcm_dynamic_ten_seconds_without_replay();
         receiver_zero_position_checked_process_pcm_dynamic_until_thirty_second_deadline();
         receiver_zero_position_process_pcm_silence_then_late_dynamic_and_deadline();
+        receiver_daily_owner_real_thread_zeros_while_producer_frozen_950ms();
+        receiver_daily_ready_origin_never_delays_no_producer_timeout_or_renews();
+        receiver_daily_owner_virtual_full_fifteen_minutes_preserves_pacing_cap_and_terminal_zero();
+        receiver_daily_owner_after_thirty_seconds_lost_authority_stops_without_rearm();
     }
 }

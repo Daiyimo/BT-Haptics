@@ -24,7 +24,7 @@ use super::ipc::Handle;
 mod capture_timeline;
 pub(crate) use capture_timeline::{CaptureTimeline, source_fresh as checked_source_fresh};
 mod checked_drain;
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(any(feature = "lab-receiver-grip", all(test, feature = "receiver-runtime")))]
 pub(in crate::win) use checked_drain::synthetic::{
     SyntheticPacket, process_batch as synthetic_process_batch,
 };

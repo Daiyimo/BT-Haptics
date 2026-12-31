@@ -57,7 +57,7 @@ const HID_PATH_PREFIX: &str = r"\\?\hid#vid_37d7&pid_2501&mi_02&col01#";
 const WIRED_BUS_DESCRIPTION: &str = "Flydigi APEX5";
 const RECEIVER_BUS_DESCRIPTION: &str = "Flydigi APEX5 Wireless";
 
-#[cfg(any(test, feature = "lab-receiver-grip"))]
+#[cfg(any(test, feature = "receiver-runtime"))]
 #[path = "receiver_grip.rs"]
 pub(super) mod receiver_grip;
 

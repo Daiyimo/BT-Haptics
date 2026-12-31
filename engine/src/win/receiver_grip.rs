@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Experimental one-pulse wireless APEX5 validation. Never a production route.
+//! Strict wireless APEX5 receiver ownership. Pulse/diagnostic entrypoints are lab-only.
 //! Independent implementation of V2 protocol facts: OpenFlydigi 94cb58e
 //! PROTOCOL.md §7/11 and docs/research/devices.md (actual receiver INFO);
 //! SDL release-3.4.0 V2 rumble; ApexSenseBridge #47 actual Windows receiver.
 //! A command reply is not proof of physical output or physical neutralization.
 use super::*;
-use crate::win::direct_grip::{
-    DirectGripSession, GripSessionConfig, OutputTransport, SessionGate, SessionState,
-};
-#[cfg(feature = "lab-receiver-grip")]
+use crate::win::direct_grip::OutputTransport;
+#[cfg(any(test, feature = "lab-receiver-grip"))]
+use crate::win::direct_grip::{DirectGripSession, GripSessionConfig, SessionGate, SessionState};
+#[cfg(feature = "receiver-runtime")]
 use crate::win::direct_grip::{GripOwnerFactory, GripTarget};
 
 const CMD_UID: u8 = 4;
 const INPUT_TTL: Duration = Duration::from_millis(250);
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 const MAX_ACK_WAIT: Duration = Duration::from_millis(65);
 type Uid = [u8; 13];
 type ProbeResult<T> = std::result::Result<T, ProbeError>;
@@ -56,6 +56,7 @@ enum GripReceipt {
     // Observed once for separately tested right-only 26 on this exact receiver.
     PayloadRight26Candidate,
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 impl GripReceipt {
     fn payload(self) -> u8 {
         match self {
@@ -85,10 +86,12 @@ fn parse_grip_reply(f: &[u8; REPORT_BYTES], requested: GripLevel) -> ProbeResult
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 enum ReplyPolicy {
     Strict,
     ExperimentalUnknown,
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 impl ReplyPolicy {
     fn validate(self, receipt: GripReceipt) -> ProbeResult<GripReceipt> {
         if self == Self::Strict && receipt != GripReceipt::PayloadOneGenericPositive {
@@ -101,6 +104,7 @@ impl ReplyPolicy {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 struct PulseReceipts {
     prezero: GripReceipt,
     pulse: GripReceipt,
@@ -112,18 +116,18 @@ fn changed(a: [u16; 2], b: [u16; 2]) -> bool {
 }
 
 const RECEIVER_IDENTITY_TTL: Duration = Duration::from_millis(500);
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 const RECEIVER_IDENTITY_CHECK: Duration = Duration::from_millis(200);
 const RECEIVER_PNP_TTL: Duration = Duration::from_millis(250);
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 const RECEIVER_PNP_CHECK: Duration = Duration::from_millis(100);
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 const RECEIVER_QUERY_WRITE_MS: u32 = 30;
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 const RECEIVER_QUERY_READ_MS: u32 = 65;
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 const RECEIVER_QUERY_CANCEL_MS: u32 = 15;
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 const RECEIVER_ZERO_LOCK: Duration = Duration::from_millis(130);
 
 /// The paired UID is session-local. A stale input, expired identity, changed
@@ -315,11 +319,13 @@ impl WatchProof {
 
 /// Session-local, monotonic lease; expired/repaired/stopped sessions can never
 /// rearm themselves. A fresh device read is distinct from a fresh audio block.
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 struct Lease {
     identity: ReceiverIdentity,
     fresh_at: Instant,
     alive: bool,
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 impl Lease {
     fn new(identity: ReceiverIdentity, now: Instant) -> Self {
         Self {
@@ -362,7 +368,9 @@ trait ReceiverIo {
         level: GripLevel,
         authorize: &mut dyn FnMut(Instant) -> bool,
     ) -> ProbeResult<GripReceipt>;
+    #[cfg(any(test, feature = "lab-receiver-grip"))]
     fn zero_original(&mut self) -> ProbeResult<GripReceipt>;
+    #[cfg(any(test, feature = "lab-receiver-grip"))]
     fn wait_until(&mut self, deadline: Instant);
 }
 
@@ -397,6 +405,7 @@ fn prepare<T: ReceiverIo>(io: &mut T) -> ProbeResult<ReceiverIdentity> {
 }
 /// Separate zero-only stage to capture an actual receiver acknowledgement
 /// before anyone authorizes a nonzero pulse. Same identity and awake guards.
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 fn run_zero_check<T: ReceiverIo>(io: &mut T) -> ProbeResult<GripReceipt> {
     let id = prepare(io)?;
     let receipt = io.grip(GripLevel::ZERO, &mut |_| true)?;
@@ -417,9 +426,11 @@ fn run_zero_check<T: ReceiverIo>(io: &mut T) -> ProbeResult<GripReceipt> {
 
 /// Same orchestration for real lab entry and the offline software replay.
 /// No retry, no alternate handle, no trigger/mod/config writes.
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 fn run_probe<T: ReceiverIo>(io: &mut T, level: GripLevel) -> ProbeResult<PulseReceipts> {
     run_probe_with_policy(io, level, ReplyPolicy::Strict)
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 fn run_probe_with_policy<T: ReceiverIo>(
     io: &mut T,
     level: GripLevel,
@@ -486,7 +497,7 @@ fn run_probe_with_policy<T: ReceiverIo>(
     })
 }
 
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 mod hardware {
     use super::*;
     use std::sync::{Arc, Mutex};
@@ -974,9 +985,11 @@ mod hardware {
             self.transmit(level)?;
             self.grip_reply(level)
         }
+        #[cfg(any(test, feature = "lab-receiver-grip"))]
         fn zero_original(&mut self) -> ProbeResult<GripReceipt> {
             self.clear_once()
         }
+        #[cfg(any(test, feature = "lab-receiver-grip"))]
         fn wait_until(&mut self, deadline: Instant) {
             interruptible_sleep(deadline.saturating_duration_since(Instant::now()))
         }
@@ -1646,17 +1659,17 @@ mod hardware {
     }
 }
 
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 pub(in crate::win) struct ReceiverFactory<'a> {
     mapped: &'a str,
 }
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 impl<'a> ReceiverFactory<'a> {
     pub(in crate::win) fn new(mapped: &'a str) -> Self {
         Self { mapped }
     }
 }
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 impl GripOwnerFactory for ReceiverFactory<'_> {
     type Owner = hardware::ContinuousOwner;
     fn open(&mut self, target: &GripTarget) -> ProbeResult<Self::Owner> {
@@ -1670,9 +1683,11 @@ impl GripOwnerFactory for ReceiverFactory<'_> {
 
 /// Pure transport underneath the actual production DSP/grip-session state
 /// machine. No Windows HID, audio capture or real host lease is opened here.
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 struct MockContinuous {
     shared: std::sync::Arc<std::sync::Mutex<MockRadio>>,
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 struct MockRadio {
     proof: WatchProof,
     uid: ReceiverIdentity,
@@ -1682,6 +1697,7 @@ struct MockRadio {
     writes: Vec<GripLevel>,
     zero_attempts: usize,
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 impl MockRadio {
     fn sample(&self) -> MonitorSample {
         MonitorSample {
@@ -1703,6 +1719,7 @@ impl MockRadio {
         Ok(())
     }
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 impl MockContinuous {
     fn new(now: Instant) -> Self {
         let uid = ReceiverIdentity([42; 13]);
@@ -1719,6 +1736,7 @@ impl MockContinuous {
         }
     }
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 impl OutputTransport for MockContinuous {
     fn verify_info(&mut self) -> ProbeResult<DeviceInfo> {
         Ok(DeviceInfo {
@@ -1774,6 +1792,7 @@ impl OutputTransport for MockContinuous {
         Ok(())
     }
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 fn offline_continuous_self_test() -> ProbeResult<()> {
     let fail = || {
         error(
@@ -2028,7 +2047,7 @@ fn offline_continuous_self_test() -> ProbeResult<()> {
 /// AUDIO_ENDPOINT and READY, not accidentally invalidate the host lease.
 /// The physical watchdog and the cross-process software fixture use this
 /// exact emitter. Real MONITOR_STOP/WATCHDOG_STOP errors still use stderr.
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 pub(in crate::win) fn report_watchdog_started() -> super::super::Result<()> {
     super::super::report::control(
         "FLYDIGI_RECEIVER_WATCHDOG_STARTED input_ttl_ms=250 uid_ttl_ms=500 pnp_ttl_ms=250".into(),
@@ -2061,6 +2080,7 @@ struct Fake {
     cancelled: bool,
     writes: Vec<GripLevel>,
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 impl Default for Fake {
     fn default() -> Self {
         Self {
@@ -2080,6 +2100,7 @@ impl Default for Fake {
         }
     }
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 impl ReceiverIo for Fake {
     fn identity(&mut self) -> ProbeResult<ReceiverIdentity> {
         self.ids += 1;
@@ -2120,6 +2141,7 @@ impl ReceiverIo for Fake {
             self.pulse_receipt
         })
     }
+    #[cfg(any(test, feature = "lab-receiver-grip"))]
     fn zero_original(&mut self) -> ProbeResult<GripReceipt> {
         self.writes.push(GripLevel::ZERO);
         if self.fail_zero {
@@ -2128,15 +2150,18 @@ impl ReceiverIo for Fake {
             Ok(self.zero_receipt)
         }
     }
+    #[cfg(any(test, feature = "lab-receiver-grip"))]
     fn wait_until(&mut self, _: Instant) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 enum LabAction {
     Zero,
     Strict(GripLevel),
     Experimental(GripLevel),
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 fn parse_action(args: &[String]) -> ProbeResult<LabAction> {
     let action = match args
         .iter()

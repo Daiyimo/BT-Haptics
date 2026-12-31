@@ -11,7 +11,7 @@
 //! another path.
 
 use super::apex_ring::ApexRing;
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 use super::direct_grip::OutputTransport;
 use super::direct_grip::{
     DirectGripOwnerFactory, DirectGripSession, GripSessionConfig, GripTarget, SessionGate,
@@ -19,7 +19,7 @@ use super::direct_grip::{
 };
 use super::direct_vendor::{DirectHidOwner, GripLevel};
 use super::flydigi_front::FlydigiFront;
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 #[path = "receiver_output.rs"]
 mod receiver_output;
 #[cfg(feature = "lab-receiver-grip")]
@@ -124,7 +124,116 @@ unsafe extern "system" {
     fn GetTickCount() -> u32;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeasePurpose {
+    Legacy,
+    #[cfg(feature = "receiver-runtime")]
+    ReceiverProcess,
+}
+impl LeasePurpose {
+    fn valid_name(self, name: &str) -> bool {
+        use crate::flydigi_lease as schema;
+        match self {
+            Self::Legacy => schema::valid_name(name),
+            #[cfg(feature = "receiver-runtime")]
+            Self::ReceiverProcess => schema::valid_receiver_process_name(name),
+        }
+    }
+    fn valid_pair(self, session: &str, lease: &str, token: u64) -> bool {
+        use crate::flydigi_lease as schema;
+        match self {
+            Self::Legacy => schema::valid_pair(session, lease, token),
+            #[cfg(feature = "receiver-runtime")]
+            Self::ReceiverProcess => schema::valid_receiver_process_pair(session, lease, token),
+        }
+    }
+}
+
+// Scope is not a mutable host setting. The lab can exercise daily policy
+// only through fixtures; real daily entry is absent from the lab build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReceiverPolicy {
+    #[cfg(any(all(test, feature = "receiver-runtime"), feature = "lab-receiver-grip"))]
+    Validation30s,
+    #[cfg(feature = "receiver-runtime")]
+    DailyProcess15m,
+}
+impl ReceiverPolicy {
+    fn lease_purpose(self) -> LeasePurpose {
+        match self {
+            #[cfg(any(all(test, feature = "receiver-runtime"), feature = "lab-receiver-grip"))]
+            Self::Validation30s => LeasePurpose::Legacy,
+            #[cfg(feature = "receiver-runtime")]
+            #[cfg(feature = "receiver-runtime")]
+            Self::DailyProcess15m => LeasePurpose::ReceiverProcess,
+        }
+    }
+    #[cfg(feature = "receiver-runtime")]
+    fn duration(self) -> Duration {
+        match self {
+            #[cfg(any(all(test, feature = "receiver-runtime"), feature = "lab-receiver-grip"))]
+            Self::Validation30s => {
+                Duration::from_secs(crate::flydigi_lease::RECEIVER_VALIDATION_MAX_SECS)
+            }
+            Self::DailyProcess15m => {
+                Duration::from_secs(crate::flydigi_lease::RECEIVER_PROCESS_MAX_SECS)
+            }
+        }
+    }
+    #[cfg(feature = "receiver-runtime")]
+    fn ready_marker(self) -> &'static str {
+        match self {
+            #[cfg(any(all(test, feature = "receiver-runtime"), feature = "lab-receiver-grip"))]
+            Self::Validation30s => "FLYDIGI_RECEIVER_VALIDATION_READY",
+            Self::DailyProcess15m => "FLYDIGI_RECEIVER_PROCESS_READY",
+        }
+    }
+    #[cfg(feature = "receiver-runtime")]
+    fn permits_source(self, source: &FlydigiSource) -> bool {
+        match self {
+            #[cfg(any(all(test, feature = "receiver-runtime"), feature = "lab-receiver-grip"))]
+            Self::Validation30s => {
+                matches!(source, FlydigiSource::System | FlydigiSource::Process(_))
+            }
+            Self::DailyProcess15m => {
+                matches!(source, FlydigiSource::Process(id) if valid_process_identity(id))
+            }
+        }
+    }
+    #[cfg(feature = "receiver-runtime")]
+    fn permits_settings(self, settings: &crate::protocol::Settings) -> bool {
+        // No external-source adapter nor unsupported physical channel can
+        // acquire the daily process permit even if IPC is edited directly.
+        match self {
+            #[cfg(any(all(test, feature = "receiver-runtime"), feature = "lab-receiver-grip"))]
+            Self::Validation30s => true,
+            Self::DailyProcess15m => {
+                !settings.sound.adapter
+                    && !settings.needs_compatibility_worker
+                    && !settings.enabled[0]
+                    && !settings.enabled[1]
+                    && !settings.enabled[4]
+                    && !settings.enabled[5]
+                    && settings.resistance == [0; 2]
+            }
+        }
+    }
+}
+#[cfg(feature = "receiver-runtime")]
+fn valid_process_identity(id: &str) -> bool {
+    id.split_once(':').is_some_and(|(pid, birth)| {
+        !pid.is_empty()
+            && !birth.is_empty()
+            && pid.bytes().all(|b| b.is_ascii_digit())
+            && birth.bytes().all(|b| b.is_ascii_digit())
+            && pid.parse::<u32>().is_ok_and(|n| n != 0)
+            && birth.parse::<u64>().is_ok_and(|n| n != 0)
+    })
+}
+
 struct LeaseView {
+    name: String,
+    purpose: LeasePurpose,
     _mapping: Handle,
     view: MEMORY_MAPPED_VIEW_ADDRESS,
 }
@@ -134,8 +243,8 @@ impl Drop for LeaseView {
     }
 }
 impl LeaseView {
-    fn open(name: &str) -> super::Result<Self> {
-        if !crate::flydigi_lease::valid_name(name) {
+    fn open(name: &str, purpose: LeasePurpose) -> super::Result<Self> {
+        if !purpose.valid_name(name) {
             return Err("FLYDIGI_DIRECT_LEASE_NAME".into());
         }
         let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
@@ -147,6 +256,8 @@ impl LeaseView {
             return Err("FLYDIGI_DIRECT_LEASE_MAP".into());
         }
         Ok(Self {
+            name: name.to_owned(),
+            purpose,
             _mapping: mapping,
             view,
         })
@@ -179,7 +290,7 @@ fn lease_checked(
     parent_birth: u64,
 ) -> std::result::Result<crate::flydigi_lease::LeaseSnapshot, &'static str> {
     use crate::flydigi_lease as schema;
-    if !schema::valid_name(lease_name) {
+    if lease.name != lease_name || !lease.purpose.valid_name(lease_name) {
         return Err("FLYDIGI_DIRECT_LEASE_NAME");
     }
     let snapshot = lease.snapshot()?;
@@ -308,7 +419,7 @@ fn capture_settings(
     session: &mut Session,
     _validation: bool,
 ) -> super::Result<crate::protocol::Settings> {
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     if _validation {
         return session.receiver_capture_settings();
     }
@@ -319,7 +430,7 @@ fn capture_startup_settings(
     session: &mut Session,
     _validation: bool,
 ) -> super::Result<Option<crate::protocol::Settings>> {
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     if _validation {
         return session.receiver_startup_settings();
     }
@@ -330,21 +441,21 @@ fn capture_startup_settings(
 #[allow(clippy::large_enum_variant)]
 enum GripDriver {
     Wired(DirectGripSession<DirectHidOwner>),
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     Receiver(receiver_output::Driver),
 }
 impl GripDriver {
     fn state(&self) -> SessionState {
         match self {
             Self::Wired(s) => s.state(),
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             Self::Receiver(s) => s.state(),
         }
     }
     fn update_gate(&mut self, now: Instant, gate: SessionGate) {
         match self {
             Self::Wired(s) => s.update_gate(now, gate),
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             Self::Receiver(s) => {
                 if !gate.allows_grip() {
                     s.revoke()
@@ -355,21 +466,22 @@ impl GripDriver {
     fn host_heartbeat(&mut self, now: Instant) {
         match self {
             Self::Wired(s) => s.host_heartbeat(now),
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             Self::Receiver(_) => (),
         }
     }
     fn invalidate_quantized(&mut self, now: Instant) {
         match self {
             Self::Wired(s) => s.invalidate_quantized(now),
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             Self::Receiver(s) => s.invalidate(),
         }
     }
+    #[cfg(feature = "receiver-runtime")]
     fn tick_authorized(&mut self, now: Instant, authorize: &mut dyn FnMut() -> bool) {
         match self {
             Self::Wired(s) => s.tick_authorized(now, authorize),
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             Self::Receiver(_) => (),
         }
     }
@@ -383,21 +495,21 @@ impl GripDriver {
     ) -> bool {
         match self {
             Self::Wired(s) => s.on_quantized_authorized(now, left, right, fresh, authorize),
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             Self::Receiver(_) => false, // Receiver only uses timestamped PCM permits.
         }
     }
     fn last_confirmed_output(&self) -> GripLevel {
         match self {
             Self::Wired(s) => s.last_confirmed_output(),
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             Self::Receiver(s) => s.last_confirmed_output(),
         }
     }
     fn take_successful_writes(&mut self) -> u64 {
         match self {
             Self::Wired(s) => s.take_successful_writes(),
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             Self::Receiver(s) => s.take_successful_writes(),
         }
     }
@@ -419,7 +531,7 @@ impl GripDriver {
                 }
                 result
             }
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             Self::Receiver(mut s) => s.finish(result),
         }
     }
@@ -457,12 +569,12 @@ pub(super) fn run(
         },
         GripSessionConfig::default(),
         None,
-        #[cfg(feature = "lab-receiver-grip")]
+        #[cfg(feature = "receiver-runtime")]
         None,
     )
 }
 
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_receiver(
     name: &str,
@@ -475,9 +587,10 @@ pub(super) fn run_receiver(
     token: u64,
     parent_birth: u64,
     source: FlydigiSource,
+    policy: ReceiverPolicy,
 ) -> super::Result<()> {
-    if !matches!(&source, FlydigiSource::System | FlydigiSource::Process(_)) {
-        return Err("Wireless validation permits only explicit system or process audio".into());
+    if !policy.permits_source(&source) {
+        return Err("Wireless receiver source does not match the explicit session policy".into());
     }
     let process = match &source {
         FlydigiSource::Process(id) => Some(id.clone()),
@@ -508,6 +621,7 @@ pub(super) fn run_receiver(
                     parent_birth,
                     mapped,
                     process: process.as_deref(),
+                    policy,
                     settings_latch: latch.clone(),
                 },
                 target,
@@ -516,7 +630,7 @@ pub(super) fn run_receiver(
             )?))
         },
         config,
-        Some(Duration::from_secs(30)),
+        Some(policy),
         Some(latch.clone()),
     )
 }
@@ -534,24 +648,26 @@ fn run_common(
     source: FlydigiSource,
     start: impl FnOnce(GripTarget, SessionGate, GripSessionConfig) -> super::Result<GripDriver>,
     config: GripSessionConfig,
-    validation_limit: Option<Duration>,
-    #[cfg(feature = "lab-receiver-grip")] receiver_latch: Option<super::ipc::ReceiverSettingsLatch>,
+    receiver_policy: Option<ReceiverPolicy>,
+    #[cfg(feature = "receiver-runtime")] receiver_latch: Option<super::ipc::ReceiverSettingsLatch>,
 ) -> super::Result<()> {
-    if product != 0x2501
-        || !crate::flydigi_lease::valid_pair(name, lease_name, token)
-        || parent_birth == 0
-    {
+    let purpose = receiver_policy.map_or(LeasePurpose::Legacy, ReceiverPolicy::lease_purpose);
+    if product != 0x2501 || !purpose.valid_pair(name, lease_name, token) || parent_birth == 0 {
         return Err("FLYDIGI_DIRECT_IDENTITY".into());
     }
     let mut session = Session::open_for_direct(name, parent, parent_birth)?;
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     if let Some(latch) = receiver_latch {
         session.bind_receiver_settings(latch);
     }
-    let lease = LeaseView::open(lease_name)?;
-    let Some(settings) = capture_startup_settings(&mut session, validation_limit.is_some())? else {
+    let lease = LeaseView::open(lease_name, purpose)?;
+    let Some(settings) = capture_startup_settings(&mut session, receiver_policy.is_some())? else {
         return Ok(());
     };
+    #[cfg(feature = "receiver-runtime")]
+    if receiver_policy.is_some_and(|p| !p.permits_settings(&settings)) {
+        return Err("FLYDIGI_RECEIVER_PROCESS_SETTINGS".into());
+    }
     if settings.needs_compatibility_worker || !settings.grip_enabled {
         return Err("FLYDIGI_DIRECT_SETTINGS".into());
     }
@@ -599,7 +715,7 @@ fn run_common(
     }
     // Capture startup may take longer than a lease. Re-read after startup
     // before opening the only physical owner.
-    let Some(settings) = capture_startup_settings(&mut session, validation_limit.is_some())? else {
+    let Some(settings) = capture_startup_settings(&mut session, receiver_policy.is_some())? else {
         return Ok(());
     };
     let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
@@ -634,7 +750,7 @@ fn run_common(
             return Ok(());
         }
         let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
-        let settings = capture_settings(&mut session, validation_limit.is_some())?;
+        let settings = capture_settings(&mut session, receiver_policy.is_some())?;
         let now = Instant::now();
         let observed_gate = gate(
             &settings,
@@ -679,18 +795,19 @@ fn run_common(
         // Wired and telemetry preserve their existing startup behavior. The
         // wireless READY is deferred until DSP/source watermark initialization
         // and real owner/host proof are both complete.
-        if validation_limit.is_none() {
+        if receiver_policy.is_none() {
             super::report::control("READY".into())?;
         }
+        #[allow(unused_mut)] // wired-only build never receives a receiver policy
         let mut validation_deadline = None;
-        #[cfg(feature = "lab-receiver-grip")]
+        #[cfg(feature = "receiver-runtime")]
         let mut endpoint_verified_at = Instant::now();
         if let ActiveCapture::Telemetry(receiver) = &mut active {
             let mut last = settings;
             let mut report_at = Instant::now();
             let mut rate_started = Instant::now();
             while !session.wait_for_stop(super::POLL_MS)? {
-                let settings = capture_settings(&mut session, validation_limit.is_some())?;
+                let settings = capture_settings(&mut session, receiver_policy.is_some())?;
                 let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
                 let now = Instant::now();
                 grip.update_gate(
@@ -717,7 +834,7 @@ fn run_common(
                     break;
                 }
                 let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
-                let after = capture_settings(&mut session, validation_limit.is_some())?;
+                let after = capture_settings(&mut session, receiver_policy.is_some())?;
                 let now = Instant::now();
                 grip.update_gate(
                     now,
@@ -786,6 +903,7 @@ fn run_common(
             }
             return Ok(());
         }
+        #[cfg(feature = "receiver-runtime")]
         let init_started = Instant::now();
         let mut layers = FlydigiLayers::new(active.rate());
         layers.set_focus_effects(settings.focus_effects);
@@ -797,12 +915,13 @@ fn run_common(
         };
         let mut capture_frames = Vec::new();
         active.barrier(&mut capture_timeline)?;
-        if let Some(limit) = validation_limit {
+        #[cfg(feature = "receiver-runtime")]
+        if let Some(policy) = receiver_policy {
             if session.wait_for_stop(0)? {
                 return Ok(());
             }
             let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
-            let settings = capture_settings(&mut session, validation_limit.is_some())?;
+            let settings = capture_settings(&mut session, receiver_policy.is_some())?;
             let now = Instant::now();
             grip.update_gate(
                 now,
@@ -818,7 +937,7 @@ fn run_common(
             if grip.state() != SessionState::Running {
                 return Ok(());
             }
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             {
                 validate_active_endpoint(&source, &active, process_target.as_ref())?;
                 endpoint_verified_at = Instant::now();
@@ -827,16 +946,16 @@ fn run_common(
                 "FLYDIGI_RECEIVER_PCM_INITIALIZED ms={}",
                 init_started.elapsed().as_millis()
             ))?;
-            let deadline = Instant::now() + limit;
-            validation_deadline = Some(deadline);
-            #[cfg(feature = "lab-receiver-grip")]
+            let ready = receiver_output::ReadyWindow::new(Instant::now(), policy);
+            validation_deadline = Some(ready.deadline);
+            #[cfg(feature = "receiver-runtime")]
             if let GripDriver::Receiver(owner) = &grip
-                && !owner.ready(deadline)
+                && !owner.ready(ready)
             {
                 return Err("FLYDIGI_RECEIVER_OUTPUT_READY_REVOKED".into());
             }
-            #[cfg(feature = "lab-receiver-grip")]
-            super::report::control("FLYDIGI_RECEIVER_VALIDATION_READY".into())?;
+            #[cfg(feature = "receiver-runtime")]
+            super::report::control(policy.ready_marker().into())?;
             super::report::control("READY".into())?;
         }
         let source_budget = active.source_budget();
@@ -847,7 +966,7 @@ fn run_common(
         let mut last_source_at: Option<Instant> = None;
         // Receiver freshness proof must renew *before* its existing 1s
         // endpoint TTL; only the PCM thread performs potentially slow COM.
-        let endpoint_period = if validation_limit.is_some() {
+        let endpoint_period = if receiver_policy.is_some() {
             Duration::from_millis(750)
         } else {
             super::ENDPOINT_CHECK_PERIOD
@@ -864,8 +983,8 @@ fn run_common(
         let mut diagnostic_gap_resets = 0u64;
         let mut diagnostic_source_resets = 0u64;
         let mut diagnostic_max_loop_us = 0u128;
-        let mut first_capture = validation_limit.is_some();
-        let mut first_fresh = validation_limit.is_some();
+        let mut first_capture = receiver_policy.is_some();
+        let mut first_fresh = receiver_policy.is_some();
         let mut loop_at = Instant::now();
         while !session.wait_for_audio_or_stop(active.ready_event(), super::POLL_MS)? {
             let loop_started = Instant::now();
@@ -873,7 +992,7 @@ fn run_common(
             if !validation_window_open(validation_deadline, Instant::now()) {
                 break;
             }
-            let settings = capture_settings(&mut session, validation_limit.is_some())?;
+            let settings = capture_settings(&mut session, receiver_policy.is_some())?;
             let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
             let now = Instant::now();
             grip.update_gate(
@@ -900,10 +1019,10 @@ fn run_common(
                 // Preserve wired's original check cadence; the receiver's
                 // explicit proof is timestamped only after a successful check.
                 endpoint_check = now + endpoint_period;
-                #[cfg(feature = "lab-receiver-grip")]
+                #[cfg(feature = "receiver-runtime")]
                 {
                     endpoint_verified_at = Instant::now();
-                    if validation_limit.is_some() {
+                    if receiver_policy.is_some() {
                         endpoint_check = endpoint_verified_at + endpoint_period;
                     }
                 }
@@ -937,7 +1056,7 @@ fn run_common(
             if grip.state() != SessionState::Running {
                 break;
             }
-            #[cfg(feature = "lab-receiver-grip")]
+            #[cfg(feature = "receiver-runtime")]
             if let GripDriver::Receiver(owner) = &mut grip
                 && owner.take_consumed()
             {
@@ -964,7 +1083,7 @@ fn run_common(
                         .drain_checked(*route == 2, &mut capture_timeline, &mut capture_frames)
                         .map_err(|e| {
                             let label=match *route {0=>"system",1=>"process",2=>"rear",_=>"unknown"};
-                            if validation_limit.is_some(){
+                            if receiver_policy.is_some(){
                                 let _=super::report::control(format!(
                                     "FLYDIGI_RECEIVER_PCM_END route={label} fresh_batches={diagnostic_fresh} processed_frames={diagnostic_processed} requested_nonzero_batches={diagnostic_nonzero_requests} prior_window {capture_stats} error {e}"
                                 ));
@@ -1037,7 +1156,7 @@ fn run_common(
             // A slow audio drain must not extend a lease. Read freshness
             // immediately before the output call, not just before capture.
             let snapshot = lease_checked(&lease, lease_name, token, parent_birth)?;
-            let settings = capture_settings(&mut session, validation_limit.is_some())?;
+            let settings = capture_settings(&mut session, receiver_policy.is_some())?;
             let now = Instant::now();
             grip.update_gate(
                 now,
@@ -1154,7 +1273,7 @@ fn run_common(
                 GripDriver::Wired(owner) => {
                     owner.on_quantized_authorized(now, levels[0], levels[1], fresh, &mut authorize)
                 }
-                #[cfg(feature = "lab-receiver-grip")]
+                #[cfg(feature = "receiver-runtime")]
                 GripDriver::Receiver(owner) => {
                     owner.publish(receiver_output::Permit {
                         levels,
@@ -1201,7 +1320,7 @@ fn run_common(
             if elapsed >= Duration::from_secs(1) {
                 let rate = grip.take_successful_writes() as f64 / elapsed.as_secs_f64();
                 super::report::level(format!("OUTPUT_RATE {rate:.1}"));
-                if validation_limit.is_some() {
+                if receiver_policy.is_some() {
                     super::report::level(format!(
                         "FLYDIGI_RECEIVER_PCM_STATUS fresh_batches={diagnostic_fresh} processed_frames={diagnostic_processed} requested_nonzero_batches={diagnostic_nonzero_requests} post_drain_stale={diagnostic_post_drain_stale} settings_resets={diagnostic_settings_resets} gap_resets={diagnostic_gap_resets} source_resets={diagnostic_source_resets} max_loop_us={diagnostic_max_loop_us} {capture_stats}"
                     ));
@@ -1230,6 +1349,16 @@ mod source_age_tests {
     use super::*;
     #[test]
     fn direct_lease_named_mapping_reports_revocation_expiry_and_identity_without_rearming() {
+        test_lease_named_mapping(LeasePurpose::Legacy);
+    }
+
+    #[cfg(feature = "receiver-runtime")]
+    #[test]
+    fn receiver_process_lease_named_mapping_rejects_legacy_and_cross_namespace() {
+        test_lease_named_mapping(LeasePurpose::ReceiverProcess);
+    }
+
+    fn test_lease_named_mapping(purpose: LeasePurpose) {
         use crate::flydigi_lease as schema;
         use windows::Win32::{
             Foundation::INVALID_HANDLE_VALUE,
@@ -1240,12 +1369,12 @@ mod source_age_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos() as u64;
-        let name = format!(
-            "{}{:016x}{:016x}",
-            schema::PREFIX,
-            std::process::id(),
-            nonce
-        );
+        let prefix = match purpose {
+            LeasePurpose::Legacy => schema::PREFIX,
+            #[cfg(feature = "receiver-runtime")]
+            LeasePurpose::ReceiverProcess => schema::RECEIVER_PROCESS_LEASE_PREFIX,
+        };
+        let name = format!("{}{:016x}{:016x}", prefix, std::process::id(), nonce);
         let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
         let mapping = Handle(unsafe {
             CreateFileMappingW(
@@ -1261,6 +1390,8 @@ mod source_age_tests {
         let view = unsafe { MapViewOfFile(mapping.0, FILE_MAP_WRITE, 0, 0, schema::SIZE) };
         assert!(!view.Value.is_null());
         let writer = LeaseView {
+            name: name.clone(),
+            purpose,
             _mapping: mapping,
             view,
         }; // RAII only; writes below are isolated test data.
@@ -1284,7 +1415,18 @@ mod source_age_tests {
         put(schema::ENDPOINT_GENERATION_OFFSET, 1);
         put(schema::HOST_TICK_OFFSET, unsafe { GetTickCount() });
         put(schema::STATE_OFFSET, schema::STATE_ACTIVE);
-        let reader = LeaseView::open(&name).unwrap();
+        let reader = LeaseView::open(&name, purpose).unwrap();
+        #[cfg(feature = "receiver-runtime")]
+        {
+            let other = match purpose {
+                LeasePurpose::Legacy => LeasePurpose::ReceiverProcess,
+                LeasePurpose::ReceiverProcess => LeasePurpose::Legacy,
+            };
+            // Refuse even an otherwise-readable existing mapping on the wrong scope.
+            assert!(
+                matches!(LeaseView::open(&name, other), Err(e) if e.to_string()=="FLYDIGI_DIRECT_LEASE_NAME")
+            );
+        }
         assert_eq!(
             lease_checked(&reader, &name, token, birth)
                 .unwrap()
@@ -1378,5 +1520,58 @@ mod source_age_tests {
             t,
             WASAPI_MAX_SOURCE_AGE
         ));
+    }
+    #[cfg(feature = "receiver-runtime")]
+    #[test]
+    fn receiver_process_policy_requires_exact_process_and_grip_only_settings() {
+        let daily = ReceiverPolicy::DailyProcess15m;
+        let lab = ReceiverPolicy::Validation30s;
+        assert_eq!(daily.duration(), Duration::from_secs(900));
+        assert_eq!(lab.duration(), Duration::from_secs(30));
+        assert_ne!(daily.lease_purpose(), lab.lease_purpose());
+        assert_ne!(daily.ready_marker(), lab.ready_marker());
+        assert!(!daily.permits_source(&FlydigiSource::System));
+        assert!(lab.permits_source(&FlydigiSource::System));
+        assert!(!daily.permits_source(&FlydigiSource::Rear("rear".into(), 0x33)));
+        assert!(!daily.permits_source(&FlydigiSource::ApexRing("ring".into(), 3, 4)));
+        for bad in [
+            "",
+            "system",
+            "123",
+            "0:1",
+            "1:0",
+            "-1:2",
+            "+1:2",
+            "1:2:3",
+            "1: 2",
+            "4294967296:1",
+            "1:18446744073709551616",
+        ] {
+            assert!(
+                !daily.permits_source(&FlydigiSource::Process(bad.into())),
+                "{bad}"
+            );
+        }
+        assert!(daily.permits_source(&FlydigiSource::Process("123:134429212737731239".into())));
+        let base = crate::protocol::Settings {
+            grip_enabled: true,
+            enabled: [false, false, true, true, false, false],
+            ..Default::default()
+        };
+        assert!(daily.permits_settings(&base));
+        for index in [0, 1, 4, 5] {
+            let mut s = base;
+            s.enabled[index] = true;
+            assert!(!daily.permits_settings(&s));
+        }
+        let mut s = base;
+        s.needs_compatibility_worker = true;
+        assert!(!daily.permits_settings(&s));
+        let mut s = base;
+        s.sound.adapter = true;
+        assert!(!daily.permits_settings(&s));
+        let mut s = base;
+        s.resistance = [1, 0];
+        assert!(!daily.permits_settings(&s));
     }
 }

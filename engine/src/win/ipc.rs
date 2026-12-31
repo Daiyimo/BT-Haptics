@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Daiyimo
 use std::io;
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -62,7 +62,7 @@ impl Drop for MutexGuard {
 /// Two local readers of the same named host settings share any observed
 /// abandonment. Consuming WAIT_ABANDONED in the PCM thread must not leave
 /// the output owner unaware that the prior complete-writer proof was lost.
-#[cfg(feature = "lab-receiver-grip")]
+#[cfg(feature = "receiver-runtime")]
 #[derive(Clone, Default)]
 pub(super) struct ReceiverSettingsLatch(Arc<AtomicBool>);
 
@@ -73,7 +73,7 @@ pub struct Session {
     lock: Handle,
     previous: Option<([u8; SETTINGS_SIZE], Settings)>,
     writable: bool,
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     receiver_latch: Option<ReceiverSettingsLatch>,
 }
 
@@ -176,7 +176,7 @@ impl Session {
                 lock,
                 previous: None,
                 writable,
-                #[cfg(feature = "lab-receiver-grip")]
+                #[cfg(feature = "receiver-runtime")]
                 receiver_latch: None,
             })
         }
@@ -197,12 +197,12 @@ impl Session {
     /// Lab receiver can briefly hold zero across a busy settings mutex,
     /// but an abandoned writer means unknown/incomplete settings and is
     /// terminal. Keep the existing wired/other readers' behavior unchanged.
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     pub(super) fn bind_receiver_settings(&mut self, latch: ReceiverSettingsLatch) {
         self.receiver_latch = Some(latch);
     }
 
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     fn check_receiver_latch(&self) -> Result<()> {
         let latch = self
             .receiver_latch
@@ -214,14 +214,14 @@ impl Session {
         Ok(())
     }
 
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     fn mark_receiver_abandoned(&self) {
         if let Some(latch) = &self.receiver_latch {
             latch.0.store(true, Ordering::Release);
         }
     }
 
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     pub(super) fn fresh_receiver_settings(&mut self) -> Result<Option<Settings>> {
         self.check_receiver_latch()?;
         let value = self.fresh_settings_inner(true)?;
@@ -233,7 +233,7 @@ impl Session {
     /// snapshot on ordinary lock contention, but may not consume an abandoned
     /// mutex unnoticed by the independent output owner. Only that owner can
     /// authorize actual motor writes under a freshly read snapshot.
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     pub(super) fn receiver_capture_settings(&mut self) -> Result<Settings> {
         match self.fresh_receiver_settings()? {
             Some(settings) => Ok(settings),
@@ -257,7 +257,7 @@ impl Session {
             WAIT_ABANDONED => {
                 let _guard = MutexGuard(self.lock.0);
                 if reject_abandoned {
-                    #[cfg(feature = "lab-receiver-grip")]
+                    #[cfg(feature = "receiver-runtime")]
                     self.mark_receiver_abandoned();
                     Err("FLYDIGI_RECEIVER_SETTINGS_ABANDONED".into())
                 } else {
@@ -277,7 +277,7 @@ impl Session {
         self.startup_settings_inner(false)
     }
 
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     pub(super) fn receiver_startup_settings(&mut self) -> Result<Option<Settings>> {
         self.check_receiver_latch()?;
         let value = self.startup_settings_inner(true)?;
@@ -295,7 +295,7 @@ impl Session {
         if result.0 == WAIT_OBJECT_0.0 + 2 || result.0 == WAIT_ABANDONED_0.0 + 2 {
             let _guard = MutexGuard(self.lock.0);
             if reject_abandoned && result.0 == WAIT_ABANDONED_0.0 + 2 {
-                #[cfg(feature = "lab-receiver-grip")]
+                #[cfg(feature = "receiver-runtime")]
                 self.mark_receiver_abandoned();
                 return Err("FLYDIGI_RECEIVER_SETTINGS_ABANDONED".into());
             }
@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(session.fresh_settings().unwrap(), Some(previous));
     }
 
-    #[cfg(feature = "lab-receiver-grip")]
+    #[cfg(feature = "receiver-runtime")]
     #[test]
     fn receiver_settings_busy_and_abandoned_are_distinct_and_shared_across_readers() {
         let name = unique_name();
