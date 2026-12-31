@@ -14,6 +14,7 @@ full = []
 lab = []
 local-art = []
 wireless-receiver-lab = []
+wireless-receiver-process = []
 
 [dependencies]
 axum = "0.8"
