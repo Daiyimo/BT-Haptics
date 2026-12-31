@@ -344,6 +344,16 @@ impl Session {
         Ok(())
     }
 
+    /// Distinguish a real host STOP event from the parent-death condition
+    /// collapsed by wait_for_stop. Nonblocking and used only after cleanup.
+    #[cfg(feature = "receiver-runtime")]
+    pub(super) fn explicit_stop_parent_alive(&self) -> bool {
+        unsafe {
+            WaitForSingleObject(self.stop.0, 0) == WAIT_OBJECT_0
+                && WaitForSingleObject(self.parent.0, 0) == WAIT_TIMEOUT
+        }
+    }
+
     pub fn wait_for_stop(&self, timeout_ms: u32) -> Result<bool> {
         self.wait_for_audio_or_stop(None, timeout_ms)
     }
@@ -496,6 +506,19 @@ mod tests {
         assert!(Session::open_for_direct(&name, std::process::id(), birth).is_ok());
         assert!(Session::open_for_direct(&name, std::process::id(), birth ^ 1).is_err());
         drop(objects);
+    }
+
+    #[cfg(feature = "receiver-runtime")]
+    #[test]
+    fn receiver_explicit_stop_requires_real_event_and_live_parent() {
+        let name = unique_name();
+        let objects = create_host_objects(&name, &[0; SETTINGS_SIZE]);
+        let owner = Session::open(&name, std::process::id()).unwrap();
+        assert!(!owner.explicit_stop_parent_alive());
+        assert!(!owner.wait_for_stop(0).unwrap());
+        unsafe { windows::Win32::System::Threading::SetEvent(objects.stop.0).unwrap() };
+        assert!(owner.wait_for_stop(0).unwrap());
+        assert!(owner.explicit_stop_parent_alive());
     }
 
     #[test]

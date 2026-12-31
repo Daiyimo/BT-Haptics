@@ -170,6 +170,9 @@ trait Authority {
     /// lifetime, independent of the capture thread. No COM in this owner.
     fn inspect(&mut self) -> super::super::Result<(Option<Settings>, u32)>;
     fn permits(&mut self, settings: Settings, generation: u32) -> bool;
+    fn expected_stop(&self, _error: &str) -> bool {
+        false
+    }
 }
 struct HostAuthority {
     session: Session,
@@ -202,6 +205,14 @@ impl Authority for HostAuthority {
         self.inspect()
             .is_ok_and(|(actual, current)| actual == Some(settings) && current == generation)
             && !self.session.wait_for_stop(0).unwrap_or(true)
+    }
+    fn expected_stop(&self, error: &str) -> bool {
+        expected_receiver_stop(
+            self.policy,
+            error,
+            self.session.explicit_stop_parent_alive(),
+            self.process.as_ref().is_some_and(|p| !p.exited()),
+        )
     }
 }
 
@@ -438,11 +449,22 @@ impl Scheduler {
 struct Finished {
     error: Option<String>,
 }
+#[cfg(any(test, feature = "lab-receiver-grip"))]
 fn finish<O: OutputTransport>(
     shared: &Shared,
     grip: &mut DirectGripSession<O>,
     result: super::super::Result<()>,
     report: bool,
+) -> Finished {
+    finish_with(shared, grip, result, report, |_| false)
+}
+
+fn finish_with<O: OutputTransport>(
+    shared: &Shared,
+    grip: &mut DirectGripSession<O>,
+    result: super::super::Result<()>,
+    report: bool,
+    expected_stop: impl FnOnce(&str) -> bool,
 ) -> Finished {
     // Revoke *before* zero; producer cannot publish or auto-resume once the
     // unique original owner enters the final transfer/cancellation path.
@@ -459,9 +481,12 @@ fn finish<O: OutputTransport>(
             } else {
                 "FLYDIGI_GRIP_NO_OUTPUT"
             },
-            grip.fault()
-                .map(ToString::to_string)
-                .or_else(|| result.err().map(|e| e.to_string())),
+            grip.fault().map(ToString::to_string).or_else(|| {
+                result
+                    .err()
+                    .map(|e| e.to_string())
+                    .filter(|e| !expected_stop(e))
+            }),
         )
     };
     if report {
@@ -508,7 +533,9 @@ fn owner_loop<O: OutputTransport, A: Authority>(
             Err(error) => break Err(error),
         }
     };
-    finish(shared, grip, result, report)
+    finish_with(shared, grip, result, report, |error| {
+        authority.expected_stop(error)
+    })
 }
 
 pub(super) struct Start<'a> {
@@ -1568,7 +1595,7 @@ pub(super) mod tests {
                 let error = outcome.error.as_deref();
                 error != Some("FLYDIGI_DIRECT_LEASE_REVOKED")
                     && !(policy == ReceiverPolicy::DailyProcess15m
-                        && error == Some("FLYDIGI_RECEIVER_HOST_STOP"))
+                        && matches!(error, None | Some("FLYDIGI_RECEIVER_HOST_STOP")))
             } else {
                 outcome.error.is_some()
             }
@@ -2044,6 +2071,43 @@ pub(super) mod tests {
         }
     }
 
+    #[cfg_attr(test, test)]
+    fn receiver_daily_explicit_stop_finishes_only_after_original_zero_and_never_masks_uncertainty()
+    {
+        let t = Instant::now();
+        for uncertain in [false, true] {
+            let shared = Shared::default();
+            let radio = Arc::new(Mutex::new(Radio::default()));
+            let mut host = Host::default();
+            let mut grip = session(Arc::clone(&radio), &host, t);
+            let mut scheduler = Scheduler::new(t, 1);
+            assert!(shared.ready(ReadyWindow::new(t, ReceiverPolicy::DailyProcess15m)));
+            assert!(shared.offer(permit(&host, t, [26, 5])));
+            assert!(tick(&mut scheduler, &shared, &mut grip, &mut host, t).unwrap());
+            radio.lock().unwrap().uncertain = uncertain;
+            let end = finish_with(
+                &shared,
+                &mut grip,
+                Err("FLYDIGI_DIRECT_LEASE_REVOKED".into()),
+                false,
+                |e| {
+                    // Classification runs after terminal stop/zero, not before.
+                    let r = radio.lock().unwrap();
+                    assert!(r.terminal);
+                    assert_eq!(r.zero_attempts, 1);
+                    expected_receiver_stop(ReceiverPolicy::DailyProcess15m, e, true, true)
+                },
+            );
+            assert!(end.error.is_some() == uncertain);
+            if uncertain {
+                assert!(end.error.unwrap().contains("CLEAR_UNCONFIRMED"));
+            } else {
+                assert_eq!(levels(&radio), [GripLevel::new(26, 5), GripLevel::ZERO]);
+            }
+            assert!(!shared.offer(permit(&host, t + Duration::from_millis(10), [26, 26])));
+        }
+    }
+
     // Compiled only into the explicitly gated lab executable. This invokes
     // exactly the same synthetic scheduler/transport tests as cargo test,
     // including a real concurrent freeze. It never opens a Windows device.
@@ -2063,5 +2127,7 @@ pub(super) mod tests {
         receiver_daily_ready_origin_never_delays_no_producer_timeout_or_renews();
         receiver_daily_owner_virtual_full_fifteen_minutes_preserves_pacing_cap_and_terminal_zero();
         receiver_daily_owner_after_thirty_seconds_lost_authority_stops_without_rearm();
+        receiver_daily_explicit_stop_finishes_only_after_original_zero_and_never_masks_uncertainty(
+        );
     }
 }

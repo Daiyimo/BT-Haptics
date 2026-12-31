@@ -219,6 +219,25 @@ impl ReceiverPolicy {
         }
     }
 }
+/// Only an explicit live-host stop signal can classify an exact authority
+/// revocation as a normal stop, after the unique owner has safely finished.
+/// Never infer this from timeout, process exit, UID or zero error.
+#[cfg(feature = "receiver-runtime")]
+fn expected_receiver_stop(
+    policy: ReceiverPolicy,
+    error: &str,
+    stop_event: bool,
+    process_alive: bool,
+) -> bool {
+    policy == ReceiverPolicy::DailyProcess15m
+        && stop_event
+        && process_alive
+        && matches!(
+            error,
+            "FLYDIGI_RECEIVER_HOST_STOP" | "FLYDIGI_DIRECT_LEASE_REVOKED"
+        )
+}
+
 #[cfg(feature = "receiver-runtime")]
 fn valid_process_identity(id: &str) -> bool {
     id.split_once(':').is_some_and(|(pid, birth)| {
@@ -1341,7 +1360,23 @@ fn run_common(
     })();
     // The receiver worker must finish/zero even if this PCM thread is
     // suspended. Only the unique owner reports its real cleanup result.
-    grip.finish(run_result)
+    let result = grip.finish(run_result);
+    #[cfg(feature = "receiver-runtime")]
+    if let (Some(policy), Err(error)) = (receiver_policy, &result)
+        && expected_receiver_stop(
+            policy,
+            &error.to_string(),
+            session.explicit_stop_parent_alive(),
+            process_target
+                .as_ref()
+                .is_some_and(|target| !target.exited()),
+        )
+    {
+        // Driver::finish returns an owner failure before the producer's
+        // result, so an unconfirmed zero/other output fault cannot be masked.
+        return Ok(());
+    }
+    result
 }
 
 #[cfg(test)]
@@ -1573,5 +1608,34 @@ mod source_age_tests {
         let mut s = base;
         s.resistance = [1, 0];
         assert!(!daily.permits_settings(&s));
+    }
+    #[cfg(feature = "receiver-runtime")]
+    #[test]
+    fn receiver_daily_explicit_stop_classification_never_masks_real_faults() {
+        let daily = ReceiverPolicy::DailyProcess15m;
+        for revoked in ["FLYDIGI_DIRECT_LEASE_REVOKED", "FLYDIGI_RECEIVER_HOST_STOP"] {
+            assert!(expected_receiver_stop(daily, revoked, true, true));
+            assert!(!expected_receiver_stop(daily, revoked, false, true));
+            assert!(!expected_receiver_stop(daily, revoked, true, false));
+            assert!(!expected_receiver_stop(
+                ReceiverPolicy::Validation30s,
+                revoked,
+                true,
+                true
+            ));
+        }
+        for error in [
+            "FLYDIGI_GRIP_CLEAR_UNCONFIRMED",
+            "FLYDIGI_DIRECT_LEASE_STALE",
+            "FLYDIGI_RECEIVER_UID_STALE",
+            "FLYDIGI_RECEIVER_INPUT_STALE",
+            "FLYDIGI_RECEIVER_PCM_PRODUCER_STALE",
+            "FLYDIGI_DIRECT_CAPTURE",
+            "FLYDIGI_DIRECT_ENDPOINT",
+            "AUDIO_PROCESS_EXITED",
+            "FLYDIGI_RECEIVER_OUTPUT_JOIN_TIMEOUT",
+        ] {
+            assert!(!expected_receiver_stop(daily, error, true, true), "{error}");
+        }
     }
 }
