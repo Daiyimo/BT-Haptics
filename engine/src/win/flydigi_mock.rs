@@ -134,10 +134,6 @@ pub(super) fn run(name: &str, parent: u32, parent_birth: u64, token: u64) -> sup
             let tick = unsafe { GetTickCount() };
             let disconnected = stage == 7;
             let frame = if disconnected {
-                raw.stop()?;
-                if !raw.synthetic_restored() {
-                    return Err("Synthetic raw restore was not exact".into());
-                }
                 ipc::script_frame(stage)
             } else {
                 raw.inject_synthetic(ipc::script_frame(stage))?
@@ -159,6 +155,13 @@ pub(super) fn run(name: &str, parent: u32, parent_birth: u64, token: u64) -> sup
                 frame,
             });
             if disconnected {
+                // Revoke input/feedback before any cleanup that could fail or
+                // take time. Restoration remains on the original RawSession;
+                // an uncertain restore is an error, never a resumed session.
+                raw.stop()?;
+                if !raw.synthetic_restored() {
+                    return Err("Synthetic raw restore was not exact".into());
+                }
                 return Ok(());
             }
             seq = seq.wrapping_add(2);
