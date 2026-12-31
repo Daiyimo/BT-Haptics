@@ -30,6 +30,10 @@ pub(super) trait OutputTransport {
     fn health(&mut self, _now: Instant) -> std::result::Result<(), ProbeError> {
         Ok(())
     }
+    /// Close a transport's background read-only work before terminal zero.
+    /// Existing wired transports do not have a separate watchdog.
+    fn terminal_stop(&mut self) {}
+
     fn write_grip(
         &mut self,
         level: GripLevel,
@@ -519,6 +523,14 @@ impl<O: OutputTransport> DirectGripSession<O> {
                     self.quantized_waiting_zero = false;
                 }
             }
+            Err(failure) if nonzero && failure.code() == "FLYDIGI_GRIP_WRITE_DEFERRED" => {
+                // The asynchronous device query holds the transport briefly.
+                // This result certifies neither callback nor motor write was
+                // attempted. Keep exactly the latest desired slot, and the
+                // next tick must still prove fresh source/host authorization.
+                self.possible_dirty = previously_dirty;
+                self.zero_write_success = previous_zero_success;
+            }
             Err(failure) if failure.code() == "FLYDIGI_GRIP_AUTHORIZATION_REVOKED" => {
                 // A revoked authorization guarantees no attempted new write.
                 // Only clear previously-owned output. A concurrent settings
@@ -542,6 +554,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
         if self.state != SessionState::Running {
             return;
         }
+        self.owner.terminal_stop();
         self.desired = None;
         self.quantized_waiting_zero = false;
         self.neutralize(now);
@@ -575,6 +588,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
                 self.possible_dirty = true;
                 self.zero_write_success = false;
                 self.zero_uncertain = true;
+                self.owner.terminal_stop();
                 self.zero_failure = Some(failure.clone());
                 self.fault = Some(failure);
                 self.state = SessionState::Faulted;
@@ -583,6 +597,7 @@ impl<O: OutputTransport> DirectGripSession<O> {
     }
 
     fn fault_and_zero(&mut self, failure: ProbeError) {
+        self.owner.terminal_stop();
         self.desired = None;
         self.quantized_waiting_zero = false;
         self.fault = Some(failure);
@@ -616,6 +631,7 @@ impl<O: OutputTransport> Drop for DirectGripSession<O> {
         // Explicit stop is primary. A forgotten/early-returning live session
         // gets exactly one original-handle zero attempt, never a rebind/retry.
         if self.state == SessionState::Running && self.possible_dirty {
+            self.owner.terminal_stop();
             self.state = SessionState::Faulted;
             if self.owner.emergency_zero().is_err() {
                 eprintln!(

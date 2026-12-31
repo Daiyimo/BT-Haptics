@@ -445,15 +445,13 @@ fn run_with_factory<F: GripOwnerFactory>(
             // Do not play a frame from before the current output epoch.
             receiver.clear().map_err(|_| "FLYDIGI_DIRECT_TELEMETRY")?;
         }
-        // Desktop pairs the optional experimental engine using an explicit
-        // compiled-in marker. Do not rely on dead-code optimization to hide
-        // that marker from an ordinary release.
-        #[cfg(feature = "lab-receiver-grip")]
-        if validation_limit.is_some() {
-            super::report::control("FLYDIGI_RECEIVER_VALIDATION_READY".into())?;
+        // Wired and telemetry preserve their existing startup behavior. The
+        // wireless READY is deferred until DSP/source watermark initialization
+        // and real owner/host proof are both complete.
+        if validation_limit.is_none() {
+            super::report::control("READY".into())?;
         }
-        let validation_deadline = validation_limit.map(|span| Instant::now() + span);
-        super::report::control("READY".into())?;
+        let mut validation_deadline = None;
         if let ActiveCapture::Telemetry(receiver) = &mut active {
             let mut last = settings;
             let mut report_at = Instant::now();
@@ -559,6 +557,7 @@ fn run_with_factory<F: GripOwnerFactory>(
             }
             return Ok(());
         }
+        let init_started = Instant::now();
         let mut layers = FlydigiLayers::new(active.rate());
         layers.set_focus_effects(settings.focus_effects);
         let mut front = FlydigiFront::new(active.rate(), &settings, true);
@@ -566,6 +565,38 @@ fn run_with_factory<F: GripOwnerFactory>(
         let mut capture_timeline = super::audio::CaptureTimeline::default();
         let mut capture_frames = Vec::new();
         active.barrier(&mut capture_timeline)?;
+        if let Some(limit) = validation_limit {
+            if session.wait_for_stop(0)? {
+                return Ok(());
+            }
+            let Some(snapshot) = lease_valid(&lease, lease_name, token, parent_birth) else {
+                return Err("FLYDIGI_DIRECT_LEASE".into());
+            };
+            let settings = session.settings(0)?;
+            let now = Instant::now();
+            grip.update_gate(
+                now,
+                gate(
+                    &settings,
+                    true,
+                    u64::from(snapshot.endpoint_generation),
+                    true,
+                ),
+            );
+            grip.host_heartbeat(now);
+            grip.tick_authorized(now, &mut || false);
+            if grip.state() != SessionState::Running {
+                return Ok(());
+            }
+            super::report::control(format!(
+                "FLYDIGI_RECEIVER_PCM_INITIALIZED ms={}",
+                init_started.elapsed().as_millis()
+            ))?;
+            #[cfg(feature = "lab-receiver-grip")]
+            super::report::control("FLYDIGI_RECEIVER_VALIDATION_READY".into())?;
+            validation_deadline = Some(Instant::now() + limit);
+            super::report::control("READY".into())?;
+        }
         let source_budget = active.source_budget();
         let mut last_capture = None;
         // Oldest source sample in the not-yet-consumed output window. A
@@ -575,7 +606,12 @@ fn run_with_factory<F: GripOwnerFactory>(
         let mut endpoint_check = Instant::now() + super::ENDPOINT_CHECK_PERIOD;
         let mut report_at = Instant::now();
         let mut rate_started = Instant::now();
+        let mut first_capture = validation_limit.is_some();
+        let mut first_fresh = validation_limit.is_some();
+        let mut loop_at = Instant::now();
         while !session.wait_for_audio_or_stop(active.ready_event(), super::POLL_MS)? {
+            let loop_started = Instant::now();
+            let wait_ms = loop_started.saturating_duration_since(loop_at).as_millis();
             if !validation_window_open(validation_deadline, Instant::now()) {
                 break;
             }
@@ -660,6 +696,7 @@ fn run_with_factory<F: GripOwnerFactory>(
             if grip.state() != SessionState::Running {
                 break;
             }
+            let capture_started = Instant::now();
             let ring_frames;
             let (frames, sampled_at, discontinuity) = match &mut active {
                 ActiveCapture::Ring(ring) => {
@@ -691,6 +728,15 @@ fn run_with_factory<F: GripOwnerFactory>(
                 }
                 ActiveCapture::Telemetry(_) => return Err("Telemetry is not PCM".into()),
             };
+            let drain_ms = capture_started.elapsed().as_millis();
+            let captured_count = frames.len();
+            if first_capture {
+                first_capture = false;
+                super::report::control(format!(
+                    "FLYDIGI_RECEIVER_PCM_FIRST wait_ms={wait_ms} drain_ms={drain_ms} frames={captured_count} source_timestamp={} discontinuity={discontinuity}",
+                    sampled_at.is_some()
+                ))?;
+            }
             if discontinuity
                 || pending_source_at
                     .is_some_and(|at| !source_fresh(at, Instant::now(), source_budget))
@@ -792,6 +838,17 @@ fn run_with_factory<F: GripOwnerFactory>(
                     })
                 },
             );
+            if first_fresh && fresh {
+                first_fresh = false;
+                super::report::control(format!(
+                    "FLYDIGI_RECEIVER_PCM_FIRST_FRESH frames={captured_count} processed={processed_frames} source_age_ms={:?} loop_ms={} requested_grips={:?}",
+                    source_at
+                        .and_then(|at| Instant::now().checked_duration_since(at))
+                        .map(|age| age.as_millis()),
+                    loop_started.elapsed().as_millis(),
+                    levels
+                ))?;
+            }
             let expected_generation = snapshot.endpoint_generation;
             let expected_settings = after_settings;
             let mut authorize = || {
@@ -830,6 +887,7 @@ fn run_with_factory<F: GripOwnerFactory>(
                 layers.consume_peaks();
                 pending_source_at = None;
             }
+            loop_at = Instant::now();
             if grip.state() != SessionState::Running {
                 break;
             }
