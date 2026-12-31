@@ -1,0 +1,110 @@
+{
+  "schema": "bt-wireless-page-stop-evidence-v1",
+  "candidate": {
+    "version": "1.3.0-rc.27",
+    "variant": "independent-daily",
+    "sourceCommit": "4a29831bba702fa8da7cba369674e4c9981a0a06",
+    "playerSha256": "4671E31AA965994F11FDB4EA8109ADE5A6C071F2D748816B719A9A6044526C74",
+    "engineSha256": "1E866AF456EEAF331C9010568182F552538FC674CBEE111706269CB82C1BD5B9"
+  },
+  "scope": {
+    "date": "2026-12-31",
+    "model": "APEX5",
+    "type": 128,
+    "firmware": "7.0.4.5",
+    "connection": 2,
+    "transport": "unique wireless receiver",
+    "source": "explicitly selected music-player process tree",
+    "gripLevelCap": 26,
+    "maxAuthorizedSessionSeconds": 900,
+    "recordedAudio": false,
+    "evidencePurpose": "historical acceptance only"
+  },
+  "runs": [
+    {
+      "name": "first-page-start-no-output",
+      "explicitPageStart": true,
+      "profileUnchanged": true,
+      "motionWindowMs": 240.75,
+      "motionReports": 2032,
+      "motionTimeouts": 0,
+      "motionVerified": true,
+      "readyMs": 2345,
+      "freshPcmBatches": 1002,
+      "processedFrames": 441882,
+      "requestedNonzeroBatches": 0,
+      "successfulNonzeroUsbWrites": 0,
+      "stop": {
+        "requestAtMs": 12530,
+        "currentSessionMatched": true,
+        "apiAccepted": true,
+        "state": "stopped",
+        "directGripClear": "no-output",
+        "marker": "FLYDIGI_GRIP_NO_OUTPUT",
+        "terminalOriginalOwnerClearSubmitted": false,
+        "physicalRfVerified": false,
+        "remainingBtProcesses": 0
+      },
+      "postRunUserReport": null
+    },
+    {
+      "name": "second-page-start-music-and-active-stop",
+      "explicitPageStart": true,
+      "profileUnchanged": true,
+      "motionWindowMs": 106.206,
+      "motionVerifiedAtMs": 402.206,
+      "motionReports": 292,
+      "motionTimeouts": 0,
+      "motionVerified": true,
+      "readyMs": 472.204,
+      "firstFreshPcmMs": 522.3279,
+      "firstRequestedGripLevels": [
+        17,
+        17
+      ],
+      "pcmWindows": 12,
+      "freshPcmBatches": 1204,
+      "processedFrames": 530964,
+      "requestedNonzeroBatches": 1200,
+      "gapResets": 0,
+      "qpcGapOrDrift": 0,
+      "staleBatches": 0,
+      "sourceResets": 6,
+      "outputWindowsIncludingFinal": 13,
+      "successfulNonzeroUsbWrites": 137,
+      "successfulZeroUsbWrites": 21,
+      "watchdogReports": 1075,
+      "watchdogRounds": 52,
+      "watchdogInputTimeouts": 0,
+      "stop": {
+        "requestAtMs": 12560,
+        "currentSessionMatched": true,
+        "apiAccepted": true,
+        "state": "stopped",
+        "directGripRuntime": "stopped",
+        "directGripClear": "written",
+        "marker": "FLYDIGI_GRIP_CLEAR_OK",
+        "clearAtMs": 12602.365,
+        "terminalMarker": "FLYDIGI_RECEIVER_STOP physical_rf_verified=no",
+        "terminalAtMs": 12602.4067,
+        "terminalOriginalOwnerClearSubmitted": true,
+        "physicalRfVerified": false,
+        "remainingBtProcesses": 0
+      },
+      "postRunUserReport": {
+        "quote": "OK的 这次是正常的",
+        "askedAbout": "normal music-driven vibration and complete stop",
+        "musicAndStopConfirmed": true,
+        "method": "user subjective observation",
+        "rfStopMeasurement": false
+      }
+    }
+  ],
+  "claims": {
+    "full900SecondsPhysicallyVerified": false,
+    "ordinaryWirelessReleaseAuthorized": false,
+    "objectiveRfStopVerified": false,
+    "objectiveTactileLatencyMeasured": false,
+    "otherDevicesOrSourcesOrFaultStopsVerified": false
+  }
+}
