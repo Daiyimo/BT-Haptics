@@ -55,11 +55,10 @@ jobs:
           python -X utf8 -B tests/test_acceptance_contract.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -X utf8 -B tools/acceptance_contract.py source
-      - name: Link and test the separate wireless validation engine (fake only)
+      - name: Link and test the separate wireless validation engine and real host IPC (fake only)
         run: |
           $labTarget = "$env:RUNNER_TEMP/engine-receiver-lab"
-          cargo build --locked --release --manifest-path engine/Cargo.toml --features lab-receiver-grip --target-dir $labTarget
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tools/build-engine.ps1 -ReceiverLab -TargetDir $labTarget
           python -B tools/acceptance_contract.py lab-engine "$labTarget/release/bt-haptics-engine.exe"
       - name: Source packaging tests
         run: python tests/test_source_pack.py

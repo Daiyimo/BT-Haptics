@@ -152,11 +152,12 @@
     },
     {
       "id": "WIRELESS-01",
-      "requirement": "飞智无线短脉冲实感仅为历史同型固件证据，不自动开放普通版；独立实验须绑定唯一新鲜真实实体、同一连接代次和明确音源，限双握把低幅30秒，撤销、异常、换配对后不可复用。本次 USB 提交与清零不能冒充物理执行。",
+      "requirement": "飞智无线短脉冲实感仅为历史同型固件证据，不自动开放普通版；独立实验须绑定唯一新鲜真实实体、同一连接代次和明确音源，限双握把低幅30秒，撤销、异常、换配对后不可复用。本次 USB 提交与清零不能冒充物理执行。 健康有序 stdout 不撤销真实宿主租约，致命 stderr 必须撤销并由原模拟唯一 owner 终止归零；实际跨进程软件夹具同源链接、独立普通发行明确禁止。",
       "mustPass": {
         "engine": [
           "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
-          "win::flydigi_direct::source_age_tests::receiver_validation_deadline_is_terminal_at_boundary"
+          "win::flydigi_direct::source_age_tests::receiver_validation_deadline_is_terminal_at_boundary",
+          "win::flydigi_direct::source_age_tests::direct_lease_named_mapping_reports_revocation_expiry_and_identity_without_rearming"
         ],
         "engineReceiverLab": [
           "win::direct_vendor::receiver_grip::tests::continuous_receiver_session_latest_only_rejects_loss_and_revocation",
@@ -170,7 +171,8 @@
           "win::flydigi_direct::receiver_output::tests::receiver_output_owner_final_permit_rechecks_absolute_deadline_endpoint_and_host",
           "win::flydigi_direct::receiver_output::tests::receiver_output_owner_settings_contention_holds_zero_with_fresh_pcm_only_recovery",
           "win::flydigi_direct::receiver_output::tests::receiver_output_owner_high_rate_publication_does_not_starve_paced_latest_output",
-          "win::ipc::tests::receiver_settings_busy_and_abandoned_are_distinct_and_shared_across_readers"
+          "win::ipc::tests::receiver_settings_busy_and_abandoned_are_distinct_and_shared_across_readers",
+          "win::flydigi_direct::source_age_tests::direct_lease_named_mapping_reports_revocation_expiry_and_identity_without_rearming"
         ],
         "desktop": [
           "hardware::flydigi::tests::wireless_receiver_presence_is_independent_of_verified_mapped_input",
@@ -182,7 +184,8 @@
           "session::receiver::tests::receiver_validation_cli_and_profile_are_grip_only_system_or_exact_process",
           "http::tests::receiver_validation_api_rejects_forged_or_unissued_authority_without_scanning",
           "session::tests::receiver_validation_ready_and_cleanup_are_not_physical_acceptance",
-          "hardware::flydigi::tests::receiver_validation_scanner_separates_transport_uniqueness_and_pulse_history"
+          "hardware::flydigi::tests::receiver_validation_scanner_separates_transport_uniqueness_and_pulse_history",
+          "session::tests::receiver_validation_host_monitor_subprocess_distinguishes_diagnostic_and_fault"
         ],
         "web": [
           "receiver input activity explains the transport gate, never arms motors",
@@ -195,6 +198,9 @@
           "production player exposes no wireless validation start route",
           "unavailable wireless validation routes leave the session stopped",
           "production player exposes no wireless validation cancel route"
+        ],
+        "receiverHostIntegration": [
+          "session::tests::receiver_validation_host_monitor_real_engine_fixture"
         ]
       }
     }

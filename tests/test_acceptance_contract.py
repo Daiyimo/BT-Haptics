@@ -67,6 +67,7 @@ class ContractTest(unittest.TestCase):
         exe = Path(__file__)
         pulse = [str(exe.resolve()), "--flydigi-receiver-grip-probe-v1", "--software-self-test"]
         continuous = [str(exe.resolve()), "--flydigi-receiver-grip-v1", "--software-self-test"]
+        host = [str(exe.resolve()), gate.HOST_FIXTURE_CMD]
         for code, err in ((0, "wireless grip validation is disabled in production"), (1, "invalid path"),
                           (1, "configuration error")):
             with patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess(pulse, code, "", err)) as run:
@@ -80,9 +81,14 @@ class ContractTest(unittest.TestCase):
                 continuous, 0, "", "Wireless continuous validation is disabled in production")]):
             with self.assertRaisesRegex(ValueError, "--flydigi-receiver-grip-v1"):
                 gate.production_engine(exe)
-        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal]) as run:
+        host_refusal = subprocess.CompletedProcess(host, 1, "", "Wireless host IPC software fixture is disabled in production")
+        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal,
+                          subprocess.CompletedProcess(host, 1, "", "invalid arguments")]):
+            with self.assertRaisesRegex(ValueError, gate.HOST_FIXTURE_CMD):
+                gate.production_engine(exe)
+        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal, host_refusal]) as run:
             gate.production_engine(exe)
-            self.assertEqual([call.args[0] for call in run.call_args_list], [pulse, continuous])
+            self.assertEqual([call.args[0] for call in run.call_args_list], [pulse, continuous, host])
 
     def test_lab_runtime_must_explicitly_report_software_only(self):
         import subprocess
@@ -101,6 +107,20 @@ class ContractTest(unittest.TestCase):
                                   ["--flydigi-receiver-grip-v1", "--software-self-test"]])
             with self.assertRaisesRegex(ValueError, "ordinary engine advertises"):
                 gate.production_engine(exe)
+
+    def test_real_host_fixture_requires_exact_executed_case_and_distinct_engine_evidence(self):
+        ok = f"test {gate.HOST_FIXTURE_TEST} ... ok\n"
+        normal = "FLYDIGI_RECEIVER_HOST_IPC_TEST mode=normal hardware=false synthetic_nonzero=8 synthetic_zero=1 lease_revoked=no\n"
+        failure = "FLYDIGI_RECEIVER_HOST_IPC_TEST mode=failure hardware=false synthetic_nonzero=8 synthetic_zero=1 lease_revoked=yes\n"
+        with contextlib.redirect_stdout(io.StringIO()):
+            gate.verify_host_evidence(ok + normal + failure)
+            for wrong in (ok + normal, ok + normal + normal, ok + normal + failure.replace("yes", "no"),
+                          ok + normal + failure.replace("hardware=false", "hardware=true"),
+                          ok + normal + failure.replace("synthetic_zero=1", "synthetic_zero=0")):
+                with self.assertRaisesRegex(ValueError, "terminal revocation evidence"):
+                    gate.verify_host_evidence(wrong)
+            with self.assertRaisesRegex(ValueError, "missing/ignored"):
+                gate.verify_host_evidence(ok.replace("... ok", "... ignored") + normal + failure)
 
     def test_ordinary_http_gate_sends_no_target_and_rejects_exposed_route(self):
         from urllib.error import HTTPError

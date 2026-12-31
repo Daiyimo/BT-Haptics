@@ -11,10 +11,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "tests/acceptance-contract.json").read_text("utf-8"))
-SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "desktopReceiverLab", "web", "browser"}
+SUITES = {"desktop", "engine", "padlink", "engineReceiverLab", "desktopReceiverLab", "receiverHostIntegration", "web", "browser"}
 OEM_HASH = "923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320"
 OEM_LENGTH = 146667
 RECEIVER_VALIDATION_MARKER = b'FLYDIGI_RECEIVER_VALIDATION_READY'
+HOST_FIXTURE_CMD = '--self-test-wireless-host-monitor-v1'
+HOST_FIXTURE_TEST = 'session::tests::receiver_validation_host_monitor_real_engine_fixture'
 
 
 def require(condition, message):
@@ -50,11 +52,11 @@ def parse_passes(suite, output):
     return {m[1] for m in re.finditer(r"^test (\S+) \.\.\. ok\s*$", output, re.M)}
 
 
-def run(command, env=None):
+def run(command, env=None, timeout=None):
     print("+", subprocess.list2cmdline(list(map(str, command))), flush=True)
     p = subprocess.run(command, cwd=ROOT, env={**os.environ, "CARGO_TERM_COLOR": "never",
                        "NO_COLOR": "1", "PYTHONUTF8": "1", **(env or {})}, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=timeout)
     print(p.stdout, flush=True)
     p.check_returncode()
     return p.stdout
@@ -90,7 +92,7 @@ def rust_suites(env):
     verify("desktopReceiverLab", parse_passes("desktopReceiverLab", output))
     # Test doubles only; never invoke the physical receiver-probe CLI.
     output = run(["cargo", "test", "--locked", "--manifest-path", "engine/Cargo.toml",
-                  "--features", "lab-receiver-grip", "receiver"], env)
+                  "--features", "lab-receiver-grip"], env)
     verify("engineReceiverLab", parse_passes("engineReceiverLab", output))
 
 
@@ -115,8 +117,10 @@ def production_engine(engine):
     for cmd, refusal in (
         ("--flydigi-receiver-grip-probe-v1", "wireless grip validation is disabled in production"),
         ("--flydigi-receiver-grip-v1", "wireless continuous validation is disabled in production"),
+        (HOST_FIXTURE_CMD, "wireless host ipc software fixture is disabled in production"),
     ):
-        p = subprocess.run([str(engine.resolve(strict=True)), cmd, "--software-self-test"],
+        args = [] if cmd == HOST_FIXTURE_CMD else ["--software-self-test"]
+        p = subprocess.run([str(engine.resolve(strict=True)), cmd, *args],
                            timeout=10, capture_output=True, text=True, encoding="utf-8", errors="replace")
         require(p.returncode != 0 and refusal in p.stderr.lower(),
                 f"release engine did not explicitly reject the wireless lab capability: {cmd}")
@@ -137,6 +141,41 @@ def lab_engine(engine):
         require(p.returncode == 0 and marker in p.stdout.splitlines(),
                 f"separate lab software-only runtime did not pass: {cmd}")
         print(f"PASS lab runtime {cmd} (software, hardware=false)")
+
+
+def verify_host_evidence(output):
+    verify("receiverHostIntegration", parse_passes("receiverHostIntegration", output))
+    # Required evidence is emitted by the actual separately linked engine
+    # and read back through the desktop's real stdout/stderr monitor. No
+    # fixture-only assertion or a synthetic READY string is enough.
+    pattern = (r"FLYDIGI_RECEIVER_HOST_IPC_TEST mode=(normal|failure) hardware=false "
+               r"synthetic_nonzero=(\d+) synthetic_zero=(\d+) lease_revoked=(yes|no)")
+    results = re.findall(pattern, output)
+    require(len(results) == 2 and {r[0] for r in results} == {"normal", "failure"}
+            and all(int(n) > 0 and int(z) > 0 and (revoked == "yes") == (mode == "failure")
+                    for mode, n, z, revoked in results),
+            "real host IPC fixture lacks nonzero/zero and terminal revocation evidence")
+
+
+def lab_host(engine):
+    engine = engine.resolve(strict=True)
+    before = hashlib.sha256(engine.read_bytes()).hexdigest()
+    require(RECEIVER_VALIDATION_MARKER in engine.read_bytes(),
+            "host integration needs separately linked validation engine")
+    work = ROOT / "artifacts"
+    work.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="receiver-host-fixtures-", dir=work) as tmp:
+        # --ignored is explicit and --exact selects only this synthetic
+        # fixture; never run the complete ignored set (real hardware tests).
+        output = run(["cargo", "test", "--locked", "--manifest-path", "desktop/Cargo.toml",
+                      "--features", "full,wireless-receiver-lab", HOST_FIXTURE_TEST,
+                      "--", "--exact", "--ignored", "--show-output"],
+                     {"BT_RECEIVER_HOST_FIXTURE_ENGINE": str(engine),
+                      "TEMP": tmp, "TMP": tmp, "TMPDIR": tmp}, timeout=180)
+    verify_host_evidence(output)
+    require(hashlib.sha256(engine.read_bytes()).hexdigest() == before,
+            "separate lab engine changed during real-host software integration")
+    print(f"PASS real host IPC software integration: lab engine SHA256 {before}")
 
 
 def verify_browser(report, player):
@@ -167,6 +206,7 @@ def main():
         source()
     elif args.phase == "lab-engine":
         lab_engine(args.engine)
+        lab_host(args.engine)
     elif args.phase == "browser":
         verify_browser(args.report, args.player)
     else:

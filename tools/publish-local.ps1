@@ -6,6 +6,7 @@ param(
     [string]$LocalArtDir,
     [string]$Python = 'python',
     [string]$OutputRoot,
+    [string]$ReceiverLabTarget,
     [switch]$DesktopCandidate,
     [switch]$InstallRoot
 )
@@ -51,6 +52,16 @@ try {
     if ($LASTEXITCODE) { throw 'Acceptance-gate self-test failed.' }
     & $Python -X utf8 -B tools/acceptance_contract.py source
     if ($LASTEXITCODE) { throw 'Source contracts failed.' }
+    # A separate, freshly linked lab engine must pass the actual Desktop
+    # subprocess/lease test before packaging the ordinary release. Nothing
+    # from this target is embedded in the normal player.
+    if (!$ReceiverLabTarget) { $ReceiverLabTarget=Join-Path $ProjectRoot 'engine/target/receiver-lab' }
+    $ReceiverLabTarget=[IO.Path]::GetFullPath($ReceiverLabTarget)
+    & ./tools/build-engine.ps1 -ReceiverLab -TargetDir $ReceiverLabTarget
+    $labEngine=Join-Path $ReceiverLabTarget 'release/bt-haptics-engine.exe'
+    $labHash=(Get-FileHash -LiteralPath $labEngine).Hash
+    & $Python -X utf8 -B tools/acceptance_contract.py lab-engine $labEngine
+    if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $labEngine).Hash -ne $labHash) { throw 'Independent lab engine/host IPC software contract failed.' }
     & $Python -X utf8 -B tests/e2e/game_detection_static.py
     if ($LASTEXITCODE) { throw 'Offline game-page regression failed; install the documented Playwright runtime.' }
     $photo = Join-Path $ProjectRoot 'local-art/apex5.png'
@@ -139,7 +150,7 @@ try {
     }
     [ordered]@{version=$Version; variant='full-local'; executable='player/BT-Haptics.exe'; commit=$commit
         dirty=$dirty; sha256=$hash; bytes=(Get-Item -LiteralPath $exe).Length
-        inventory='audit/bundle-inventory.json'; manualHardware='not verified by software gates'
+        inventory='audit/bundle-inventory.json'; receiverLabEngineSha256=$labHash; manualHardware='not verified by software gates'
     } | ConvertTo-Json | Set-Content (Join-Path $output 'BUILD-INFO.json') -Encoding utf8
     Get-FileHash -LiteralPath $exe
 } finally { Pop-Location }
