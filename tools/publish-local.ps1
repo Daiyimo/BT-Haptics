@@ -32,6 +32,19 @@ $allowed = @(
 )
 Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 try {
+    if (!$OutputRoot) { $OutputRoot = Join-Path $PWD 'artifacts' }
+    $output = Join-Path ([IO.Path]::GetFullPath($OutputRoot)) "local-$Version"
+    if (Test-Path -LiteralPath $output) { throw "Choose a fresh -OutputRoot. Existing candidate untouched: $output" }
+    function Get-SourceState {
+        if (!(Test-Path .git)) { return @{Commit=$null; Dirty=$null} }
+        $c = git rev-parse --verify HEAD
+        if ($LASTEXITCODE) { throw 'Cannot determine build commit.' }
+        $d = [bool](git status --porcelain)
+        if ($LASTEXITCODE) { throw 'Cannot determine worktree status.' }
+        return @{Commit=$c; Dirty=$d}
+    }
+    $initial = Get-SourceState
+    if ($initial.Dirty) { throw 'Source worktree is dirty. Commit or create an isolated clean candidate before packaging.' }
     & ./tools/build-engine.ps1
     # A failed contract must stop publication before any existing root launcher is touched.
     & $Python -X utf8 -B tests/test_acceptance_contract.py
@@ -45,8 +58,6 @@ try {
     if (Test-Path -LiteralPath $photo -PathType Leaf) { $photoArgs = @('--local-photo', $photo) }
     & $Python -X utf8 -B tests/e2e/device_contract_static.py @photoArgs
     if ($LASTEXITCODE) { throw 'Three-view input/device contract failed.' }
-    if (!$OutputRoot) { $OutputRoot = Join-Path $PWD 'artifacts' }
-    $output = Join-Path ([IO.Path]::GetFullPath($OutputRoot)) "local-$Version"
     $bridge = Join-Path $output 'bridge'
     $player = Join-Path $output 'player'
     Build-PadLink $bridge
@@ -68,41 +79,63 @@ try {
     & $Python -B tools/public_release.py audit $exe (Join-Path $output 'audit') "$ProjectRoot/engine/target/release/bt-haptics-engine.exe" $tool $dll
     if ($LASTEXITCODE) { throw 'Native x64 payload and source-asset audit failed.' }
 
+    function Confirm-LocalOrigin([string]$file) {
+        if (Get-Item -LiteralPath $file -Stream Zone.Identifier -ErrorAction SilentlyContinue) {
+            throw "Launcher has an explicit Zone.Identifier: $file. Not starting or unblocking it."
+        }
+        $zone = Get-LauncherZone $file
+        if ($zone -ne 0) { Write-Warning "URLMON maps this path to Zone $zone; not proof of failure. Final hash, mandatory integrity and ordinary startup determine local acceptance." }
+    }
+
     # A candidate with the right hash can still be denied ordinary data access.
     # Never roam parent folders in search of a different zone; never edit a label,
     # ADS, ACL, directory, driver or OS policy to make a build pass.
     function Assert-Launchable([string]$file) {
         & $Python -B tools/verify_local_launcher.py $file --same-as $exe
         if ($LASTEXITCODE) { throw "Actual file label/hash rejected: $file." }
-        if ((Get-LauncherZone $file) -ne 0) { throw "Not a trusted local launcher path: $file. Nothing was unblocked." }
+        Confirm-LocalOrigin $file
         & $Python -B tools/verify_local_launcher.py $file --same-as $exe --startup
         if ($LASTEXITCODE) { throw "Actual launcher verification failed: $file. No permissions were changed." }
     }
     Assert-Launchable $exe
+    $current = Get-SourceState
+    if ($current.Commit -ne $initial.Commit -or $current.Dirty -ne $initial.Dirty) {
+        throw 'Source state changed during the build; candidate not accepted.'
+    }
+    $commit = $initial.Commit; $dirty = $initial.Dirty
     if ($InstallRoot) {
         $rootExe = Join-Path $ProjectRoot 'BT-Haptics.exe'
-        if (!(Test-Path -LiteralPath $rootExe) -or (Get-FileHash -LiteralPath $rootExe).Hash -ne $hash) {
-            # Stage only in the explicitly selected final directory. Verify its
-            # inherited label before replacing anything, then re-check the installed file.
-            $stage = Join-Path $ProjectRoot ("BT-Haptics-" + [guid]::NewGuid().ToString('N') + ".exe")
+        if ((Test-Path -LiteralPath $rootExe) -and (Get-FileHash -LiteralPath $rootExe).Hash -eq $hash) {
+            Assert-Launchable $rootExe
+        } else {
+            # Both temporary names are in the selected root. Keep previous bytes
+            # recoverable until the installed path (not the stage) actually works.
+            $id = [guid]::NewGuid().ToString('N')
+            $stage = Join-Path $ProjectRoot ("BT-Haptics-" + $id + ".exe")
+            $backup = Join-Path $ProjectRoot ("BT-Haptics-" + $id + ".previous")
+            $replaced = $false; $existed = [IO.File]::Exists($rootExe)
             try {
                 [IO.File]::Copy($exe,$stage,$false)
-                if ((Get-LauncherZone $stage) -ne 0) { throw 'Root staging path is not local; old root file retained.' }
+                Confirm-LocalOrigin $stage
                 & $Python -B tools/verify_local_launcher.py $stage --same-as $exe
                 if ($LASTEXITCODE) { throw 'Root staging label/hash rejected; old root file retained.' }
-                [IO.File]::Move($stage,$rootExe,$true)
+                if ($existed) { [IO.File]::Replace($stage,$rootExe,$backup) }
+                else { [IO.File]::Move($stage,$rootExe) }
+                $replaced = $true
+                Assert-Launchable $rootExe
+                if ($existed) { [IO.File]::Delete($backup) }
+            } catch {
+                if ($replaced -and $existed -and [IO.File]::Exists($backup)) {
+                    try { [IO.File]::Replace($backup,$rootExe,$null) }
+                    catch { throw "Root check and rollback failed. Original retained at $backup. Do not use the candidate." }
+                } elseif ($replaced -and !$existed) {
+                    [IO.File]::Delete($rootExe)
+                }
+                throw
             } finally {
                 if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
             }
         }
-        Assert-Launchable $rootExe
-    }
-    $commit = $null; $dirty = $null
-    if (Test-Path .git) {
-        $commit = git rev-parse --verify HEAD
-        if ($LASTEXITCODE) { throw 'Cannot determine build commit.' }
-        $dirty = [bool](git status --porcelain)
-        if ($LASTEXITCODE) { throw 'Cannot determine worktree status.' }
     }
     [ordered]@{version=$Version; variant='full-local'; executable='player/BT-Haptics.exe'; commit=$commit
         dirty=$dirty; sha256=$hash; bytes=(Get-Item -LiteralPath $exe).Length

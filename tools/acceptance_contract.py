@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "tests/acceptance-contract.json").read_text("utf-8"))
-SUITES = {"desktop", "engine", "web", "browser"}
+SUITES = {"desktop", "engine", "padlink", "web", "browser"}
 OEM_HASH = "923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320"
 OEM_LENGTH = 146667
 
@@ -46,7 +46,7 @@ def parse_passes(suite, output):
     if suite == "web":
         return {m[1] for m in re.finditer(r"^ok \d+ - (.+?)\s*$", output, re.M)
                 if not re.search(r"\s#\s*(SKIP|TODO)\b", m[1], re.I)}
-    return {m[1].rsplit("::", 1)[-1] for m in re.finditer(r"^test (\S+) \.\.\. ok\s*$", output, re.M)}
+    return {m[1] for m in re.finditer(r"^test (\S+) \.\.\. ok\s*$", output, re.M)}
 
 
 def run(command, env=None):
@@ -75,8 +75,7 @@ def source():
 def rust_suites(env):
     for suite in ("engine", "desktop", "padlink"):
         output = run(["cargo", "test", "--locked", "--manifest-path", f"{suite}/Cargo.toml"], env)
-        if suite in SUITES:
-            verify(suite, parse_passes(suite, output))
+        verify(suite, parse_passes(suite, output))
 
 
 def image_policy(player):

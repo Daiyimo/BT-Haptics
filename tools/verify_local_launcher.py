@@ -69,7 +69,26 @@ def check_label(path):
     print(f"PASS actual path integrity {level}: {path}")
 
 
+def require_idle():
+    # Match the launcher's session-local singleton. Open (don't create, acquire
+    # or signal) it. Access-denied or unreadable state must not authorize a start.
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.OpenMutexW.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    handle = k32.OpenMutexW(0x100000, False, r"Local\BTHaptics.Web.Instance")
+    if handle:
+        k32.CloseHandle(handle)
+        raise RuntimeError("Existing BT-Haptics is running. Close it before startup verification; "
+                           "the active instance was not contacted or stopped.")
+    err = ctypes.get_last_error()
+    if err != 2:  # ERROR_FILE_NOT_FOUND is the sole affirmative idle result
+        raise ctypes.WinError(err)
+
+
 def smoke(exe):
+    require_idle()
     # Distinct ordinary user Temp profile, not a Low staging directory or player data.
     with tempfile.TemporaryDirectory(prefix="bth-ordinary-start-") as tmp:
         data = Path(tmp)

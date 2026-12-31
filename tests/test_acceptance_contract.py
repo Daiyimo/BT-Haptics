@@ -28,7 +28,13 @@ class ContractTest(unittest.TestCase):
         tap = "ok 1 - individual case\nok 2 - skipped # SKIP\nok 3 - planned # TODO\nok 4 - file.test.mjs\n"
         self.assertEqual(gate.parse_passes("web", tap), {"individual case", "file.test.mjs"})
         cargo = "test path::actual ... ok\ntest path::ignored ... ignored, needs hardware\n"
-        self.assertEqual(gate.parse_passes("engine", cargo), {"actual"})
+        self.assertEqual(gate.parse_passes("engine", cargo), {"path::actual"})
+
+    def test_another_module_cannot_impersonate_a_missing_assertion(self):
+        fixture = {"contracts": [{"id": "fixture", "mustPass": {"padlink": ["feedback::cleanup"]}}]}
+        actual = gate.parse_passes("padlink", "test unrelated::cleanup ... ok\ntest feedback::cleanup ... ignored\n")
+        with patch.object(gate, "CONTRACT", fixture), self.assertRaisesRegex(ValueError, "feedback::cleanup"):
+            gate.verify("padlink", actual)
 
     def test_budget(self):
         with tempfile.TemporaryDirectory() as tmp:

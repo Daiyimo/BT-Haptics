@@ -15,8 +15,8 @@
           "empty native preview is explicitly disconnected and unlit"
         ],
         "desktop": [
-          "only_fixed_model_member_with_bounded_offset_and_verified_image",
-          "unknown_or_vector_requests_never_receive_placeholder_bytes"
+          "apex_art::tests::only_fixed_model_member_with_bounded_offset_and_verified_image",
+          "hardware::art::tests::unknown_or_vector_requests_never_receive_placeholder_bytes"
         ]
       }
     },
@@ -32,7 +32,7 @@
           "DS5 test diagram keeps the PS5 image on the actual SVG"
         ],
         "desktop": [
-          "sample_that_reaches_acceptance_after_ttl_is_never_fresh"
+          "hardware::mapped_input::tests::sample_that_reaches_acceptance_after_ttl_is_never_fresh"
         ]
       }
     },
@@ -46,8 +46,8 @@
           "motor test handler rejects unsupported G4/F4 channels before any request"
         ],
         "desktop": [
-          "direct_grip_path_and_chain_require_exact_wired_unique_collection",
-          "explicit_policy_table_distinguishes_physical_and_audio_positions"
+          "hardware::flydigi::tests::direct_grip_path_and_chain_require_exact_wired_unique_collection",
+          "hardware::capabilities::tests::explicit_policy_table_distinguishes_physical_and_audio_positions"
         ],
         "browser": [
           "standby receiver does not imply a connected controller"
@@ -59,13 +59,13 @@
       "requirement": "0 dB 表示该设备/音源的标称增益；北通与飞智校准不串用；用合成底噪、瞬态、立体声、高低频验证动态与左右分离而不是简单整体减音量。",
       "mustPass": {
         "desktop": [
-          "new_playback_calibration_is_device_scope_isolated_and_legacy_is_not_reapplied",
-          "flydigi_profiles_are_per_physical_device_and_do_not_touch_betong_keys"
+          "config::tests::new_playback_calibration_is_device_scope_isolated_and_legacy_is_not_reapplied",
+          "config::tests::flydigi_profiles_are_per_physical_device_and_do_not_touch_betong_keys"
         ],
         "engine": [
-          "real_grip_dsp_iir_maintains_frequency_weighted_envelopes_at_zero_db",
-          "layered_mixed_background_transients_stereo_and_gain_matrix",
-          "mono_hits_leave_the_other_side_silent_and_release_independently"
+          "win::direct_grip::tests::real_grip_dsp_iir_maintains_frequency_weighted_envelopes_at_zero_db",
+          "dsp::tests::layered_mixed_background_transients_stereo_and_gain_matrix",
+          "adaptive::tests::mono_hits_leave_the_other_side_silent_and_release_independently"
         ]
       }
     },
@@ -78,10 +78,10 @@
           "two actual DS selector refreshes keep an expired user or suggested target blocked until explicit manual choice"
         ],
         "engine": [
-          "same_tick_independent_groups_actual_mix_and_no_replay",
-          "group_gains_apply_before_fixed_headroom_soft_mix",
-          "gate_pure_disabled_parent_host_endpoint_and_stale_audio_stop_with_zero",
-          "disconnect_zero_failure_is_uncertain_and_does_not_retry"
+          "win::apex_provider_core::tests::same_tick_independent_groups_actual_mix_and_no_replay",
+          "win::apex_provider_core::tests::group_gains_apply_before_fixed_headroom_soft_mix",
+          "win::direct_grip::tests::gate_pure_disabled_parent_host_endpoint_and_stale_audio_stop_with_zero",
+          "win::direct_grip::tests::disconnect_zero_failure_is_uncertain_and_does_not_retry"
         ]
       }
     },
@@ -94,8 +94,8 @@
           "manual choice wins while an automatic running-process request is pending"
         ],
         "desktop": [
-          "silent_instance_and_icon",
-          "bounded_icon_directory"
+          "game_detection::tests::silent_instance_and_icon",
+          "game_detection::tests::bounded_icon_directory"
         ]
       }
     },
@@ -114,10 +114,16 @@
           "HidHide triggers an attachment without leaving settings"
         ],
         "engine": [
-          "fake_lifecycle_requires_confirmation_and_cleans_only_its_own_sides"
+          "win::flydigi_force::tests::fake_lifecycle_requires_confirmation_and_cleans_only_its_own_sides"
         ],
         "desktop": [
-          "direct_grip_stop_evidence_is_not_inferred_from_process_exit"
+          "session::tests::direct_grip_stop_evidence_is_not_inferred_from_process_exit"
+        ],
+        "padlink": [
+          "feedback::light_profile::host_rgb_black_release_and_exit_restore_the_exact_snapshot",
+          "feedback::disable_reenable_requires_fresh_effect",
+          "loopback::feedback_stops_before_motion_and_keeps_both_cleanup_errors",
+          "input::flydigi_ds_tests::provider_stale_and_disconnect_return_neutral_asb_report"
         ]
       }
     },
