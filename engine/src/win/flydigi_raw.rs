@@ -659,6 +659,9 @@ pub(super) struct RawObservationSummary {
     pub elapsed_ms: u64,
     pub frames_per_second: f64,
     pub basic_buttons_seen: u16,
+    /// Union of frames containing exactly one standard digital key (no
+    /// timestamp or order; analog triggers are summarized separately).
+    pub basic_buttons_single_seen: u16,
     pub left_trigger_changed: bool,
     pub right_trigger_changed: bool,
     pub left_trigger_min: Option<u8>,
@@ -671,6 +674,10 @@ pub(super) struct RawObservationSummary {
     pub both_trigger_frames: u64,
     pub neutral_samples: u64,
     pub axis_active_frames: [u64; 4],
+    /// Each raw EF axis [LX, LY, RX, RY] has three aggregate bins:
+    /// negative <= -8192, centered (-8192,8192), positive >= 8192.
+    /// This excludes small drift without retaining extrema or samples.
+    pub axis_direction_frames: [[u64; 3]; 4],
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -820,6 +827,9 @@ fn update_summary(
     let mask = basic_button_mask(decoded);
     summary.valid_frames = summary.valid_frames.saturating_add(1);
     summary.basic_buttons_seen |= mask;
+    if mask.count_ones() == 1 {
+        summary.basic_buttons_single_seen |= mask;
+    }
     summary.left_trigger_min = Some(
         summary
             .left_trigger_min
@@ -854,6 +864,15 @@ fn update_summary(
         if axis != 0 {
             summary.axis_active_frames[i] = summary.axis_active_frames[i].saturating_add(1);
         }
+        let direction = if axis <= -8192 {
+            0
+        } else if axis >= 8192 {
+            2
+        } else {
+            1
+        };
+        let count = &mut summary.axis_direction_frames[i][direction];
+        *count = count.saturating_add(1);
     }
     if decoded.axes_raw == [0; 4]
         && mask == 0
@@ -1219,6 +1238,10 @@ fn print_report(report: &RawProbeReport) {
         report.observation.basic_buttons_seen
     );
     println!(
+        "basic_buttons_single_seen={}",
+        report.observation.basic_buttons_single_seen
+    );
+    println!(
         "left_trigger_changed={}",
         yes_no(report.observation.left_trigger_changed)
     );
@@ -1248,6 +1271,10 @@ fn print_report(report: &RawProbeReport) {
     println!(
         "axis_active_frames={:?}",
         report.observation.axis_active_frames
+    );
+    println!(
+        "axis_direction_frames_neg_center_pos={:?}",
+        report.observation.axis_direction_frames
     );
     println!("restore_attempted={}", yes_no(report.restore_attempted));
     println!(
@@ -1820,6 +1847,73 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_single_keys_and_axis_direction_bins_distinguish_drift_and_combinations() {
+        let mut summary = RawObservationSummary::default();
+        let mut last = None;
+        let consume = |summary: &mut RawObservationSummary,
+                       last: &mut Option<_>,
+                       raw12,
+                       raw13,
+                       axes: [i16; 4]| {
+            let mut frame = ds_frame(raw12, raw13, 0, 0, 0);
+            for (i, axis) in axes.into_iter().enumerate() {
+                frame[4 + i * 2..6 + i * 2].copy_from_slice(&axis.to_le_bytes());
+            }
+            frame[14] = 0xff; // Extras cannot provide standard key hits.
+            frame[15] = 0xff;
+            update_summary(summary, &decode_v2(&frame).unwrap(), last);
+        };
+        // Literal diagnostic mask oracle for all 14 individual standard
+        // keys: the ASB mapping test does not validate this separate mask.
+        for (raw12, raw13, expected) in [
+            (0x10, 0, 0x0001),
+            (0x20, 0, 0x0002),
+            (0x80, 0, 0x0004),
+            (0, 0x01, 0x0008),
+            (0x40, 0, 0x0010),
+            (0, 0x02, 0x0020),
+            (0, 0x04, 0x0040),
+            (0, 0x08, 0x0080),
+            (0, 0x40, 0x0100),
+            (0, 0x80, 0x0200),
+            (0x01, 0, 0x0400),
+            (0x02, 0, 0x0800),
+            (0x04, 0, 0x1000),
+            (0x08, 0, 0x2000),
+        ] {
+            let mut single = RawObservationSummary::default();
+            consume(&mut single, &mut None, raw12, raw13, [0; 4]);
+            assert_eq!(single.basic_buttons_seen, expected);
+            assert_eq!(single.basic_buttons_single_seen, expected);
+        }
+        // Combined A+B and UpRight appear in union, but never independently.
+        consume(&mut summary, &mut last, 0x33, 0, [-8192, 8191, -8191, 8192]);
+        assert_eq!(summary.basic_buttons_seen, 0x0c03);
+        assert_eq!(summary.basic_buttons_single_seen, 0);
+        consume(&mut summary, &mut last, 0x10, 0, [8192, -8192, 0, i16::MIN]);
+        assert_eq!(summary.basic_buttons_single_seen, 0x0001);
+        consume(&mut summary, &mut last, 0x02, 0, [-1, 0, i16::MAX, 8191]);
+        assert_eq!(summary.basic_buttons_single_seen, 0x0801);
+        consume(&mut summary, &mut last, 0, 0x40, [0; 4]);
+        assert_eq!(summary.basic_buttons_single_seen, 0x0901);
+        assert_eq!(summary.basic_buttons_seen, 0x0d03);
+        consume(&mut summary, &mut last, 0, 0, [0; 4]);
+        // Only the exact observed standard buttons and coarse per-axis bins
+        // are retained; no ordered event list and no motion sensor data.
+        assert_eq!(summary.valid_frames, 5);
+        assert_eq!(summary.basic_buttons_single_seen, 0x0901);
+        assert_eq!(
+            summary.axis_direction_frames,
+            [[1, 3, 1], [1, 4, 0], [0, 4, 1], [1, 3, 1]]
+        );
+        assert_eq!(summary.axis_active_frames, [3, 2, 2, 3]);
+        assert_eq!(summary.neutral_samples, 1);
+        assert_eq!(summary.left_only_frames, 0);
+        assert_eq!(summary.right_only_frames, 0);
+        assert_eq!(summary.both_trigger_frames, 0);
+    }
+
+    #[test]
     fn unsafe_initial_transport_fails_closed_before_any_set() {
         for mutate in [
             (|s: &mut RawTransportState| s.third_party = true) as fn(&mut RawTransportState),
@@ -2052,7 +2146,8 @@ mod tests {
         // A valid sample at 5999ms is included, the following sample at
         // exactly 6000ms is excluded, even when the caller requested 9s.
         fake.observation.push_back(ds_frame(0, 0, 37, 0, 0));
-        fake.observation.push_back(ds_frame(0, 0, 255, 255, 0));
+        fake.observation
+            .push_back(ds_frame(0x10, 0, 255, 255, 8192));
         let mut times = [0, 5900, 5998, 5998, 5999, 5999, 5999, 6000, 6000].into_iter();
         let report = run_raw_observation_with_clock(&mut fake, Duration::from_secs(9), || {
             at(times.next().expect("unexpected observation clock read"))
@@ -2066,12 +2161,14 @@ mod tests {
         assert_eq!(report.observation.valid_frames, 1);
         assert_eq!(report.observation.left_trigger_max, Some(37));
         assert_eq!(report.observation.right_trigger_max, Some(0));
+        assert_eq!(report.observation.basic_buttons_single_seen, 0);
+        assert_eq!(report.observation.axis_direction_frames, [[0, 1, 0]; 4]);
         assert_eq!(report.observation.elapsed_ms, 6000);
 
         // Identity verification itself used up the last 100ms. Not even a
         // new read is allowed after the 6000ms boundary.
         let mut fake = FakeTransport::new(safe_state());
-        fake.observation.push_back(ds_frame(0, 0, 1, 1, 0));
+        fake.observation.push_back(ds_frame(0x80, 0, 1, 1, -8192));
         let mut times = [0, 5900, 6000, 6000].into_iter();
         let report = run_raw_observation_with_clock(&mut fake, Duration::from_secs(6), || {
             at(times.next().expect("unexpected observation clock read"))
@@ -2080,6 +2177,8 @@ mod tests {
         assert!(!report.ok && report.final_state_verified);
         assert!(fake.observation_waits.is_empty());
         assert_eq!(report.observation.valid_frames, 0);
+        assert_eq!(report.observation.basic_buttons_single_seen, 0);
+        assert_eq!(report.observation.axis_direction_frames, [[0; 3]; 4]);
         assert_eq!(fake.observation.len(), 1);
         assert_eq!(report.observation.elapsed_ms, 6000);
         assert_eq!(report.failure.unwrap().code(), "FLYDIGI_RAW_NO_INPUT");
@@ -2087,7 +2186,7 @@ mod tests {
         // A slow read returns after its own wait. We retain neither the
         // late sample nor a fictional 6-second wall-clock completion.
         let mut fake = FakeTransport::new(safe_state());
-        fake.observation.push_back(ds_frame(0, 0, 1, 1, 0));
+        fake.observation.push_back(ds_frame(0x80, 0, 1, 1, -8192));
         let mut times = [0, 5900, 5999, 5999, 6005, 6005].into_iter();
         let report = run_raw_observation_with_clock(&mut fake, Duration::from_secs(6), || {
             at(times.next().expect("unexpected observation clock read"))
@@ -2096,6 +2195,8 @@ mod tests {
         assert!(!report.ok && report.final_state_verified);
         assert_eq!(fake.observation_waits, [Duration::from_millis(1)]);
         assert_eq!(report.observation.valid_frames, 0);
+        assert_eq!(report.observation.basic_buttons_single_seen, 0);
+        assert_eq!(report.observation.axis_direction_frames, [[0; 3]; 4]);
         assert_eq!(report.observation.elapsed_ms, 6005);
         assert_eq!(report.failure.unwrap().code(), "FLYDIGI_RAW_NO_INPUT");
     }
