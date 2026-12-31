@@ -299,6 +299,7 @@ pub(super) struct RawSession<T: RawTransport> {
     restore_uncertain: bool,
     seq: u64,
     started: Instant,
+    clock_floor: Instant,
     last_frame: Option<Instant>,
     next_identity_check: Instant,
 }
@@ -345,6 +346,7 @@ impl<T: RawTransport> RawSession<T> {
             restore_uncertain: false,
             seq: 0,
             started: now,
+            clock_floor: now,
             last_frame: None,
             next_identity_check: now + Duration::from_millis(250),
         };
@@ -403,26 +405,27 @@ impl<T: RawTransport> RawSession<T> {
         self.restore_uncertain
     }
     fn restore_once(&mut self) -> std::result::Result<(), ProbeError> {
-        if !self.possibly_changed {
+        if self.restore_attempted || self.restore_uncertain {
             return if self.restore_uncertain {
                 Err(Self::uncertainty())
             } else {
                 Ok(())
             };
         }
-        if self.restore_attempted {
-            return if self.restore_uncertain {
-                Err(Self::uncertainty())
-            } else {
-                Ok(())
-            };
+        if !self.possibly_changed && !self.initial.raw_data {
+            // A proven pre-submit failure never owned an enable.
+            return Ok(());
         }
         self.restore_attempted = true;
-        // The bounded CLI and reusable session share the same guarded,
-        // single-attempt restoration. Neither may clear an unknown owner.
+        // Share the bounded CLI's guarded original-owner cleanup, including
+        // pre-enabled raw: read-only final verification, never a clear.
         let mut report = RawProbeReport::default();
-        restore_original(&mut self.transport, &self.initial, &mut report);
-        self.restore_uncertain = report.restore_uncertain;
+        if self.possibly_changed {
+            restore_original(&mut self.transport, &self.initial, &mut report);
+        } else {
+            verify_unmodified_original(&mut self.transport, &self.initial, &mut report);
+        }
+        self.restore_uncertain = report.restore_uncertain || !report.final_state_verified;
         if self.restore_uncertain {
             Err(Self::uncertainty())
         } else {
@@ -430,31 +433,52 @@ impl<T: RawTransport> RawSession<T> {
             Ok(())
         }
     }
-    pub(super) fn poll(
+
+    fn check_live_at(&mut self, now: Instant) -> std::result::Result<(), ProbeError> {
+        if self.transport.cancelled() {
+            return Err(self.fail(error("FLYDIGI_RAW_CANCELLED", "cancelled")));
+        }
+        if now < self.clock_floor {
+            return Err(self.fail(error("FLYDIGI_RAW_CLOCK", "raw observation time regressed")));
+        }
+        if let Err(failure) = self.transport.command_fence().can_query() {
+            return Err(self.fail(failure));
+        }
+        self.clock_floor = now;
+        Ok(())
+    }
+
+    pub(super) fn poll(&mut self, wait: Duration) -> std::result::Result<RawPoll, ProbeError> {
+        self.poll_with_clock(wait, Instant::now)
+    }
+
+    fn poll_with_clock(
         &mut self,
-        now: Instant,
         wait: Duration,
+        mut now: impl FnMut() -> Instant,
     ) -> std::result::Result<RawPoll, ProbeError> {
         if self.terminal {
             return Err(error("FLYDIGI_RAW_TERMINAL", "raw session is terminal"));
         }
-        if self.transport.cancelled() {
-            return Err(self.fail(error("FLYDIGI_RAW_CANCELLED", "cancelled")));
-        }
-        if now >= self.next_identity_check {
-            let result = self.transport.revalidate().and_then(|_| {
-                query_transport(
-                    &mut self.transport,
-                    Instant::now() + RAW_QUERY_DEADLINE,
-                    false,
-                )
-            });
+        let entered = now();
+        self.check_live_at(entered)?;
+        if entered >= self.next_identity_check {
+            if let Err(failure) = self.transport.revalidate() {
+                return Err(self.fail(failure));
+            }
+            self.check_live_at(now())?;
+            let result = query_transport(
+                &mut self.transport,
+                Instant::now() + RAW_QUERY_DEADLINE,
+                false,
+            );
             match result {
                 Ok(state) if state.raw_data && Self::same_other_flags(&state, &self.initial) => {}
                 Ok(state) if !Self::same_other_flags(&state, &self.initial) => {
                     self.terminal = true;
                     self.restore_attempted = true;
-                    self.restore_uncertain = self.possibly_changed;
+                    self.restore_uncertain = true;
+                    self.transport.command_fence().lock_uncertain();
                     return Err(error(
                         "FLYDIGI_RAW_TRANSPORT_UNSAFE",
                         "competing holder or non-raw transport change; no raw write",
@@ -467,11 +491,46 @@ impl<T: RawTransport> RawSession<T> {
                 }
                 Err(failure) => return Err(self.fail(failure)),
             }
-            self.next_identity_check = now + Duration::from_millis(250);
+            let confirmed = now();
+            self.check_live_at(confirmed)?;
+            // The query can span multiple input periods. Discard reports
+            // queued during validation rather than restamping them as fresh.
+            // This is only the future reusable owner, not the bounded
+            // physical-observation probe.
+            if let Err(failure) = self.transport.flush_queue() {
+                return Err(self.fail(failure));
+            }
+            self.check_live_at(now())?;
+            self.next_identity_check = confirmed + Duration::from_millis(250);
         }
-        let result = self.transport.read_report(wait.min(RAW_OBSERVE_READ_SLICE));
-        let arrived = Instant::now().max(now);
+        let before_read = now();
+        self.check_live_at(before_read)?;
+        if before_read >= self.next_identity_check {
+            return Ok(RawPoll::Stale);
+        }
+        let owner_remaining = self.next_identity_check - before_read;
+        let read_wait = wait.min(RAW_OBSERVE_READ_SLICE).min(owner_remaining);
+        // Duration::ZERO denotes a nonblocking attempt, not a fictional
+        // zero-length host clock interval. Never give it more than the
+        // existing bounded read slice or the remaining identity interval.
+        let read_limit = if read_wait.is_zero() {
+            RAW_OBSERVE_READ_SLICE.min(owner_remaining)
+        } else {
+            read_wait
+        };
+        let result = self.transport.read_report(read_wait);
+        let arrived = now();
+        // Cancel may be raised inside identity validation or the read itself.
+        // Never publish the returned packet after such revocation.
+        self.check_live_at(arrived)?;
         match result {
+            Err(failure) if failure.code() != "FLYDIGI_GRIP_IO_TIMEOUT" => Err(self.fail(failure)),
+            _ if arrived >= self.next_identity_check => Ok(RawPoll::Stale),
+            Ok(_) if arrived.saturating_duration_since(before_read) >= read_limit => {
+                // Late success is not fresh input. Age/revocation is observed
+                // by the consumer independently of this worker.
+                Ok(RawPoll::Stale)
+            }
             Ok(frame) if frame[..4] == [0x04, 0x5a, 0xa5, 0xef] => {
                 let Some(decoded) = decode_v2(&frame) else {
                     return Err(self.fail(error("FLYDIGI_RAW_DECODE", "invalid EF frame")));
@@ -488,9 +547,7 @@ impl<T: RawTransport> RawSession<T> {
                     arrived,
                 })
             }
-            Ok(_) => Ok(self.age(arrived)),
-            Err(failure) if failure.code() == "FLYDIGI_GRIP_IO_TIMEOUT" => Ok(self.age(arrived)),
-            Err(failure) => Err(self.fail(failure)),
+            Ok(_) | Err(_) => Ok(self.age(arrived)),
         }
     }
     fn age(&self, now: Instant) -> RawPoll {
@@ -588,7 +645,7 @@ impl RawSession<SyntheticRawTransport> {
         frame: [u8; 32],
     ) -> std::result::Result<[u8; 32], ProbeError> {
         self.transport.pending = Some(frame);
-        match self.poll(Instant::now(), Duration::ZERO)? {
+        match self.poll(Duration::ZERO)? {
             RawPoll::Frame { wire, .. } => Ok(wire),
             _ => Err(error("FLYDIGI_RAW_MOCK", "synthetic frame did not decode")),
         }
@@ -1380,6 +1437,7 @@ mod tests {
         fail_read_after: Option<usize>,
         mismatch_after_set: bool,
         cancel_after_reads: Option<usize>,
+        cancel_on_revalidate: bool,
         reads: usize,
         cancelled: bool,
         next_query_override: Option<[u8; 32]>,
@@ -1418,6 +1476,7 @@ mod tests {
                 fail_read_after: None,
                 mismatch_after_set: false,
                 cancel_after_reads: None,
+                cancel_on_revalidate: false,
                 reads: 0,
                 cancelled: false,
                 next_query_override: None,
@@ -1456,6 +1515,9 @@ mod tests {
             Ok(self.info)
         }
         fn revalidate(&mut self) -> std::result::Result<(), ProbeError> {
+            if std::mem::take(&mut self.cancel_on_revalidate) {
+                self.cancelled = true;
+            }
             if self.disappeared {
                 return Err(error("MOCK_DISCONNECT", "original owner disappeared"));
             }
@@ -1630,12 +1692,12 @@ mod tests {
         frame[16] = 110;
         session.transport.observation.push_back(frame);
         assert!(
-            matches!(session.poll(t,Duration::ZERO).unwrap(),RawPoll::Frame{seq:1,decoded,..} if decoded.left_trigger==110)
+            matches!(session.poll_with_clock(Duration::ZERO, || t).unwrap(),RawPoll::Frame{seq:1,decoded,..} if decoded.left_trigger==110)
         );
         session.transport.observation.push_back([0; 32]);
         assert_eq!(
             session
-                .poll(t + Duration::from_millis(130), Duration::ZERO)
+                .poll_with_clock(Duration::ZERO, || t + Duration::from_millis(130))
                 .unwrap(),
             RawPoll::Stale
         );
@@ -1657,7 +1719,7 @@ mod tests {
                 .count(),
             1
         );
-        assert!(session.poll(t, Duration::ZERO).is_err());
+        assert!(session.poll(Duration::ZERO).is_err());
     }
 
     #[test]
@@ -1715,6 +1777,186 @@ mod tests {
         s.stop().unwrap();
         assert!(!s.transport.writes.iter().any(|f| f[3] == 0x11));
     }
+    #[test]
+    fn reusable_raw_cancel_during_identity_or_read_cannot_publish_and_restores_once() {
+        for during_identity in [true, false] {
+            let mut session = RawSession::start(FakeTransport::new(safe_state())).unwrap();
+            session
+                .transport
+                .observation
+                .push_back(ds_frame(0x10, 0, 37, 0, 0));
+            let at = session.clock_floor + Duration::from_millis(1);
+            if during_identity {
+                session.next_identity_check = at;
+                session.transport.cancel_on_revalidate = true;
+            } else {
+                session.transport.cancel_after_reads = Some(session.transport.reads + 1);
+            }
+            let result = session.poll_with_clock(Duration::from_millis(10), || at);
+            assert!(matches!(result, Err(e) if e.code()=="FLYDIGI_RAW_CANCELLED"));
+            assert_eq!(session.seq, 0);
+            assert!(session.last_frame.is_none() && session.terminal);
+            assert!(!session.restore_uncertain());
+            assert!(!session.transport.state.raw_data);
+            assert_eq!(
+                session.transport.observation_waits.len(),
+                usize::from(!during_identity)
+            );
+            // Only necessary cleanup after revocation; repeat stop/drop has
+            // no second clear and no future ordinary query/read.
+            let writes = session.transport.writes.clone();
+            assert_eq!(
+                writes.iter().filter(|f| f[3] == 0x11 && f[6] == 0).count(),
+                1
+            );
+            session.stop().unwrap();
+            assert!(session.poll(Duration::ZERO).is_err());
+            assert_eq!(session.transport.writes, writes);
+        }
+    }
+
+    #[test]
+    fn reusable_raw_poll_uses_monotonic_completion_and_rejects_late_owner_or_clock() {
+        let mut session = RawSession::start(FakeTransport::new(safe_state())).unwrap();
+        let base = session.clock_floor + Duration::from_millis(1);
+        let at = |ms| base + Duration::from_millis(ms);
+        session.next_identity_check = at(70);
+        let ef = ds_frame(0, 0, 37, 0, 0);
+        session.transport.observation.push_back(ef);
+        let mut times = [at(0), at(0), at(19)].into_iter();
+        let fresh = session
+            .poll_with_clock(Duration::from_millis(20), || times.next().unwrap())
+            .unwrap();
+        assert!(matches!(fresh,RawPoll::Frame{seq:1,arrived,..} if arrived==at(19)));
+        assert!(times.next().is_none());
+
+        // A late successful read must not become a new arrival or sequence.
+        session.transport.observation.push_back(ef);
+        let mut times = [at(20), at(20), at(40)].into_iter();
+        assert_eq!(
+            session
+                .poll_with_clock(Duration::from_millis(20), || times.next().unwrap())
+                .unwrap(),
+            RawPoll::Stale
+        );
+        assert_eq!(session.seq, 1);
+        assert_eq!(session.last_frame, Some(at(19)));
+        assert!(times.next().is_none());
+
+        // Reaching the confirmed owner interval drops a returned frame
+        // even if the requested transport wait was longer.
+        session.transport.observation.push_back(ef);
+        let mut times = [at(60), at(60), at(70)].into_iter();
+        assert_eq!(
+            session
+                .poll_with_clock(Duration::from_millis(100), || times.next().unwrap())
+                .unwrap(),
+            RawPoll::Stale
+        );
+        assert_eq!(
+            session.transport.observation_waits.last(),
+            Some(&Duration::from_millis(10))
+        );
+        assert_eq!(session.seq, 1);
+        assert_eq!(session.last_frame, Some(at(19)));
+        assert!(times.next().is_none());
+
+        // No caller-supplied future timestamp may restamp a captured report.
+        // A clock regression is terminal and the original raw flag restored.
+        let result = session.poll_with_clock(Duration::ZERO, || at(69));
+        assert!(matches!(result,Err(e) if e.code()=="FLYDIGI_RAW_CLOCK"));
+        assert!(session.terminal && !session.restore_uncertain());
+        assert!(!session.transport.state.raw_data);
+        assert_eq!(session.seq, 1);
+
+        // A slow post-confirmation queue discard cannot extend the actual
+        // identity lease. No new observation may start at that boundary.
+        let mut session = RawSession::start(FakeTransport::new(safe_state())).unwrap();
+        let at = session.clock_floor + Duration::from_millis(1);
+        session.next_identity_check = at;
+        session.transport.observation.push_back(ef);
+        let after = at + Duration::from_millis(250);
+        let mut times = [at, at, at, after, after].into_iter();
+        assert_eq!(
+            session
+                .poll_with_clock(Duration::ZERO, || times.next().unwrap())
+                .unwrap(),
+            RawPoll::Stale
+        );
+        assert!(times.next().is_none());
+        assert!(session.transport.observation_waits.is_empty());
+        assert_eq!(session.seq, 0);
+        session.stop().unwrap();
+
+        // A fenced/unknown original owner cannot publish even if an EF
+        // report happens to be available. No further read/query/clear.
+        let mut session = RawSession::start(FakeTransport::new(safe_state())).unwrap();
+        let writes = session.transport.writes.clone();
+        let reads = session.transport.reads;
+        session.transport.command_fence().lock_uncertain();
+        let result = session.poll(Duration::ZERO);
+        assert!(result.is_err() && session.restore_uncertain() && session.terminal);
+        assert_eq!(session.transport.writes, writes);
+        assert_eq!(session.transport.reads, reads);
+    }
+
+    #[test]
+    fn reusable_raw_pre_enabled_end_state_verified_readonly_and_unknown_terminal() {
+        let preenabled = RawTransportState {
+            raw_data: true,
+            ..safe_state()
+        };
+        let mut ok = RawSession::start(FakeTransport::new(preenabled.clone())).unwrap();
+        assert_eq!(
+            ok.transport.writes.iter().map(|f| f[3]).collect::<Vec<_>>(),
+            vec![0x10]
+        );
+        ok.stop().unwrap();
+        assert!(!ok.restore_uncertain());
+        assert!(ok.transport.state.raw_data);
+        assert_eq!(
+            ok.transport.writes.iter().map(|f| f[3]).collect::<Vec<_>>(),
+            vec![0x10, 0x10]
+        );
+        ok.stop().unwrap();
+        assert_eq!(ok.transport.writes.len(), 2);
+
+        for kind in 0..5 {
+            let mut s = RawSession::start(FakeTransport::new(preenabled.clone())).unwrap();
+            match kind {
+                0 => s.transport.state.raw_data = false,
+                1 => s.transport.state.keyboard = !s.transport.state.keyboard,
+                2 => {
+                    s.transport.state.third_party = true;
+                    s.transport.state.holder = "other".into();
+                }
+                3 => s.transport.fail_query_after_submit = Some("MOCK_QUERY_UNCERTAIN"),
+                _ => s.transport.disappeared = true,
+            }
+            assert!(s.stop().is_err() && s.restore_uncertain());
+            let writes = s.transport.writes.clone();
+            assert!(writes.iter().all(|f| f[3] == 0x10));
+            assert!(s.stop().is_err());
+            assert_eq!(s.transport.writes, writes);
+        }
+
+        // Periodic verification must also be terminal if another holder
+        // appears, even when our session never changed the pre-enabled flag.
+        let mut s = RawSession::start(FakeTransport::new(preenabled)).unwrap();
+        let at = s.clock_floor + Duration::from_millis(1);
+        s.next_identity_check = at;
+        s.transport.state.third_party = true;
+        s.transport.state.holder = "other".into();
+        assert!(
+            matches!(s.poll_with_clock(Duration::ZERO,||at),Err(e) if e.code()=="FLYDIGI_RAW_TRANSPORT_UNSAFE")
+        );
+        assert!(s.terminal && s.restore_uncertain());
+        let writes = s.transport.writes.clone();
+        assert!(writes.iter().all(|f| f[3] == 0x10));
+        assert!(s.stop().is_err());
+        assert_eq!(s.transport.writes, writes);
+    }
+
     #[test]
     fn raw_transport_frames_and_reply_boundaries_are_exact() {
         let query = build_raw_transport_query();
