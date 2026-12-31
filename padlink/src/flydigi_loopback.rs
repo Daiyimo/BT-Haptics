@@ -435,7 +435,7 @@ pub fn run(library: &str, engine: &str) -> Result<()> {
         )?;
         writeln!(
             io::stdout(),
-            "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls={disconnect_polls} native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake"
+            "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls={disconnect_polls} native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake typed_stale=verified_fake"
         )?;
         Ok(())
     })();

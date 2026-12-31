@@ -121,7 +121,7 @@ fn valid_flydigi_ds_software_report(report: &str) -> bool {
         && count_at_least_three(
             stages,
             "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls=",
-            " native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake",
+            " native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake typed_stale=verified_fake",
         )
         && *cleanup
             == "PASS: Flydigi mock-only DS software loopback (attach=false, no HID/XInput/device)"
@@ -1296,7 +1296,7 @@ mod tests {
         // Literal actual driverless stdout, not composed by the parser.
         let neutral = "FLYDIGI_DS_NEUTRAL_BARRIER disarmed_confirmations=4 require_ack_before_arm=true hardware_output=false";
         let integrated = "FLYDIGI_DS_INTEGRATED_PREVIEW input_owner=true rear_zero=true stereo=true complex_force_rejected=true lightbar_rgb_black_release=true stale_feedback_revoked=true fresh_recovery=true terminal_no_rearm=true hardware_output=false";
-        let stages = "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls=3 native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake";
+        let stages = "FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true terminal_polls=3 native_feedback_roles=verified_fake zero_barriers=verified_fake raw_lifecycle=verified_fake typed_stale=verified_fake";
         let cleanup =
             "PASS: Flydigi mock-only DS software loopback (attach=false, no HID/XInput/device)";
         let pass = [neutral, integrated, stages, cleanup].join("\n");
@@ -1334,6 +1334,9 @@ mod tests {
             pass.replace("terminal_no_rearm=true", "terminal_no_rearm=false"),
             pass.replace("rear_zero=true ", ""),
             pass.replace("raw_lifecycle=verified_fake", "raw_lifecycle=unverified"),
+            pass.replace(" typed_stale=verified_fake", ""),
+            pass.replace("typed_stale=verified_fake", "typed_stale=hardware_verified"),
+            pass.replace("typed_stale=verified_fake", "typed_stale=verified_fake typed_stale=unknown"),
             pass.replace("attach=false", "attach=true"),
             pass.replace("no HID/XInput/device", "attached device"),
             format!("{pass}\nextra output after cleanup"),

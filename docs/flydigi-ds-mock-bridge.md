@@ -4,7 +4,7 @@
 
 ## 共享 ABI 与进程边界
 
-engine 与 PadLink 共用 `engine/src/flydigi_ds_ipc.rs`。128 字节，固定 magic/version、32 位状态/序号/host 与 arrival tick、64 位 token、父进程 PID/birth、32 字节合成 EF frame；映射名限定独立 `Local\BTHaptics.FlydigiDsMock.v1.` + 32 位 hex。使用全字宽 u32 SeqCst 原子访问：odd seq → payload → 非零 even seq，消费者在读前后及内部副本核对序号。单 writer，无裸设备句柄、命令队列或路径；不重开/复活终态。
+engine 与 PadLink 共用 `engine/src/flydigi_ds_ipc.rs`。128 字节，固定 magic/version、32 位状态/序号/host 与 arrival tick、64 位 token、父进程 PID/birth、32 字节合成 EF frame、保留区内 64 位单调撤鲜代次（offset 80）；映射名限定独立 `Local\BTHaptics.FlydigiDsMock.v2.` + 32 位 hex。使用全字宽 u32 SeqCst 原子访问：odd seq → payload → 非零 even seq，消费者在读前后及内部副本核对序号。单 writer，无裸设备句柄、命令队列或路径；不重开/复活终态。
 
 同一真实父进程 PID/birth（保留可同步等待的句柄）与 per-run token；仅允许创建新映射。Reader 只读 map，拒绝错身份、非法 schema、重放、重复及逆序序号，处理 u32 回绕；仅 host heartbeat 不续期输入。Windows 粗粒度 tick 为 120ms 输入、1000ms host 上限预留 20ms，过期输入中性，断开/不合法身份/host 过期终止且不可重新激活。
 
@@ -64,3 +64,10 @@ PadLink 76 单元 + 5 CLI 集成全部通过，另覆盖输入/角色撤销、�
 保留实际已审计 libVIIPER 的 attach=false 九项 ASB oracle 和中性/全部反馈角色/终态证据；现在同一真实 driverless 软件回环还必须观察明确 STALE marker 已撤销输入。未开放实体 raw、虚拟设备/驱动、HidHide、机械/灯/震动。历史真实输入观测及上述软件证明仍按各自候选和边界独立解释。
 
 Web 的现成软件自检仍只执行本构建内嵌且校验一致的 bridge/engine、被固定哈希校验的 DLL、原 driverless CLI。Desktop 要求子进程成功退出后收到实际四条完整唯一 stdout：neutral ACK（至少3次）、integrated 角色与 hardware_output=false、exact_asb=9/terminal polls≥3/三 fake 证据、最终 attach=false/no HID/XInput/device cleanup；旧关键字子串、重复/冲突/乱序/缺失、非法计数或实际 attach 标记均不返回 softwareValidated=true。UI DTO及真实能力门禁不变。
+
+
+### 软件输入撤鲜时序（私有 mock V2）
+
+合成 transport 复验时清空待取样本；仅在新 owner 复验及队列清理完成后，按该时刻的固定脚本生成下一帧。原 `RawPoll` 的 seq/完成时间不可被重新打戳。STALE 事件每次失鲜递增撤鲜代次，随后每个 ACTIVE 都携带相同代次；若共享单槽覆盖 STALE，reader 看到跨代 ACTIVE 时只撤鲜、不交付该帧。必须先完成 disarmed neutral ACK，再有更晚的 fresh arrival 才可恢复；低代、未知版本、代次耗尽、owner 变化均终止。V1 与 V2 私有 map 名与 schema 不互通；命令行 mock-only 入口名称保持兼容，ASB ABI 不变。
+
+`typed_stale=verified_fake` 由实际 attach=false 九阶段回环观察到显式撤鲜后输出，仅是软件证据；漏读单槽及多代跳跃另由同一 tracker→preview-session 合成回归验证。不开放实际飞智 DS / raw / 输出，不是设备采样时钟或物理时延证明。
