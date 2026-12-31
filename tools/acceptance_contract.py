@@ -87,19 +87,26 @@ def parse_passes(suite, output):
     return {m[1] for m in re.finditer(r"^test (\S+) \.\.\. ok\s*$", output, re.M)}
 
 
-def run(command, env=None, timeout=None):
+def run(command, env=None, timeout=None, preserve_stdout_line_endings=False):
     print("+", subprocess.list2cmdline(list(map(str, command))), flush=True)
     # Keep libtest/TAP case output on stdout separate from concurrent
     # native diagnostic stderr (which can split a real test line if merged).
     # Neither a log on stderr nor a fragmented line may impersonate a pass.
     p = subprocess.run(command, cwd=ROOT, env={**os.environ, "CARGO_TERM_COLOR": "never",
                        "NO_COLOR": "1", "PYTHONUTF8": "1", **(env or {})}, stdout=subprocess.PIPE,
-                       stderr=subprocess.PIPE, encoding="utf-8", errors="replace", timeout=timeout)
-    if p.stderr:
-        print(p.stderr, flush=True)
-    print(p.stdout, flush=True)
+                       stderr=subprocess.PIPE,
+                       encoding=None if preserve_stdout_line_endings else "utf-8",
+                       errors=None if preserve_stdout_line_endings else "replace", timeout=timeout)
+    stdout, stderr = p.stdout, p.stderr
+    if preserve_stdout_line_endings:
+        # subprocess text mode would silently convert bare CR into LF,
+        # unlike the Desktop's raw UTF-8 stdout parsing.
+        stdout, stderr = stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
+    if stderr:
+        print(stderr, flush=True)
+    print(stdout, flush=True)
     p.check_returncode()
-    return p.stdout
+    return stdout
 
 
 def source():
@@ -132,6 +139,7 @@ def rust_suites(env):
     output = run(["cargo", "test", "--locked", "--manifest-path", "desktop/Cargo.toml",
                   "--features", "full,wireless-receiver-lab"], env)
     verify("desktopReceiverLab", parse_passes("desktopReceiverLab", output))
+    verify("desktop", parse_passes("desktop", output))
     # Actual daily candidate shares the safety tests but cannot run a lab
     # physical CLI. Keep the separately compiled feature in source coverage.
     output = run(["cargo", "test", "--locked", "--manifest-path", "desktop/Cargo.toml",
@@ -386,27 +394,29 @@ def lab_host(engine, daily=False):
 
 
 def verify_driverless_ds(output, variant):
-    # Do not accept a substring, duplicate/conflicting marker, a partial
-    # oracle or an apparent success before actual producer/bridge cleanup.
-    lines = output.splitlines()
-    integrated = [line for line in lines if line.startswith("FLYDIGI_DS_INTEGRATED_PREVIEW")]
-    stages = [line for line in lines if line.startswith("FLYDIGI_MOCK_STAGE_CHECKS")]
-    barriers = [line for line in lines if line.startswith("FLYDIGI_DS_NEUTRAL_BARRIER")]
-    expected = (r"FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true "
-                r"terminal_polls=(\d+) native_feedback_roles=verified_fake zero_barriers=verified_fake "
-                r"raw_lifecycle=verified_fake")
-    stage = re.fullmatch(expected, stages[0]) if len(stages) == 1 else None
-    barrier = (re.fullmatch(r"FLYDIGI_DS_NEUTRAL_BARRIER disarmed_confirmations=(\d+) "
-                            r"require_ack_before_arm=true hardware_output=false",barriers[0])
-               if len(barriers)==1 else None)
-    require(integrated == [DS_DRIVERLESS_MARKER] and stage is not None and int(stage[1]) >= 3
-            and barrier is not None and int(barrier[1]) >= 3
-            and lines.count(DS_DRIVERLESS_CLEANUP) == 1
-            and lines.index(DS_DRIVERLESS_MARKER) < lines.index(stages[0]) < lines.index(DS_DRIVERLESS_CLEANUP)
-            and lines.index(barriers[0]) < lines.index(DS_DRIVERLESS_CLEANUP),
-            "linked driverless DS evidence missing integrated roles, 9 ASB oracles, neutral barrier or terminal attach=false cleanup")
+    # Same stdout contract as Desktop: after the child exits successfully,
+    # exactly four complete, ordered nonempty lines. Neither an old
+    # substring nor extra/duplicate/conflicting output can claim success.
+    lines = [line for line in output.replace("\r\n", "\n").split("\n") if line]
+    error = ("linked driverless DS evidence missing unique ordered integrated roles, "
+             "9 ASB oracles, neutral barrier or terminal attach=false cleanup")
+    require(len(lines) == 4, error)
+    neutral, integrated, stages, cleanup = lines
+    stage = re.fullmatch(
+        r"FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true "
+        r"terminal_polls=([0-9]+) native_feedback_roles=verified_fake zero_barriers=verified_fake "
+        r"raw_lifecycle=verified_fake typed_stale=verified_fake", stages)
+    barrier = re.fullmatch(
+        r"FLYDIGI_DS_NEUTRAL_BARRIER disarmed_confirmations=([0-9]+) "
+        r"require_ack_before_arm=true hardware_output=false", neutral)
+    def u32_count(match):
+        digits = (match[1].lstrip("0") or "0") if match else ""
+        return int(digits) if digits and len(digits) <= 10 else 0
+    polls, confirmations = u32_count(stage), u32_count(barrier)
+    require(integrated == DS_DRIVERLESS_MARKER and cleanup == DS_DRIVERLESS_CLEANUP
+            and 3 <= polls <= 0xffffffff and 3 <= confirmations <= 0xffffffff, error)
     verify(DS_DRIVERLESS_SUITES[variant], {DS_DRIVERLESS_MARKER, DS_NEUTRAL_BARRIER_ANCHOR})
-    return int(stage[1]), int(barrier[1])
+    return polls, confirmations
 
 
 def driverless_ds(padlink, engine, dll, variant, report):
@@ -420,7 +430,7 @@ def driverless_ds(padlink, engine, dll, variant, report):
     before = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k,v in files.items()}
     require(before["viiper"] == VIIPER_DRIVERLESS_SHA, "driverless DLL digest is not the pinned source-built VIIPER")
     output = run([str(padlink), "--flydigi-ds-mock-loopback", str(dll), str(engine),
-                  "--confirm-driverless-software-loopback"], timeout=25)
+                  "--confirm-driverless-software-loopback"], timeout=25, preserve_stdout_line_endings=True)
     polls, neutral_confirmations = verify_driverless_ds(output, variant)
     require(before == {k: hashlib.sha256(v.read_bytes()).hexdigest() for k,v in files.items()},
             "linked driverless component changed during verification")
@@ -430,6 +440,7 @@ def driverless_ds(padlink, engine, dll, variant, report):
                    "sha256": before, "exactAsb": 9, "terminalPolls": polls,
                    "neutralBarrierConfirmations": neutral_confirmations,
                    "neutralBarrierRequiresAckBeforeArm": True,
+                   "strictOrderedStdout": True, "explicitTypedStaleObserved": True,
                    "integratedMarker": DS_DRIVERLESS_MARKER, "cleanupMarker": DS_DRIVERLESS_CLEANUP},
                   f, ensure_ascii=False, indent=2)
     print(f"PASS actual linked driverless DS {variant}: {before}; no hardware output or driver attach")

@@ -66,3 +66,8 @@ FLYDIGI-RAW-EVIDENCE-01：新增一项只读脱敏历史实物合同，保留原
 
 
 FLYDIGI-RAW-EVIDENCE-01 延展（仍保留285个具名定义）：在**同一**匿名历史文件与原具名测试中保留两次B309候选LT/RT实物记录，并增加C103/926d03d独立候选六次数字键聚合与各自完整终态。保留ABXY漏Y、D-pad首轮误按、肩组漏L3/R3及另授权补测的真实区别；覆盖掩码0x3fcf，不冒充组内标签一一映射、View/Menu、四轴方向、精密校准、新候选实际扳机0..255、DS/机械/灯/无线或发布权限。只读历史完整性与反例校验，不包含原始输入或主体标识，任何新实物活动都暂停。
+
+
+连续原生输入的私有合成DS路径护栏：历史285个具名全部保留，新增9个（RawSession 3、typed mock publisher 3、PadLink provider/neutral ACK 2、Desktop软件报告解析1），共294个定义。公共Desktop锚必须在普通、full/lab及接收器实验/日用全部测试构建中执行。连续owner取消/时钟/身份期限、原raw已启用只读终态、原始序列与到达/保守年龄、显式STALE撤权及中性ACK后新鲜输入、终态不可复活，都只在合成路径测试；真实6秒raw入口和物理支持不扩权。实际同源attach=false回环9个ASB oracle、旧及新增STALE护栏、至少3次中性确认和终态poll依旧强制；Web与CI实际软件报告必须严格匹配四条非空stdout顺序（neutral、integrated、stages、最终cleanup）、单次完整标记、ASCII u32有界计数和实际子进程成功退出，任何额外/缺失/重复/错序/冲突/非标准计数或attach=true失败。验收JSON明确strictOrderedStdout且保留同源三组件SHA绑定，旧证据不被升级重计，禁止物理device/driver/USBIP/HidHide/真实音频。
+
+私有 mock V2 撤鲜强化：再新增4项具名源测试（合计298）：仅合成队列在owner复验后生成fixture且受同一时间预算；每次显式STALE的单调代次跨ACTIVE持久，单槽省略STALE或多个撤鲜场景仍须撤销 held ASB、原owner neutral ACK 以及之后的fresh arrival；旧V1、代回退/耗尽、异常时钟/重放终态。实际固定DLL的attach=false软件报告在现有stage行新增且严格匹配 `typed_stale=verified_fake`；CI manifest另标 `explicitTypedStaleObserved=true`（只证明明确观察到合成撤鲜）。旧历史anchor保留同名，不重复计实际driverless阶段/报告解析，仍不增加真实raw、机械扳机、灯光、震动、DS attach、驱动或任何实体授权。

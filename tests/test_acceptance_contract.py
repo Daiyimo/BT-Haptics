@@ -500,13 +500,14 @@ class ContractTest(unittest.TestCase):
         marker = gate.DS_DRIVERLESS_MARKER
         stage = ("FLYDIGI_MOCK_STAGE_CHECKS exact_asb=9 held_stale=true fresh_disconnect=true "
                  "terminal_polls=3 native_feedback_roles=verified_fake zero_barriers=verified_fake "
-                 "raw_lifecycle=verified_fake")
+                 "raw_lifecycle=verified_fake typed_stale=verified_fake")
         cleanup = gate.DS_DRIVERLESS_CLEANUP
         neutral = "FLYDIGI_DS_NEUTRAL_BARRIER disarmed_confirmations=3 require_ack_before_arm=true hardware_output=false"
-        good = "\n".join((marker,stage,neutral,cleanup))
+        good = "\n".join((neutral,marker,stage,cleanup))
         with contextlib.redirect_stdout(io.StringIO()):
             for variant in gate.DS_DRIVERLESS_SUITES:
                 self.assertEqual(gate.verify_driverless_ds(good,variant),(3,3))
+                self.assertEqual(gate.verify_driverless_ds(good.replace("\n","\r\n"),variant),(3,3))
                 self.assertEqual(gate.verify_driverless_ds(good.replace("disarmed_confirmations=3",
                                                                        "disarmed_confirmations=4"),variant),(3,4))
             for bad in (good.replace("hardware_output=false","hardware_output=true"),
@@ -515,13 +516,32 @@ class ContractTest(unittest.TestCase):
                         good.replace("terminal_polls=3","terminal_polls=2"),
                         good.replace("fresh_disconnect=true","fresh_disconnect=false"),
                         good.replace("raw_lifecycle=verified_fake","raw_lifecycle=unknown"),
+                        good.replace(" typed_stale=verified_fake",""),
+                        good.replace("typed_stale=verified_fake","typed_stale=hardware_verified"),
+                        good.replace("typed_stale=verified_fake","typed_stale=verified_fake typed_stale=unknown"),
                         good.replace("attach=false","attach=true"), good.replace(cleanup,""),
                         good.replace(neutral,""), good.replace("disarmed_confirmations=3","disarmed_confirmations=2"),
                         good.replace("require_ack_before_arm=true","require_ack_before_arm=false"),
                         good+"\n"+neutral, good+"\n"+marker, good+"\n"+stage,
-                        cleanup+"\n"+marker+"\n"+stage+"\n"+neutral):
+                        cleanup+"\n"+marker+"\n"+stage+"\n"+neutral,
+                        "\n".join((marker,stage,neutral,cleanup)),
+                        "\n".join((neutral,marker,cleanup,stage)),
+                        good+"\n"+cleanup, good+"\nextra output after cleanup",
+                        "untrusted prefix\n"+good, "prefix "+good, good+"\x0b", good.replace("\n","\r"), good+"\r",
+                        good.replace("terminal_polls=3","terminal_polls=+3"),
+                        good.replace("terminal_polls=3","terminal_polls=4294967296"),
+                        good.replace("terminal_polls=3","terminal_polls=٣"),
+                        good.replace("disarmed_confirmations=3","disarmed_confirmations=4294967296")):
                 with self.assertRaisesRegex(ValueError,"driverless DS evidence"):
                     gate.verify_driverless_ds(bad,"ordinary")
+            # Exercise the exact subprocess byte path too: universal
+            # newline conversion must not make a bare CR report acceptable.
+            actual = gate.run([sys.executable, "-c",
+                               "import sys;sys.stdout.buffer.write(" + repr(good.replace("\n","\r").encode("utf-8")) + ")"],
+                              preserve_stdout_line_endings=True)
+            self.assertEqual(actual,good.replace("\n","\r"))
+            with self.assertRaisesRegex(ValueError,"driverless DS evidence"):
+                gate.verify_driverless_ds(actual,"ordinary")
         # Reject unrelated library bytes before even launching the inert CLI.
         with tempfile.TemporaryDirectory() as tmp:
             pad, eng, dll, report = (Path(tmp)/name for name in ("pad.exe","engine.exe","libVIIPER.dll","report.json"))
@@ -532,6 +552,24 @@ class ContractTest(unittest.TestCase):
                     gate.driverless_ds(pad,eng,dll,"ordinary",report)
                 probe.assert_not_called()
                 self.assertFalse(report.exists())
+            # Exercise the actual report writer using a pinned *inert* fixture
+            # digest and mocked child output, not the real DLL or executable.
+            pinned = hashlib.sha256(dll.read_bytes()).hexdigest()
+            with patch.object(gate, "VIIPER_DRIVERLESS_SHA", pinned), contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(gate,"run",return_value=good+"\nlate diagnostic"):
+                    with self.assertRaisesRegex(ValueError,"driverless DS evidence"):
+                        gate.driverless_ds(pad,eng,dll,"ordinary",report)
+                    self.assertFalse(report.exists())
+                with patch.object(gate,"run",return_value=good) as probe:
+                    gate.driverless_ds(pad,eng,dll,"ordinary",report)
+                    probe.assert_called_once_with([str(pad.resolve()), "--flydigi-ds-mock-loopback", str(dll.resolve()), str(eng.resolve()), "--confirm-driverless-software-loopback"], timeout=25, preserve_stdout_line_endings=True)
+                value=json.loads(report.read_text("utf8"))
+                self.assertIs(value["strictOrderedStdout"], True)
+                self.assertIs(value["explicitTypedStaleObserved"], True)
+                self.assertIs(value["attach"], False)
+                self.assertIs(value["hardwareOutput"], False)
+                self.assertEqual(value["sha256"], {key:hashlib.sha256(file.read_bytes()).hexdigest()
+                    for key,file in (("padlink",pad),("engine",eng),("viiper",dll))})
 
     def test_packaged_browser_evidence_is_bound_to_file_and_complete(self):
         with tempfile.TemporaryDirectory() as tmp:

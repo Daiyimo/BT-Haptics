@@ -91,6 +91,7 @@ jobs:
               $info.padlinkBuild.sha256 -ne $info.embeddedSha256.'KunpengBridge.Preview.exe') { throw 'PadLink release provenance mismatch.' }
           $ds=$info.flydigiDsSoftware
           if ($ds.variant -cne 'ordinary' -or $ds.attach -ne $false -or $ds.hardwareOutput -ne $false -or
+              $ds.strictOrderedStdout -ne $true -or $ds.explicitTypedStaleObserved -ne $true -or
               $ds.neutralBarrierRequiresAckBeforeArm -ne $true -or $ds.neutralBarrierConfirmations -lt 3 -or
               $ds.exactAsb -ne 9 -or $ds.terminalPolls -lt 3 -or
               $ds.sha256.padlink -ne $info.embeddedSha256.'KunpengBridge.Preview.exe' -or

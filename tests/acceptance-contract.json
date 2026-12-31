@@ -463,11 +463,19 @@
     },
     {
       "id": "FLYDIGI-DS-PREVIEW-01",
-      "requirement": "仅合成输入/反馈在同一owner、固定ASB与验证过的VIIPER DLL attach=false桥闭环中测试；保留九个精确33B输入oracle及终态不复活。各独立角色新鲜度、PCM零权威、源水位防重放、真实原0x21/0x22不近似机械wall、颜色黑/释放仅预览；先撤销无效输入后原owner恢复，绝不推导真实DS/机械/灯光/HID输出支持。若ASB交换返回时刚跨过输入120ms期限，必须先成功确认一轮禁止反馈的中性输入交换才可恢复，原非中性last_input、初始化前旧补充或迟到帧不能复活。预览pre-arm中性交换完成后须再次核对120ms当前有效期：119ms允许新鲜输入，120ms仅中性，flush失败终态且不得提交非中性。 原生EF逐bit标准键、全部16种方向nibble、四轴逐项符号/量化端点与两侧各0..255的独立模拟扳机须匹配字面33B ASB oracle，扩展键/体感/触摸不得冒充DS标准输入；旧北通路径与缺帧/中性确认合同不变，仍是软件映射而非真实DS attach。",
+      "requirement": "仅合成输入/反馈在同一owner、固定ASB与验证过的VIIPER DLL attach=false桥闭环中测试；保留九个精确33B输入oracle及终态不复活。各独立角色新鲜度、PCM零权威、源水位防重放、真实原0x21/0x22不近似机械wall、颜色黑/释放仅预览；先撤销无效输入后原owner恢复，绝不推导真实DS/机械/灯光/HID输出支持。若ASB交换返回时刚跨过输入120ms期限，必须先成功确认一轮禁止反馈的中性输入交换才可恢复，原非中性last_input、初始化前旧补充或迟到帧不能复活。预览pre-arm中性交换完成后须再次核对120ms当前有效期：119ms允许新鲜输入，120ms仅中性，flush失败终态且不得提交非中性。 原生EF逐bit标准键、全部16种方向nibble、四轴逐项符号/量化端点与两侧各0..255的独立模拟扳机须匹配字面33B ASB oracle，扩展键/体感/触摸不得冒充DS标准输入；旧北通路径与缺帧/中性确认合同不变，仍是软件映射而非真实DS attach。 连续RawSession仅软件owner：原句柄的取消/单调时间/已确认身份时限在读前与完成时重验，迟到/失权不刷新输入，原raw预开启仍只读核验终态、未知不重试。无真实provider的typed mock发布由原序列/到达时间驱动，Checked seq×4、保守主机时钟及错owner/未来/异常终态；NoFrame不续鲜、显式STALE撤权保留水位并等待同owner中性ACK，旧批次不可复活。实际同源attach=false回环仍须9个精确ASB、显式STALE撤鲜、所有角色及至少3中性ACK/终态轮询，Web/CI只接受完整唯一有序四条报告和成功退出，绝不把fake当真实DS/震动等能力。 私有mock ABI v2在每个ACTIVE原子携带单调撤鲜代次，队列复验须清空旧样本且在原owner时间预算内生成新fixture；共享单槽漏读一个或多个STALE时，首次跨代ACTIVE仅撤鲜不交付输入，须中性ACK且之后的新鲜原始到达才可恢复；旧v1、代回退/耗尽、异常身份/时钟/重放终态，不升级任何物理能力。实际报告阶段行还须typed_stale=verified_fake，旧或冲突标记不得接受。",
       "mustPass": {
         "engine": [
           "win::flydigi_raw::tests::reusable_raw_session_stales_on_non_state_and_restores_only_once",
-          "win::flydigi_raw::tests::reusable_raw_session_competing_owner_and_uncertain_restore_never_retry"
+          "win::flydigi_raw::tests::reusable_raw_session_competing_owner_and_uncertain_restore_never_retry",
+          "win::flydigi_raw::tests::reusable_raw_cancel_during_identity_or_read_cannot_publish_and_restores_once",
+          "win::flydigi_raw::tests::reusable_raw_poll_uses_monotonic_completion_and_rejects_late_owner_or_clock",
+          "win::flydigi_raw::tests::reusable_raw_pre_enabled_end_state_verified_readonly_and_unknown_terminal",
+          "win::flydigi_mock::tests::raw_publisher_preserves_original_age_sequence_and_stale_floor",
+          "win::flydigi_mock::tests::raw_publisher_conservative_timestamp_threshold_and_wrap_are_exact",
+          "win::flydigi_mock::tests::raw_publisher_owner_future_invalid_wire_and_untrusted_clock_are_terminal",
+          "win::flydigi_raw::tests::synthetic_queue_flush_drops_prevalidation_fixture_and_prepares_only_after_owner",
+          "win::flydigi_mock::tests::raw_publisher_persists_revocation_across_active_slots_and_never_wraps_generation"
         ],
         "padlink": [
           "flydigi_fusion::tests::actual_feedback_software_route",
@@ -480,7 +488,14 @@
           "flydigi_fusion::tests::initial_input_rejects_supplement_received_before_activation",
           "viiper::tests::flydigi_preview_rechecks_ttl_after_prearm_flush_and_rejects_failed_flush",
           "input::flydigi_ds_tests::ef_one_hot_standard_keys_and_all_dpad_states_have_exact_asb_oracles",
-          "input::flydigi_ds_tests::ef_each_axis_sign_quantization_and_independent_triggers_have_exact_asb_oracles"
+          "input::flydigi_ds_tests::ef_each_axis_sign_quantization_and_independent_triggers_have_exact_asb_oracles",
+          "flydigi_fusion::tests::explicit_provider_stale_revokes_fresh_held_input_until_neutral_ack",
+          "flydigi_mock::tests::explicit_stale_snapshot_revokes_without_renewing_arrival_and_replay",
+          "flydigi_mock::tests::skipped_stale_generation_revokes_held_asb_until_neutral_ack_and_later_arrival",
+          "flydigi_mock::tests::revocation_generation_invalid_version_future_replay_and_overflow_are_terminal"
+        ],
+        "desktop": [
+          "http::tests::flydigi_ds_software_report_demands_exact_integrated_neutral_and_final_cleanup"
         ],
         "packaging": [
           "__main__.ContractTest.test_linked_flydigi_driverless_requires_pinned_dll_nine_oracles_and_terminal_cleanup"
