@@ -490,7 +490,7 @@ function presentModelImage(image, notice, device, url, compact = false) {
   if (notice) notice.hidden = true;
   image.hidden = false;
   image.onerror = () => {
-    if (image.getAttribute("src") === url && !image.naturalWidth) { image.dataset.failedArt = url; showMissing(); }
+    if (image.getAttribute("src") === url && !image.naturalWidth) { image.dataset.failedArt = url; image.removeAttribute?.("src"); showMissing(); }
   };
   if (image.getAttribute("src") !== url) image.src = url;
 }

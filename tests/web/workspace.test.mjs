@@ -361,10 +361,46 @@ function deviceCardHarness({ request = () => { throw new Error("device card test
   };
   const source = code.replace(/^import .*;/gm, "").replace(/^export /gm, "");
   const workspace = runInContext(
-    source + "\n({ renderDevices, renderDeviceReadings, loadReportRate, bindReportRate, renderDevicePresentation })",
+    source + "\n({ renderDevices, renderDeviceReadings, loadReportRate, bindReportRate, renderDevicePresentation, presentModelImage })",
     createContext(sandbox), { filename: "workspace.js" });
   return { state, elements, workspace, listeners };
 }
+
+test("failed exact model image clears src without retries or clearing the newer model", () => {
+  const { workspace } = deviceCardHarness();
+  const requests = [], attrs = new Map();
+  const image = {
+    dataset: {}, hidden: false, naturalWidth: 0, onerror: null,
+    getAttribute: name => attrs.get(name) ?? null,
+    removeAttribute: name => attrs.delete(name),
+    set src(value) { requests.push(value); attrs.set("src", value); }
+  };
+  const notice = { hidden: true, textContent: "", title: "" };
+  const kp50 = { id: "50", modelCode: "KP50C", name: "鲲鹏50" };
+  const kp70 = { id: "70", modelCode: "KP70C", name: "鲲鹏70" };
+  workspace.presentModelImage(image, notice, kp50, "/pad/5149");
+  const late = image.onerror;
+  late();
+  assert.equal(image.getAttribute("src"), null);
+  assert.equal(image.hidden, true);
+  assert.equal(notice.hidden, false);
+  assert.equal(image.dataset.failedArt, "/pad/5149");
+  workspace.presentModelImage(image, notice, kp50, "/pad/5149");
+  assert.deepEqual(requests, ["/pad/5149"], "same failed image neither retries nor sets empty src");
+  workspace.presentModelImage(image, notice, kp70, "/kunpeng706d.png");
+  late();
+  assert.equal(image.getAttribute("src"), "/kunpeng706d.png", "late old event cannot clear new exact URL");
+  assert.equal(image.hidden, false);
+  assert.equal(notice.hidden, true);
+  assert.equal(image.dataset.failedArt, undefined);
+  image.naturalWidth = 738;
+  image.onerror();
+  assert.equal(image.getAttribute("src"), "/kunpeng706d.png", "decoded current image is retained");
+  workspace.presentModelImage(image, notice, { modelIdentityUncertain: true }, null, true);
+  assert.equal(image.getAttribute("src"), null);
+  assert.equal(notice.textContent, "识别异常");
+  assert.deepEqual(requests, ["/pad/5149", "/kunpeng706d.png"], "no guessed or empty path");
+});
 
 test("device card labels Windows HID receive rate and separates zero, starting, unavailable, stale, disconnected, and waiting", () => {
   const { state, elements, workspace } = deviceCardHarness();
