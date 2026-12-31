@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
+import json
 from pathlib import Path
 import tempfile
 from threading import Thread
@@ -16,14 +17,30 @@ PHOTO = "923464e07dabe43a2feb8b2606337b5a5968b4562b69f3a2730066e6fcf4f320"
 
 def run(photo=None):
     errors = []
+    late_status = []
     class Assets(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
+        def reject_mutation(self):
+            errors.append(f'unmocked mutation: {self.command} {urlsplit(self.path).path}')
+            self.send_error(405)
+
+        do_POST = do_PUT = do_DELETE = do_PATCH = reject_mutation
+
         def do_GET(self):
             path = urlsplit(self.path).path
             name = path.lstrip("/")
-            if path == "/release/":
+            if path == "/api/status":
+                # A page-level route may be removed while its last poll is in
+                # flight during page.close. Explicitly serve *only* immutable
+                # empty status outside that route, never launch an app. Any
+                # other unexpected API or write still fails this suite.
+                late_status.append(path)
+                data = json.dumps({"session":{"state":"stopped","running":False},
+                                   "activeDevice":None,"inputRates":[],"drivers":{}}).encode()
+                mime = "application/json"
+            elif path == "/release/":
                 classes = "public-release bridge-native" + (" local-apex5-art" if photo else "")
                 html = (WEB / "index.html").read_text("utf8")
                 data = html.replace('<html lang="zh-CN">', f'<html lang="zh-CN" class="{classes}">').encode()
@@ -72,6 +89,9 @@ def run(photo=None):
                         raise AssertionError((required - checks, errors[:8]))
                     print(f"PASS {group}: {len(checks)} physical-view checks; OEM={bool(photo)}; no launcher/device")
                 browser.close()
+                if errors:
+                    raise AssertionError(errors[:8])
+                print(f"PASS static server denied all unmocked mutations; immutable extra status GETs={len(late_status)}")
         finally:
             srv.shutdown()
 
