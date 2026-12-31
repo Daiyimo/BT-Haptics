@@ -69,6 +69,123 @@ class ContractTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "variant"):
                     gate.candidate_image_policy(p, lab, "daily")
 
+    def test_rc27_archived_page_stop_requires_real_active_output_and_subjective_not_rf(self):
+        # This is an immutable, anonymous record of two historical real-device
+        # observations, not a new hardware test or authority to enable output.
+        record = json.loads((gate.ROOT / "tests/fixtures/rc27-page-stop-evidence.json").read_text("utf8"))
+        def validate(evidence):
+            self.assertEqual(evidence["schema"], "bt-wireless-page-stop-evidence-v1")
+            self.assertEqual(evidence["candidate"], {
+                "version": "1.3.0-rc.27", "variant": "independent-daily",
+                "sourceCommit": "4a29831bba702fa8da7cba369674e4c9981a0a06",
+                "playerSha256": "4671E31AA965994F11FDB4EA8109ADE5A6C071F2D748816B719A9A6044526C74",
+                "engineSha256": "1E866AF456EEAF331C9010568182F552538FC674CBEE111706269CB82C1BD5B9"})
+            scope = evidence["scope"]
+            self.assertEqual((scope["model"], scope["type"], scope["firmware"], scope["connection"],
+                              scope["gripLevelCap"], scope["maxAuthorizedSessionSeconds"]),
+                             ("APEX5", 128, "7.0.4.5", 2, 26, 900))
+            self.assertEqual((scope["date"], scope["transport"], scope["source"]),
+                             ("2026-12-31", "unique wireless receiver", "explicitly selected music-player process tree"))
+            self.assertIs(scope["recordedAudio"], False)
+            self.assertEqual(scope["evidencePurpose"], "historical acceptance only")
+            self.assertEqual(evidence["claims"], {k: False for k in (
+                "full900SecondsPhysicallyVerified", "ordinaryWirelessReleaseAuthorized",
+                "objectiveRfStopVerified", "objectiveTactileLatencyMeasured",
+                "otherDevicesOrSourcesOrFaultStopsVerified")})
+            self.assertEqual(len(evidence["runs"]), 2)
+            quiet, active = evidence["runs"]
+            self.assertEqual((quiet["name"], active["name"]),
+                             ("first-page-start-no-output", "second-page-start-music-and-active-stop"))
+            for run in (quiet, active):
+                self.assertIs(run["explicitPageStart"], True)
+                self.assertIs(run["motionVerified"], True)
+                self.assertIs(run["profileUnchanged"], True)
+                self.assertEqual(run["motionTimeouts"], 0)
+                self.assertGreater(run["freshPcmBatches"], 0)
+                self.assertGreater(run["processedFrames"], 0)
+                self.assertLess(run["motionWindowMs"], run["readyMs"])
+                stop = run["stop"]
+                self.assertIs(stop["currentSessionMatched"], True)
+                self.assertIs(stop["apiAccepted"], True)
+                self.assertEqual(stop["state"], "stopped")
+                self.assertEqual(stop["remainingBtProcesses"], 0)
+                self.assertIs(stop["physicalRfVerified"], False)
+                self.assertLess(run["readyMs"], stop["requestAtMs"])
+            # Fresh input/audio with no output is not a prior motor clear.
+            self.assertEqual((quiet["freshPcmBatches"], quiet["requestedNonzeroBatches"],
+                              quiet["successfulNonzeroUsbWrites"]), (1002, 0, 0))
+            self.assertEqual(quiet["stop"]["directGripClear"], "no-output")
+            self.assertEqual(quiet["stop"]["marker"], "FLYDIGI_GRIP_NO_OUTPUT")
+            self.assertIs(quiet["stop"]["terminalOriginalOwnerClearSubmitted"], False)
+            self.assertNotIn("clearAtMs", quiet["stop"])
+            self.assertIsNone(quiet["postRunUserReport"])
+            # Positive active evidence requires NONZERO motor submission, the
+            # exact current STOP, then terminal same-owner zero and a distinct
+            # post-run subjective report. None is an RF receipt or 900s proof.
+            self.assertEqual((active["requestedNonzeroBatches"], active["successfulNonzeroUsbWrites"],
+                              active["successfulZeroUsbWrites"]), (1200, 137, 21))
+            self.assertTrue(0 < active["motionVerifiedAtMs"] - active["motionWindowMs"] <= 3000)
+            self.assertLess(active["readyMs"], active["firstFreshPcmMs"])
+            stop = active["stop"]
+            self.assertLess(active["firstFreshPcmMs"], stop["requestAtMs"])
+            self.assertLessEqual(stop["requestAtMs"], stop["clearAtMs"])
+            self.assertLessEqual(stop["clearAtMs"], stop["terminalAtMs"])
+            self.assertEqual(stop["directGripRuntime"], "stopped")
+            self.assertEqual(stop["directGripClear"], "written")
+            self.assertEqual(stop["marker"], "FLYDIGI_GRIP_CLEAR_OK")
+            self.assertEqual(stop["terminalMarker"], "FLYDIGI_RECEIVER_STOP physical_rf_verified=no")
+            self.assertIs(stop["terminalOriginalOwnerClearSubmitted"], True)
+            self.assertEqual(active["postRunUserReport"], {
+                "quote": "OK的 这次是正常的", "askedAbout": "normal music-driven vibration and complete stop",
+                "musicAndStopConfirmed": True, "method": "user subjective observation", "rfStopMeasurement": False})
+            def anonymous(value):
+                if isinstance(value, dict):
+                    for key, child in value.items():
+                        self.assertNotIn(key.casefold(), {"pid", "token", "sessionid", "uid",
+                                                         "deviceid", "containerid", "song", "audio", "pcm", "path"})
+                        anonymous(child)
+                elif isinstance(value, list):
+                    for child in value:
+                        anonymous(child)
+            anonymous(evidence)
+
+        validate(record)
+        # A forged/over-broad conclusion must fail even if all other fields
+        # remain identical to the already accepted historical record.
+        for path, value in (
+            (("candidate", "playerSha256"), "0"*64),
+            (("scope", "source"), "system audio"),
+            (("runs", 1, "motionVerifiedAtMs"), 4000),
+            (("runs", 0, "successfulNonzeroUsbWrites"), 1),
+            (("runs", 0, "stop", "marker"), "FLYDIGI_GRIP_CLEAR_OK"),
+            (("runs", 0, "stop", "terminalOriginalOwnerClearSubmitted"), True),
+            (("runs", 0, "postRunUserReport"), record["runs"][1]["postRunUserReport"]),
+            (("runs", 1, "successfulNonzeroUsbWrites"), 0),
+            (("runs", 1, "stop", "currentSessionMatched"), False),
+            (("runs", 1, "stop", "apiAccepted"), False),
+            (("runs", 1, "stop", "directGripClear"), "no-output"),
+            (("runs", 1, "stop", "clearAtMs"), 12000),
+            (("runs", 1, "stop", "terminalAtMs"), 12000),
+            (("runs", 1, "stop", "physicalRfVerified"), True),
+            (("runs", 1, "stop", "terminalOriginalOwnerClearSubmitted"), False),
+            (("runs", 1, "stop", "remainingBtProcesses"), 1),
+            (("runs", 1, "postRunUserReport"), None),
+            (("runs", 1, "postRunUserReport", "rfStopMeasurement"), True),
+            (("claims", "full900SecondsPhysicallyVerified"), True),
+            (("claims", "ordinaryWirelessReleaseAuthorized"), True),
+        ):
+            bad = json.loads(json.dumps(record))
+            holder = bad
+            for key in path[:-1]:
+                holder = holder[key]
+            holder[path[-1]] = value
+            with self.subTest(path=path), self.assertRaises(AssertionError):
+                validate(bad)
+        bad = json.loads(json.dumps(record))
+        bad["runs"][1]["sessionId"] = "synthetic private identity fixture"
+        with self.assertRaises(AssertionError):
+            validate(bad)
+
     def test_packaged_browser_evidence_is_bound_to_file_and_complete(self):
         with tempfile.TemporaryDirectory() as tmp:
             p, r = Path(tmp) / "player", Path(tmp) / "report"

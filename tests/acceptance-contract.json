@@ -428,6 +428,15 @@
           "receiver startup terminal no-output fault stays visible without claiming a clear receipt"
         ]
       }
+    },
+    {
+      "id": "WIRELESS-EVIDENCE-01",
+      "requirement": "RC27历史真实页面停止证据严格绑定已测候选SHA与同一接收器；首次新鲜PCM且0非零的NO_OUTPUT不得冒充CLEAR_OK。第二次必须具备真实非零、当前ID正常停止、原owner终止零先于STOP及用户事后确认，不能把USB或主观手感升格RF回执、900秒全时长、普通发行授权；CI只检验匿名归档不碰设备。",
+      "mustPass": {
+        "packaging": [
+          "__main__.ContractTest.test_rc27_archived_page_stop_requires_real_active_output_and_subjective_not_rf"
+        ]
+      }
     }
   ],
   "manual": [
@@ -436,6 +445,7 @@
     "指定游戏版本和来源；只在有原生 DS、实物灯光、力反馈扳机或真实授权分轨证据时宣称支持。",
     "设备型号、连接方式、固件、候选 SHA、样本/时刻、停止/恢复、通过/失败/未验证；不能以设备列表、可见 UI 或 mock 替代。",
     "RC24无线单次30秒真实触感/完全停止只绑定已测APEX5接收器、固件及实验播放器/引擎SHA，后续源/二进制不得继承实物通过；自动CI仅合成音频与模拟输出，长期或异常场景仍须重新授权与实物验收。",
-    "RC26日用候选117秒的实物音乐/停止用户感知证据只绑定实际播放器、引擎SHA与接收器；空Stop请求400后结束隔离宿主不代签正常Stop、原句柄归零回执或暂停/恢复。正常Stop必须携带已核对的本次sessionId，观察实际HTTP结果和终止证据，另行授权实体检查。"
+    "RC26日用候选117秒的实物音乐/停止用户感知证据只绑定实际播放器、引擎SHA与接收器；空Stop请求400后结束隔离宿主不代签正常Stop、原句柄归零回执或暂停/恢复。正常Stop必须携带已核对的本次sessionId，观察实际HTTP结果和终止证据，另行授权实体检查。",
+    "RC27日用同源SHA下第二次真实网页短时活动/音乐/主动Stop及同一owner USB归零、事后用户感觉完整停止已确认；第一次为无非零NO_OUTPUT。只绑定此次短时、同一接收器及记录SHA，不得推导RF回执、长期/异常行为或普通版启用授权。"
   ]
 }

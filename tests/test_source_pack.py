@@ -58,6 +58,7 @@ class SourcePackTests(unittest.TestCase):
                      "docs/flydigi-wireless-evidence.md"):
             self.assertIn(file, packed)
         self.assertIn("tests/fixtures/dualsense-auto-routing.matrix.json", packed)
+        self.assertIn("tests/fixtures/rc27-page-stop-evidence.json", packed)
         self.assertFalse(expected - packed, sorted(expected - packed))
         self.assertFalse(any(name.endswith((".cs", ".csproj", ".sln")) for name in tracked))
 
