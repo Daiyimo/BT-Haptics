@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import acceptance_contract as gate
@@ -831,6 +831,35 @@ Reject 'missing' 'Missing PadLink'
                          ["session", "prepare", "start", "cancel", "session"])
         with self.assertRaisesRegex(RuntimeError, "exposes wireless validation start"):
             launch.verify_production_routes(Local("/start"), "http://127.0.0.1:9876", "synthetic")
+
+    def test_startup_inspection_timeout_propagates_without_retry(self):
+        # Isolated dummy response/process/socket; no real launcher or port.
+        # A browser timeout is an OSError, but occurs after a good GET.
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "api-token.txt").write_text("synthetic", encoding="utf8")
+            proc = MagicMock()
+            proc.poll.return_value = None
+            opener = MagicMock()
+            response = opener.open.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b"<title>BT-Haptics"
+            sock = MagicMock()
+            sock.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 1234)
+            inspect = MagicMock(side_effect=TimeoutError("specific isolated browser condition"))
+            with patch.object(launch, "require_idle"), patch.object(launch, "check_label"), \
+                 patch.object(launch.tempfile, "TemporaryDirectory", return_value=contextlib.nullcontext(tmp)), \
+                 patch.object(launch.socket, "socket", return_value=sock), \
+                 patch.object(launch.urllib.request, "build_opener", return_value=opener), \
+                 patch.object(launch.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                 patch.object(launch.subprocess, "Popen", return_value=proc), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(TimeoutError, "specific isolated browser condition"):
+                    launch.smoke(Path("inert.exe"), inspection=inspect)
+            opener.open.assert_called_once_with("http://127.0.0.1:1234/release/", timeout=1)
+            inspect.assert_called_once_with(opener, "http://127.0.0.1:1234", "synthetic")
+            proc.terminate.assert_called_once()
+            proc.wait.assert_called_once_with(timeout=4)
 
     def test_readonly_low_label_blocks_without_any_attempt_to_repair(self):
         with patch.object(launch, "integrity", return_value=4096), self.assertRaisesRegex(ValueError, "os error 5"):

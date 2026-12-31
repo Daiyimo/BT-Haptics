@@ -384,6 +384,15 @@
       }
     },
     {
+      "id": "BUILD-STARTUP-01",
+      "requirement": "普通路径启动GET与启动后的真实浏览器/生产API检查必须分离；启动15秒期限不延长，已启动后检查的TimeoutError等原始错误须一次性失败并清理隔离进程，不得误报启动未响应、自动重试已部分执行的检查或掩盖断言。",
+      "mustPass": {
+        "packaging": [
+          "__main__.ContractTest.test_startup_inspection_timeout_propagates_without_retry"
+        ]
+      }
+    },
+    {
       "id": "BUILD-SIZE-02",
       "requirement": "普通和无线日用候选必须同时满足12MiB完整播放器体积预算；只有独立实验构建可单列解释超限，仍必须核对独立引擎特性和OEM资源政策。",
       "mustPass": {

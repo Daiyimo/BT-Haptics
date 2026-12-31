@@ -135,23 +135,31 @@ def smoke(exe, production_routes=False, inspection=None):
                 deadline = time.monotonic() + 15
                 # Never use a configured HTTP proxy for local startup.
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                base = f"http://127.0.0.1:{port}"
                 while time.monotonic() < deadline and proc.poll() is None:
                     try:
-                        with opener.open(f"http://127.0.0.1:{port}/release/", timeout=1) as response:
+                        with opener.open(base + "/release/", timeout=1) as response:
                             body = response.read(1024 * 1024)
-                            if (response.status == 200 and b"<title>BT-Haptics" in body
-                                    and (data / "api-token.txt").is_file() and proc.poll() is None):
-                                print("PASS isolated ordinary user-data startup: GET /release/ 200; no device APIs")
-                                if production_routes or inspection:
-                                    verified = (data / "api-token.txt").read_text("utf8").strip()
-                                    base = f"http://127.0.0.1:{port}"
-                                    if production_routes:
-                                        verify_production_routes(opener, base, verified)
-                                    if inspection:
-                                        inspection(opener, base, verified)
-                                return
+                            ready = (response.status == 200 and b"<title>BT-Haptics" in body
+                                     and (data / "api-token.txt").is_file() and proc.poll() is None)
+                        if ready and (production_routes or inspection):
+                            verified = (data / "api-token.txt").read_text("utf8").strip()
                     except (OSError, urllib.error.URLError):
                         time.sleep(0.12)
+                        continue
+                    if not ready:
+                        time.sleep(0.12)
+                        continue
+                    print("PASS isolated ordinary user-data startup: GET /release/ 200; no device APIs")
+                    # The startup retry budget is only for startup. A later
+                    # browser/HTTP inspection raising TimeoutError (an OSError)
+                    # must surface its real failure, never become "launch
+                    # failed" or retry a partly completed inspection.
+                    if production_routes:
+                        verify_production_routes(opener, base, verified)
+                    if inspection:
+                        inspection(opener, base, verified)
+                    return
                 log.seek(0)
                 # Do not spill URLs/tokens/configuration into the console.
                 error5 = "os error 5" in log.read().decode("utf-8", errors="replace")
