@@ -17,6 +17,7 @@ OEM_LENGTH = 146667
 RECEIVER_VALIDATION_MARKER = b'FLYDIGI_RECEIVER_VALIDATION_READY'
 HOST_FIXTURE_CMD = '--self-test-wireless-host-monitor-v1'
 HOST_FIXTURE_TEST = 'session::tests::receiver_validation_host_monitor_real_engine_fixture'
+PROCESS_DIAGNOSTIC_CMD = '--flydigi-process-capture-diagnostic-v1'
 
 
 def require(condition, message):
@@ -118,13 +119,31 @@ def production_engine(engine):
         ("--flydigi-receiver-grip-probe-v1", "wireless grip validation is disabled in production"),
         ("--flydigi-receiver-grip-v1", "wireless continuous validation is disabled in production"),
         (HOST_FIXTURE_CMD, "wireless host ipc software fixture is disabled in production"),
+        (PROCESS_DIAGNOSTIC_CMD, "flydigi process capture diagnostic is disabled in production"),
     ):
-        args = [] if cmd == HOST_FIXTURE_CMD else ["--software-self-test"]
+        args = [] if cmd in (HOST_FIXTURE_CMD, PROCESS_DIAGNOSTIC_CMD) else ["--software-self-test"]
         p = subprocess.run([str(engine.resolve(strict=True)), cmd, *args],
                            timeout=10, capture_output=True, text=True, encoding="utf-8", errors="replace")
         require(p.returncode != 0 and refusal in p.stderr.lower(),
                 f"release engine did not explicitly reject the wireless lab capability: {cmd}")
         print(f"PASS production engine rejects {cmd} before any physical access")
+
+
+def verify_dynamic_evidence(output):
+    # Same real linked scheduler/drain/DSP with deterministic, synthetic
+    # frames and fake owner; no process capture or physical transport.
+    pattern = (r"^receiver_(dynamic|zero_position)_process_pcm_selftest=passed hardware=false "
+               r"fresh_batches=(\d+) processed_frames=(\d+) nonzero_changes=(\d+) "
+               r"distinct=(\d+) span_ms=(\d+) max_gap_ms=(\d+)$")
+    rows = re.findall(pattern, output, re.M)
+    require(len(rows) == 2 and {r[0] for r in rows} == {"dynamic", "zero_position"},
+            "linked engine lacks both checked process PCM software scenarios")
+    for mode, batches, frames, changes, distinct, span, gap in rows:
+        min_batches, min_span, min_changes = (2995, 29000, 200) if mode == "zero_position" else (1000, 10000, 75)
+        require(int(batches) >= min_batches and int(frames) >= min_batches * 441
+                and int(changes) >= min_changes and int(distinct) >= 8
+                and int(span) >= min_span and 0 < int(gap) <= 250,
+                f"linked engine dynamic PCM model starved or lacked duration: {mode}")
 
 
 def lab_engine(engine):
@@ -140,7 +159,21 @@ def lab_engine(engine):
                            timeout=15, capture_output=True, text=True, encoding="utf-8", errors="replace")
         require(p.returncode == 0 and marker in p.stdout.splitlines(),
                 f"separate lab software-only runtime did not pass: {cmd}")
+        if cmd == "--flydigi-receiver-grip-v1":
+            verify_dynamic_evidence(p.stdout)
+            for line in p.stdout.splitlines():
+                if line.startswith(("receiver_dynamic_process_pcm_selftest=", "receiver_zero_position_process_pcm_selftest=")):
+                    print(line)
         print(f"PASS lab runtime {cmd} (software, hardware=false)")
+    # Only rejected invocations: neither contains any valid PID:BIRTH. Do
+    # not run this lab-only 30s metadata capture on the CI or local host.
+    for args, refusal in (([], "Usage:"),
+                          (["invalid", "--confirm-process-metadata-only"], "FLYDIGI_PROCESS_CAPTURE_IDENTITY")):
+        p = subprocess.run([str(engine.resolve(strict=True)), PROCESS_DIAGNOSTIC_CMD, *args],
+                           timeout=5, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        require(p.returncode != 0 and refusal in p.stderr,
+                "process metadata diagnostic did not reject missing consent or malformed target")
+    print("PASS lab process metadata diagnostic rejects absent confirmation and malformed target (no capture)")
 
 
 def verify_host_evidence(output):

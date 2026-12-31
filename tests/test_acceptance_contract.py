@@ -68,6 +68,7 @@ class ContractTest(unittest.TestCase):
         pulse = [str(exe.resolve()), "--flydigi-receiver-grip-probe-v1", "--software-self-test"]
         continuous = [str(exe.resolve()), "--flydigi-receiver-grip-v1", "--software-self-test"]
         host = [str(exe.resolve()), gate.HOST_FIXTURE_CMD]
+        diagnostic = [str(exe.resolve()), gate.PROCESS_DIAGNOSTIC_CMD]
         for code, err in ((0, "wireless grip validation is disabled in production"), (1, "invalid path"),
                           (1, "configuration error")):
             with patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess(pulse, code, "", err)) as run:
@@ -86,25 +87,48 @@ class ContractTest(unittest.TestCase):
                           subprocess.CompletedProcess(host, 1, "", "invalid arguments")]):
             with self.assertRaisesRegex(ValueError, gate.HOST_FIXTURE_CMD):
                 gate.production_engine(exe)
-        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal, host_refusal]) as run:
+        diag_refusal = subprocess.CompletedProcess(diagnostic, 1, "", "Flydigi process capture diagnostic is disabled in production")
+        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal, host_refusal,
+                          subprocess.CompletedProcess(diagnostic, 1, "", "invalid arguments")]):
+            with self.assertRaisesRegex(ValueError, gate.PROCESS_DIAGNOSTIC_CMD):
+                gate.production_engine(exe)
+        with patch.object(gate.subprocess, "run", side_effect=[pulse_refusal, continuous_refusal, host_refusal, diag_refusal]) as run:
             gate.production_engine(exe)
-            self.assertEqual([call.args[0] for call in run.call_args_list], [pulse, continuous, host])
+            self.assertEqual([call.args[0] for call in run.call_args_list], [pulse, continuous, host, diagnostic])
 
     def test_lab_runtime_must_explicitly_report_software_only(self):
         import subprocess
         exe = Path(__file__)
         pulse = subprocess.CompletedProcess([], 0, "receiver_lab_selftest=passed hardware=false\n", "")
         invalid = subprocess.CompletedProcess([], 0, "receiver_continuous_selftest=passed hardware=true\n", "")
-        good = subprocess.CompletedProcess([], 0, "receiver_continuous_selftest=passed hardware=false\n", "")
+        dynamic = "receiver_dynamic_process_pcm_selftest=passed hardware=false fresh_batches=1051 processed_frames=463491 nonzero_changes=207 distinct=79 span_ms=10460 max_gap_ms=80\n"
+        zero = "receiver_zero_position_process_pcm_selftest=passed hardware=false fresh_batches=2997 processed_frames=1321677 nonzero_changes=592 distinct=89 span_ms=29960 max_gap_ms=80\n"
+        good = subprocess.CompletedProcess([], 0, dynamic + zero + "receiver_continuous_selftest=passed hardware=false\n", "")
+        no_consent = subprocess.CompletedProcess([], 1, "", "Usage:")
+        no_identity = subprocess.CompletedProcess([], 1, "", "FLYDIGI_PROCESS_CAPTURE_IDENTITY")
         with patch.object(gate, "RECEIVER_VALIDATION_MARKER", b"def test_lab_runtime"):
             with patch.object(gate.subprocess, "run", side_effect=[pulse, invalid]):
                 with self.assertRaisesRegex(ValueError, "software-only runtime did not pass"):
                     gate.lab_engine(exe)
-            with patch.object(gate.subprocess, "run", side_effect=[pulse, good]) as run:
+            with patch.object(gate.subprocess, "run", side_effect=[pulse, good, no_consent, no_identity]) as run:
                 gate.lab_engine(exe)
                 self.assertEqual([c.args[0][1:] for c in run.call_args_list],
                                  [["--flydigi-receiver-grip-probe-v1", "--software-self-test"],
-                                  ["--flydigi-receiver-grip-v1", "--software-self-test"]])
+                                  ["--flydigi-receiver-grip-v1", "--software-self-test"],
+                                  [gate.PROCESS_DIAGNOSTIC_CMD],
+                                  [gate.PROCESS_DIAGNOSTIC_CMD, "invalid", "--confirm-process-metadata-only"]])
+            with patch.object(gate.subprocess, "run", side_effect=[pulse, good, no_consent,
+                              subprocess.CompletedProcess([], 0, "", "")]):
+                with self.assertRaisesRegex(ValueError, "did not reject"):
+                    gate.lab_engine(exe)
+        gate.verify_dynamic_evidence(dynamic + zero)
+        for wrong in (dynamic, zero, dynamic + zero.replace("hardware=false", "hardware=true"),
+                      dynamic + zero.replace("span_ms=29960", "span_ms=1000"),
+                      dynamic + zero.replace("max_gap_ms=80", "max_gap_ms=900"),
+                      dynamic + zero.replace("nonzero_changes=592", "nonzero_changes=0")):
+            with self.assertRaisesRegex(ValueError, "software scenarios|starved"):
+                gate.verify_dynamic_evidence(wrong)
+        with patch.object(gate, "RECEIVER_VALIDATION_MARKER", b"def test_lab_runtime"):
             with self.assertRaisesRegex(ValueError, "ordinary engine advertises"):
                 gate.production_engine(exe)
 
