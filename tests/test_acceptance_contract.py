@@ -62,6 +62,20 @@ class ContractTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing/ignored"):
                 gate.verify_browser(r, p)
 
+    def test_production_probe_gate_demands_explicit_rejection_not_just_exit_failure(self):
+        import subprocess
+        exe = Path(__file__)
+        args = [str(exe.resolve()), "--flydigi-receiver-grip-probe-v1", "--software-self-test"]
+        for code, err in ((0, "wireless grip validation is disabled in production"), (1, "invalid path"),
+                          (1, "configuration error")):
+            with patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess(args, code, "", err)) as run:
+                with self.assertRaisesRegex(ValueError, "release engine did not explicitly reject"):
+                    gate.production_engine(exe)
+                self.assertEqual(run.call_args.args[0], args)
+        with patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess(args, 1, "",
+                "Wireless grip validation is disabled in production")):
+            gate.production_engine(exe)
+
     def test_readonly_low_label_blocks_without_any_attempt_to_repair(self):
         with patch.object(launch, "integrity", return_value=4096), self.assertRaisesRegex(ValueError, "os error 5"):
             launch.check_label(Path("fixture"))

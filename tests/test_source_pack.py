@@ -53,7 +53,8 @@ class SourcePackTests(unittest.TestCase):
         self.assertIn("docs/dualsense-auto-routing-verification.md", packed)
         for file in ("AGENTS.md", "docs/acceptance-contract.md", "tests/acceptance-contract.json",
                      "tools/acceptance_contract.py", "tools/verify_local_launcher.py",
-                     "tests/test_acceptance_contract.py", "tests/e2e/device_contract_static.py"):
+                     "tests/test_acceptance_contract.py", "tests/e2e/device_contract_static.py",
+                     "docs/flydigi-wireless-evidence.md"):
             self.assertIn(file, packed)
         self.assertIn("tests/fixtures/dualsense-auto-routing.matrix.json", packed)
         self.assertFalse(expected - packed, sorted(expected - packed))
