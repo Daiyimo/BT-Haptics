@@ -197,7 +197,29 @@ pub(crate) fn known_flydigi_install_root() -> Result<std::path::PathBuf, &'stati
 pub(crate) fn known_local_catalog_path() -> Result<std::path::PathBuf, &'static str> {
     Ok(known_flydigi_install_root()?.join(r"Configs\Controller\Trigger\adapterTriggerGames.json"))
 }
+fn local_absolute(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let drive = match prefix.kind() {
+        Prefix::Disk(c) | Prefix::VerbatimDisk(c) => c,
+        _ => return false, // UNC, device and non-filesystem names
+    };
+    if !path.is_absolute() || path.components().any(|p| matches!(p, Component::ParentDir)) {
+        return false;
+    }
+    // A drive letter can be a mapped network path, not necessarily local.
+    let root = [drive as u16, b':' as u16, b'\\' as u16, 0];
+    matches!(
+        unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) },
+        2 | 3 | 5 | 6
+    )
+}
 pub(crate) fn safe_components(path: &std::path::Path) -> Result<(), &'static str> {
+    if !local_absolute(path) {
+        return Err("catalog path must be absolute and local");
+    }
     for p in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
         let meta = std::fs::symlink_metadata(p).map_err(|_| "catalog path unavailable")?;
         if super::is_reparse_or_symlink(&meta) {
@@ -210,16 +232,12 @@ pub(crate) fn checked_final_name(
     file: &std::fs::File,
     path: &std::path::Path,
 ) -> Result<(), &'static str> {
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, GetLongPathNameW, VOLUME_NAME_DOS,
     };
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|p| matches!(p, std::path::Component::ParentDir))
-    {
-        return Err("catalog path not absolute");
+    if !local_absolute(path) {
+        return Err("catalog path must be absolute and local");
     }
     let mut buffer = vec![0u16; 32768];
     let len = unsafe {
@@ -236,7 +254,7 @@ pub(crate) fn checked_final_name(
     let actual =
         String::from_utf16(&buffer[..len]).map_err(|_| "catalog final path unavailable")?;
     let expected = path.to_str().ok_or("catalog expected path unavailable")?;
-    // Normalize only extended Windows spelling; never follow the expected path a second time.
+    // Strip only the Win32 extended prefix; never substitute a canonicalized link target.
     let strip = |name: &str| {
         if let Some(s) = name.strip_prefix(r"\\?\UNC\") {
             format!(r"\\{s}")
@@ -246,7 +264,28 @@ pub(crate) fn checked_final_name(
                 .replace('/', "\\")
         }
     };
-    if !strip(&actual).eq_ignore_ascii_case(&strip(expected)) {
+    let pinned = strip(&actual);
+    if pinned.eq_ignore_ascii_case(&strip(expected)) {
+        return Ok(());
+    }
+    // A genuine DOS alias (e.g. a short-name TEMP) can differ from the
+    // normalized name of the *opened handle*. Expand filesystem spelling only.
+    // Both spellings must still be ordinary local paths without reparse points;
+    // no second open/canonicalize or suffix comparison can authorize the handle.
+    safe_components(path)?;
+    let input: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    if input[..input.len() - 1].contains(&0) {
+        return Err("catalog final path mismatch");
+    }
+    let n = unsafe { GetLongPathNameW(input.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
+        as usize;
+    if n == 0 || n >= buffer.len() {
+        return Err("catalog final path mismatch");
+    }
+    let long = String::from_utf16(&buffer[..n]).map_err(|_| "catalog final path mismatch")?;
+    let expanded = std::path::Path::new(&long);
+    safe_components(expanded)?;
+    if !pinned.eq_ignore_ascii_case(&strip(&long)) {
         return Err("catalog final path mismatch");
     }
     Ok(())
@@ -436,6 +475,55 @@ mod tests {
         drop(file);
         std::fs::remove_file(actual).unwrap();
         std::fs::remove_file(expected).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn short_spelling_keeps_full_local_handle_identity_and_rejects_junction() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let root = std::env::temp_dir().join(format!("bth-long-fixture-{}", uuid::Uuid::new_v4()));
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let path = real.join("synthetic catalog sample.json");
+        std::fs::write(&path, b"[]").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let input: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = vec![0u16; 32768];
+        let n = unsafe { GetShortPathNameW(input.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+            as usize;
+        assert!(n > 0 && n < buf.len());
+        let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+        assert!(checked_final_name(&file, &short).is_ok());
+        let other = real.join("synthetic catalog different.json");
+        std::fs::write(&other, b"[]").unwrap();
+        assert!(checked_final_name(&file, &other).is_err());
+        // Only fixed names and two owned siblings inside one disposable test dir.
+        // A local NTFS junction needs no administrator/developer mode.
+        let link = root.join("link");
+        let command = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let created = std::process::Command::new(command)
+            .env("BTH_CATALOG_JUNCTION_FIXTURE", &root)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference='Stop'; $r=$env:BTH_CATALOG_JUNCTION_FIXTURE; New-Item -Path (Join-Path $r 'link') -ItemType Junction -Value (Join-Path $r 'real') | Out-Null"])
+            .creation_flags(0x08000000).output().unwrap();
+        assert!(
+            created.status.success(),
+            "synthetic NTFS junction creation failed"
+        );
+        let through_link = link.join(path.file_name().unwrap());
+        assert!(safe_components(&through_link).is_err());
+        assert!(checked_final_name(&file, &through_link).is_err());
+        assert!(!local_absolute(std::path::Path::new(
+            r"\\server\share\sample.json"
+        )));
+        assert!(!local_absolute(&real.join(r"..\real\sample.json")));
+        drop(file);
+        std::fs::remove_dir(link).unwrap(); // remove the link itself, never recurse
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(other).unwrap();
+        std::fs::remove_dir(real).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
     #[test]

@@ -103,7 +103,8 @@
         ],
         "desktop": [
           "game_detection::tests::silent_instance_and_icon",
-          "game_detection::tests::bounded_icon_directory"
+          "game_detection::tests::bounded_icon_directory",
+          "flydigi_catalog::tests::short_spelling_keeps_full_local_handle_identity_and_rejects_junction"
         ]
       }
     },
