@@ -525,6 +525,12 @@ export function renderSession(session) {
     error: "异常"
   };
   label.textContent = state.serviceDisconnected ? "连接中断" : labels[session.state] || session.state;
+  const remaining = session.receiverRemainingSeconds;
+  if (!state.serviceDisconnected && session.receiverProcess === true && ["running", "starting"].includes(session.state)
+      && Number.isInteger(remaining) && remaining >= 0 && remaining <= 900) {
+    label.textContent += " · 剩余 " + String(Math.floor(remaining / 60)).padStart(2, "0")
+      + ":" + String(remaining % 60).padStart(2, "0");
+  }
   chip.className = `state-chip ${session.state}`;
   dot.className = `status-dot ${session.state === "running" ? "on" : session.state === "error" ? "error" : session.state === "stopped" ? "" : "warn"}`;
   $("liveTitle").textContent = virtual ? "DualSense 兼容状态" : "实时触觉状态";

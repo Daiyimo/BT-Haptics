@@ -984,6 +984,7 @@ impl Session {
                 if start_kind.receiver_process() {
                     status["receiverProcess"] = json!(true);
                     status["receiverMaxSeconds"] = json!(900);
+                    status["receiverRemainingSeconds"] = json!(900);
                     status["message"] = json!(
                         "无线日用候选：请立即移动左摇杆确认当前手柄，指定进程、最多15分钟、26/255。"
                     );
@@ -2128,6 +2129,19 @@ impl Run {
             self.status["running"] = json!(false);
             self.status["state"] = json!("stopping");
         }
+        if self.start_kind.receiver_process() {
+            // Display only. The original monotonic deadline/lease above
+            // remains authoritative and cannot be renewed by Web polling.
+            let remaining = if self.stop_at.is_some() {
+                Duration::ZERO
+            } else {
+                self.start_kind
+                    .receiver_limit()
+                    .saturating_sub(start.elapsed())
+            };
+            self.status["receiverRemainingSeconds"] =
+                json!(remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0));
+        }
         let isolated = self.status["dualSenseIsolation"] == true;
         if let Some(at) = self.stop_at {
             if at.elapsed().as_secs()
@@ -2223,6 +2237,7 @@ impl Run {
             if self.start_kind.receiver_process() {
                 self.status["receiverProcess"] = json!(true);
                 self.status["receiverMaxSeconds"] = json!(900);
+                self.status["receiverRemainingSeconds"] = json!(0);
             } else if self.start_kind.receiver() {
                 self.status["receiverValidation"] = json!(true);
             }
@@ -4711,6 +4726,7 @@ X","rearChannelMask":0x33}),
             let now = Instant::now();
             if scenario == "deadline" {
                 assert_eq!(r.tick(now - Duration::from_secs(899)), None);
+                assert_eq!(r.status["receiverRemainingSeconds"], 1);
                 assert_eq!(
                     r.direct_lease
                         .as_ref()
@@ -4729,6 +4745,7 @@ X","rearChannelMask":0x33}),
                 None
             );
             assert_eq!(r.status["state"], "stopping");
+            assert_eq!(r.status["receiverRemainingSeconds"], 0);
             assert_eq!(
                 r.direct_lease
                     .as_ref()
