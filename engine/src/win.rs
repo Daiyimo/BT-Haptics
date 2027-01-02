@@ -417,6 +417,14 @@ fn dispatch() -> Result<()> {
                 }
                 (NativePcm::Ring(name, pid, birth), flags)
             }
+            [mode, flag, id, flags @ ..]
+                if mode == "--native-rhythm" && flag == "--native-endpoint" =>
+            {
+                if !audio::valid_endpoint_id(id) {
+                    return Err("NATIVE_PCM_ENDPOINT".into());
+                }
+                (NativePcm::Endpoint(id), flags)
+            }
             [mode, flags @ ..] if mode == "--native-rhythm" => (NativePcm::System, flags),
             _ => return Err("Missing native PCM source target".into()),
         };
@@ -440,9 +448,13 @@ fn dispatch() -> Result<()> {
         // any COM, process, session, device or generic North fallback.
         return Err("FLYDIGI_OUTPUT_UNVERIFIED: retired XInput worker; use the explicitly authorized wired direct-HID route".into());
     }
-    let dry_run = match extra {
-        [] => false,
-        [flag] if flag == "--dry-run" => true,
+    let (dry_run, endpoint) = match extra {
+        [] => (false, None),
+        [flag] if flag == "--dry-run" => (true, None),
+        [flag, id] if flag == "--audio-endpoint" => (false, Some(id.as_str())),
+        [flag, id, dry] if flag == "--audio-endpoint" && dry == "--dry-run" => {
+            (true, Some(id.as_str()))
+        }
         _ => return Err("Unknown worker arguments".into()),
     };
     if command != "--studio-calibration" {
@@ -451,6 +463,12 @@ fn dispatch() -> Result<()> {
     let mut session = Session::open(name, parent.parse()?)?;
     let product = self::product(product)?;
     let _com = Com::initialize()?;
+    if let Some(id) = endpoint {
+        if !audio::valid_endpoint_id(id) {
+            return Err("Invalid playback endpoint".into());
+        }
+        Capture::validate_endpoint(id)?;
+    }
     let mut motors = if dry_run {
         None
     } else {
@@ -466,7 +484,7 @@ fn dispatch() -> Result<()> {
     }
 
     while !session.wait_for_stop(0)? {
-        let Some(capture) = open_capture(&session, reconnect_until, None)? else {
+        let Some(capture) = open_capture(&session, reconnect_until, None, endpoint)? else {
             break;
         };
         generation = generation.saturating_add(1);
@@ -523,7 +541,14 @@ fn dispatch() -> Result<()> {
             }
             if now >= endpoint_check {
                 endpoint_check = now + ENDPOINT_CHECK_PERIOD;
-                if Capture::default_endpoint_id().is_ok_and(|id| id != capture.id) {
+                if endpoint.is_none()
+                    && Capture::default_endpoint_id().is_ok_and(|id| id != capture.id)
+                {
+                    break;
+                }
+                if let Some(id) = endpoint
+                    && Capture::validate_endpoint(id).is_err()
+                {
                     break;
                 }
             }
@@ -586,12 +611,22 @@ fn open_capture(
     session: &Session,
     reconnect_until: Option<Instant>,
     target: Option<&audio::ProcessTarget>,
+    endpoint: Option<&str>,
 ) -> Result<Option<Capture>> {
+    if target.is_some() && endpoint.is_some() {
+        return Err("Audio process and playback endpoint targets are mutually exclusive".into());
+    }
     loop {
         if target.is_some_and(audio::ProcessTarget::exited) {
             return Err("AUDIO_PROCESS_EXITED".into());
         }
-        match target.map_or_else(Capture::start, Capture::start_process) {
+        let opened = match (target, endpoint) {
+            (Some(target), None) => Capture::start_process(target),
+            (None, Some(id)) => Capture::start_endpoint(id),
+            (None, None) => Capture::start(),
+            (Some(_), Some(_)) => unreachable!("rejected above"),
+        };
+        match opened {
             Ok(capture) => return Ok(Some(capture)),
             Err(error) if reconnect_until.is_none_or(|until| Instant::now() >= until) => {
                 return Err(error);

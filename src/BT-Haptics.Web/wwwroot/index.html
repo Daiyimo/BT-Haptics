@@ -200,6 +200,10 @@
                   <button class="secondary-button compact-button setup-refresh" id="setupProcessRefresh" type="button" aria-label="刷新音频进程" title="刷新音频进程"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
                 </div>
                 <label class="check-row" id="setupSystemAudioRow"><input type="checkbox" id="setupSystemAudio"><span>全电脑声音（含音乐、其他应用和系统提示）；不勾选则仅指定的游戏/播放器</span></label>
+                <div class="setup-field-row" id="setupPlaybackEndpointRow" hidden>
+                  <select id="setupPlaybackEndpoint" aria-label="播放设备端点"><option value="">Windows 默认播放设备</option></select>
+                  <button class="secondary-button compact-button setup-refresh" id="setupPlaybackEndpointRefresh" type="button" aria-label="刷新播放设备" title="刷新播放设备"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
+                </div>
                 <div class="setup-field-row" id="setupRearRow" hidden>
                   <select id="setupRearEndpoint" aria-label="四声道后置 PCM 端点"><option value="">请选择明确的四声道播放端点</option></select>
                   <button class="secondary-button compact-button setup-refresh" id="setupRearRefresh" type="button" aria-label="刷新后置 PCM 端点"><svg aria-hidden="true"><use href="#i-refresh"></use></svg></button>
@@ -306,6 +310,11 @@
             <button type="button" class="secondary-button compact-button" id="basicSave" disabled>保存配置</button>
             <button type="button" class="secondary-button compact-button" id="basicReset" hidden>恢复推荐配置</button>
           </div>
+          <div class="basic-ds-motion" id="basicDsMotionRow" hidden>
+            <label class="check-row"><input type="checkbox" id="basicDsMotion"><span>向虚拟 DualSense 转发体感</span></label>
+            <small id="basicDsMotionState" role="status">体感关闭</small>
+          </div>
+          <p class="panel-hint" id="basicDsMotionNote" hidden></p>
         </section>
 
         <dialog id="offlinePreview" aria-labelledby="previewTitle" aria-describedby="previewNote">
@@ -349,6 +358,10 @@
           <div id="liveDualSense" class="ds-session-overview" hidden>
             <div><span>虚拟手柄</span><strong id="dsLiveState">未启动</strong><small id="dsAudioStatus">Sony DualSense · USB/IP</small></div>
             <div><span>虚拟 DS 报告刷新率</span><strong id="dsLiveRate">— Hz</strong><small>桥接写入虚拟输入报告的频率（Hz），不代表游戏已收到</small></div>
+            <div id="dsMotionLiveRow" hidden>
+              <span>体感（仅 S6）</span><strong id="dsMotionLive">—</strong>
+              <small id="dsMotionLiveNote">仅 S6 支持；需开启转发并启动 DualSense 兼容；只有收到手柄在 120 ms 内的有效体感帧才显示「收到体感帧」，不会用摇杆模拟。</small>
+            </div>
             <div id="dsLightbar" hidden>
               <span>灯效预览 · 仅屏幕</span>
               <strong id="dsLightbarSwatch" class="lightbar-swatch" aria-hidden="true"><i></i><i></i><i></i></strong>

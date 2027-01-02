@@ -27,6 +27,8 @@ struct StartRequest {
     #[serde(default)]
     audio_source_scope: Option<String>,
     #[serde(default)]
+    audio_endpoint_id: Option<String>,
+    #[serde(default)]
     ds_game_process_id: Option<String>,
     #[serde(default)]
     rear_endpoint_id: Option<String>,
@@ -85,6 +87,7 @@ fn valid_daily_request(request: &StartRequest) -> bool {
             .is_some_and(|s| Uuid::parse_str(s).is_ok_and(|v| !v.is_nil()))
         && request.rear_endpoint_id.is_none()
         && request.rear_channel_mask.is_none()
+        && request.audio_endpoint_id.is_none()
         && request.apex_mapping_name.is_none()
         && request.apex_producer_identity.is_none()
         && request.telemetry_format.is_none()
@@ -824,6 +827,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 || (request.isolate_physical && mode != "dualsense")
                 || (mode != "audio"
                     && (request.audio_process_id.is_some()
+                        || request.audio_endpoint_id.is_some()
                         || request.rear_endpoint_id.is_some()
                         || request.rear_channel_mask.is_some()))
                 || (request.rear_endpoint_id.is_some() != request.rear_channel_mask.is_some())
@@ -1127,6 +1131,7 @@ fn api(app: &App, method: &str, path: &str, q: &Query, tag: &str, body: Value) -
                 "deviceId": request.device_id,
                 "audioProcessId": request.audio_process_id,
                 "audioSourceScope": request.audio_source_scope,
+                "audioEndpointId": request.audio_endpoint_id,
                 "dsGameProcessId":request.ds_game_process_id,
                 "rearEndpointId": request.rear_endpoint_id,
                 "rearChannelMask": request.rear_channel_mask,
@@ -1965,6 +1970,16 @@ mod tests {
         assert!(!exposed.to_string().contains("secret"));
     }
     #[test]
+    fn start_request_accepts_explicit_playback_endpoint_as_known_field() {
+        let request: StartRequest = serde_json::from_value(json!({
+            "pid":"5173","mode":"audio","deviceId":"a",
+            "audioSourceScope":"system","audioEndpointId":"{headphones}"
+        }))
+        .unwrap();
+        assert_eq!(request.audio_endpoint_id.as_deref(), Some("{headphones}"));
+    }
+
+    #[test]
     fn receiver_daily_api_never_scans_with_forged_scope_or_unissued_grant() {
         let app = test_app(Path::new("synthetic-receiver-process"));
         let q = Query::new();
@@ -1975,6 +1990,7 @@ mod tests {
             ("audioProcessId", Value::Null),
             ("telemetryPort", json!(1234)),
             ("rearEndpointId", json!("forged")),
+            ("audioEndpointId", json!("{headphones}")),
             ("mode", json!("dualsense")),
             ("receiverBindingRevision", json!("bad")),
         ] {

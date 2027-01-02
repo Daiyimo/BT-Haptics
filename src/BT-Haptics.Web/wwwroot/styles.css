@@ -911,6 +911,10 @@ input[type="range"] { width: 100%; height: 18px; margin: 0; accent-color: var(--
 .basic-adjust { flex-wrap: wrap; flex: 1 1 270px; max-width: 420px; justify-content: flex-end; }
 .basic-adjust:not(:has(> :not([hidden]))) { display: none; }
 #basicStrength { flex: 1 1 130px; }
+.basic-ds-motion { flex: 1 1 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.basic-ds-motion[hidden], #basicDsMotionNote[hidden] { display: none; }
+.basic-ds-motion small { color: var(--muted); font-size: 12px; }
+#basicDsMotionNote { flex: 1 1 100%; margin: 0; }
 .guide-illustration { padding: 16px 12px; background: var(--red-softer); border-radius: 14px; font-size: 13px; flex-wrap: wrap; }
 #guideDevice { flex: 1 1 115px; }
 @media (max-width: 900px) {

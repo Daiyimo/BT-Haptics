@@ -11,7 +11,43 @@ pub(super) struct Telemetry {
     forza: bool,
     native_telemetry: Option<(Instant, Value)>,
     lightbar: Option<(Instant, u64, Value)>,
+    motion: Option<MotionSample>,
 }
+struct MotionSample {
+    at: Instant,
+    state: MotionTelemetry,
+    force: String,
+}
+#[derive(Clone, Copy)]
+enum MotionTelemetry {
+    Unsupported,
+    Disabled,
+    Waiting,
+    Live,
+    Stale,
+}
+impl MotionTelemetry {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported",
+            Self::Disabled => "disabled",
+            Self::Waiting => "waiting",
+            Self::Live => "live",
+            Self::Stale => "stale",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Unsupported => "此型号不支持体感",
+            Self::Disabled => "体感关闭",
+            Self::Waiting | Self::Stale => "等待体感帧",
+            Self::Live => "收到体感帧",
+        }
+    }
+}
+// BRIDGE_LEVELS is pulsed every 300 ms. Keep the last raw motion sample for
+// three pulses, then stop claiming a live frame until the worker speaks again.
+const MOTION_TELEMETRY_TTL_MS: u64 = 1000;
 fn recent<T>(data: &Option<(Instant, T)>, ms: u64) -> Option<&T> {
     data.as_ref()
         .filter(|(at, _)| at.elapsed() < Duration::from_millis(ms))
@@ -48,6 +84,23 @@ impl Telemetry {
             }
             None => Value::Null,
         };
+        let motion_telemetry = match &self.motion {
+            Some(sample) => {
+                let age = sample.at.elapsed().as_millis() as u64;
+                let state = if age >= MOTION_TELEMETRY_TTL_MS {
+                    MotionTelemetry::Stale
+                } else {
+                    sample.state
+                };
+                let previous = format!("{} · {}", sample.force, sample.state.label());
+                if s["triggerState"].as_str() == Some(previous.as_str()) {
+                    s["triggerState"] = json!(format!("{} · {}", sample.force, state.label()));
+                }
+                json!({"state": state.as_str(), "ageMs": age})
+            }
+            None => Value::Null,
+        };
+        s["motionTelemetry"] = motion_telemetry;
         s["history"] = json!(self.history.iter().map(|v| v.1).collect::<Vec<_>>());
         if let (Some(first), Some(last)) = (self.history.front(), self.history.back()) {
             s["historyDurationSeconds"] = json!(last.0.duration_since(first.0).as_secs_f64())
@@ -88,6 +141,7 @@ impl Telemetry {
         self.output = None;
         self.virtual_rate = None;
         self.lightbar = None;
+        self.motion = None;
         for k in CHANNELS {
             s[k] = json!(0)
         }
@@ -100,6 +154,7 @@ impl Telemetry {
         s["history"] = json!([]);
         s["historyDurationSeconds"] = json!(0);
         s["lightbar"] = Value::Null;
+        s["motionTelemetry"] = Value::Null;
     }
     // Recompute running state and message from the effective profile flags.
     // Called on telemetry input and immediately after a live profile update.
@@ -254,18 +309,24 @@ impl Telemetry {
                             _ => "扳机力反馈已关闭",
                         }
                     };
-                    let motion = if !route.effective_motion {
+                    let (motion, motion_text) = if !route.effective_motion {
                         if route.policy.is_some_and(|policy| !policy.motion_capable()) {
-                            "此型号不支持体感"
+                            (MotionTelemetry::Unsupported, "此型号不支持体感")
                         } else {
-                            "体感关闭"
+                            (MotionTelemetry::Disabled, "体感关闭")
                         }
                     } else if v[6] == 0 {
-                        "等待体感帧"
+                        (MotionTelemetry::Waiting, "等待体感帧")
                     } else {
-                        "收到体感帧"
+                        (MotionTelemetry::Live, "收到体感帧")
                     };
-                    s["triggerState"] = json!(format!("{force} · {motion}"))
+                    self.motion = Some(MotionSample {
+                        at: now,
+                        state: motion,
+                        force: force.to_string(),
+                    });
+                    s["motionTelemetry"] = json!({"state": motion.as_str(), "ageMs": 0});
+                    s["triggerState"] = json!(format!("{force} · {motion_text}"))
                 }
                 return;
             }
@@ -614,5 +675,93 @@ mod tests {
         );
         t.snapshot(&mut s);
         assert!(s["lightbar"].is_null());
+    }
+    #[test]
+    fn bridge_levels_report_real_motion_state_for_s6_only() {
+        let device = json!({"pid":"5174","path":r"\\?\hid#vid_20bc&pid_5174&mi_02#fixture"});
+        let flags = (false, false, false);
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        let enabled = json!({"audioResponse":"rhythm","motionEnabled":true});
+        t.accept_for(
+            "BRIDGE_LEVELS 0 0 0 0 0 0 0 0",
+            &mut s,
+            &enabled,
+            flags,
+            &device,
+        );
+        assert_eq!(s["triggerState"], "扳机力反馈已关闭 · 等待体感帧");
+        assert_eq!(s["motionTelemetry"]["state"], "waiting");
+        t.accept_for(
+            "BRIDGE_LEVELS 0 0 0 0 0 0 1 0",
+            &mut s,
+            &enabled,
+            flags,
+            &device,
+        );
+        assert_eq!(s["triggerState"], "扳机力反馈已关闭 · 收到体感帧");
+        t.snapshot(&mut s);
+        assert_eq!(s["motionTelemetry"]["state"], "live");
+        let disabled = json!({"audioResponse":"rhythm","motionEnabled":false});
+        t.accept_for(
+            "BRIDGE_LEVELS 0 0 0 0 0 0 1 0",
+            &mut s,
+            &disabled,
+            flags,
+            &device,
+        );
+        assert_eq!(s["triggerState"], "扳机力反馈已关闭 · 体感关闭");
+        assert_eq!(s["motionTelemetry"]["state"], "disabled");
+        let f4 = json!({"pid":"515F","path":r"\\?\hid#vid_20bc&pid_515F&mi_02#fixture"});
+        t.accept_for(
+            "BRIDGE_LEVELS 0 0 0 0 0 0 1 0",
+            &mut s,
+            &enabled,
+            flags,
+            &f4,
+        );
+        assert_eq!(s["triggerState"], "扳机力反馈已关闭 · 此型号不支持体感");
+        assert_eq!(s["motionTelemetry"]["state"], "unsupported");
+    }
+    #[test]
+    fn motion_telemetry_is_independent_and_expires() {
+        let device = json!({"pid":"5174","path":r"\\?\hid#vid_20bc&pid_5174&mi_02#fixture"});
+        let flags = (false, false, false);
+        let enabled = json!({"audioResponse":"rhythm","motionEnabled":true});
+        let mut t = Telemetry::default();
+        let mut s = idle();
+        t.snapshot(&mut s);
+        assert!(
+            s["motionTelemetry"].is_null(),
+            "unknown telemetry must not invent a state"
+        );
+        t.accept_for(
+            "BRIDGE_LEVELS 0 0 0 0 0 0 1 0",
+            &mut s,
+            &enabled,
+            flags,
+            &device,
+        );
+        t.snapshot(&mut s);
+        assert_eq!(s["motionTelemetry"]["state"], "live");
+        assert!(s["motionTelemetry"]["ageMs"].as_u64().unwrap() < 1000);
+        assert_eq!(s["triggerState"], "扳机力反馈已关闭 · 收到体感帧");
+        std::thread::sleep(std::time::Duration::from_millis(1050));
+        t.snapshot(&mut s);
+        assert_eq!(s["motionTelemetry"]["state"], "stale");
+        assert!(s["motionTelemetry"]["ageMs"].as_u64().unwrap() >= 1000);
+        assert_eq!(s["triggerState"], "扳机力反馈已关闭 · 等待体感帧");
+        t.reset_levels(&mut s);
+        assert!(s["motionTelemetry"].is_null());
+        t.accept_for(
+            "BRIDGE_LEVELS 0 0 0 0 0 0 1 0",
+            &mut s,
+            &enabled,
+            flags,
+            &device,
+        );
+        t.accept("STUDIO 1 0 0 0 0 0 0 0 0 0", &mut s, &enabled, flags);
+        t.snapshot(&mut s);
+        assert_eq!(s["triggerState"], "左 待机  ·  右 待机");
     }
 }

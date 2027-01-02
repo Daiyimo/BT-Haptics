@@ -6,12 +6,19 @@ import { request, toast } from "./api.js";
 import { syncGripRoute, updateModeAvailability } from "./audio-controls.js";
 import { effectFields, cloneDualSense, cloneProfile, flydigiGripStyle, flydigiInputSource, loadChannel, readProfileFromForm, sanitizeProfileForDevice } from "./channels.js";
 import { gameMixes } from "./game-presets.js";
-import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesGameAudio } from "./session-view.js";
+import { refreshAudioProcesses, refreshSetupAudio, renderSession, usesExplicitPlaybackEndpoint, usesGameAudio } from "./session-view.js";
 import { changeAudioResponse, preserveActiveSourceMode, sourceModeOf, sourceModeSwitchNotice } from "./source-modes.js";
 import { $, activeSession, hasModeProfile, demoProfile, state } from "./state.js";
 import { setSharedTriggerFields } from "./trigger-tuning.js";
 import { capabilityControls } from "./hardware-capabilities.js";
 import { confirmDiscardUnsaved, editableDevice, liveMixIssue, markDirty, renderSaveState, selectedDevice, setRange } from "./ui.js";
+
+function processSource(profile, device) {
+  if (!profile) return false;
+  if (device?.brand === "flydigi") return (profile.flydigiInputSource ?? "process") === "process";
+  return profile.audioSourceExplicit !== true && ["adaptive", "rhythm"].includes(profile.audioResponse) &&
+    !profile.adapterInput && !["rear", "apex-ring"].includes(profile.flydigiInputSource);
+}
 
 // Save six-channel switches across a continuous-mode save and reload.
 export function changeResponse(profile, response) {
@@ -75,7 +82,7 @@ export function applyDualSenseToForm() {
   loadSticks(profile.sticks);
   $("dsAudioVibration").checked = !!profile.audioVibration;
   if ($("dsSystemAudio")) { $("dsSystemAudio").checked = profile.audioSourceExplicit === true; $("dsSystemAudioRow").hidden = !profile.audioVibration; }
-  $("dsMotion").checked = !!profile.motionEnabled;
+  setDualSenseMotion(!!profile.motionEnabled);
   $("dsTouch").checked = !!profile.touchEnabled;
   $("dsEffects").checked = !!profile.triggerEffects;
   if($("dsNativePriority"))$("dsNativePriority").checked=profile.nativePriority===true;
@@ -87,6 +94,16 @@ export function applyDualSenseToForm() {
   }
 }
 
+// The basic and professional views are two entries for the same saved field.
+export function setDualSenseMotion(checked) {
+  const value = checked === true;
+  const professional = $("dsMotion");
+  if (professional) professional.checked = value;
+  const basic = $("basicDsMotion");
+  if (basic) basic.checked = value;
+  return value;
+}
+
 export function readDualSenseFromForm() {
   const sticks = readSticks();
   return {
@@ -95,7 +112,7 @@ export function readDualSenseFromForm() {
     ...(sticks.enabled || state.dualSense?.sticks ? { sticks } : {}),
     audioVibration: $("dsAudioVibration").checked,
     audioSourceExplicit: $("dsSystemAudio")?.checked === true && $("dsAudioVibration").checked,
-    motionEnabled: $("dsMotion").checked, touchEnabled: $("dsTouch").checked,
+    motionEnabled: $("dsMotion")?.checked ?? $("basicDsMotion")?.checked ?? false, touchEnabled: $("dsTouch").checked,
     triggerEffects: $("dsEffects").checked, triggerVibration: $("dsTriggerVibration").checked,
     nativePriority: $("dsNativePriority")?.checked===true
   };
@@ -127,6 +144,7 @@ export async function resetProfile(backup = false) {
       if (nextMode !== sourceModeOf(state.profile)
           && !confirm(sourceModeSwitchNotice(sourceModeOf(state.profile), nextMode))) return;
       state.audioProcessId = "";
+      state.playbackEndpointSelection = null;
       state.profile = defaults.profile;
       state.sourceModeUndo = null;
       state.suggestGame = !!state.profile.gamePreset;
@@ -266,6 +284,7 @@ export async function applyGripCompatible() {
         applyProfileToForm();
         state.dirty.delete("audio");
       }
+      state.playbackEndpointSelection = null;
       toast("当前已是仅双握把兼容模式。");
       return;
     }
@@ -276,6 +295,7 @@ export async function applyGripCompatible() {
       applyProfileToForm();
       state.dirty.delete("audio");
     } else markDirty("audio");
+    state.playbackEndpointSelection = null;
     refreshSetupAudio();
     toast("已切换到仅双握把兼容模式。完整原配置已保存为上一版，可用「恢复备份」还原。");
   } catch (error) {
@@ -289,18 +309,25 @@ export async function applyGripCompatible() {
 
 export function applySavedProfile(mode, saved) {
   if (mode === "audio") {
+    const device = selectedDevice() || editableDevice();
+    const beforeProcess = processSource(state.profile, device);
+    const afterProcess = processSource(saved.data, device);
     if (saved.data.gamePreset !== state.profile?.gamePreset || saved.data.audioResponse !== state.profile?.audioResponse || (saved.data.flydigiInputSource ?? "system") !== (state.profile?.flydigiInputSource ?? "system")) {
       state.rearSelection = null; state.apexRingSelection=null; if($("setupApexMapping")) $("setupApexMapping").value=""; if($("setupApexIdentity")) $("setupApexIdentity").value="";
-      state.audioProcessId = "";
       state.suggestGame = saved.data.audioResponse === "adaptive" && !!saved.data.gamePreset;
     }
-    state.profile = sanitizeProfileForDevice(saved.data, selectedDevice() || editableDevice());
-    const device = selectedDevice();
-    if (device) (state.savedSourceModes ??= {})[device.id] = sourceModeOf(saved.data);
+    if (!beforeProcess || !afterProcess) state.audioProcessId = "";
+    state.profile = sanitizeProfileForDevice(saved.data, device);
+    if (device?.brand === "flydigi" || state.profile.audioSourceExplicit !== true || state.profile.audioResponse === "forza" || state.profile.adapterInput === true || ["rear", "apex-ring"].includes(state.profile.flydigiInputSource)) {
+      state.playbackEndpointSelection = null;
+    }
+    const selected = selectedDevice();
+    if (selected) (state.savedSourceModes ??= {})[selected.id] = sourceModeOf(saved.data);
     state.sourceModeUndo = null;
     state.keepSourceModeUndo = false;
     applyProfileToForm();
     if (usesGameAudio() && !state.busy) refreshAudioProcesses();
+    else if (usesExplicitPlaybackEndpoint() && !state.busy) refreshSetupAudio();
   } else {
     state.dualSense = cloneDualSense(saved.data);
     applyDualSenseToForm();

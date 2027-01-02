@@ -197,7 +197,10 @@ pub fn list(action: &str) -> Result<Value> {
         for line in lines {
             let fields = line.splitn(5, '\t').collect::<Vec<_>>();
             ensure!(
-                fields.len() >= 4 && !fields[0].is_empty(),
+                fields.len() >= 4
+                    && !fields[0].is_empty()
+                    && fields[0].len() <= 256
+                    && fields[0].bytes().all(|b| b.is_ascii_graphic()),
                 "播放设备信息不完整。"
             );
             let format = fields[1]
@@ -205,7 +208,11 @@ pub fn list(action: &str) -> Result<Value> {
                 .ok()
                 .zip(fields[2].parse::<u32>().ok())
                 .filter(|(c, r)| *c > 0 && *r > 0);
-            data.push(json!({"name":fields.get(4).filter(|s|!s.trim().is_empty()).unwrap_or(&"未命名播放设备"),"channels":format.map(|v|v.0),"rateHz":format.map(|v|v.1)}))
+            ensure!(
+                !data.iter().any(|v: &Value| v["id"] == fields[0]),
+                "播放设备重复。"
+            );
+            data.push(json!({"id":fields[0],"name":fields.get(4).filter(|s|!s.trim().is_empty()).unwrap_or(&"未命名播放设备"),"channels":format.map(|v|v.0),"rateHz":format.map(|v|v.1)}))
         }
     }
     Ok(json!(data))

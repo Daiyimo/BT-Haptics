@@ -5,7 +5,7 @@ import { renderReceiverValidation } from "./receiver-validation.js";
 import { renderApexProvider, managedApexTargetAllowed } from "./apex-provider.js";
 import { syncResponsePicker, updateFlydigiGripStyleControl, updateModeAvailability, updateSourceModeControls } from "./audio-controls.js";
 import { hardwareCapabilities } from "./hardware-capabilities.js";
-import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderDsChecks } from "./dualsense.js";
+import { applyDsDecision, bridgeReady, currentDsDecision, dsStartIssue, isolationRequested, renderBasicMotion, renderDsChecks } from "./dualsense.js";
 import { runningResult, runningSuggestion, safeGameName } from "./game-detection-model.js";
 import { gameMixes, suggestedProcess, updateGameAvailability } from "./game-presets.js";
 import { flydigiReadOnlyOutput, sourceModeOf, sourceModeStartBlocker } from "./source-modes.js";
@@ -15,6 +15,7 @@ import { editableDevice, renderSaveState, savedMixLocked, selectedDevice } from 
 
 let playbackPolling = false;
 let audioProcessRequest = 0;
+let playbackEndpointRequest = 0;
 let rearRequest = 0;
 let dsGameRequest=0;
 export function flydigiSource() {
@@ -33,6 +34,20 @@ export function validApexTarget(mapping, identity) {
  try {const [pid,birth]=identity.split(":").map(BigInt);return pid>0n&&pid<=4294967295n&&birth>0n&&birth<=18446744073709551615n;}catch{return false;}
 }
 export function apexTarget() { const s=state.apexRingSelection;return usesApexRing() && s?.deviceId===state.selectedId && s?.revision===state.loadRevision && validApexTarget(s.mapping,s.identity)&&managedApexTargetAllowed(s.mapping,s.identity)?s:null; }
+export function usesExplicitPlaybackEndpoint() {
+  return state.mode === "audio" && !!state.profile && !gameOnly() && editableDevice()?.brand !== "flydigi" &&
+    audioSourceScope() === "system" && state.profile.audioSourceExplicit === true;
+}
+export function playbackEndpointTarget() {
+  if (!usesExplicitPlaybackEndpoint()) return null;
+  const selection = state.playbackEndpointSelection;
+  if (!selection || selection.deviceId !== state.selectedId || selection.revision !== state.loadRevision) return null;
+  return (state.playbackEndpoints || []).find(endpoint => endpoint.id === selection.id) || null;
+}
+export function playbackEndpointBlocked() {
+  return usesExplicitPlaybackEndpoint() && !!state.playbackEndpointSelection &&
+    (state.playbackEndpointsLoading || !playbackEndpointTarget());
+}
 export function usesTelemetry(){return state.mode==="audio"&&!!state.profile&&!gameOnly()&&(flydigiSource()==="telemetry"||editableDevice()?.brand!=="flydigi"&&$("audioResponse").value==="forza");}
 export function telemetryTarget(){
  if(!usesTelemetry())return null;
@@ -59,10 +74,10 @@ export function audioSourceScope() {
   if (response === "forza") return "telemetry";
   if (usesLegacyAdapter()) return "adapter";
   if (["rear","apex-ring"].includes(flydigiSource())) return flydigiSource();
-  if (response === "adaptive" || (response === "rhythm" && state.profile.audioSourceExplicit !== true)) return "process";
+  if (state.profile.audioSourceExplicit !== true && ["adaptive","rhythm"].includes(response)) return "process";
   return state.profile.audioSourceExplicit === true ? "system" : "";
 }
-export function sourceTargetBlocked() { return (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading)) || (usesRearPcm() && (!rearTarget() || state.rearLoading)) || (usesApexRing() && !apexTarget()) || (usesTelemetry()&&!telemetryTarget()) || systemSourceBlocked(); }
+export function sourceTargetBlocked() { return (usesGameAudio() && (!state.audioProcessId || state.audioProcessesLoading)) || (usesRearPcm() && (!rearTarget() || state.rearLoading)) || (usesApexRing() && !apexTarget()) || (usesTelemetry()&&!telemetryTarget()) || playbackEndpointBlocked() || systemSourceBlocked(); }
 export function systemSourceBlocked() {
   return state.mode === "audio" && !!state.profile && !gameOnly() && !audioSourceScope();
 }
@@ -142,7 +157,7 @@ export function refreshSetupAudio() {
   if (usesTelemetry()||usesApexRing()||usesLegacyAdapter()) renderSetupPlayback();
   else if (usesRearPcm()) refreshRearEndpoints();
   else if (usesGameAudio()) refreshAudioProcesses();
-  else if (audioSourceScope() === "system") refreshDefaultPlayback();
+  else if (audioSourceScope() === "system") { if (usesExplicitPlaybackEndpoint()) refreshPlaybackEndpoints(); refreshDefaultPlayback(); }
   else renderSetupPlayback();
 }
 
@@ -215,6 +230,51 @@ export async function refreshAudioProcesses() {
   }
 }
 
+export async function refreshPlaybackEndpoints() {
+  if (activeSession() || !usesExplicitPlaybackEndpoint() || $("workspace").hidden || document.hidden) return;
+  const serial = ++playbackEndpointRequest, revision = state.loadRevision, deviceId = state.selectedId;
+  const valid = () => serial === playbackEndpointRequest && revision === state.loadRevision && deviceId === state.selectedId && usesExplicitPlaybackEndpoint() && !activeSession();
+  state.playbackEndpointsLoading = true;
+  renderSession(state.session);
+  const select = $("setupPlaybackEndpoint");
+  try {
+    const data = await request("/api/audio/render-formats", { cache: "no-store" });
+    if (!valid()) return;
+    const seen = new Set();
+    state.playbackEndpoints = (Array.isArray(data) ? data : []).filter(endpoint => {
+      if (!endpoint || typeof endpoint.id !== "string" || !/^[\x21-\x7e]{1,256}$/.test(endpoint.id)) return false;
+      if (seen.has(endpoint.id) || typeof endpoint.name !== "string") return false;
+      if (!Number.isInteger(endpoint.channels) || endpoint.channels < 1 || !Number.isInteger(endpoint.rateHz) || endpoint.rateHz < 8000 || endpoint.rateHz > 384000) return false;
+      seen.add(endpoint.id);
+      return true;
+    });
+    state.playbackEndpointsLoaded = true;
+    select.replaceChildren(new Option("Windows 默认播放设备", ""));
+    for (const endpoint of state.playbackEndpoints) select.add(new Option(`${endpoint.name || "未命名播放设备"} · ${endpoint.channels} 声道 · ${endpoint.rateHz} Hz · 播放设备`, endpoint.id));
+    const selected = state.playbackEndpointSelection?.id || "";
+    if (selected && !state.playbackEndpoints.some(endpoint => endpoint.id === selected)) select.add(new Option("已选播放设备不可用（不会回退）", selected));
+    select.value = selected;
+    state.playbackEndpointHint = selected
+      ? (state.playbackEndpoints.some(endpoint => endpoint.id === selected) ? "仅采集所选播放设备的全部声音；不会更改 Windows 输出设备。" : "所选播放设备已不可用；请重新选择，不会回退。")
+      : (state.playbackEndpoints.length ? "请选择播放设备（不是进程）；未选择时使用 Windows 默认播放设备，不会更改 Windows 输出。" : "未找到可选的播放设备；不会回退。");
+  } catch (error) {
+    if (!valid()) return;
+    state.playbackEndpoints = [];
+    state.playbackEndpointsLoaded = true;
+    select.replaceChildren(new Option("播放设备读取失败", ""));
+    if (state.playbackEndpointSelection?.id) {
+      select.add(new Option("已选播放设备不可用（不会回退）", state.playbackEndpointSelection.id));
+      select.value = state.playbackEndpointSelection.id;
+    }
+    state.playbackEndpointHint = error.message + "；播放设备读取失败，所选端点不会被替换。";
+  } finally {
+    if (serial === playbackEndpointRequest) {
+      state.playbackEndpointsLoading = false;
+      renderSession(state.session);
+    }
+  }
+}
+
 export async function refreshRearEndpoints() {
   if (activeSession() || !usesRearPcm() || $("workspace").hidden || document.hidden) return;
   const serial = ++rearRequest, revision = state.loadRevision, deviceId = state.selectedId;
@@ -250,17 +310,18 @@ function renderSetupPlayback() {
   if ($("setupRearRow")) $("setupRearRow").hidden = true;
   if ($("setupApexRingRow")) $("setupApexRingRow").hidden=true;
   if ($("setupTelemetryRow")) $("setupTelemetryRow").hidden=true;
+  if ($("setupPlaybackEndpointRow")) $("setupPlaybackEndpointRow").hidden = true;
   const running = activeSession();
   const ds = state.mode === "dualsense";
   if($("setupDsGameRow")){$("setupDsGameRow").hidden=!ds;$("setupDsGame").disabled=!!running||state.busy;$("setupDsGameRefresh").disabled=!!running||state.busy;}
   const sourceChoice = $("setupSystemAudio");
   if (sourceChoice) {
     $("setupSystemAudioRow").hidden = ds || gameOnly() || usesLegacyAdapter() || usesRearPcm() || usesApexRing() ||
-      (editableDevice()?.brand === "flydigi" ? !["system","process"].includes(flydigiSource()) : ["adaptive","forza"].includes($("audioResponse").value));
+      (editableDevice()?.brand === "flydigi" ? !["system","process"].includes(flydigiSource()) : $("audioResponse").value === "forza");
     sourceChoice.disabled = !!running || state.busy || state.loading || state.saving;
     sourceChoice.checked = state.profile?.audioSourceExplicit === true && (editableDevice()?.brand !== "flydigi" || flydigiSource() === "system");
   }
-  $("setupPlaybackLabel").textContent = ds ? "虚拟手柄" : "音源";
+  $("setupPlaybackLabel").textContent = ds ? "虚拟手柄" : "播放设备";
   $("setupDsSettings").hidden = !ds;
   if (ds) {
     $("setupProcessRow").hidden = true;
@@ -339,9 +400,21 @@ function renderSetupPlayback() {
   // Live presets switch the DSP without changing the captured endpoint.
   const adaptive = running ? (state.session.playbackEndpoint
     ? state.session.playbackEndpoint.startsWith("game-process:")
-    : state.session.audioSourceScope === "process" || state.session.engine === "Rust · 自适应游戏触觉") : usesGameAudio();
+    : state.session.audioSourceScope === "process" || (state.session.audioSourceScope !== "system" && state.session.engine === "Rust · 自适应游戏触觉")) : usesGameAudio();
   const picking = adaptive && !running && !state.demo;
   const current = running && state.session.playbackEndpointName;
+  const explicitEndpoint = usesExplicitPlaybackEndpoint();
+  const selectedEndpoint = explicitEndpoint ? playbackEndpointTarget() : null;
+  const endpointMissing = explicitEndpoint && !!state.playbackEndpointSelection && !selectedEndpoint;
+  $("setupPlaybackLabel").textContent = adaptive ? "音频进程" : "播放设备";
+  $("setupPlaybackEndpointRow").hidden = !(explicitEndpoint && !running);
+  const endpointSelect = $("setupPlaybackEndpoint");
+  if (endpointSelect) {
+    const selectedId = state.playbackEndpointSelection?.id || "";
+    if (Array.from(endpointSelect.options || []).some(option => option.value === selectedId)) endpointSelect.value = selectedId;
+    endpointSelect.disabled = state.playbackEndpointsLoading || state.busy || running;
+    $("setupPlaybackEndpointRefresh").disabled = state.playbackEndpointsLoading || state.busy || running;
+  }
   $("setupProcessRow").hidden = !picking;
   $("setupPlaybackRow").hidden = picking;
   $("setupSoundSettings").hidden = adaptive && running;
@@ -351,13 +424,19 @@ function renderSetupPlayback() {
     $("setupPlaybackHint").textContent = state.audioProcessesLoading ? "正在读取 Windows 音频进程…" : state.audioProcessHint;
     return;
   }
-  const source = current || state.defaultPlayback || (state.defaultPlayback === undefined
-    ? "正在识别播放设备…" : "暂未识别到播放设备");
+  const source = current || (explicitEndpoint && state.playbackEndpointSelection
+    ? (selectedEndpoint?.name || (state.playbackEndpointsLoading ? "正在核对播放设备…" : "所选播放设备不可用"))
+    : state.defaultPlayback || (state.defaultPlayback === undefined
+      ? "正在识别播放设备…" : "暂未识别到播放设备"));
   const output = $("setupPlayback");
   const label = adaptive && running && !current ? "正在打开游戏进程…" : source;
   if (output.value !== label) output.value = label;
   output.title = label;
-  $("setupPlaybackHint").textContent = adaptive && running ? "播放增益按游戏进程名和方案保存" : current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
+  $("setupPlaybackHint").textContent = adaptive && running ? "播放增益按游戏进程名和方案保存"
+    : explicitEndpoint && !running
+      ? (state.playbackEndpointsLoading ? "正在读取播放设备…" : endpointMissing ? "所选播放设备不可用；请重新选择，不会回退。" : state.playbackEndpointHint)
+      : explicitEndpoint && running && !current ? "正在等待所选播放设备…"
+      : current ? "会话正在使用的播放设备" : "Windows 默认播放设备";
 }
 
 export function flydigiSetupCopy(source) {
@@ -396,6 +475,7 @@ function renderBasic(target, running, ds) {
     : running ? "点保存应用力度。关闭网页后仍会运行，点顶部按钮停止。"
     : flydigiCopy ? flydigiCopy.start
     : usesLegacyAdapter() ? "启动已授权的本机适配器；等待数据时不产生音频震动。" : usesGameAudio() ? "让游戏或音乐播放器先发出声音，选择相应进程后启动。其他电脑声音不会触发。"
+    : usesExplicitPlaybackEndpoint() ? (state.playbackEndpointSelection ? "仅采集所选播放设备的全部声音；不会更改 Windows 输出设备。" : "当前使用 Windows 默认播放设备；可在「播放设备」中选择耳机，不会更改 Windows 输出。")
     : "明确勾选全电脑声音，点「开始全电脑音频」。系统提示音等也会触发。");
   $("basicStrength").hidden = !grip || !ready;
   $("basicGain").disabled = !grip || !ready || state.loading || state.saving || state.resetting;
@@ -679,6 +759,7 @@ export function renderSession(session) {
   $("resetProfile").disabled = running || state.loading || state.saving || state.resetting || state.motorTesting || !hasModeProfile() || missingTarget;
   $("restoreProfile").disabled = state.demo || $("resetProfile").disabled;
   renderBasic(target, running, ds);
+  renderBasicMotion(ds ? currentDsDecision(editableDevice()) : null, session, state.dualSense);
   $("applyMusicRhythm").disabled = running || state.loading || pureSource || (!state.demo && !device?.nativeRhythm);
   updateSourceModeControls();
 }

@@ -64,6 +64,68 @@ export function dsInputStatus(session) {
   return "尚未启动 DS 桥接";
 }
 
+// The backend exports the raw BRIDGE_LEVELS motion state separately from the
+// combined Chinese triggerState. Only a fresh explicit "live" sample counts as
+// received; missing, unknown, stale or expired telemetry stays waiting.
+const MOTION_TELEMETRY_MAX_AGE_MS = 1000;
+
+// The basic view has no DS panel, so it needs the same saved-state and real
+// frame telemetry in a compact form. Only S6 can report motion; an unchecked
+// or unsaved setting must never look like received gyro/accel data.
+export function dsMotionState(session, decision, profile = state.dualSense, pending = false) {
+  if (state.serviceDisconnected) return "服务连接中断";
+  if (!decision) return "";
+  if (!decision.policy) return "选择支持的手柄后可用";
+  if (!decision.visibleControls?.motion) return "此型号不支持体感";
+  if (state.loading) return "正在读取配置…";
+  if (!profile) return "未读取 DualSense 配置";
+  if (pending) return "待保存";
+  if (profile.motionEnabled !== true) return "体感关闭";
+  if (!bridgeReady(session)) {
+    if (session?.state === "starting") return "正在启动桥接";
+    if (session?.state === "running") return "等待桥接就绪";
+    if (["stopping", "restoring", "error"].includes(session?.state)) return "桥接未就绪";
+    return "等待启动 DualSense 兼容";
+  }
+  const telemetry = session?.motionTelemetry;
+  const motionState = telemetry?.state;
+  const age = Number(telemetry?.ageMs);
+  const fresh = Number.isFinite(age) && age >= 0 && age < MOTION_TELEMETRY_MAX_AGE_MS;
+  if (fresh && motionState === "live") return "收到体感帧";
+  if (fresh && motionState === "disabled") return "体感关闭";
+  if (fresh && motionState === "unsupported") return "此型号不支持体感";
+  return "等待体感帧";
+}
+
+export function renderBasicMotion(decision, session, profile = state.dualSense) {
+  const dsMode = state.mode === "dualsense";
+  const supported = dsMode && !!decision?.policy && decision.visibleControls?.motion === true;
+  const checkbox = $("basicDsMotion");
+  const formCheckbox = checkbox ?? $("dsMotion");
+  const pending = !!formCheckbox && formCheckbox.checked !== (profile?.motionEnabled === true);
+  const status = dsMode ? dsMotionState(session, decision, profile, pending) : "";
+  const row = $("basicDsMotionRow");
+  if (row) {
+    row.hidden = !supported;
+    row.title = "仅 S6 支持；需开启本开关并启动 DualSense 兼容；只有收到手柄在 120 ms 内的有效体感帧才显示「收到体感帧」，不会用摇杆模拟。";
+  }
+  const note = $("basicDsMotionNote");
+  if (note) {
+    note.hidden = !dsMode;
+    note.textContent = supported
+      ? "仅 S6 支持；需开启本开关并启动 DualSense 兼容；只有收到手柄在 120 ms 内的有效体感帧才显示「收到体感帧」，不会用摇杆模拟。"
+      : !decision?.policy ? "选择支持的手柄后可用。" : "此型号不支持体感。";
+  }
+  if (checkbox) checkbox.disabled = state.loading || state.saving || state.resetting || state.serviceDisconnected || !profile;
+  const statusNode = $("basicDsMotionState");
+  if (statusNode) statusNode.textContent = status;
+  const live = $("dsMotionLive");
+  if (live) live.textContent = dsMode ? status : "—";
+  const liveRow = $("dsMotionLiveRow");
+  if (liveRow) liveRow.hidden = !dsMode;
+  return status;
+}
+
 // Remember only a deliberate choice for this device. Never activate HidHide on detection.
 const isolationChoices = new Map();
 const isolationKey = id => "bth-isolation:" + id;

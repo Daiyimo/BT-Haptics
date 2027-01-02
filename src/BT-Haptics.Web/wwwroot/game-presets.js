@@ -159,7 +159,7 @@ export function buildGameProfile(game, levels, current = {}, device = null) {
   }
   return {
     closeAction:current.closeAction || "ask", audioResponse:game.response ?? "adaptive", gamePreset:game.id,
-    audioSourceExplicit: game.id ? false : current.audioSourceExplicit === true,
+    audioSourceExplicit: current.audioSourceExplicit === true,
     adaptiveGripCurve:game.curve, adaptiveShoulderEcho:canShoulder && !!game.echo,
     adaptiveTriggers:canTrigger && (strengths.some(Boolean) || resistance.some(Boolean)),
     adaptiveResistance:canForce && resistance.some(Boolean),

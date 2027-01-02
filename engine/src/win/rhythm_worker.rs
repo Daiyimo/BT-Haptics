@@ -718,6 +718,7 @@ pub(super) fn run_forza_source(
 #[derive(Clone, Copy, Debug)]
 pub(super) enum NativePcm<'a> {
     System,
+    Endpoint(&'a str),
     Process(&'a str),
     Rear(&'a str, u32),
     Ring(&'a str, u32, u64),
@@ -774,7 +775,7 @@ pub(super) fn run_source(
         return Ok(());
     };
     let adapter_only = initial.sound.adapter;
-    if adapter_only && !matches!(source, NativePcm::System) {
+    if !adapter_source_allowed(adapter_only, source) {
         return Err("AUDIO_SOURCE_CHANGED".into());
     }
     let _com = if adapter_only || matches!(source, NativePcm::Ring(..)) {
@@ -794,6 +795,12 @@ pub(super) fn run_source(
     };
     if let NativePcm::Rear(id, mask) = source {
         Capture::validate_rear(id, mask).map_err(|_| "NATIVE_PCM_REAR")?;
+    }
+    if let NativePcm::Endpoint(id) = source {
+        if !super::audio::valid_endpoint_id(id) {
+            return Err("NATIVE_PCM_ENDPOINT".into());
+        }
+        Capture::validate_endpoint(id).map_err(|_| "NATIVE_PCM_ENDPOINT")?;
     }
     if let Some(ring) = &mut ring {
         ring.barrier().map_err(|_| "NATIVE_PCM_RING")?;
@@ -818,16 +825,20 @@ pub(super) fn run_source(
     let mut generation = 0_i32;
     let mut reconnect_until = None;
     while !session.wait_for_stop(0)? {
-        let retry_until = if generation == 0 && matches!(source, NativePcm::System) {
-            Some(Instant::now() + super::RECONNECT_LIMIT)
-        } else {
-            reconnect_until
-        };
+        let retry_until =
+            if generation == 0 && matches!(source, NativePcm::System | NativePcm::Endpoint(..)) {
+                Some(Instant::now() + super::RECONNECT_LIMIT)
+            } else {
+                reconnect_until
+            };
         let capture = capture_for_scope(adapter_only || ring.is_some(), || match source {
             NativePcm::Rear(id, mask) => Ok(Some(
                 Capture::start_rear(id, mask).map_err(|_| "NATIVE_PCM_REAR")?,
             )),
-            _ => super::open_capture(&session, retry_until, target.as_ref()),
+            NativePcm::Endpoint(id) => Ok(Some(
+                Capture::start_endpoint(id).map_err(|_| "NATIVE_PCM_ENDPOINT")?,
+            )),
+            _ => super::open_capture(&session, retry_until, target.as_ref(), None),
         })?;
         if !adapter_only && ring.is_none() && capture.is_none() {
             break;
@@ -1217,6 +1228,14 @@ pub(super) fn run_source(
                     return Err("NATIVE_PCM_REAR".into());
                 }
             }
+            if let NativePcm::Endpoint(id) = source
+                && now.duration_since(endpoint) >= Duration::from_secs(1)
+            {
+                endpoint = now;
+                if Capture::validate_endpoint(id).is_err() {
+                    return Err("NATIVE_PCM_ENDPOINT".into());
+                }
+            }
             if let Some(capture) = &capture
                 && matches!(source, NativePcm::System)
                 && now.duration_since(endpoint) >= Duration::from_secs(1)
@@ -1252,6 +1271,12 @@ fn capture_for_scope<T, E>(
     if adapter_only { Ok(None) } else { open() }
 }
 
+fn adapter_source_allowed(adapter_only: bool, source: NativePcm<'_>) -> bool {
+    // The legacy adapter path only runs the default system endpoint; an
+    // explicit endpoint must be rejected before COM or device setup.
+    !adapter_only || matches!(source, NativePcm::System)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1273,6 +1298,22 @@ mod tests {
         .unwrap();
         assert_eq!(some, Some(1));
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn adapter_only_rejects_explicit_endpoint_but_keeps_plain_endpoint() {
+        assert!(adapter_source_allowed(true, NativePcm::System));
+        assert!(!adapter_source_allowed(
+            true,
+            NativePcm::Endpoint("{endpoint}")
+        ));
+        assert!(!adapter_source_allowed(true, NativePcm::Process("1:1")));
+        assert!(adapter_source_allowed(false, NativePcm::System));
+        assert!(adapter_source_allowed(
+            false,
+            NativePcm::Endpoint("{endpoint}")
+        ));
+        assert!(adapter_source_allowed(false, NativePcm::Process("1:1")));
     }
 
     #[test]

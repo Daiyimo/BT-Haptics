@@ -44,6 +44,13 @@ export const state = {
   suggestGame: false,
   audioProcessesLoading: false,
   audioProcessHint: "播放游戏声音后刷新并选择进程。",
+  // Session-only playback endpoint choice. It is deliberately not persisted
+  // into the device profile; the start request carries it explicitly.
+  playbackEndpointSelection: null,
+  playbackEndpoints: [],
+  playbackEndpointsLoading: false,
+  playbackEndpointsLoaded: false,
+  playbackEndpointHint: "请选择播放设备（不是进程）。",
   mode: "audio",
   dirty: new Set(),
   sourceModeUndo: null,

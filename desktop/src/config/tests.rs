@@ -2302,3 +2302,28 @@ fn new_playback_calibration_is_device_scope_isolated_and_legacy_is_not_reapplied
     );
     Ok(())
 }
+
+#[test]
+fn adaptive_explicit_system_audio_survives_normalization_while_forza_and_adapter_do_not() {
+    let d = device();
+    let adaptive = normalize(
+        &d,
+        json!({"audioResponse":"adaptive","audioSourceExplicit":true}),
+    );
+    assert_eq!(adaptive["audioSourceExplicit"], true);
+    let rhythm = normalize(
+        &d,
+        json!({"audioResponse":"rhythm","audioSourceExplicit":true}),
+    );
+    assert_eq!(rhythm["audioSourceExplicit"], true);
+    let forza = normalize(
+        &d,
+        json!({"audioResponse":"forza","audioSourceExplicit":true}),
+    );
+    assert_eq!(forza["audioSourceExplicit"], false);
+    let adapter = normalize(
+        &d,
+        json!({"audioResponse":"rhythm","audioSourceExplicit":true,"adapterInput":true}),
+    );
+    assert_eq!(adapter["audioSourceExplicit"], false);
+}

@@ -196,7 +196,7 @@ def ordinary_views(browser, base, token, check, issues, out, photo):
     ui.check_kp50_artwork_matrix(browser, base, token, check, issues, out)
     ctx = browser.new_context(viewport={"width": 1440, "height": 1000})
     page = ctx.new_page()
-    ui.attach(page, issues)
+    ui.attach(page, issues, demo_scan=False)
     page.goto(base + "/release/#bth-token=" + token, wait_until="domcontentloaded")
     ui.wait_until(page, "document.querySelector('#saveState').textContent.includes('仅供演示') && document.querySelector('#deviceCount').textContent.trim() === '0 台'")
     check("first launch focuses tutorial over basic controls", page.locator("#quickGuide").is_visible()
@@ -258,6 +258,18 @@ def ordinary_views(browser, base, token, check, issues, out, photo):
     check("DS5 test diagram keeps the PS5 image on the actual SVG", art.get_attribute("href") == "/ps5.png"
           and ui.image_dimensions(page, "/ps5.png")[0] > 0)
     page.locator("[data-nav][data-route=workspace]:visible").first.click()
+    # The CI step exports BT_HAPTICS_E2E_DEMO=1 for this whole step. The generic
+    # attach() helper would then add another empty-scan route on this same
+    # context, registered later and shadowing the isolated fixture. Prove the
+    # fixture is authoritative before relying on its issue/device transitions.
+    browser.scan["issue"] = "隔离扫描夹具：接收器待唤醒。"
+    ui.wait_until(page, "document.querySelector('#deviceDetails').textContent.includes('隔离扫描夹具')")
+    check("isolated device scan fixture remains authoritative under the generic demo override",
+          "隔离扫描夹具" in page.locator("#deviceDetails").text_content()
+          and "隔离扫描夹具" in page.locator("#deviceList").text_content()
+          and page.locator("#deviceCount").inner_text().strip() == "0 台")
+    browser.scan["issue"] = None
+    ui.wait_until(page, "document.querySelector('#deviceDetails').textContent === '接上手柄或接收器后，点击刷新检测。'")
     browser.scan["issue"] = "已检测到 USB 接收器。请按 Home 键唤醒手柄，再刷新设备列表。"
     ui.wait_until(page, "document.querySelector('#deviceDetails').textContent.includes('Home')")
     check("standby receiver does not imply a connected controller", page.locator("#setupDevice").is_disabled()
@@ -333,7 +345,7 @@ def candidate_views(browser, base, token, check, issues):
     d = receiver_fixture(browser.variant)
     browser.scan["devices"] = [d]
     page = ui.new_page(browser, token, viewport={"width": 1440, "height": 1000})
-    ui.attach(page, issues)
+    ui.attach(page, issues, demo_scan=False)
     page.goto(base + "/release/#workspace")
     ui.wait_until(page, "async()=>{const {state}=await import('/state.js');return state.selectedId==='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'&&!state.loading}")
     caps = page.evaluate("""async()=>{const {state}=await import('/state.js');const {hardwareCapabilities}=await import('/hardware-capabilities.js');

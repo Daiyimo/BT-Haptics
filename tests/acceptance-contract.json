@@ -61,6 +61,7 @@
           "hardware::capabilities::tests::explicit_policy_table_distinguishes_physical_and_audio_positions"
         ],
         "browser": [
+          "isolated device scan fixture remains authoritative under the generic demo override",
           "standby receiver does not imply a connected controller"
         ],
         "engineReceiverLab": [

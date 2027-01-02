@@ -610,6 +610,7 @@ async function loadDeviceData(device) {
   state.sourceModeUndo = null;
   state.keepSourceModeUndo = false;
   state.audioProcessId = "";
+  state.playbackEndpointSelection = null; state.playbackEndpoints = []; state.playbackEndpointsLoaded = false; state.playbackEndpointsLoading = false; state.playbackEndpointHint = "请选择播放设备（不是进程）。";
   state.rearSelection = null; state.rearEndpoints = []; state.apexRingSelection=null; if($("setupTelemetryFormat")) $("setupTelemetryFormat").value="";
   if($("setupApexMapping")) $("setupApexMapping").value=""; if($("setupApexIdentity")) $("setupApexIdentity").value="";
   state.suggestGame = false;

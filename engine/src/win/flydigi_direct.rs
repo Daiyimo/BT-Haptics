@@ -712,7 +712,7 @@ fn run_common(
     };
     let mut active = match &source {
         FlydigiSource::System => {
-            let Some(capture) = super::open_capture(&session, None, None)? else {
+            let Some(capture) = super::open_capture(&session, None, None, None)? else {
                 return Ok(());
             };
             ActiveCapture::Wasapi(capture, 0)

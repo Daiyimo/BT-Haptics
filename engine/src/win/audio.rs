@@ -305,6 +305,27 @@ fn active_rear_device(id: &str, mask: u32) -> Result<(IMMDevice, Format)> {
     Err("Requested active rear render endpoint was not found".into())
 }
 
+pub fn valid_endpoint_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic())
+}
+
+// An explicitly selected endpoint is resolved by exact device id. It never
+// falls back to the Windows default when the endpoint disappears.
+fn active_endpoint(id: &str) -> Result<IMMDevice> {
+    if !valid_endpoint_id(id) {
+        return Err("Playback capture requires an explicit active render endpoint".into());
+    }
+    let enumerator = device_enumerator()?;
+    let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
+    for index in 0..unsafe { devices.GetCount()? } {
+        let device = unsafe { devices.Item(index)? };
+        if take_string(unsafe { device.GetId()? })? == id {
+            return Ok(device);
+        }
+    }
+    Err("Requested active playback endpoint was not found".into())
+}
+
 // Only a capture that was actually created via the virtual process-loopback
 // API may opt into its measured QPC continuity mode. The existing exact
 // policy remains valid for every route, including legacy native workers
@@ -323,6 +344,15 @@ impl Capture {
         // Older loopback drivers may reject event mode. Activate a fresh
         // client on the same endpoint for the timer fallback.
         Self::open_endpoint(&device, true).or_else(|_| Self::open_endpoint(&device, false))
+    }
+
+    pub fn start_endpoint(id: &str) -> Result<Self> {
+        let device = active_endpoint(id)?;
+        Self::open_endpoint(&device, true).or_else(|_| Self::open_endpoint(&device, false))
+    }
+
+    pub fn validate_endpoint(id: &str) -> Result<()> {
+        active_endpoint(id).map(|_| ())
     }
 
     pub fn start_rear(id: &str, mask: u32) -> Result<Self> {
@@ -348,7 +378,7 @@ impl Capture {
         expected_rear: Option<u32>,
     ) -> Result<Self> {
         let id = take_string(unsafe { device.GetId()? })?;
-        let name = endpoint_name(device).unwrap_or_else(|_| "Windows 默认播放设备".into());
+        let name = endpoint_name(device).unwrap_or_else(|_| "未命名播放设备".into());
         unsafe {
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let raw = TaskMemory(client.GetMixFormat()?);
@@ -527,6 +557,17 @@ mod tests {
             assert_eq!(f.stereo(&[1; 9]), [0.; 2]);
         }
         assert_eq!(Encoding::F32.decode(&f32::NAN.to_le_bytes()), 0.);
+    }
+
+    #[test]
+    fn explicit_playback_endpoint_ids_are_bounded_and_never_blank() {
+        assert!(valid_endpoint_id(
+            "{0.0.0.00000000}.{01234567-89ab-cdef-0123-456789abcdef}"
+        ));
+        assert!(!valid_endpoint_id(""));
+        assert!(!valid_endpoint_id(" "));
+        assert!(!valid_endpoint_id("bad id"));
+        assert!(!valid_endpoint_id(&"x".repeat(257)));
     }
 
     #[test]

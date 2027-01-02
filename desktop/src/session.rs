@@ -73,7 +73,7 @@ fn idle() -> Value {
  "playbackEndpoint":"","playbackEndpointName":"","playbackGainPending":false,"playbackGeneration":0,"playbackGain":0,
  "playbackRevision":null,"sourceMode":"custom","inputLevel":0,"shoulderLeft":0,"shoulderRight":0,"gripLeft":0,"gripRight":0,
  "triggerLeft":0,"triggerRight":0,"triggerState":"左 待机  ·  右 待机","history":[],"sessionId":null,
- "outputRefreshRateHz":null,"virtualReportRateHz":null,"historyDurationSeconds":0,"dualSenseStage":null,
+ "outputRefreshRateHz":null,"virtualReportRateHz":null,"historyDurationSeconds":0,"dualSenseStage":null,"motionTelemetry":null,
  "dualSenseAudioWarning":false,"workerActive":false,"diagnostics":null,"diagnosticsV1":null,"sound":null,"lightbar":null,"dualSenseIsolation":false})
 }
 #[derive(Default)]
@@ -255,6 +255,10 @@ fn flydigi_worker_args(
 
 // The saved intent and this start request must agree. A preset title is never
 // an authorization to capture the full Windows mix.
+fn valid_playback_endpoint(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && value.bytes().all(|b| b.is_ascii_graphic())
+}
+
 pub(crate) fn requested_audio_scope(
     device: &Value,
     profile: &Value,
@@ -303,7 +307,7 @@ pub(crate) fn requested_audio_scope(
             config::invalid("外部适配器仅支持节奏/自适应管线。")
         );
         "adapter"
-    } else if response == "adaptive" || (response == "rhythm" && !explicit) {
+    } else if !explicit && matches!(response, "adaptive" | "rhythm") {
         "process"
     } else if explicit {
         "system"
@@ -349,6 +353,21 @@ pub(crate) fn requested_audio_scope(
                 && request["telemetrySenderPort"].is_null()),
         config::invalid("其他来源不得携带遥测目标。")
     );
+    let endpoint_present = !request["audioEndpointId"].is_null();
+    if scope == "system" && device["brand"] != "flydigi" {
+        ensure!(
+            !endpoint_present
+                || request["audioEndpointId"]
+                    .as_str()
+                    .is_some_and(valid_playback_endpoint),
+            config::invalid("请选择有效的播放设备端点。")
+        );
+    } else {
+        ensure!(
+            !endpoint_present,
+            config::invalid("播放设备端点仅适用于普通音频的显式全电脑声音。")
+        );
+    }
     if matches!(scope, "rear" | "apex-ring") {
         flydigi_source_args(profile, request)?;
     }
@@ -902,6 +921,13 @@ impl Session {
             }
             None
         };
+        ensure!(
+            request["audioEndpointId"].is_null()
+                || (mode == Mode::Audio
+                    && audio_scope == Some("system")
+                    && device["brand"] != "flydigi"),
+            config::invalid("播放设备端点仅适用于普通音频的显式全电脑声音。")
+        );
         let isolated =
             mode == Mode::Native && (app.opt.isolated || request["isolatePhysical"] == true);
         if mode == Mode::Native
@@ -1110,8 +1136,15 @@ impl Session {
                     }
                     Some("system") if native => {
                         cmd.arg("--native-rhythm");
+                        if let Some(endpoint) = request["audioEndpointId"].as_str() {
+                            cmd.args(["--native-endpoint", endpoint]);
+                        }
                     }
-                    Some("system") => {}
+                    Some("system") => {
+                        if let Some(endpoint) = request["audioEndpointId"].as_str() {
+                            cmd.args(["--audio-endpoint", endpoint]);
+                        }
+                    }
                     _ => return Err(config::invalid("不支持的北通音源。")),
                 }
             }
@@ -3449,6 +3482,50 @@ mod tests {
                 scope
             );
         }
+    }
+
+    #[test]
+    fn adaptive_system_audio_and_explicit_playback_endpoint_are_explicit_and_exclusive() {
+        let north = json!({"brand":"beitong"});
+        let fly = json!({"brand":"flydigi"});
+        let adaptive = json!({"audioResponse":"adaptive","audioSourceExplicit":true});
+        let system = json!({"audioSourceScope":"system"});
+        assert_eq!(
+            requested_audio_scope(&north, &adaptive, &system).unwrap(),
+            "system"
+        );
+        assert!(
+            requested_audio_scope(
+                &north,
+                &adaptive,
+                &json!({"audioSourceScope":"process","audioProcessId":"12:34"})
+            )
+            .is_err()
+        );
+        let endpoint = json!({"audioSourceScope":"system","audioEndpointId":"{headphones}"});
+        assert_eq!(
+            requested_audio_scope(&north, &adaptive, &endpoint).unwrap(),
+            "system"
+        );
+        for bad in ["bad id", &"x".repeat(257)] {
+            assert!(
+                requested_audio_scope(
+                    &north,
+                    &adaptive,
+                    &json!({"audioSourceScope":"system","audioEndpointId":bad})
+                )
+                .is_err()
+            );
+        }
+        assert!(requested_audio_scope(&north, &json!({"audioResponse":"rhythm","audioSourceExplicit":false}), &json!({"audioSourceScope":"process","audioProcessId":"12:34","audioEndpointId":"{headphones}"})).is_err());
+        assert!(
+            requested_audio_scope(
+                &fly,
+                &json!({"flydigiInputSource":"system","audioSourceExplicit":true}),
+                &endpoint
+            )
+            .is_err()
+        );
     }
 
     #[test]

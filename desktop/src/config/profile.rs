@@ -360,11 +360,7 @@ impl Profile {
             self.shoulder_bgm = false;
             self.low_latency_dialogue = false;
         }
-        if !d.grip_continuous
-            && (self.audio_response == "adaptive"
-                || self.audio_response == "forza"
-                || self.adapter_input)
-        {
+        if !d.grip_continuous && (self.audio_response == "forza" || self.adapter_input) {
             self.audio_source_explicit = false;
         }
         let force = d.supports_force();

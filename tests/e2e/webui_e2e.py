@@ -276,7 +276,7 @@ def install_clean_art_view(page, issues):
                        lambda route: route.fulfill(status=404, content_type="text/plain", body="optional artwork absent"))
 
 
-def attach(page, issues):
+def attach(page, issues, demo_scan=True):
     if local_safe_mode():
         page.context.route("**/*", lambda route: local_safe_route(route, issues))
     if simulate_clean_artwork():
@@ -285,7 +285,10 @@ def attach(page, issues):
         install_clean_art_view(page, issues)
     if os.environ.get("BT_HAPTICS_E2E_DEMO") == "1":
         # Page-level device fixtures still take priority over this empty scan.
-        page.context.route(is_device_scan, lambda route: route.fulfill(json=dict(devices=[], issue=None)))
+        # A context that owns its own strict scan fixture must opt out, or its
+        # later-registered context route would shadow that fixture.
+        if demo_scan:
+            page.context.route(is_device_scan, lambda route: route.fulfill(json=dict(devices=[], issue=None)))
         page.add_init_script("navigator.getGamepads = () => []")
     page.on('console', lambda m: issues.append(f'console.{m.type}: {m.text[:300]}') if m.type == 'error' else None)
     page.on('pageerror', lambda e: issues.append(f'pageerror: {str(e)[:300]}'))
